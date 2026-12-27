@@ -44,6 +44,7 @@ from pkcs11_check.testcases._attribute_values import attr_or_record
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._well_formed import token_has_no_generator
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -266,7 +267,8 @@ class TestSessionLifecycle:
         temp_sh = raw_open_session(rs.raw, rs.slot_id, flags)
         if pin_bytes is not None:
             login_user(rs.raw, temp_sh, CKU_USER, pin_bytes)
-        gen_aes_key_or_xfail(rs, attrs={CKA_LABEL: "lifecycle-test"}, sh=temp_sh)
+        label = new_object_label()
+        gen_aes_key_or_xfail(rs, attrs={CKA_LABEL: label}, sh=temp_sh)
         close_session_quietly(rs.raw, temp_sh)
 
         # Object should be gone in a new session
@@ -274,7 +276,7 @@ class TestSessionLifecycle:
         if pin_bytes is not None:
             login_user(rs.raw, new_sh, CKU_USER, pin_bytes)
         try:
-            tmpl = template_from_dict({CKA_LABEL: "lifecycle-test"})
+            tmpl = template_from_dict({CKA_LABEL: label})
             found = find_objects(rs.raw, new_sh, tmpl)
             assert len(found) == 0
         finally:

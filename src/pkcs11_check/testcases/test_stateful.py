@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -65,8 +66,9 @@ def test_pkcs11_stateful(p11_raw_session: Any) -> None:
     cipher = block_cipher_or_skip(rs)
     require_operational_aes_keygen(rs)
     # Stateful lifecycle: create, use, search, destroy, verify gone
-    key1 = _gen_stateful_aes_key(rs, attrs={CKA_LABEL: "stateful-manual-1"})
-    key2 = _gen_stateful_aes_key(rs, attrs={CKA_LABEL: "stateful-manual-2"})
+    label1, label2 = new_object_label(), new_object_label()
+    key1 = _gen_stateful_aes_key(rs, attrs={CKA_LABEL: label1})
+    key2 = _gen_stateful_aes_key(rs, attrs={CKA_LABEL: label2})
 
     try:
         # Both keys should work
@@ -81,9 +83,9 @@ def test_pkcs11_stateful(p11_raw_session: Any) -> None:
         assert pt2 == b"0123456789abcdef"
 
         # Search should only find key2
-        found1 = find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: "stateful-manual-1"}))
+        found1 = find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: label1}))
         assert len(found1) == 0
-        found2 = find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: "stateful-manual-2"}))
+        found2 = find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: label2}))
         assert len(found2) == 1
     finally:
         if key1:
@@ -172,14 +174,14 @@ def test_object_count_consistency(p11_raw_session: Any) -> None:
     """Object count must reflect creates and destroys."""
     rs = p11_raw_session
     require_operational_aes_keygen(rs)
-    label_prefix = "stateful-count-"
+    labels = [new_object_label() for _ in range(3)]
 
     # Create 3 keys with unique labels
     created: list[int] = []
     for i in range(3):
         key = _gen_stateful_aes_key(
             rs,
-            attrs={CKA_LABEL: f"{label_prefix}{i}", CKA_TOKEN: False},
+            attrs={CKA_LABEL: labels[i], CKA_TOKEN: False},
         )
         created.append(key)
 
@@ -189,9 +191,9 @@ def test_object_count_consistency(p11_raw_session: Any) -> None:
             found = find_objects(
                 rs.raw,
                 rs.sh,
-                template_from_dict({CKA_LABEL: f"{label_prefix}{i}"}),
+                template_from_dict({CKA_LABEL: labels[i]}),
             )
-            assert len(found) >= 1, f"Key {label_prefix}{i} not found"
+            assert len(found) >= 1, f"Key {i} not found"
 
         # Destroy one
         destroy_object(rs.raw, rs.sh, created[1])
@@ -201,7 +203,7 @@ def test_object_count_consistency(p11_raw_session: Any) -> None:
         found = find_objects(
             rs.raw,
             rs.sh,
-            template_from_dict({CKA_LABEL: f"{label_prefix}1"}),
+            template_from_dict({CKA_LABEL: labels[1]}),
         )
         assert len(found) == 0, "Destroyed key still found"
 
@@ -210,7 +212,7 @@ def test_object_count_consistency(p11_raw_session: Any) -> None:
             found = find_objects(
                 rs.raw,
                 rs.sh,
-                template_from_dict({CKA_LABEL: f"{label_prefix}{i}"}),
+                template_from_dict({CKA_LABEL: labels[i]}),
             )
             assert len(found) >= 1
     finally:

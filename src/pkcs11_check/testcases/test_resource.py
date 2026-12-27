@@ -282,8 +282,10 @@ class TestBulkOperations:
         """Create up to 100 keys, verify all exist, then destroy all."""
         rs = p11_raw_session
 
+        prefix = new_label().decode()
+
         def make(index: int) -> int:
-            return _aes_resource_key(rs, attrs={CKA_LABEL: f"bulk100-{index:03d}"})
+            return _aes_resource_key(rs, attrs={CKA_LABEL: f"{prefix}-{index:03d}"})
 
         with many_objects(rs, 100, make) as keys:
             first = keys[0]
@@ -298,7 +300,7 @@ class TestBulkOperations:
         found = find_objects(
             rs.raw,
             rs.sh,
-            template_from_dict({CKA_LABEL: "bulk100-000"}),
+            template_from_dict({CKA_LABEL: f"{prefix}-000"}),
         )
         if first in found:  # the module may have no C_DestroyObject, which says so here
             destroy_object(rs.raw, rs.sh, first)
