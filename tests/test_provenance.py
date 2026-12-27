@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 from pkcs11_check import provenance as P
@@ -160,3 +162,15 @@ def test_assemble_omits_absent_sources(  # type: ignore[no-untyped-def]
         environment=None,
     )
     assert set(got) == {"framework"}  # only framework present; no fabricated keys
+
+
+def test_a_look_at_the_version_leaves_the_index_of_git_alone(tmp_path: Path) -> None:
+    """git would lock it; if it is ended then, the lock stays and blocks the next commit."""
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=a", "-c", "user.email=a@example.com"]
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "file"], ["commit", "-qm", "one", "--no-gpg-sign"]):
+        subprocess.run([*git, *args], check=True)
+    os.utime(tmp_path / "file", (1_000_000_000, 1_000_000_000))  # git wants to note this time
+    index = (tmp_path / ".git" / "index").read_bytes()
+    assert P._run_git(["describe", "--always", "--dirty"], tmp_path)
+    assert (tmp_path / ".git" / "index").read_bytes() == index

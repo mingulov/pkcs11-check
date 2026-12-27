@@ -135,7 +135,7 @@ def _run_git(args: list[str], cwd: Path) -> str | None:
     """Run a git subcommand in ``cwd``; return stripped stdout or None on any failure."""
     try:
         result = subprocess.run(
-            ["git", *args],
+            ["git", "--no-optional-locks", *args],
             cwd=cwd,
             capture_output=True,
             text=True,
