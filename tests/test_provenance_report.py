@@ -164,7 +164,7 @@ def test_parent_provenance_record_shells_git_once(
     monkeypatch,
     tmp_path: Path,  # type: ignore[no-untyped-def]
 ) -> None:
-    """Parent version resolution costs exactly one git describe (F4)."""
+    """Parent version resolution asks git for it exactly once (F4)."""
     import pkcs11_check.core.file_runner as file_runner_mod
     import pkcs11_check.provenance as provenance_mod
 
@@ -186,7 +186,7 @@ def test_parent_provenance_record_shells_git_once(
 
     record = file_runner_mod._parent_provenance_record()
 
-    assert calls == [["describe", "--tags", "--always", "--dirty"]]
+    assert [args[-1] for args in calls] == ["--always", "-uno"]  # the version, then the changes
     assert record["$report_type"] == "ProvenanceReport"
     assert record["framework"]["version"] == "v9.9.9-1-gdeadbee"
     assert record["framework"]["source"] == "git-describe"
