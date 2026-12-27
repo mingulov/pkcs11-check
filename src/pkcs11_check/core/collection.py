@@ -20,7 +20,7 @@ from typing import Any, TypeGuard
 
 import pytest
 
-from pkcs11_check.core.cache_paths import secure_cache_dir
+from pkcs11_check.core.cache_paths import drop_unused, mark_used, secure_cache_dir
 from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.collection_errors import collection_failure_message
 from pkcs11_check.core.nodeids import (
@@ -1044,9 +1044,11 @@ def _collection_inputs_digest(
 
 def _read_collection_cache(cache: Path) -> list[CollectedPytestItem] | None:
     try:
-        return load_collection_manifest(cache)
+        items = load_collection_manifest(cache)
     except (OSError, ValueError):
         return None  # cold, corrupt, or malformed cache -> fresh collection
+    mark_used(cache)
+    return items
 
 
 # Rows per encoded batch in the items-only cache writer: a bound on row count,
@@ -1142,6 +1144,7 @@ def _write_collection_cache(cache: Path, items: list[CollectedPytestItem]) -> No
         _write_collection_cache_batched(cache, items)
     else:
         _write_collection_cache_whole(cache, items)
+    drop_unused(cache.parent)
 
 
 @dataclass(frozen=True)

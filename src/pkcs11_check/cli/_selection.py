@@ -155,6 +155,46 @@ def follow_moved_targets(targets: list[str], *, console: Console) -> list[str]:
     return current
 
 
+def mistake_in_the_choice(
+    targets: Iterable[str],
+    *,
+    marker: str | None,
+    match: str | None,
+    category: str | None,
+    policy_file: Path | None,
+) -> str | None:
+    """What is wrong with the choice of the tests, as far as that shows without the module.
+
+    The run finds it as well, but only after a login, and each login with a wrong PIN counts.
+    """
+    from _pytest.mark import expression
+
+    from pkcs11_check.core._unit_discovery import (
+        _validate_pytest_target_exists,
+        load_isolation_policy,
+    )
+
+    try:
+        for target in targets:
+            _validate_pytest_target_exists(target)
+        if policy_file is not None:
+            load_isolation_policy(policy_file)
+    except (OSError, ValueError) as exc:
+        return str(exc)
+    wrong: type[Exception] = getattr(expression, "ParseError", SyntaxError)  # by the version
+    keyword = "--match" if match else "--category"
+    for option, text in (
+        ("--marker", marker),
+        (keyword, effective_keyword(match=match, category=category)),
+    ):
+        try:
+            if text:
+                expression.Expression.compile(text)
+        except wrong as exc:
+            return f"{option} cannot be read: {text}: {getattr(exc, 'msg', None) or exc}"
+    return None
+
+
 def warn_unknown_variables(console: Console) -> None:
     """Name each ``P11TEST_`` variable that nothing reads, as ``test`` does."""
     for text in find_unknown_variables(os.environ):

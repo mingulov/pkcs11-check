@@ -350,8 +350,27 @@ again; objects that were erased are lost. A login with the configured PINs follo
 the run stops in the same way if the token refuses them; nobody knows the new PIN then.
 
 Tests that initialize a token or lock a PIN on purpose need a throwaway token of their own, with
-all three variables `PKCS11_CHECK_THROWAWAY_MODULE`, `PKCS11_CHECK_TOKEN_MINT_CMD` and
-`PKCS11_CHECK_TOKEN_CONF_ENV`. If one is missing, they skip.
+these three variables. If one is missing, they skip.
+
+| Variable | Value |
+|---|---|
+| `PKCS11_CHECK_THROWAWAY_MODULE` | Path of the module for these tests, usually the one that you test |
+| `PKCS11_CHECK_TOKEN_CONF_ENV` | Name of the variable in which this module looks for its configuration file |
+| `PKCS11_CHECK_TOKEN_MINT_CMD` | Command that makes one new token; it runs in a shell for each test and has 120 seconds |
+
+In the command, `{token_dir}` is a new empty folder and `{conf_path}` the path of the
+configuration file, which the command must write. The token must be the first one that the module
+shows, and it must be initialized with the SO PIN `87654321` and the user PIN `1234`. The folder is
+removed after the test. If the command fails, the skip text says why. An example for SoftHSM2:
+
+```sh
+export PKCS11_CHECK_THROWAWAY_MODULE=/usr/lib/softhsm/libsofthsm2.so
+export PKCS11_CHECK_TOKEN_CONF_ENV=SOFTHSM2_CONF
+export PKCS11_CHECK_TOKEN_MINT_CMD='mkdir "{token_dir}/tokens" &&
+  echo "directories.tokendir = {token_dir}/tokens" > "{conf_path}" &&
+  SOFTHSM2_CONF="{conf_path}" softhsm2-util --init-token --free --label throwaway \
+    --so-pin 87654321 --pin 1234'
+```
 
 ### Test profiles (marker selection)
 

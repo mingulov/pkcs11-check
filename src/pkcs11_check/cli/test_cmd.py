@@ -48,6 +48,7 @@ from pkcs11_check.cli._selection import (
     effective_keyword,
     follow_moved_targets,
     may_use_so_pin,
+    mistake_in_the_choice,
     print_unresolved_moves,
     pytest_filter_args,
 )
@@ -6489,6 +6490,15 @@ def test_command(
 
     if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
         console.print(f"[red]Error:[/red] {conflict}")
+        raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
+    if mistake := mistake_in_the_choice(
+        targets or (),
+        marker=marker,
+        match=match,
+        category=category,
+        policy_file=policy_file if isolation == "auto" else None,
+    ):
+        console.print(f"[red]Error:[/red] {escape(mistake)}", soft_wrap=True)
         raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
     marker = _combine_marker(marker, skip_slow=skip_slow, only_slow=only_slow)
 

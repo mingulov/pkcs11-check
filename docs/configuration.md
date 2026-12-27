@@ -223,6 +223,10 @@ The file has the bytes of a secret key, and a private key as PKCS#8 in DER. A pu
 SubjectPublicKeyInfo in DER, and another public key is the value of `CKA_EC_POINT`. The file of `cert` and
 `data` has the value of the object.
 
+The tool does not tell your command what the key is for, so give it every use that its type can have:
+encrypt, decrypt, sign, verify, wrap, unwrap and derive. An EC private key without derive, for example, lets
+all ECDH tests fail with `CKR_KEY_FUNCTION_NOT_PERMITTED`.
+
 If the command fails, the skip text of the test says why, without the command itself, and so does the end of
 the run.
 
@@ -277,6 +281,11 @@ those by hand).
 | `PKCS11_CHECK_DATA_DIR` | Override the vector-data directory (default: repo `data/` in dev checkouts, else `~/.local/share/pkcs11-check/data/`). |
 | `PKCS11_CHECK_COUNTERS_FLUSH_K=N` | Counter sidecar snapshots every N evidence units, for SnapshotSink roles (preflight) only. Worker roles journal every unit regardless of K; probe children pin to 1. The default (`1`) is exact. A crash can lose the unflushed tail (up to N-1 units), always flagged incomplete. Garbage warns and falls back to `1`. |
 | `PKCS11_CHECK_MAX_MODULE_OUTPUT_BYTES` | Cap, in plain integer bytes, for one module-reported output allocation (default 1 GiB). Missing/empty quietly means the default; garbage or non-positive warns and falls back to 1 GiB. |
+
+Test vectors and the list of tests are kept in a form that loads faster, in `~/.cache/pkcs11-check`
+(`$XDG_CACHE_HOME/pkcs11-check` if that is set, `%LOCALAPPDATA%\pkcs11-check\cache` on Windows). A run with all
+vectors needs about 300 MB there. A file that no run used for 30 days is removed. You can delete the folder at any
+time; the next run makes it again.
 
 Full inventory (operator knobs above plus internal bridges like
 `PKCS11_CHECK_RUN_ID`, `PKCS11_CHECK_ISOLATION`, or

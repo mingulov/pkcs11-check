@@ -27,6 +27,7 @@ Output protocol (byte-identical to the legacy child, for the parent
   ``CKR:0x{rv:08x}``   -- return value of the destructive op under test
   ``OK``               -- probe reached its expected point
   ``NO_SLOTS``         -- uninitialized-token probe found no present slot (parent skips)
+  ``TOKEN_NOT_INITIALIZED`` -- the token of the wrong-SO-PIN probe has no SO PIN yet
   ``SETUP_REFUSED:{function}:0x{rv:08x}`` -- a call before it was refused; nothing follows
 
 A crash (returncode < 0) is a provider crash finding.
@@ -47,8 +48,10 @@ from typing import Any
 from pkcs11_check.raw.recipes import fitting
 from pkcs11_check.raw.types_std import (
     CK_NOTIFY,
+    CK_TOKEN_INFO,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
+    CKF_TOKEN_INITIALIZED,
     CKR_OK,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
@@ -105,6 +108,10 @@ def _init_token_session_exists(ctx: ProbeContext) -> None:
 
 def _init_token_wrong_so_pin(ctx: ProbeContext) -> None:
     slot = _discover_slot(ctx)
+    info = CK_TOKEN_INFO()
+    if ctx.raw.C_GetTokenInfo(slot, ctypes.byref(info)) == CKR_OK:
+        if not info.flags & CKF_TOKEN_INITIALIZED:
+            print("TOKEN_NOT_INITIALIZED")
     wrong_pin = b"WRONGPIN"
     pin_buf = (ctypes.c_ubyte * len(wrong_pin))(*wrong_pin)
     label = b"reinit-test     "

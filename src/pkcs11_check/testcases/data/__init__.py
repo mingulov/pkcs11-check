@@ -17,7 +17,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from pkcs11_check.core.cache_paths import secure_cache_dir
+from pkcs11_check.core.cache_paths import drop_unused, mark_used, secure_cache_dir
 
 # Own data (tracked in git, part of the package)
 DATA_DIR = Path(__file__).parent
@@ -219,10 +219,12 @@ def load_json_cached(path: str | Path) -> Any:
             with cache.open("rb") as f:
                 stored_key, data = _load_vector_sidecar(f)
             if stored_key == key:
+                mark_used(cache)
                 return data
         except (OSError, EOFError, ValueError, TypeError):
             pass  # cold, stale, or corrupt cache -> reparse below
     data = json.loads(raw.decode("utf-8"))
     if cache is not None:
         _write_vector_cache(cache, key, data)
+        drop_unused(cache.parent)
     return data
