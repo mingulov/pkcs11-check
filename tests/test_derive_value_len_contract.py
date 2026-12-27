@@ -298,3 +298,25 @@ def test_failure_names_its_cause(monkeypatch: pytest.MonkeyPatch, bug: str, text
     record = C.get_records()[-1]
     assert record.reason == "wrong_result"
     assert text in record.label
+
+
+def test_every_bounded_derivation_is_asked_for_a_little_too_much() -> None:
+    asked = [case.values for case in subject._CASES]
+    small = {mechanism for mechanism, length in asked if length == subject._TOO_LONG}
+    assert small == set(subject._MECHANISMS) - {"HKDF_DERIVE"}
+    assert {length for mechanism, length in asked if mechanism == "HKDF_DERIVE"} == {
+        int(_CK_ULONG_MAX),
+        1 << 31,
+    }
+    ids = [case.id for case in subject._CASES]
+    assert "ECDH1_DERIVE-2gib" in ids and len(set(ids)) == len(ids)
+
+
+@pytest.mark.parametrize(
+    ("bugs", "expected"),
+    [((), "pass"), (("truncates",), "fail"), (("stores_asked_length",), "fail")],
+)
+def test_a_key_a_little_longer_than_the_secret(
+    monkeypatch: pytest.MonkeyPatch, bugs: tuple[str, ...], expected: str
+) -> None:
+    assert _run(monkeypatch, _Module(*bugs), "ECDH1_DERIVE", subject._TOO_LONG) == expected
