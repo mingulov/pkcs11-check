@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.testcases.acvp import acvp_loader
+from tests._pinned_vectors import skip_unless_pinned
 
 
 @pytest.mark.parametrize(
@@ -292,10 +293,10 @@ def test_acvp_hmac_pinned_corpus_counts() -> None:
 
 
 def test_acvp_pinned_corpus_totals() -> None:
-    """The pinned corpus is 177 algorithms and 150310 rows (Y2-3)."""
-    if not acvp_loader.ACVP_DIR.exists():
-        pytest.skip("ACVP vectors not cloned")
+    """The pinned corpus is 182 algorithms and 151857 rows (Y2-3)."""
+    skip_unless_pinned("acvp")
     algs = acvp_loader.list_acvp_algorithms()
-    assert len(algs) == 177, f"pinned algorithm count moved: {len(algs)}"
+    assert len(algs) == 182, f"pinned algorithm count moved: {len(algs)}"
+    algs.remove("safePrimes-keyGen-1.0")  # NIST has no prompt file for it, and no test uses it
     total = sum(len(acvp_loader.load_acvp_vectors(alg)) for alg in algs)
-    assert total == 150310, f"pinned row count moved: {total}"
+    assert total == 151857, f"pinned row count moved: {total}"

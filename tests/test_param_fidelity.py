@@ -273,7 +273,11 @@ def test_pss_mismatch_accept_then_invalid_sig_is_fail(monkeypatch: pytest.Monkey
     assert rec.kind == "crypto"
 
 
-@pytest.mark.parametrize("used", [hashes.SHA256(), hashes.SHA1()], ids=lambda used: used.name)
+@pytest.mark.parametrize(
+    "used",
+    [hashes.SHA256(), hashes.SHA1()],  # nosec B303
+    ids=lambda used: used.name,
+)
 def test_pss_mismatch_accept_then_valid_sig_is_honest_deviation(
     monkeypatch: pytest.MonkeyPatch, used: hashes.HashAlgorithm
 ) -> None:

@@ -10,7 +10,8 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import fail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.pack_mechanisms import mech_sign_context
@@ -21,7 +22,7 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     verify_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_KEY_TYPE,
@@ -46,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHA2_128F,
     CKP_SLH_DSA_SHA2_128S,
     CKP_SLH_DSA_SHA2_256F,
+    CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import require_verified
@@ -330,34 +332,69 @@ class TestMLDSASignVerify:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_two_signatures_differ(self, p11_raw_session: Any) -> None:
-        """ML-DSA produces different signatures for the same message (randomized)."""
+        """Two signatures of the same message without a parameter, both of them right.
+
+        The default is CKH_HEDGE_PREFERRED: "the token may create either a hedged signature or a
+        deterministic signature" (PKCS#11 v3.2, 6.67.5). So equal ones only get a note.
+        """
         rs = p11_raw_session
         _skip_if_no(rs, "ML_DSA")
         pub, priv = _generate_ml_dsa_keypair(rs)
         try:
-            try:
-                sig1 = sign_single(rs.raw, rs.sh, priv, CKM_ML_DSA, _PLAINTEXT)
-                sig2 = sign_single(rs.raw, rs.sh, priv, CKM_ML_DSA, _PLAINTEXT)
-            except CkrAssertionError as exc:
-                xfail_if_known_ckr(exc, _PQC_SIGN_REJECT_RVS, "CKM_ML_DSA sign not operational")
-                raise
-            # ML-DSA is randomized - two signatures should differ (with overwhelming probability)
-            # Note: some implementations may use deterministic signing, so xfail not assert
-            if sig1 == sig2:
-                classify(
-                    "honest_deviation",
-                    kind="crypto",
-                    label="CKM_ML_DSA:randomized-signing",
-                    operation="C_Sign",
-                    mechanism="CKM_ML_DSA",
-                    summary=(
-                        "Module appears to use deterministic ML-DSA signing; this "
-                        "randomized-signing probe is provider-specific"
-                    ),
+            made = [_sign_or_xfail(rs, priv, CKM_ML_DSA) for _ in range(2)]
+            for signature in made:
+                result = verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, _PLAINTEXT, signature)
+                require_verified(result, mechanism=CKM_ML_DSA)
+            if made[0] == made[1]:
+                note(
+                    "CKM_ML_DSA without a parameter makes deterministic signatures. PKCS#11 allows "
+                    "it, and FIPS 204 recommends hedged ones.",
+                    ComplianceLevel.NOT_RECOMMENDED,
+                    reference="PKCS#11 v3.2, 6.67.5; FIPS 204",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
+
+
+def _check_the_variant(rs: Any, keys: tuple[int, int], mechanism: int, hedge: int) -> None:
+    """Sign twice: "must produce a hedged signature or fail", or a deterministic one.
+
+    Both kinds verify in the same way, so only two signatures show which one the token made.
+    """
+    pub, priv = keys
+    wants_equal = hedge == CKH_DETERMINISTIC_REQUIRED
+    name = "CKH_DETERMINISTIC_REQUIRED" if wants_equal else "CKH_HEDGE_REQUIRED"
+    mech_param = mech_sign_context(mechanism, hedge=hedge)
+    made: list[bytes] = []
+    try:
+        for _ in range(2):
+            made.append(
+                sign_single(rs.raw, rs.sh, priv, mechanism, _PLAINTEXT, mech_param=mech_param)
+            )
+    except CkrAssertionError as exc:
+        if not made and is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID,)):
+            pytest.skip(f"the token refuses {name}, as it may: {ckr_name(exc.rv)}")
+        raise
+    for signature in made:
+        result = verify_single(
+            rs.raw, rs.sh, pub, mechanism, _PLAINTEXT, signature, mech_param=mech_param
+        )
+        require_verified(result, mechanism=mechanism)
+    equal = made[0] == made[1]
+    if equal is wants_equal:
+        return
+    fail_as(
+        "self_contradiction",
+        kind="metadata",
+        label=f"{ckm_name(mechanism)}:{name}",
+        operation="C_Sign",
+        mechanism=ckm_name(mechanism),
+        summary=(
+            f"C_Sign accepted {name}, but two signatures of the same data are "
+            f"{'equal' if equal else 'different'}; the token must make such a signature or refuse"
+        ),
+    )
 
 
 class TestMLDSAHedgeVariants:
@@ -387,24 +424,12 @@ class TestMLDSAHedgeVariants:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_hedge_required(self, p11_raw_session: Any) -> None:
-        """CKH_HEDGE_REQUIRED -- must use randomization."""
+        """CKH_HEDGE_REQUIRED -- each signature is another one."""
         rs = p11_raw_session
         _skip_if_no(rs, "ML_DSA")
         pub, priv = _generate_ml_dsa_keypair(rs)
         try:
-            mech_param = mech_sign_context(CKM_ML_DSA, hedge=CKH_HEDGE_REQUIRED)
-            sig = sign_single(rs.raw, rs.sh, priv, CKM_ML_DSA, _PLAINTEXT, mech_param=mech_param)
-            assert len(sig) > 0
-            result = verify_single(
-                rs.raw,
-                rs.sh,
-                pub,
-                CKM_ML_DSA,
-                _PLAINTEXT,
-                sig,
-                mech_param=mech_param,
-            )
-            require_verified(result, mechanism=CKM_ML_DSA)
+            _check_the_variant(rs, (pub, priv), CKM_ML_DSA, CKH_HEDGE_REQUIRED)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -415,37 +440,33 @@ class TestMLDSAHedgeVariants:
         _skip_if_no(rs, "ML_DSA")
         pub, priv = _generate_ml_dsa_keypair(rs)
         try:
-            mech_param = mech_sign_context(
-                CKM_ML_DSA,
-                hedge=CKH_DETERMINISTIC_REQUIRED,
-            )
-            sig1 = sign_single(
-                rs.raw,
-                rs.sh,
-                priv,
-                CKM_ML_DSA,
-                _PLAINTEXT,
-                mech_param=mech_param,
-            )
-            sig2 = sign_single(
-                rs.raw,
-                rs.sh,
-                priv,
-                CKM_ML_DSA,
-                _PLAINTEXT,
-                mech_param=mech_param,
-            )
-            assert sig1 == sig2, "Deterministic mode should produce identical signatures"
-            result = verify_single(
-                rs.raw,
-                rs.sh,
-                pub,
-                CKM_ML_DSA,
-                _PLAINTEXT,
-                sig1,
-                mech_param=mech_param,
-            )
-            require_verified(result, mechanism=CKM_ML_DSA)
+            _check_the_variant(rs, (pub, priv), CKM_ML_DSA, CKH_DETERMINISTIC_REQUIRED)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, pub)
+            destroy_quietly(rs.raw, rs.sh, priv)
+
+
+class TestSLHDSAHedgeVariants:
+    """The same for SLH-DSA (PKCS#11 v3.2, 6.69.5), with a parameter set that signs fast."""
+
+    def test_hedge_required(self, p11_raw_session: Any) -> None:
+        """CKH_HEDGE_REQUIRED -- each signature is another one."""
+        rs = p11_raw_session
+        _skip_if_no(rs, "SLH_DSA")
+        pub, priv = _generate_slh_dsa_keypair(rs, CKP_SLH_DSA_SHA2_128F)
+        try:
+            _check_the_variant(rs, (pub, priv), CKM_SLH_DSA, CKH_HEDGE_REQUIRED)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, pub)
+            destroy_quietly(rs.raw, rs.sh, priv)
+
+    def test_deterministic_required(self, p11_raw_session: Any) -> None:
+        """CKH_DETERMINISTIC_REQUIRED -- signing must be deterministic."""
+        rs = p11_raw_session
+        _skip_if_no(rs, "SLH_DSA")
+        pub, priv = _generate_slh_dsa_keypair(rs, CKP_SLH_DSA_SHA2_128F)
+        try:
+            _check_the_variant(rs, (pub, priv), CKM_SLH_DSA, CKH_DETERMINISTIC_REQUIRED)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

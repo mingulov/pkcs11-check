@@ -168,7 +168,8 @@ def test_dsa() -> None:
     public = key.public_key().public_numbers()
     numbers = public.parameter_numbers
     digest = bytes(range(20))
-    r, s = utils.decode_dss_signature(key.sign(digest, utils.Prehashed(hashes.SHA1())))  # noqa: S303
+    sha1 = utils.Prehashed(hashes.SHA1())  # noqa: S303  # nosec B303
+    r, s = utils.decode_dss_signature(key.sign(digest, sha1))
     for form, (build, wanted) in _FORMS.items():
         signature = build(r, s, 20)
         accepted = test_dsa_complete._is_dsa_signature(

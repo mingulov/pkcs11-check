@@ -246,7 +246,8 @@ class TestPssParamMismatch:
             # Module signed despite the mismatch: recover the actual param used.
             pubkey = read_rsa_public_key_or_xfail(rs, pub, label=label)
             used: hashes.HashAlgorithm
-            for used in (hashes.SHA256(), hashes.SHA1()):  # of the mechanism, of the parameter
+            of_the_parameter = hashes.SHA1()  # noqa: S303  # nosec B303 - the test asks for it
+            for used in (hashes.SHA256(), of_the_parameter):  # first the one of the mechanism
                 mgf = rsa_pss_local_recover_mgf(pubkey, _MSG, sig, used)
                 if mgf is not None:
                     break
