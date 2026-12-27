@@ -53,13 +53,18 @@ def _text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip()) and value.isprintable()
 
 
+def _same_name(nodeid: str) -> str:
+    """The name without the way to the suite: a merged plan leaves out ``testcases/`` too."""
+    return testcases_tail(nodeid).removeprefix("testcases/")
+
+
 def _entry(row: Any, number: int) -> str:
     label = f"expected failures: case {number}"
     if not isinstance(row, dict) or set(row) - {"nodeid", "note", *_FIELDS}:
         raise ValueError(f"{label}: expected a case table with known keys")
     if not _text(row.get("nodeid")) or not _text(row.get("note")):
         raise ValueError(f"{label}: provide a full nodeid and a nonempty note")
-    node = testcases_tail(row["nodeid"])
+    node = _same_name(row["nodeid"])
     head, _, name = node.partition("::")
     if not head.endswith(".py") or not name.strip() or node.strip() != node:
         raise ValueError(f"{label}: expected a full .py::test nodeid")
@@ -272,7 +277,7 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
             if kind in ("SessionStart", "SessionFinish", "IsolatedUnitReport"):
                 epoch += 1
             if kind == "TestReport" and isinstance(row.get("nodeid"), str):
-                node = testcases_tail(row["nodeid"])
+                node = _same_name(row["nodeid"])
                 if node in seen:
                     seen[node].observe(epoch, row, policy.cases[node])
 
