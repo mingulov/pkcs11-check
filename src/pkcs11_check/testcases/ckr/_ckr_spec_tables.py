@@ -3445,8 +3445,8 @@ CKR_KEM: dict[str, CkrExpectation] = {
     "decap_key_handle_invalid": CkrExpectation(
         function="C_DecapsulateKey",
         condition="destroyed_private_key_handle",
-        spec_ckr=CKR_KEY_HANDLE_INVALID,
-        compat_tuple=HANDLE_ERRORS,
+        spec_ckr=CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+        compat_tuple=(CKR_UNWRAPPING_KEY_HANDLE_INVALID, *HANDLE_ERRORS),
         spec_ref="PKCS#11 v3.2 Sec.5.18.9",
     ),
     "decap_operation_active": CkrExpectation(
@@ -3467,8 +3467,9 @@ CKR_KEM: dict[str, CkrExpectation] = {
     "decap_key_type_inconsistent": CkrExpectation(
         function="C_DecapsulateKey",
         condition="RSA_key_with_ML_KEM_mechanism",
-        spec_ckr=CKR_KEY_TYPE_INCONSISTENT,
+        spec_ckr=CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
         compat_tuple=(
+            CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
             CKR_KEY_TYPE_INCONSISTENT,
             CKR_MECHANISM_INVALID,
             CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -3839,8 +3840,9 @@ CKR_WRAP: dict[str, CkrExpectation] = {
     "wrap_key_type_inconsistent": CkrExpectation(
         function="C_WrapKey",
         condition="wrapping_key_wrong_type_for_mechanism",
-        spec_ckr=CKR_KEY_TYPE_INCONSISTENT,
+        spec_ckr=CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
         compat_tuple=(
+            CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
             CKR_KEY_TYPE_INCONSISTENT,
             CKR_MECHANISM_INVALID,
             CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -3960,8 +3962,9 @@ CKR_WRAP: dict[str, CkrExpectation] = {
     "unwrap_key_type_inconsistent": CkrExpectation(
         function="C_UnwrapKey",
         condition="wrong_key_type_for_unwrap_mechanism",
-        spec_ckr=CKR_KEY_TYPE_INCONSISTENT,
+        spec_ckr=CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
         compat_tuple=(
+            CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
             CKR_KEY_TYPE_INCONSISTENT,
             CKR_MECHANISM_INVALID,
             CKR_KEY_FUNCTION_NOT_PERMITTED,
