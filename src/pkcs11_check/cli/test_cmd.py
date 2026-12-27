@@ -3014,6 +3014,11 @@ def _finish_cut_off_run(
         death = _death(test or str(module), kind, code, what)
     if hung:
         what = "timed out"
+    if death is not None:
+        calls = process_log.calls_handed_off(facts.get("processes", {}))
+        if notice := process_log.not_returned(calls):
+            death["longrepr"] = f"{notice}{death['longrepr']}"
+            what += f" in {process_log.calls_text(calls)}"
     not_run = _tests_without_a_result(facts.get("tests") or (), log, None if death else test)
     end = f"the test process {what}{f' in {test}' if test else ''}; " + (
         f"{len(not_run)} test(s) have no final result"

@@ -2095,7 +2095,7 @@ def _run_subprocess_tee(
         timed_out=timed_out,
         stderr=stderr,
     )
-    if running and _termination(observation).get("kind") in _DEATHS:
+    if running:  # an ordinary exit can still turn out to be a hang, or the module's own exit
         observation["running"] = running
     if progress := env.get(PROGRESS_ENV):
         if timed_out and after_tests(Path(progress)):
@@ -2447,7 +2447,9 @@ def _run_outer_tee(
         # verdict yet. Only positive watchdog evidence (the TimeoutExpired
         # record in its stream) promotes this to a timeout; a provider that
         # merely exits 124 keeps its abrupt-exit evidence.
+        seen = {key: observation[key] for key in ("running",) if key in observation}
         observation = build_process_observation(target, role, 0, returncode, timed_out=True)
+        observation.update(seen)
     elif report_path is not None and _module_ended_the_process(
         returncode, captured_stdout, captured_stderr, report_path
     ):
@@ -2462,7 +2464,8 @@ def _run_outer_tee(
             f"{f' in {culprit}' if culprit else ''}.\n{captured_stderr}"
         )
     if _termination(observation).get("kind") not in _DEATHS:
-        observation.pop("closing", None)  # an ordinary end
+        for key in ("closing", "running"):  # an ordinary end
+            observation.pop(key, None)
     # The text of the standard output is only shown if there is no other.
     notice = process_log.not_returned(observation.get("running"))
     if notice and (captured_stderr.strip() or not captured_stdout.strip()):

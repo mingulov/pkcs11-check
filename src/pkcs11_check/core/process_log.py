@@ -443,9 +443,9 @@ def _running(page: Any) -> list[dict[str, Any]]:
     ]
 
 
-def running_calls(pid: int | None) -> list[dict[str, Any]]:
+def running_calls(pid: int | None, folder: str | None = None) -> list[dict[str, Any]]:
     """The calls of the process ``pid`` that have not returned. Ask before its end is noted."""
-    folder = os.environ.get(FOLDER_ENV)
+    folder = folder or os.environ.get(FOLDER_ENV)
     if not folder or pid is None:
         return []
     try:
@@ -468,10 +468,19 @@ def calls_text(calls: object) -> str:
     return " and ".join(dict.fromkeys(names))
 
 
+_NOT_RETURNED = "This call of the module had not returned: "
+
+
 def not_returned(calls: object) -> str:
     """The line about ``running_calls`` for the text of a process that died, or nothing."""
     text = calls_text(calls)
-    return f"This call of the module had not returned: {text}\n" if text else ""
+    return f"{_NOT_RETURNED}{text}\n" if text else ""
+
+
+def said_not_returned(text: object) -> str:
+    """What `not_returned` said in ``text``, the text of a test; or nothing."""
+    lines = str(text or "").splitlines()
+    return next((x.removeprefix(_NOT_RETURNED) for x in lines if x.startswith(_NOT_RETURNED)), "")
 
 
 def note_end_of(process: subprocess.Popen[Any]) -> None:
@@ -598,6 +607,12 @@ def hand_off() -> dict[str, Any]:
     """What another process needs to end this run if this one dies (``take_over``)."""
     folder = os.environ.get(FOLDER_ENV)
     return {} if _lines is None else {"pid": os.getpid(), "folder": folder, "lines": _lines}
+
+
+def calls_handed_off(facts: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """`running_calls` of the process that wrote this ``hand_off``. Ask before `take_over`."""
+    folder, pid = facts.get("folder"), facts.get("pid")
+    return running_calls(pid, folder) if isinstance(folder, str) and isinstance(pid, int) else []
 
 
 def take_over(facts: Mapping[str, Any], exit_code: int | None) -> None:

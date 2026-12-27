@@ -90,6 +90,23 @@ def test_a_resumed_run_keeps_the_lines(tmp_path: Path) -> None:
     assert path.read_text(encoding="utf-8") == lines != ""
 
 
+_HANG = """
+def test_two():
+    process_log.run("C_Sign", lambda *_: __import__("time").sleep(200), (5,), 1)
+"""
+_EXIT = """
+def test_two():
+    process_log.run("C_Sign", lambda *_: os._exit(7), (5,), 1)
+"""
+_TWO_CRASHES = _CRASH + _CRASH.replace("test_two", "test_three").replace("C_Sign", "C_Verify")
+_SAID = "This call of the module had not returned: C_Sign (CKM_RSA_PKCS)"
+
+
+def _found(path: Path) -> list[str]:
+    found = crashes_from_results(path.with_name("results.json"))
+    return [str(each["summary"]) for each in found]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 @pytest.mark.parametrize("isolation", ["none", "file"])
 def test_a_crash_leaves_the_line_with_the_call(tmp_path: Path, isolation: str) -> None:
@@ -98,15 +115,54 @@ def test_a_crash_leaves_the_line_with_the_call(tmp_path: Path, isolation: str) -
     first = _rows(path)[0]
     assert first["end"] == {"signal": int(signal.SIGSEGV), "name": "SIGSEGV"}
     assert [each["function"] for each in first["running"]] == ["C_Sign"]
-    if isolation == "file":  # without isolation the process of the run died too
-        results = json.loads(path.with_name("results.json").read_text(encoding="utf-8"))
-        (unit,) = results["units"]
-        said = "This call of the module had not returned: C_Sign (CKM_RSA_PKCS)"
-        assert said in unit["stderr"] and said in unit["tests"][-1]["longrepr"]
-        assert said in done.stdout + done.stderr
-        (found,) = crashes_from_results(path.with_name("results.json"))
-        assert found["summary"].endswith("crashed with SIGSEGV in C_Sign (CKM_RSA_PKCS)")
+    results = json.loads(path.with_name("results.json").read_text(encoding="utf-8"))
+    (unit,) = results["units"]
+    assert _SAID in unit["tests"][-1]["longrepr"]
+    assert "C_Sign (CKM_RSA_PKCS)" in done.stdout + done.stderr
+    (summary,) = _found(path)
+    assert summary.endswith("crashed with SIGSEGV in C_Sign (CKM_RSA_PKCS)")
     assert not list((tmp_path / "temporary").glob("pkcs11-check-processes-*"))
+
+
+@pytest.mark.parametrize(
+    ("body", "text", "isolation"),
+    [
+        (_HANG, "process timed out in C_Sign (CKM_RSA_PKCS)", "file"),
+        *(
+            (_EXIT, "terminated itself from inside C_Sign (CKM_RSA_PKCS) (exit code 7)", isolation)
+            for isolation in ("none", "file")
+        ),
+    ],
+    ids=["hang", "exit-none", "exit-file"],
+)
+def test_a_hang_and_an_exit_name_the_call_too(
+    tmp_path: Path, body: str, text: str, isolation: str
+) -> None:
+    """There the process ends itself, and only the records say that this was no ordinary end."""
+    done, path = _run(tmp_path, body, *_JSON, "--isolation", isolation, "--timeout", "5")
+    assert done.returncode == 1, done.stdout + done.stderr
+    results = json.loads(path.with_name("results.json").read_text(encoding="utf-8"))
+    (unit,) = results["units"]
+    assert _SAID in unit["tests"][-1]["longrepr"]
+    assert "C_Sign (CKM_RSA_PKCS)" in done.stdout + done.stderr
+    if isolation == "file":
+        assert [
+            [call["function"] for call in each["running"]]
+            for each in unit["executions"]
+            if "running" in each
+        ] == [["C_Sign"]]
+    (summary,) = _found(path)
+    assert text in summary
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_each_of_two_crashes_in_a_file_names_its_call(tmp_path: Path) -> None:
+    done, path = _run(tmp_path, _TWO_CRASHES, *_JSON, "--isolation", "auto")
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert sorted(summary.rpartition(" in ")[2] for summary in _found(path)) == [
+        "C_Sign (CKM_RSA_PKCS)",
+        "C_Verify (CKM_RSA_PKCS)",
+    ]
 
 
 def test_other_outputs_have_no_such_file(tmp_path: Path) -> None:
