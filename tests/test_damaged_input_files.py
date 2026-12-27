@@ -55,6 +55,21 @@ def test_a_damaged_file(tmp_path: Path, damage: str, command: list[str]) -> None
     [
         {"units": [], "results": [{"no": "target"}]},
         {"units": [], "results": [1]},
+        *(
+            {
+                "units": ["a.py"],
+                "results": [
+                    {
+                        "target": "a.py",
+                        "status": "failed",
+                        "returncode": 1,
+                        "duration_s": 1.0,
+                        **wrong,
+                    }
+                ],
+            }
+            for wrong in ({"duration_s": "x"}, {"status": ["x"]}, {"target": 5})
+        ),
         {"backends": []},
         {"backends": {"a": {"promoted_files": 1}}},
         {"other": 1},

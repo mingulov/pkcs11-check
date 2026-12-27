@@ -1,0 +1,205 @@
+# Known failures of the pinned FreeHSM build. A listed test that passes is
+# reported, not failed. See docs/commands.md, "Review known findings".
+version = 1
+
+[[case]]
+nodeid = 'testcases/security/test_derive_value_len.py::test_derive_with_huge_value_len[CONCATENATE_BASE_AND_KEY-ulong_max]'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+mechanism = "CKM_CONCATENATE_BASE_AND_KEY"
+operation = "C_DeriveKey"
+
+[[case]]
+nodeid = 'testcases/security/test_derive_value_len.py::test_derive_with_huge_value_len[CONCATENATE_BASE_AND_KEY-2gib]'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+mechanism = "CKM_CONCATENATE_BASE_AND_KEY"
+operation = "C_DeriveKey"
+
+[[case]]
+nodeid = 'testcases/security/test_derive_value_len.py::test_derive_with_huge_value_len[CONCATENATE_BASE_AND_KEY-67_bytes]'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+mechanism = "CKM_CONCATENATE_BASE_AND_KEY"
+operation = "C_DeriveKey"
+
+[[case]]
+nodeid = 'testcases/security/test_derive_value_len.py::test_derive_with_huge_value_len[CONCATENATE_BASE_AND_DATA-ulong_max]'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+mechanism = "CKM_CONCATENATE_BASE_AND_DATA"
+operation = "C_DeriveKey"
+
+[[case]]
+nodeid = 'testcases/security/test_derive_value_len.py::test_derive_with_huge_value_len[CONCATENATE_BASE_AND_DATA-2gib]'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+mechanism = "CKM_CONCATENATE_BASE_AND_DATA"
+operation = "C_DeriveKey"
+
+[[case]]
+nodeid = 'testcases/security/test_derive_value_len.py::test_derive_with_huge_value_len[CONCATENATE_BASE_AND_DATA-67_bytes]'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+mechanism = "CKM_CONCATENATE_BASE_AND_DATA"
+operation = "C_DeriveKey"
+
+[[case]]
+nodeid = 'testcases/x509/test_search.py::TestCertificateSearchExtended::test_search_by_attributes_extracted[pathological::nc-dos-1]'
+note = "C_FindObjects does not find a certificate by a CKA_SUBJECT of more than 8192 bytes"
+reason = "wrong_result"
+kind = "metadata"
+operation = "C_FindObjects"
+actual_ckr = "not found"
+source = "x509:limbo.json"
+vector_id = "id=pathological::nc-dos-1"
+expected_ckr = ["the object with the searched CKA_SUBJECT"]
+
+[[case]]
+nodeid = 'testcases/security/test_error_path_kwp.py::TestBitFlipUnwrap::test_bit_flip_unwrap[kwp-offset_0]'
+note = "C_UnwrapKey with CKM_AES_KEY_WRAP_KWP refuses a right wrapped key: fault of the OpenSSL version, fixed by OpenSSL pull request 30663"
+reason = "wrong_result"
+kind = "crypto"
+
+[[case]]
+nodeid = 'testcases/security/test_error_path_kwp.py::TestBitFlipUnwrap::test_bit_flip_unwrap[kwp-offset_8]'
+note = "C_UnwrapKey with CKM_AES_KEY_WRAP_KWP refuses a right wrapped key: fault of the OpenSSL version, fixed by OpenSSL pull request 30663"
+reason = "wrong_result"
+kind = "crypto"
+
+[[case]]
+nodeid = 'testcases/security/test_error_path_kwp.py::TestBitFlipUnwrap::test_bit_flip_unwrap[kwp-offset_16]'
+note = "C_UnwrapKey with CKM_AES_KEY_WRAP_KWP refuses a right wrapped key: fault of the OpenSSL version, fixed by OpenSSL pull request 30663"
+reason = "wrong_result"
+kind = "crypto"
+
+[[case]]
+nodeid = 'testcases/security/test_error_path_kwp.py::TestBitFlipUnwrap::test_bit_flip_unwrap[kwp-offset_24]'
+note = "C_UnwrapKey with CKM_AES_KEY_WRAP_KWP refuses a right wrapped key: fault of the OpenSSL version, fixed by OpenSSL pull request 30663"
+reason = "wrong_result"
+kind = "crypto"
+
+[[case]]
+nodeid = 'testcases/security/test_error_path_kwp.py::TestBitFlipUnwrap::test_bit_flip_unwrap[kwp-offset_32]'
+note = "C_UnwrapKey with CKM_AES_KEY_WRAP_KWP refuses a right wrapped key: fault of the OpenSSL version, fixed by OpenSSL pull request 30663"
+reason = "wrong_result"
+kind = "crypto"
+
+[[case]]
+nodeid = 'testcases/test_aes_kw_padding.py::TestAesKeyWrapPadding::test_unwrap_padded_private_key'
+note = "C_UnwrapKey with CKM_AES_KEY_WRAP refuses a private key that was padded with zeros"
+reason = "wrong_result"
+kind = "crypto"
+operation = "C_UnwrapKey"
+actual_ckr = "CKR_WRAPPED_KEY_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_token_flags.py::TestTokenInfo::test_open_session_is_counted'
+note = "C_GetTokenInfo reports 0 open sessions while one is open"
+reason = "wrong_result"
+kind = "metadata"
+operation = "C_GetTokenInfo"
+
+[[case]]
+nodeid = 'testcases/test_misc_kdf.py::TestByteKdfTypeAndLength::test_aes_128_out_of_32_bytes[CKM_CONCATENATE_BASE_AND_KEY]'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+mechanism = "CKM_CONCATENATE_BASE_AND_KEY"
+operation = "C_DeriveKey"
+actual_ckr = "32 bytes"
+expected_ckr = ["CKK_AES, 16 bytes"]
+
+[[case]]
+nodeid = 'testcases/test_misc_kdf.py::TestByteKdfTypeAndLength::test_aes_128_out_of_32_bytes[CKM_CONCATENATE_BASE_AND_DATA]'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+mechanism = "CKM_CONCATENATE_BASE_AND_DATA"
+operation = "C_DeriveKey"
+actual_ckr = "32 bytes"
+expected_ckr = ["CKK_AES, 16 bytes"]
+
+[[case]]
+nodeid = 'testcases/test_misc_kdf.py::TestByteKdfTypeAndLength::test_aes_128_out_of_32_bytes[CKM_CONCATENATE_DATA_AND_BASE]'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+mechanism = "CKM_CONCATENATE_DATA_AND_BASE"
+operation = "C_DeriveKey"
+actual_ckr = "32 bytes"
+expected_ckr = ["CKK_AES, 16 bytes"]
+
+[[case]]
+nodeid = 'testcases/test_misc_kdf.py::TestByteKdfTypeAndLength::test_aes_128_out_of_32_bytes[CKM_XOR_BASE_AND_DATA]'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+mechanism = "CKM_XOR_BASE_AND_DATA"
+operation = "C_DeriveKey"
+actual_ckr = "32 bytes"
+expected_ckr = ["CKK_AES, 16 bytes"]
+
+[[case]]
+nodeid = 'testcases/test_misc_kdf.py::TestByteRecoveryOracle::test_xor_zeros_1byte_recovery'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+operation = "C_DeriveKey"
+actual_ckr = "CKR_OK"
+
+[[case]]
+nodeid = 'testcases/test_misc_kdf.py::TestByteRecoveryOracle::test_xor_full_1byte_recovery'
+note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
+reason = "wrong_result"
+kind = "metadata"
+operation = "C_DeriveKey"
+actual_ckr = "CKR_OK"
+
+[[case]]
+nodeid = 'testcases/test_several_processes.py::TestSeveralProcesses::test_each_process_finds_its_own_object'
+note = "Processes that write at the same time undo changes of each other, although each call returned CKR_OK"
+reason = "wrong_result"
+kind = "lifecycle"
+
+[[case]]
+nodeid = 'testcases/test_several_processes.py::TestSeveralProcesses::test_changes_of_another_process_stay'
+note = "Processes that write at the same time undo changes of each other, although each call returned CKR_OK"
+reason = "wrong_result"
+kind = "lifecycle"
+
+[[case]]
+nodeid = 'testcases/test_several_processes.py::TestSeveralProcesses::test_changes_of_another_process_are_seen'
+note = "Processes that write at the same time undo changes of each other, although each call returned CKR_OK"
+reason = "wrong_result"
+kind = "lifecycle"
+
+[[case]]
+nodeid = 'testcases/test_template_attribute_readback.py::TestTemplateAttributeReadback::test_read_back[CKA_WRAP_TEMPLATE]'
+note = "C_GetAttributeValue returns CKR_OK for a template when the buffer inside is too small"
+reason = "wrong_result"
+kind = "metadata"
+operation = "C_GetAttributeValue"
+actual_ckr = "CKR_OK"
+
+[[case]]
+nodeid = 'testcases/test_template_attribute_readback.py::TestTemplateAttributeReadback::test_read_back[CKA_UNWRAP_TEMPLATE]'
+note = "C_GetAttributeValue returns CKR_OK for a template when the buffer inside is too small"
+reason = "wrong_result"
+kind = "metadata"
+operation = "C_GetAttributeValue"
+actual_ckr = "CKR_OK"
+
+[[case]]
+nodeid = 'testcases/test_template_attribute_readback.py::TestTemplateAttributeReadback::test_read_back[CKA_DERIVE_TEMPLATE]'
+note = "C_GetAttributeValue returns CKR_OK for a template when the buffer inside is too small"
+reason = "wrong_result"
+kind = "metadata"
+operation = "C_GetAttributeValue"
+actual_ckr = "CKR_OK"

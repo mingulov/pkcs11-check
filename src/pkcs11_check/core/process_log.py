@@ -483,8 +483,9 @@ def not_returned(calls: object) -> str:
 
 def said_not_returned(text: object) -> str:
     """What `not_returned` said in ``text``, the text of a test; or nothing."""
-    lines = str(text or "").splitlines()
-    return next((x.removeprefix(_NOT_RETURNED) for x in lines if x.startswith(_NOT_RETURNED)), "")
+    # The words can come after others in the same line, such as "Original crash detail:".
+    found = str(text or "").partition(_NOT_RETURNED)[2].splitlines()
+    return found[0] if found else ""
 
 
 def note_end_of(process: subprocess.Popen[Any]) -> None:

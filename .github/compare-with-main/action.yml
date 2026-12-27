@@ -1,0 +1,35 @@
+name: Compare with main
+description: Show what changed in the results of a module since the last green run of main.
+inputs:
+  name:
+    description: Name of the results, one for each job and part
+    required: true
+  folders:
+    description: Folders under the temporary folder of the runner, one for each module
+    required: true
+  keep:
+    description: "'true' if later runs compare with the results of this one"
+    required: true
+runs:
+  using: composite
+  steps:
+    # A pull request can read what main kept. The results stay in this repository's cache.
+    - uses: actions/cache/restore@v5
+      with:
+        path: ~/results-of-main
+        key: results-${{ inputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: results-${{ inputs.name }}-
+    - shell: bash
+      env:
+        FOLDERS: ${{ inputs.folders }}
+      run: |
+        folders=()
+        for name in $FOLDERS; do
+          folders+=("$RUNNER_TEMP/$name")
+        done
+        uv run python scripts/ci_compare_with_main.py "$HOME/results-of-main" "${folders[@]}"
+    - if: inputs.keep == 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: ~/results-of-main
+        key: results-${{ inputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}

@@ -49,6 +49,10 @@ def check_gate(
     if not review or review["status"] != "reviewed":
         raise ValueError("no verified --expected-failures review")
     lines = [f"known finding, {c['decision']}: {c['nodeid']}" for c in review["cases"]]
+    unseen = [c["nodeid"] for c in review["cases"] if c["decision"] == "not_observed"]
+    if unseen:
+        lines.append(f"in the list, but not run or renamed: {', '.join(unseen)}")
+        raise ValueError("\n".join(lines))
     new = review["remaining"]["failed"]
     if new != 0:
         lines.append(f"{new} failed test(s) are not in the list of known findings")

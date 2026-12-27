@@ -489,11 +489,7 @@ jobs:
       - name: Run all tests except the Wycheproof and ACVP files
         # Four tokens in RAM, each with its own simulator. The run fails while a known
         # finding exists, so the gate judges the review of the known findings.
-        env:
-          P11TEST_DISABLED_TESTS_FILE: .github/tessera/left-out-tests.txt
         run: |
-          echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") tests"
-          grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
           results="$RUNNER_TEMP/tessera/results.json"
           status=0
           bash .github/tessera/with-tokens.sh "$HOME/tessera-build" 4 \
@@ -507,6 +503,14 @@ jobs:
             --expected-failures .github/tessera/expected-failures.toml || status=$?
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total 7200 --min-passed 2850
+      - name: Show what changed since the last green run of main
+        # The gate does not see a pass that became an xfail. This shows it and stays green.
+        if: ${{ !cancelled() }}
+        uses: ./.github/compare-with-main
+        with:
+          name: tessera
+          folders: tessera
+          keep: ${{ github.ref == 'refs/heads/main' && job.status == 'success' }}
 
   provider-freehsm:
     # A software token with many mechanisms: FreeHSM (the C variant). The three
@@ -593,9 +597,12 @@ jobs:
           P11TEST_SO_PIN: "12345678"
           P11TEST_DISABLED_TESTS_FILE: .github/freehsm/left-out-tests.txt
         run: |
+          # The known findings are all in this part. The gate names them and stays green only for them.
+          known=()
           if [ "${{ matrix.part }}" = rest ]; then
-            echo "Not run in this job for now: $(grep -vc '^#' "$P11TEST_DISABLED_TESTS_FILE") tests"
-            grep -v '^#' "$P11TEST_DISABLED_TESTS_FILE"
+            known=(--expected-failures .github/freehsm/expected-failures.toml)
+            echo "Not run:"
+            cat "$P11TEST_DISABLED_TESTS_FILE"
           fi
           results="$RUNNER_TEMP/freehsm/results.json"
           status=0
@@ -606,9 +613,17 @@ jobs:
             --timeout 180 \
             --isolation auto \
             --marker "${{ matrix.marker }}" \
-            --output json --output-file "$results" || status=$?
+            --output json --output-file "$results" "${known[@]}" || status=$?
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total "${{ matrix.min-total }}" --min-passed "${{ matrix.min-passed }}"
+      - name: Show what changed since the last green run of main
+        # The gate does not see a pass that became an xfail. This shows it and stays green.
+        if: ${{ !cancelled() }}
+        uses: ./.github/compare-with-main
+        with:
+          name: freehsm-${{ matrix.part }}
+          folders: freehsm
+          keep: ${{ github.ref == 'refs/heads/main' && job.status == 'success' }}
 
   provider-released:
     # Two modules that their projects publish ready to run, each on four tokens at once.
@@ -671,6 +686,8 @@ jobs:
             gost stateful_sigs
           P11TEST_DISABLED_TESTS_FILE: .github/bouncyhsm/left-out-tests.txt
         run: |
+          echo "Not run:"
+          cat "$P11TEST_DISABLED_TESTS_FILE"
           results="$RUNNER_TEMP/bouncyhsm/results.json"
           files=()
           for name in $SHARED_TESTS $MORE_TESTS; do
@@ -683,9 +700,18 @@ jobs:
             --pin 1234 \
             --timeout 120 \
             --isolation auto \
-            --output json --output-file "$results" || status=$?
+            --output json --output-file "$results" \
+            --expected-failures .github/bouncyhsm/expected-failures.toml || status=$?
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total 3900 --min-passed 1480
+      - name: Show what changed since the last green run of main
+        # The gate does not see a pass that became an xfail. This shows it and stays green.
+        if: ${{ !cancelled() }}
+        uses: ./.github/compare-with-main
+        with:
+          name: released
+          folders: haskoki bouncyhsm
+          keep: ${{ github.ref == 'refs/heads/main' && job.status == 'success' }}
 
   windows-arm64:
     # Native Windows on ARM64, never x64 under emulation: the job reads the CPU type

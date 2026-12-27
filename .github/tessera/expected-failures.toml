@@ -62,3 +62,55 @@ kind = "lifecycle"
 operation = "C_VerifyInit"
 mechanism = "CKM_SHA256_RSA_PKCS"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_session_state_machine.py::TestLogoutEffects::test_logout_object_lifetime_across_two_sessions'
+note = "The old handle of a private object works again after C_Logout and C_Login"
+reason = "accepted_invalid"
+kind = "lifecycle"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_OBJECT_HANDLE_INVALID"]
+
+[[case]]
+nodeid = 'testcases/test_several_processes.py::TestSeveralProcesses::test_all_log_in_at_the_same_time'
+note = "C_Login returns CKR_FUNCTION_FAILED as soon as about nine processes are logged in"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_Login"
+actual_ckr = "CKR_FUNCTION_FAILED"
+
+[[case]]
+nodeid = 'testcases/test_several_processes.py::TestSeveralProcesses::test_work_while_others_log_in_and_out'
+note = "C_Login returns CKR_FUNCTION_FAILED as soon as about nine processes are logged in"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_Login"
+actual_ckr = "CKR_FUNCTION_FAILED"
+
+[[case]]
+nodeid = 'testcases/test_several_processes.py::TestSeveralProcesses::test_each_process_finds_its_own_object'
+note = "C_Login returns CKR_FUNCTION_FAILED as soon as about nine processes are logged in"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_Login"
+actual_ckr = "CKR_FUNCTION_FAILED"
+
+[[case]]
+nodeid = 'testcases/test_several_processes.py::TestSeveralProcesses::test_changes_of_another_process_stay'
+note = "A new process does not find the token objects that other processes made"
+reason = "wrong_result"
+kind = "lifecycle"
+
+[[case]]
+nodeid = 'testcases/test_several_processes.py::TestSeveralProcesses::test_changes_of_another_process_are_seen'
+note = "A new process does not find the token objects that other processes made"
+reason = "wrong_result"
+kind = "lifecycle"
+
+[[case]]
+nodeid = 'testcases/test_several_processes.py::TestSeveralProcesses::test_a_killed_process_disturbs_nobody'
+note = "C_Login returns CKR_FUNCTION_FAILED as soon as about nine processes are logged in"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_Login"
+actual_ckr = "CKR_FUNCTION_FAILED"

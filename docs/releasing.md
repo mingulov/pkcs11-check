@@ -65,7 +65,8 @@ After a successful TestPyPI upload, the **PyPI gate** (`.github/workflows/pypi-g
    Look at the age of the module pins of CI: `python scripts/check_module_versions.py`
    prints, for each pinned module, the version in use and the newest one of its repository.
    It fails nothing; decide which pins to move. A moved pin changes results, so its job
-   needs a new look at the left-out tests and the minimum counts. Where a pin names a
+   needs a new look at the known failures (`.github/*/expected-failures.toml`), the tests that do
+   not run and the minimum counts. Where a pin names a
    package build (NSS, SoftHSM2 for Windows), a newer version upstream can have no package
    yet. Modules that come from the distribution of the runner are not listed.
 3. Push to `main` and wait for CI to go green. The release refuses to run otherwise.

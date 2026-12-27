@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.core import process_log
 from pkcs11_check.core.process_log import FILE_NAME
 from pkcs11_check.report.__main__ import crashes_from_results
 
@@ -105,6 +106,13 @@ _SAID = "This call of the module had not returned: C_Sign (CKM_RSA_PKCS)"
 def _found(path: Path) -> list[str]:
     found = crashes_from_results(path.with_name("results.json"))
     return [str(each["summary"]) for each in found]
+
+
+def test_the_call_is_found_where_the_text_begins_with_the_run() -> None:
+    """A test that passed when it ran alone has the text of the crash behind other words."""
+    text = f"File-level pytest run crashed (exit code -11). Original crash detail: {_SAID}\nmore"
+    assert process_log.said_not_returned(text) == "C_Sign (CKM_RSA_PKCS)"
+    assert process_log.said_not_returned("Original crash detail: none") == ""
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")

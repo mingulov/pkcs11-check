@@ -458,6 +458,15 @@ def load_run_state(path: Path, *, look_only: bool = False) -> FileRunState | Non
         )
         for item in raw.get("results", [])
     ]
+    for result in results:
+        seconds = result.duration_s
+        if not (
+            isinstance(result.target, str)
+            and isinstance(result.status, str)
+            and isinstance(seconds, (int, float))
+            and not isinstance(seconds, bool)
+        ):
+            raise ValueError("a result has a target, a status or a time of the wrong type")
     report_records_by_unit: dict[str, list[dict[str, Any]]] = {}
     raw_records = raw.get("report_records_by_unit", {})
     if isinstance(raw_records, dict):
