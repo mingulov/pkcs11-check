@@ -372,13 +372,20 @@ def test_a_dump_in_parts_of_the_output(pin: str, size: int) -> None:
 
 
 @pytest.mark.parametrize("size", [1, 2, 7, 16, 50, 71])
-@pytest.mark.parametrize("group", [2, 4, 8])
-def test_a_dump_in_groups_of_bytes_in_parts_of_the_output(group: int, size: int) -> None:
-    """A PIN that begins on one line of ``xxd`` and ends on the next."""
+@pytest.mark.parametrize(
+    ("group", "prefix", "between"),
+    [(2, "", " "), (4, "", " "), (8, "", " ")]
+    + [(1, "0x", ", "), (1, "0x", ","), (1, "0x", " "), (1, "\\x", ", "), (1, "\\x", "")],
+)
+def test_a_dump_in_other_forms_in_parts_of_the_output(
+    group: int, prefix: str, between: str, size: int
+) -> None:
+    """A PIN that begins on one line of ``xxd``, or of an array in C, and ends on the next."""
     data = b"\x00" * 11 + _PIN.encode() + b"\x00" * 12
     lines = [data[at : at + 16].hex() for at in range(0, len(data), 16)]
     dump = "".join(
-        " ".join(line[at : at + 2 * group] for at in range(0, len(line), 2 * group)) + "\n"
+        between.join(prefix + line[at : at + 2 * group] for at in range(0, len(line), 2 * group))
+        + f"{between.strip()}\n"
         for line in lines
     )
     text = f"dots\n{dump}end\n".encode()

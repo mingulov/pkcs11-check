@@ -298,7 +298,7 @@ class HideInParts:
 
     #: Three bytes, alone or in groups as ``xxd`` shows them.
     _DUMP_LINE = re.compile(
-        rb"(?<![0-9A-Za-z])(?:[0-9A-Fa-f]{2}[ \t:,;|-]{0,6}(?:0x|\\x)?){3}"
+        rb"(?<![0-9A-WYZa-wyz])(?:[0-9A-Fa-f]{2}[ \t:,;|-]{0,6}(?:0x|\\x)?){3}"
         rb"|(?:\\x[0-9A-Fa-f]{2}){3}"
     )
     _IN_A_DUMP = b"0123456789abcdefABCDEFxX\\ \t,:;|-"
