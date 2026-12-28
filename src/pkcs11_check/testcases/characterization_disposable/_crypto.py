@@ -310,13 +310,14 @@ class CryptoObservation:
                 self.not_attempted("function_entry_point_unavailable", name)
         if not check_flag:
             return
-        flags = mechanism_prerequisite_flags(self.operation, self.call_shape)
+        self.require_flags(session, *mechanism_prerequisite_flags(self.operation, self.call_shape))
+
+    def require_flags(self, session: RawSession, *names: str) -> None:
+        """Do not attempt what the module excludes itself. If it says nothing, the attempt tells."""
         info = read_metadata(session, self.mechanism)
         rv = info["ckrs"][-1]
-        if rv != CKR_OK:
+        if rv not in (CKR_OK, ck.CKR_FUNCTION_NOT_SUPPORTED):
             fail_measurement(self.record_property, "C_GetMechanismInfo", rv, self.mechanism)
-        if "flags" not in info:
-            pytest.skip("Operation flags unproven. Operation not attempted.")
-        for flag in flags:
-            if not info["flags"] & getattr(ck, flag):
-                self.not_attempted("mechanism_flag_not_advertised", flag)
+        for name in names if "flags" in info else ():
+            if not info["flags"] & getattr(ck, name):
+                self.not_attempted("mechanism_flag_not_advertised", name)

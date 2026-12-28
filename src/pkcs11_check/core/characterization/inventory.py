@@ -177,6 +177,19 @@ def _list_valid(value: Any, terminal: int) -> bool:
     return status == "partial" and n == len(samples) == 2
 
 
+def _list_delivered(evidence: dict[str, Any]) -> bool:
+    """Two equal reads, as in ``MechanismListEvidence``; both may be shorter than announced."""
+    if evidence["status"] == "returned":
+        return True
+    counts, samples = evidence["returned_counts"], evidence["samples"]
+    return bool(
+        evidence["status"] == "partial"
+        and counts[0] == counts[1] != 0
+        and all(None not in sample for sample in samples)
+        and (counts[0] > len(samples[0]) or Counter(samples[0]) == Counter(samples[1]))
+    )
+
+
 def _interface_valid(value: Any) -> bool:
     if not isinstance(value, dict) or set(value) != {
         "status",
@@ -389,7 +402,7 @@ def _valid_header(value: dict[str, Any]) -> bool:
         return False
     if "list_evidence" in value and (
         not _list_valid(value["list_evidence"], rv)
-        or (state == "stable" and value["list_evidence"]["status"] != "returned")
+        or (state == "stable" and not _list_delivered(value["list_evidence"]))
     ):
         return False
     if ids is None:
@@ -410,7 +423,7 @@ def _valid_header(value: dict[str, Any]) -> bool:
     evidence = value["list_evidence"]
     advertised = Counter(ids)
     return bool(
-        evidence["announced_count"] == len(ids)
+        evidence["returned_counts"] == [len(ids)] * 2
         and all(Counter(sample) <= advertised for sample in evidence["samples"])
     )
 

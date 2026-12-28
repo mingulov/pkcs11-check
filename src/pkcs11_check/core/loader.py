@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKF_TOKEN_INITIALIZED,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
     CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
 
@@ -188,8 +189,13 @@ class RawSlot:
         return observe_mechanism_list(self._raw, self._slot_id)
 
     def get_mechanisms(self) -> list[MechValue]:
-        """Only a confirmed inventory can classify a mechanism as absent."""
+        """Only a confirmed inventory can classify a mechanism as absent.
+
+        A module without the function has no list, so no mechanism is listed.
+        """
         observation = self.inspect_mechanisms()
+        if observation.ckrs == (CKR_FUNCTION_NOT_SUPPORTED,):
+            return []
         expect_rv(
             observation.ckrs[-1],
             CKR_OK,

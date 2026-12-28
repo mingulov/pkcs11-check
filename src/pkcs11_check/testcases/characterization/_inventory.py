@@ -19,12 +19,27 @@ from pkcs11_check.core.characterization.inventory_capture import (
 )
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKM
+from pkcs11_check.raw.types_std import CKM, CKR_FUNCTION_NOT_SUPPORTED
 from pkcs11_check.testcases.characterization._measure import (
     RecordProperty,
     not_attempted,
     record_error,
 )
+
+
+def is_listed(session: RawSession, mechanism: CKM, record_property: RecordProperty) -> bool | None:
+    """Whether the mechanism is in the list of the module; None if there is no usable list.
+
+    Without a list neither absence nor presence is known. Then the attempt gives the answer.
+    """
+    try:
+        proven = read_inventory(session)
+    except CkrAssertionError as exc:
+        if int(exc.rv) == CKR_FUNCTION_NOT_SUPPORTED:
+            return None
+        record_error(record_property, "C_GetMechanismList", "C_GetMechanismList", None, int(exc.rv))
+        raise
+    return None if proven is None else int(mechanism) in proven
 
 
 def require_advertisement(
@@ -46,14 +61,7 @@ def require_advertisement(
         session.raw, "C_GetMechanismList"
     ):
         pytest.skip("Mechanism inventory unavailable. Operation not attempted.")
-    try:
-        proven = read_inventory(session)
-    except CkrAssertionError as exc:
-        record_error(record_property, "C_GetMechanismList", "C_GetMechanismList", None, int(exc.rv))
-        raise
-    if proven is None:
-        pytest.skip("Mechanism inventory unproven. Operation not attempted.")
-    if int(mechanism) not in proven:
+    if is_listed(session, mechanism, record_property) is False:
         reason = (
             "mechanism_not_advertised" if mechanism == primary else "prerequisite_not_advertised"
         )
