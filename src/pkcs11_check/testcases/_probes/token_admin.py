@@ -27,6 +27,7 @@ Output protocol (parsed parent-side by ``parse_admin_trace``):
   ``FLAGS:{tag}:0x{flags:08x}`` (or ``FLAGS:{tag}:unknown``) -- token snapshot
   ``PINBOUNDS:{min}:{max}`` (or ``PINBOUNDS:unknown``) -- declared PIN bounds
   ``INV:objects={n}``            -- label-filtered canary inventory count
+  ``LABEL:{tag}:{hex}``          -- the label of the token, without what fills it up
   ``OK``                         -- probe reached its expected point
   ``NO_SLOTS``                   -- no present slot (parent skips)
   ``ASSUMPTION_FAILED:{what}``   -- mint assumption broken (parent skips)
@@ -127,6 +128,7 @@ class AdminTrace(NamedTuple):
     no_slots: bool
     assumption_failed: str | None
     use_checks: tuple[AdminUseCheck, ...] = ()
+    labels: tuple[tuple[str, bytes], ...] = ()
 
 
 class TraceParseError(ValueError):
@@ -159,6 +161,17 @@ def _parse_use_line(line: str) -> AdminUseCheck:
     return AdminUseCheck(name.strip(), length, digest)
 
 
+def _parse_label_line(line: str) -> tuple[str, bytes]:
+    tag, sep, text = line[len("LABEL:") :].partition(":")
+    try:
+        label = bytes.fromhex(text)
+    except ValueError:
+        sep = ""
+    if not sep or not tag:
+        raise TraceParseError(f"malformed LABEL line: {line!r}")
+    return tag, label
+
+
 def parse_admin_trace(out: str) -> AdminTrace:
     """Parse child protocol output; unknown lines are ignored, malformed known lines fail."""
     steps: list[AdminStep] = []
@@ -166,6 +179,7 @@ def parse_admin_trace(out: str) -> AdminTrace:
     pin_bounds: tuple[int, int] | None = None
     inv_objects: list[int] = []
     use_checks: list[AdminUseCheck] = []
+    labels: list[tuple[str, bytes]] = []
     ok = False
     no_slots = False
     assumption_failed: str | None = None
@@ -229,6 +243,9 @@ def parse_admin_trace(out: str) -> AdminTrace:
             check = _parse_use_line(line)
             use_checks.append(check)
             continue
+        if line.startswith("LABEL:"):
+            labels.append(_parse_label_line(line))
+            continue
     return AdminTrace(
         steps=tuple(steps),
         flags=tuple(flags),
@@ -238,6 +255,7 @@ def parse_admin_trace(out: str) -> AdminTrace:
         no_slots=no_slots,
         assumption_failed=assumption_failed,
         use_checks=tuple(use_checks),
+        labels=tuple(labels),
     )
 
 
@@ -467,6 +485,8 @@ def _discover_slot(ctx: ProbeContext) -> int | None:
 
 
 _BURN_TOKEN_LABEL = b"qc11-admin-test"
+#: Another one than before, so that a module that keeps the old label is noticed.
+RESET_TOKEN_LABEL = b"qc11-after-reset"
 
 
 def _rediscover_burn_slot(
@@ -947,16 +967,18 @@ def _init_token(
     return int(ctx.raw.C_InitToken(slot, _buf(so_pin), len(so_pin), _buf(padded)))
 
 
-def _snapshot(ctx: ProbeContext, slot: int, tag: str) -> None:
+def _snapshot(ctx: ProbeContext, slot: int, tag: str, *, with_label: bool = False) -> None:
     """Emit a token-flags snapshot; failed reads keep their raw RV as a step.
 
     Like ``_qc11a_read`` (R19-04): dissolving the RV into ``unknown`` would
     hide undefined CK_RVs from the judges, so every failed read also emits a
     ``snapshot:{tag}`` step carrying the raw RV.
     """
-    info_rv, flags, _, _, _, _ = _token_info(ctx, slot)
+    info_rv, flags, _, _, label, _ = _token_info(ctx, slot)
     if info_rv != int(CKR_OK):
         _step(f"snapshot:{tag}", info_rv)
+    elif with_label:
+        print(f"LABEL:{tag}:{label.hex()}")
     _flags(tag, flags if info_rv == int(CKR_OK) else None)
 
 
@@ -1115,9 +1137,9 @@ def _qc11c_reset(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     # it, and tokens that set-new accept it too (same value). Either way the
     # user PIN, user objects, and canary must be destroyed while the token stays
     # functional; the SO PIN value itself is out of scope.
-    rtrv = _init_token(ctx, slot, TEST_SO_PIN)
+    rtrv = _init_token(ctx, slot, TEST_SO_PIN, label=RESET_TOKEN_LABEL)
     _step("reset_init_token", rtrv)
-    _snapshot(ctx, slot, "after_reset_init_token")
+    _snapshot(ctx, slot, "after_reset_init_token", with_label=True)
     if rtrv != int(CKR_OK):
         print("OK")
         return

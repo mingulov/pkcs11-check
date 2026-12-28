@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -588,6 +588,7 @@ class _FakeAdminRaw:
         self.gettokeninfo_rv: int = _OK
         self.gettokeninfo_script: list[int] = []
         self.token_label: bytes = b""
+        self.change_label: Callable[[bytes], bytes] = lambda label: label
         self.token_serial: bytes = b""
         self.min_pin: int = 4
         self.max_pin: int = 32
@@ -743,7 +744,7 @@ class _FakeAdminRaw:
         return _OK
 
     # -- admin ops ------------------------------------------------------
-    def C_InitToken(self, _slot: int, pin_ptr: Any, pin_len: int, _label: Any) -> int:  # noqa: N802
+    def C_InitToken(self, _slot: int, pin_ptr: Any, pin_len: int, label: Any) -> int:  # noqa: N802
         pin = _read_ptr_bytes(pin_ptr, pin_len)
         self.pin_values.append(pin)
         self.ops.append(f"inittoken:{len(pin)}")
@@ -758,6 +759,7 @@ class _FakeAdminRaw:
         self.so_pin = pin
         self.user_pin = None
         self.logged_in = None
+        self.token_label = self.change_label(_read_ptr_bytes(label, 32))
         self.objects.clear()
         self.remaining = dict(self.threshold)
         if not self.init_token_keep_flags:
@@ -1882,7 +1884,7 @@ def test_token_info_refusal_empties_identity() -> None:
 def test_burn_setup_returns_observed_identity(capsys: Any) -> None:
     """R4F12: setup captures the observed (label, serial), not the submitted label."""
     fake = _FakeAdminRaw()
-    fake.token_label = b"original-token"
+    fake.change_label = lambda _label: b"original-token"
     fake.token_serial = b"SN-1"
     setup = token_admin._setup_burn_session(_binding_ctx(fake), "user", False)
     assert setup is not None
@@ -4328,6 +4330,50 @@ def test_reset_lingering_user_init_flag_xfails() -> None:
     trace = trace._replace(flags=(("after_reset_init_token", _TINIT | _UINIT), ("end", _TINIT)))
     records = ckr_case._assess_sacrificial_reset(trace)
     assert [(rec.reason, rec.kind) for rec in records] == [("honest_deviation", "metadata")]
+
+
+@pytest.mark.parametrize(
+    ("change", "seen"),
+    [
+        (lambda label: label, None),
+        (lambda _label: b"qc11-admin-test".ljust(32), "qc11-admin-test"),
+        (lambda _label: b" " * 32, ""),
+        (lambda label: label[:8].ljust(32), "qc11-aft"),
+        (lambda label: label.rstrip().ljust(32, b"\0"), None),
+    ],
+    ids=["right", "the-old-one", "none", "cut", "other-padding"],
+)
+def test_reset_writes_the_label_that_was_given(
+    capsys: Any, change: Callable[[bytes], bytes], seen: str | None
+) -> None:
+    """How the field is filled up is the question of another test."""
+    fake = _FakeAdminRaw()
+    _run_probe("qc11c_journey", fake, {}, capsys)
+    fake.change_label = change
+    trace = token_admin.parse_admin_trace(_run_probe("qc11c_reset", fake, {}, capsys))
+    records = ckr_case._assess_sacrificial_reset(trace)
+    if seen is None:
+        assert records == []
+        return
+    assert [(rec.reason, rec.kind, rec.operation) for rec in records] == [
+        ("wrong_result", "metadata", "C_InitToken")
+    ]
+    assert repr(seen) in records[0].summary
+
+
+def test_reset_label_that_cannot_be_read_is_not_judged(capsys: Any) -> None:
+    fake = _FakeAdminRaw()
+    _run_probe("qc11c_journey", fake, {}, capsys)
+    fake.gettokeninfo_rv = _GENERAL_ERROR
+    trace = token_admin.parse_admin_trace(_run_probe("qc11c_reset", fake, {}, capsys))
+    assert trace.labels == ()
+    assert "wrong_result" not in {r.reason for r in ckr_case._assess_sacrificial_reset(trace)}
+
+
+def test_label_line_that_is_damaged_is_loud() -> None:
+    for bad in ("LABEL:after\n", "LABEL::41\n", "LABEL:after:4\n", "LABEL:after:xy\n"):
+        with pytest.raises(token_admin.TraceParseError):
+            token_admin.parse_admin_trace(f"{bad}OK\n")
 
 
 def test_reset_missing_step_is_harness_bug() -> None:
