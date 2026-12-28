@@ -496,18 +496,19 @@ class _RawSizes(_RawGenerateKey):
 
 
 @pytest.mark.parametrize(
-    ("sizes", "asked", "bits"),
+    ("sizes", "asked", "prime"),
     [
-        pytest.param((1024, 2048), [1024], 1024, id="small"),
-        pytest.param((2048,), [1024, 2048], 2048, id="large_only"),
+        pytest.param((1024, 2048), [1024], 2**1024 - 105, id="small"),
+        pytest.param((2048,), [1024, 2048], 2**2048 - 1942289, id="large_only"),
     ],
 )
 def test_the_search_for_a_prime_starts_with_the_small_size(
-    monkeypatch: pytest.MonkeyPatch, sizes: tuple[int, ...], asked: list[int], bits: int
+    monkeypatch: pytest.MonkeyPatch, sizes: tuple[int, ...], asked: list[int], prime: int
 ) -> None:
     """The time for a safe prime of 2048 bits is random and may be minutes: ask for less first."""
     raw = _RawSizes(*sizes)
-    monkeypatch.setattr(dh, "read_attributes", lambda *_a: {CKA_PRIME: b"\xff" * (bits // 8)})
+    value = prime.to_bytes(prime.bit_length() // 8, "big")
+    monkeypatch.setattr(dh, "read_attributes", lambda *_a: {CKA_PRIME: value, CKA_BASE: b"\x02"})
     monkeypatch.setattr(dh, "destroy_quietly", lambda *_a: None)
     session = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _name: True)
 
@@ -515,6 +516,15 @@ def test_the_search_for_a_prime_starts_with_the_small_size(
 
     assert raw.asked == asked
     assert not C.get_records()
+
+
+def test_a_prime_that_is_none_is_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dh, "read_attributes", lambda *_a: {CKA_PRIME: b"\xff" * 128})
+    monkeypatch.setattr(dh, "destroy_quietly", lambda *_a: None)
+    session = SimpleNamespace(raw=_RawSizes(1024), sh=1, has_mechanism=lambda _name: True)
+
+    with pytest.raises(pytest.fail.Exception, match="not prime"):
+        dh.TestDHParameterGeneration().test_generate_dh_parameters(session)
 
 
 def test_a_prime_below_the_size_that_the_module_took_is_a_failure(

@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.compliance import clear_notes, get_notes
+from pkcs11_check.raw import types_std
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_BASE,
@@ -91,6 +92,19 @@ def test_one_wrong_pss_signature_is_named_beside_a_refusal(
         ("not_operational", "CKM_SHA224_RSA_PKCS_PSS"),
         ("wrong_result", "CKM_SHA384_RSA_PKCS_PSS"),
     ]
+
+
+def test_every_digest_with_pss_has_its_comparison() -> None:
+    """Vectors from outside do not have all of them, and they may be missing."""
+    names = {name for name in vars(types_std) if name.endswith("_RSA_PKCS_PSS")}
+    compared = {f"CKM_{case.name}" for case in extended._PSS_CASES}
+    # Both have tests of their own. The first one gets a digest and makes none.
+    assert names - compared == {"CKM_RSA_PKCS_PSS", "CKM_SHA256_RSA_PKCS_PSS"}
+    for case in extended._PSS_CASES:
+        digest = case.name.partition("_RSA")[0].replace("SHA1", "SHA_1")
+        assert case.digest is getattr(types_std, f"CKM_{digest}")
+        assert case.mgf is getattr(types_std, f"CKG_MGF1_{digest.replace('SHA_1', 'SHA1')}")
+        assert case.host.name.replace("-", "_").upper() == digest.replace("SHA_1", "SHA1")
 
 
 def test_a_pss_signature_with_another_mgf1_hash_names_it(

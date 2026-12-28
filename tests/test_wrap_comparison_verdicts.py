@@ -48,7 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_WRAPPED_KEY_INVALID,
 )
-from pkcs11_check.testcases import _usable_sizes
+from pkcs11_check.testcases import _usable_sizes, _wrap_keys
 from pkcs11_check.testcases import test_wrap_with_another_implementation as tested
 from pkcs11_check.testcases._wrap_keys import WrapKeys
 
@@ -230,7 +230,10 @@ def outcomes(monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[str, str]]:
                 ("unwrap", tests.test_module_opens_a_key_wrapped_by_the_host),
             ):
                 try:
-                    test(rs, store, case)
+                    if case in _RSA and short == "unwrap":
+                        test(rs, case)
+                    else:
+                        test(rs, store, case)
                     outcome = "pass"
                 except pytest.skip.Exception:
                     outcome = "skip"
@@ -295,3 +298,24 @@ def test_what_cannot_be_compared_is_said(outcomes: Any) -> None:
     assert outcomes("tells nothing", cases=_RSA) == _all("pass", _RSA)
     assert all("was not compared" in note.description for note in get_notes())
     assert get_notes() != []
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "outcome"),
+    [(b"k" * 16, b"k" * 16, "pass"), (b"k" * 16, b"j" * 16, "fail"), (None, b"k" * 16, "note")],
+)
+def test_the_unwrapped_key_is_the_wrapped_one(
+    monkeypatch: pytest.MonkeyPatch, before: bytes | None, after: bytes, outcome: str
+) -> None:
+    values = {1: before, 2: after}
+    monkeypatch.setattr(_wrap_keys, "read_value_if_given", lambda _rs, key, **_given: values[key])
+
+    def check() -> None:
+        _wrap_keys.check_same_key(None, 1, 2, "CKM_AES_KEY_WRAP_KWP")
+
+    if outcome == "fail":
+        with pytest.raises(pytest.fail.Exception, match="another one than the wrapped key"):
+            check()
+    else:
+        check()
+    assert len(get_notes()) == (outcome == "note")

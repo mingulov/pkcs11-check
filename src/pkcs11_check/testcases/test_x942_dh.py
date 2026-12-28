@@ -20,8 +20,9 @@ from ctypes import byref
 from typing import Any, NoReturn
 
 import pytest
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import classify, fail_as
 from pkcs11_check.raw.pack import (
     LengthArg,
     PackedMechanism,
@@ -99,6 +100,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._domain_parameters import check_generated_parameters
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
 from pkcs11_check.testcases._x942_positive_fixture import X942_GEN as X942_GEN
 from pkcs11_check.testcases._x942_positive_fixture import X942_PRIME_2048 as X942_PRIME_2048
@@ -678,6 +680,30 @@ def _import_x942_private_key(
             CKA_TOKEN: False,
         },
     )
+
+
+def _fail_if_kdf_left_out(kdf: str, plaintext: bytes, ciphertext: bytes) -> None:
+    """Fail if a key of 16 bytes is a piece of the shared secret, as with CKD_NULL.
+
+    ANSI X9.42 has the exact values, and it is not public. This is what can be said without it.
+    """
+    prime, public, private = (
+        int.from_bytes(value, "big")
+        for value in (X942_PRIME_2048, _X942_RFC5114_BOB_PUBLIC, _X942_RFC5114_ALICE_PRIVATE)
+    )
+    secret = pow(public, private, prime).to_bytes(len(X942_PRIME_2048), "big")
+    for key in (secret[:16], secret[-16:]):
+        block = Cipher(algorithms.AES(key), modes.ECB()).encryptor()  # nosec B305
+        if block.update(plaintext) == ciphertext:
+            fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=f"CKM_X9_42_DH_DERIVE: {kdf}",
+                operation="C_DeriveKey",
+                mechanism="CKM_X9_42_DH_DERIVE",
+                summary=f"C_DeriveKey accepted {kdf} and gave a piece of the shared secret "
+                "without the key derivation function",
+            )
 
 
 def _x942_public_from_private(private_value: bytes) -> bytes:
@@ -2085,6 +2111,7 @@ class TestX942DHDerive:
             )
             plaintext = b"x9.42 concat kdf"
             ciphertext = encrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, plaintext)
+            _fail_if_kdf_left_out("CKD_SHA1_KDF_CONCATENATE", plaintext, ciphertext)
             assert_correct(
                 actual=decrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, ciphertext),
                 expected=plaintext,
@@ -2143,6 +2170,7 @@ class TestX942DHDerive:
             )
             plaintext = b"x9.42 asn1 kdf.."
             ciphertext = encrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, plaintext)
+            _fail_if_kdf_left_out("CKD_SHA1_KDF_ASN1", plaintext, ciphertext)
             assert_correct(
                 actual=decrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, ciphertext),
                 expected=plaintext,
@@ -2298,6 +2326,7 @@ class TestX942DHParameterGen:
                 or subprime is MISSING_ATTRIBUTE
             ):
                 return
+            check_generated_parameters("CKM_X9_42_DH_PARAMETER_GEN", prime, base, subprime)
         finally:
             destroy_quietly(rs.raw, rs.sh, dp)
 

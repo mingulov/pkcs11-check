@@ -44,6 +44,10 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKG,
     CKG_MGF1_SHA1,
+    CKG_MGF1_SHA3_224,
+    CKG_MGF1_SHA3_256,
+    CKG_MGF1_SHA3_384,
+    CKG_MGF1_SHA3_512,
     CKG_MGF1_SHA224,
     CKG_MGF1_SHA256,
     CKG_MGF1_SHA384,
@@ -54,6 +58,14 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_GCM,
     CKM_RSA_PKCS_OAEP,
     CKM_SHA1_RSA_PKCS_PSS,
+    CKM_SHA3_224,
+    CKM_SHA3_224_RSA_PKCS_PSS,
+    CKM_SHA3_256,
+    CKM_SHA3_256_RSA_PKCS_PSS,
+    CKM_SHA3_384,
+    CKM_SHA3_384_RSA_PKCS_PSS,
+    CKM_SHA3_512,
+    CKM_SHA3_512_RSA_PKCS_PSS,
     CKM_SHA224,
     CKM_SHA224_RSA_PKCS_PSS,
     CKM_SHA256,
@@ -292,7 +304,7 @@ class TestRSAPSSCrossVerify:
         rs = p11_raw_session
         offered = [case for case in _PSS_CASES if rs.has_mechanism(case.name)]
         if not offered:
-            pytest.skip("no RSA-PSS mechanism with SHA-1, SHA-224, SHA-384 or SHA-512")
+            pytest.skip("no RSA-PSS mechanism with another digest than SHA-256")
         pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
         try:
             host_key = read_rsa_public_key_or_xfail(rs, pub)
@@ -341,6 +353,34 @@ _PSS_CASES = (
         CKM_SHA512,
         CKG_MGF1_SHA512,
         hashes.SHA512(),
+    ),
+    _PssCase(
+        "SHA3_224_RSA_PKCS_PSS",
+        CKM_SHA3_224_RSA_PKCS_PSS,
+        CKM_SHA3_224,
+        CKG_MGF1_SHA3_224,
+        hashes.SHA3_224(),
+    ),
+    _PssCase(
+        "SHA3_256_RSA_PKCS_PSS",
+        CKM_SHA3_256_RSA_PKCS_PSS,
+        CKM_SHA3_256,
+        CKG_MGF1_SHA3_256,
+        hashes.SHA3_256(),
+    ),
+    _PssCase(
+        "SHA3_384_RSA_PKCS_PSS",
+        CKM_SHA3_384_RSA_PKCS_PSS,
+        CKM_SHA3_384,
+        CKG_MGF1_SHA3_384,
+        hashes.SHA3_384(),
+    ),
+    _PssCase(
+        "SHA3_512_RSA_PKCS_PSS",
+        CKM_SHA3_512_RSA_PKCS_PSS,
+        CKM_SHA3_512,
+        CKG_MGF1_SHA3_512,
+        hashes.SHA3_512(),
     ),
 )
 

@@ -79,6 +79,7 @@ from pkcs11_check.testcases._local_verify import (
 )
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases._usable_sizes import ML_DSA, gen_aes_key, key_size
+from pkcs11_check.testcases._wrap_keys import check_same_key
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -396,6 +397,7 @@ class TestAESKeyWrapKWP:
                 },
                 purpose="AES-KWP wrap/unwrap roundtrip",
             )
+            check_same_key(rs, target_key, unwrapped_h, "CKM_AES_KEY_WRAP_KWP")
         finally:
             if unwrapped_h:
                 destroy_quietly(rs.raw, rs.sh, unwrapped_h)
@@ -451,6 +453,7 @@ class TestAESKeyWrapKWP:
                 },
                 purpose="AES-KWP 256-bit wrap/unwrap roundtrip",
             )
+            check_same_key(rs, target_key, unwrapped_h, "CKM_AES_KEY_WRAP_KWP")
         finally:
             if unwrapped_h:
                 destroy_quietly(rs.raw, rs.sh, unwrapped_h)

@@ -73,8 +73,8 @@ from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._negotiation import negotiate_request
 from pkcs11_check.testcases._oaep import oaep_with, with_usable_oaep
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
-from pkcs11_check.testcases._usable_sizes import RSA, with_usable_size
-from pkcs11_check.testcases._wrap_keys import KeyStore, value_or_cipher
+from pkcs11_check.testcases._usable_sizes import AES, RSA, with_usable_size
+from pkcs11_check.testcases._wrap_keys import HOST_KEY, KeyStore, value_or_cipher
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     import_rsa_public_key_negotiated,
@@ -462,15 +462,10 @@ class TestRsa:
 
     @pytest.mark.needs_function("C_UnwrapKey")
     def test_module_opens_a_key_wrapped_by_the_host(
-        self, p11_module_session: Any, wrap_keys: KeyStore, case: _RsaCase
+        self, p11_module_session: Any, case: _RsaCase
     ) -> None:
         rs = p11_module_session
         skip_unless_mechanism_flag(rs, case.mechanism, CKF_UNWRAP)
-        value = wrap_keys.keys(rs).host_key
-        # Raw RSA does not say how long the key is, so the template has to.
-        more: dict[int, Any] = (
-            {CKA_VALUE_LEN: len(value)} if case.mechanism == CKM_RSA_X_509 else {}
-        )
         public, private = gen_rsa_keypair_or_xfail(
             rs,
             2048,
@@ -481,16 +476,24 @@ class TestRsa:
         try:
             host_key = read_rsa_public_key_or_xfail(rs, public, label="RSA key to wrap with")
 
-            def unwrap(packed: PackedMechanism, host: _Host) -> int:
-                blob = host.seal(value)
-                return _unwrap(rs, case.name, case.mechanism, private, blob, packed, more)
+            def unwrap(packed: PackedMechanism, host: _Host) -> tuple[int, int]:
+                def open_key(bits: int) -> int:
+                    value = HOST_KEY[: bits // 8]
+                    # Raw RSA does not say how long the key is, so the template has to.
+                    raw = case.mechanism == CKM_RSA_X_509
+                    more: dict[int, Any] = {CKA_VALUE_LEN: len(value)} if raw else {}
+                    blob = host.seal(value)
+                    return _unwrap(rs, case.name, case.mechanism, private, blob, packed, more)
+
+                asked = "key wrapped by another implementation", case.name
+                return with_usable_size(AES, 128, open_key, asked=asked)
 
             try:
-                key = _with_rsa(case, host_key, "unwrap", unwrap)
+                bits, key = _with_rsa(case, host_key, "unwrap", unwrap)
             except CkrAssertionError as exc:
                 if claim_refusal_passes(exc, rs, probe_key=f"{case.name}:unwrap"):
                     return
-            _check_unwrapped(rs, case.name, key, value)
+            _check_unwrapped(rs, case.name, key, HOST_KEY[: bits // 8])
         finally:
             destroy_quietly(rs.raw, rs.sh, public)
             destroy_quietly(rs.raw, rs.sh, private)

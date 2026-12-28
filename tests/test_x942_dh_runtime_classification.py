@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -66,9 +67,9 @@ def _session_with_mechanisms(*mechanisms: str) -> SimpleNamespace:
 
 def _generated_param_attrs() -> dict[int, Any]:
     return {
-        CKA_PRIME: b"\x80" + (b"\x00" * 255),
-        CKA_BASE: b"\x02",
-        CKA_SUBPRIME: b"\x80" + (b"\x00" * 31),
+        CKA_PRIME: test_x942_dh.X942_PRIME_2048,
+        CKA_BASE: test_x942_dh.X942_GEN,
+        CKA_SUBPRIME: test_x942_dh.X942_SUBPRIME,
         CKA_PRIME_BITS: 2048,
         CKA_SUBPRIME_BITS: 256,
     }
@@ -975,6 +976,40 @@ def test_x942_concatenate_kdf_other_info_uses_typed_params(
     test_x942_dh.TestX942DHDerive().test_x942_dh_derive_concatenate_other_info(rs)
 
     assert derive_calls == [{"value_len": 16}]
+
+
+@pytest.mark.parametrize("kdf", ["concatenate", "asn1"])
+@pytest.mark.parametrize("piece", ["front", "end", "derived"])
+def test_a_key_derivation_function_that_is_left_out(
+    monkeypatch: pytest.MonkeyPatch, kdf: str, piece: str
+) -> None:
+    """The key encrypts and decrypts all the same, and it is the bare shared secret."""
+    secret = pow(
+        int.from_bytes(test_x942_dh._X942_RFC5114_BOB_PUBLIC, "big"),
+        int.from_bytes(test_x942_dh._X942_RFC5114_ALICE_PRIVATE, "big"),
+        int.from_bytes(test_x942_dh.X942_PRIME_2048, "big"),
+    ).to_bytes(256, "big")
+    assert secret[-32:] == test_x942_dh._X942_RFC5114_EXPECTED_SECRET_32
+    key = {"front": secret[:16], "end": secret[-16:], "derived": bytes(16)}[piece]
+    cipher = Cipher(algorithms.AES(key), modes.ECB())
+
+    monkeypatch.setattr(test_x942_dh, "_import_x942_private_key", lambda *_args: 55)
+    monkeypatch.setattr(test_x942_dh, "derive_key", lambda *_args, **_given: 77)
+    monkeypatch.setattr(
+        test_x942_dh, "encrypt_single", lambda *args: cipher.encryptor().update(args[4])
+    )
+    monkeypatch.setattr(
+        test_x942_dh, "decrypt_single", lambda *args: cipher.decryptor().update(args[4])
+    )
+    monkeypatch.setattr(test_x942_dh, "destroy_quietly", lambda *_args: None)
+
+    test = getattr(test_x942_dh.TestX942DHDerive(), f"test_x942_dh_derive_{kdf}_other_info")
+    rs = _session_with_mechanisms("X9_42_DH_DERIVE")
+    if piece == "derived":
+        test(rs)
+        return
+    with pytest.raises(pytest.fail.Exception, match="without the key derivation function"):
+        test(rs)
 
 
 def test_x942_asn1_kdf_other_info_uses_typed_params(
