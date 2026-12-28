@@ -143,7 +143,8 @@ def test_crash():
     pin = ["--pin", "7391845"]
     if given == "worker file":
         monkeypatch.setenv("LAB_PIN", "7391845")
-        (folder / "lab.toml").write_text('[[worker]]\nid = "a"\nslot = 0\npin_env = "LAB_PIN"\n')
+        text = '[[worker]]\nid = "a"\nslot = 0\npin_env = "LAB_PIN"\n'
+        (folder / "lab.toml").write_text(text, encoding="utf-8")
         pin = ["--worker-config", "lab.toml"]
     lines = _end(folder, "json", *RUNS[mode], *pin, "test_c.py")
     results = json.loads((folder / "out" / "results.json").read_text(encoding="utf-8"))
