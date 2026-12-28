@@ -14,7 +14,7 @@ from typing import Any, NoReturn
 import pytest
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa, x25519
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa, x25519
 from cryptography.hazmat.primitives.asymmetric.utils import Prehashed, encode_dss_signature
 from cryptography.hazmat.primitives.keywrap import (
     InvalidUnwrap,
@@ -34,7 +34,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_aes_key,
     gen_keypair,
-    read_attributes,
     sign_single,
     unwrap_key,
     wrap_key,
@@ -46,7 +45,6 @@ from pkcs11_check.raw.types_std import (
     CKA_EC_PARAMS,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
-    CKA_MODULUS,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
@@ -70,7 +68,6 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA,
     CKM_EDDSA,
     CKM_GENERIC_SECRET_KEY_GEN,
-    CKM_SHA256_RSA_PKCS,
     CKO_PRIVATE_KEY,
     CKO_SECRET_KEY,
     CKR_BUFFER_TOO_SMALL,
@@ -78,7 +75,6 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_INVALID,
 )
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_export import (
     nist_curve,
@@ -91,6 +87,7 @@ from pkcs11_check.testcases._provisioning import (
     provision_rsa_private_key,
 )
 from pkcs11_check.testcases._well_formed import judge_valid_start
+from pkcs11_check.testcases._wrap_keys import check_rsa_private_key
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_refusal,
@@ -369,45 +366,10 @@ class TestAesKeyWrapPadding:
 
     @staticmethod
     def _check_unwrapped(rs: Any, key: int, label: str) -> None:
-        """The unwrapped key is ours: its signature is, or else its modulus."""
-        if rs.has_mechanism("SHA256_RSA_PKCS"):
-            message = b"zero padded PKCS#8"
-            try:
-                signature = sign_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    CKM_SHA256_RSA_PKCS,
-                    message,
-                    mech_param=mech_simple(CKM_SHA256_RSA_PKCS),
-                )
-            except CkrAssertionError as exc:
-                _refused(exc, rs, f"{label}: sign with the key", "C_Sign")
-                return
-            expected = _RSA_KEY.sign(message, padding.PKCS1v15(), hashes.SHA256())
-            assert_correct(
-                actual=signature,
-                expected=expected,
-                label=f"{label}: signature of the unwrapped key",
-                operation="C_Sign",
-                mechanism="CKM_SHA256_RSA_PKCS",
-            )
-            return
-        modulus = attr_or_record(
-            read_attributes(rs.raw, rs.sh, key, [CKA_MODULUS]),
-            CKA_MODULUS,
-            label=f"{label}: CKA_MODULUS",
-            reason="not_operational",
-            inherit_mechanism=False,
-        )
-        if modulus is not MISSING_ATTRIBUTE:
-            assert_correct(
-                actual=modulus,
-                expected=_int_bytes(RSA_NUMBERS.public_numbers.n),
-                label=f"{label}: modulus of the unwrapped key",
-                operation="C_UnwrapKey",
-                mechanism="CKM_AES_KEY_WRAP",
-            )
+        try:
+            check_rsa_private_key(rs, key, _RSA_KEY, label=label, mechanism="CKM_AES_KEY_WRAP")
+        except CkrAssertionError as exc:
+            _refused(exc, rs, f"{label}: sign with the key", "C_Sign")
 
 
 #: A throwaway P-256 key. Its encoding has the public key, which an application may leave out.

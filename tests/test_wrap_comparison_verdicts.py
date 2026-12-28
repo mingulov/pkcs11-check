@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
@@ -33,6 +33,8 @@ from pkcs11_check.raw.types_std import (
     CK_GCM_WRAP_PARAMS,
     CK_RSA_AES_KEY_WRAP_PARAMS,
     CK_RSA_PKCS_OAEP_PARAMS,
+    CKA_CLASS,
+    CKA_VALUE,
     CKA_VALUE_LEN,
     CKG_MGF1_SHA256,
     CKM_AES_CBC_PAD,
@@ -44,11 +46,16 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS,
     CKM_RSA_X_509,
     CKM_SHA256,
+    CKO_PRIVATE_KEY,
+    CKR_DATA_INVALID,
+    CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_KEY_NOT_WRAPPABLE,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_INVALID,
 )
-from pkcs11_check.testcases import _usable_sizes, _wrap_keys
+from pkcs11_check.testcases import _usable_sizes, _wrap_keys, test_rsa_extended
 from pkcs11_check.testcases import test_wrap_with_another_implementation as tested
 from pkcs11_check.testcases._wrap_keys import WrapKeys
 
@@ -58,11 +65,26 @@ _HOST_KEY = bytes(range(0x30, 0x40))
 _WRAPPING, _ORDINARY, _PUBLIC, _PRIVATE, _OPENED = 1, 2, 3, 4, 5
 _AES = tested._AES_CASES
 _RSA = tested._RSA_CASES
+#: Stands for the tests that wrap a private key and have no other parameter.
+_PRIVATE_KEY = SimpleNamespace(name="private key")
 
 
 @cache
 def _rsa_key() -> rsa.RSAPrivateKey:
     return rsa.generate_private_key(65537, 2048)
+
+
+@cache
+def _another_rsa_key() -> rsa.RSAPrivateKey:
+    return rsa.generate_private_key(65537, 2048)
+
+
+def _encoded(key: rsa.RSAPrivateKey) -> bytes:
+    return key.private_bytes(
+        serialization.Encoding.DER,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
 
 
 def _struct(packed: Any, kind: Any) -> Any:
@@ -78,14 +100,20 @@ class _Module:
         self.opened = b""
         self.key = _rsa_key()
 
-    def _aead(self, packed: Any) -> tuple[Any, bytes]:
+    def _aead(self, packed: Any, opens: bool = False) -> tuple[Any, bytes]:
         gcm = packed.ck.mechanism == CKM_AES_GCM
-        old = "older parameters" in self.bugs
+        old = bool(self.bugs & {"older parameters", "broken with older parameters"})
         kinds = (CK_GCM_PARAMS, CK_GCM_WRAP_PARAMS) if gcm else (CK_CCM_PARAMS, CK_CCM_WRAP_PARAMS)
         if packed.ck.ulParameterLen != ctypes.sizeof(kinds[0] if old else kinds[1]):
             code = int(CKR_MECHANISM_PARAM_INVALID)
             raise CkrAssertionError("refused", code, "C_WrapKey")
+        if "broken with older parameters" in self.bugs:
+            raise CkrAssertionError("broken", int(CKR_DEVICE_ERROR), "C_WrapKey")
         params = _struct(packed, kinds[0] if old else kinds[1])
+        if opens and not gcm and bool(params.ulDataLen) != bool(old or "older CCM" in self.bugs):
+            # "Set the message/data length ulDataLen to Zero" (v3.2, 6.13.5), and before the length
+            code = int(CKR_DATA_INVALID if params.ulDataLen else CKR_WRAPPED_KEY_INVALID)
+            raise CkrAssertionError("refused", code, "C_UnwrapKey")
         pointer = params.pIv if gcm else params.pNonce
         length = params.ulIvLen if gcm else params.ulNonceLen
         iv = ctypes.string_at(pointer, length)
@@ -126,27 +154,37 @@ class _Module:
         self, _raw: Any, _sh: int, wrapping: int, key: int, mechanism: int, **given: Any
     ) -> bytes:
         self._refuse("C_WrapKey")
-        assert key == _ORDINARY
         packed, value = given["mech_param"], _VALUE
+        if key == _PRIVATE:
+            assert mechanism == CKM_RSA_AES_KEY_WRAP
+            value = _encoded(self.key)
+        elif mechanism == CKM_RSA_AES_KEY_WRAP and "only private keys" in self.bugs:
+            raise CkrAssertionError("refused", int(CKR_KEY_NOT_WRAPPABLE), "C_WrapKey")
+        else:
+            assert key == _ORDINARY
         assert packed.ck.mechanism == mechanism
         if "itself" in self.bugs:
-            value = value[:-1] + bytes([value[-1] ^ 1])
+            value = _encoded(_another_rsa_key()) if key == _PRIVATE else value[:-1] + b"\0"
         if wrapping == _PUBLIC:
             public = tested._host_rsa_key(2048).public_key()
             if mechanism == CKM_RSA_X_509:
                 numbers = public.public_numbers()
                 size = 256
                 block = value.ljust(size - 1, b"\0") if "front" in self.bugs else value
+                size += "a zero in front" in self.bugs
                 return pow(int.from_bytes(block, "big"), numbers.e, numbers.n).to_bytes(size, "big")
             if mechanism == CKM_RSA_AES_KEY_WRAP:
-                first = public.encrypt(b"k" * 32, self._hybrid(packed))
-                return first + aes_key_wrap_with_padding(b"k" * 32, value)
+                middle = b"k" * (16 if "small temporary key" in self.bugs else 32)
+                first = public.encrypt(middle, self._hybrid(packed))
+                return first + aes_key_wrap_with_padding(middle, value)
             return public.encrypt(value, self._padding(packed))
         if mechanism in (CKM_AES_GCM, CKM_AES_CCM):
             aead, iv = self._aead(packed)
             return bytes(aead.encrypt(iv, value, None))
         if mechanism == CKM_AES_CBC_PAD:
             value += b"\x10" * 16
+        elif "a block too much" in self.bugs:
+            value += bytes(16)
         cipher = self._cipher(packed).encryptor()
         return cipher.update(value) + cipher.finalize()
 
@@ -156,13 +194,18 @@ class _Module:
         self._refuse("C_UnwrapKey")
         packed, size = given["mech_param"], given["attrs"].get(CKA_VALUE_LEN)
         assert (size is not None) == (mechanism == CKM_RSA_X_509)
+        private = given["attrs"][CKA_CLASS] == CKO_PRIVATE_KEY
+        hybrid = mechanism == CKM_RSA_AES_KEY_WRAP
+        assert hybrid or not private
+        if hybrid and not private and "only private keys" in self.bugs:
+            raise CkrAssertionError("refused", int(CKR_TEMPLATE_INCONSISTENT), "C_UnwrapKey")
         try:
             value = self._open(unwrapping, blob, mechanism, packed, size)
         except ValueError:
             code = int(CKR_WRAPPED_KEY_INVALID)
             raise CkrAssertionError("refused", code, "C_UnwrapKey") from None
         self.opened = value
-        if "itself" in self.bugs:
+        if "itself" in self.bugs and not private:
             self.opened = value[:-1] + bytes([value[-1] ^ 1])
         return _OPENED
 
@@ -178,7 +221,7 @@ class _Module:
                 return aes_key_unwrap_with_padding(middle, blob[256:])
             return self.key.decrypt(blob, self._padding(packed))
         if mechanism in (CKM_AES_GCM, CKM_AES_CCM):
-            aead, iv = self._aead(packed)
+            aead, iv = self._aead(packed, opens=True)
             return bytes(aead.decrypt(iv, blob, None))
         cipher = self._cipher(packed).decryptor()
         value = cipher.update(blob) + cipher.finalize()
@@ -187,6 +230,13 @@ class _Module:
     def _refuse(self, function: str) -> None:
         if "refuses" in self.bugs:
             raise CkrAssertionError("refused", int(CKR_FUNCTION_FAILED), function)
+
+    def sign(self, _raw: Any, _sh: int, key: int, _mechanism: int, data: bytes, **_: Any) -> bytes:
+        assert key == _OPENED
+        opened = serialization.load_der_private_key(self.opened, None)
+        assert isinstance(opened, rsa.RSAPrivateKey)
+        signed = opened.sign(data, padding.PKCS1v15(), hashes.SHA256())
+        return bytes(256) if "itself" in self.bugs else signed
 
     def compared(self, _rs: Any, key: int, value: bytes) -> tuple[bytes, bytes] | None:
         if "tells nothing" in self.bugs:
@@ -207,7 +257,11 @@ def _nothing_left() -> Iterator[None]:
 def outcomes(monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[str, str]]:
     """What the tests of the file say about a module with these faults."""
 
-    def run(*bugs: str, cases: Any = (*_AES, *_RSA), value: bytes | None = _KEK) -> dict[str, str]:
+    def run(
+        *bugs: str,
+        cases: Any = (*_AES, *_RSA, _PRIVATE_KEY),
+        value: bytes | None = _KEK,
+    ) -> dict[str, str]:
         module = _Module(*bugs)
         keys = WrapKeys(_WRAPPING, value, _ORDINARY, _VALUE, _HOST_KEY)
         store: Any = SimpleNamespace(keys=lambda _rs: keys)
@@ -222,15 +276,21 @@ def outcomes(monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[str, str]]:
             "read_rsa_public_key_or_xfail": lambda *_args, **_given: module.key.public_key(),
         }.items():
             monkeypatch.setattr(tested, name, stand_in)
-        rs, found = SimpleNamespace(raw=None, sh=1, slot_id=0), {}
+        monkeypatch.setattr(_wrap_keys, "sign_single", module.sign)
+        rs = SimpleNamespace(raw=None, sh=1, slot_id=0, has_mechanism=lambda _name: True)
+        found = {}
         for case in cases:
             tests: Any = tested.TestAes() if case in _AES else tested.TestRsa()
+            if case is _PRIVATE_KEY:
+                tests = tested.TestPrivateKey()
             for short, test in (
                 ("wrap", tests.test_host_opens_the_wrapped_key),
                 ("unwrap", tests.test_module_opens_a_key_wrapped_by_the_host),
             ):
                 try:
-                    if case in _RSA and short == "unwrap":
+                    if case is _PRIVATE_KEY:
+                        test(rs)
+                    elif case in _RSA and short == "unwrap":
                         test(rs, case)
                     else:
                         test(rs, store, case)
@@ -247,7 +307,7 @@ def outcomes(monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[str, str]]:
     return run
 
 
-def _all(outcome: str, cases: Any = (*_AES, *_RSA)) -> dict[str, str]:
+def _all(outcome: str, cases: Any = (*_AES, *_RSA, _PRIVATE_KEY)) -> dict[str, str]:
     return {f"{case.name} {way}": outcome for case in cases for way in ("wrap", "unwrap")}
 
 
@@ -289,8 +349,53 @@ def test_older_parameters_are_the_second_choice(outcomes: Any) -> None:
     ]
 
 
+def test_the_length_for_ccm_is_the_second_choice(outcomes: Any) -> None:
+    """The length was wanted for C_UnwrapKey before version 3.2, which wants a zero."""
+    cases = [case for case in _AES if case.name == "AES_CCM"]
+    assert outcomes(cases=cases) == _all("pass", cases)
+    assert get_notes() == []
+    assert outcomes("older CCM", cases=cases) == _all("pass", cases)
+    assert [note.description.split()[:3] for note in get_notes()] == [
+        ["C_UnwrapKey", "with", "AES_CCM"]
+    ]
+
+
+def test_an_error_with_the_older_parameters_is_not_lost(outcomes: Any) -> None:
+    """The first answer was a refusal, and the second one says that the token is broken."""
+    cases = [case for case in _AES if case.older is not None]
+    outcomes("broken with older parameters", cases=cases)
+    assert [record.actual_ckr for record in C.get_records()] == ["CKR_DEVICE_ERROR"] * 4
+
+
+@pytest.mark.parametrize(
+    ("bug", "wrong"),
+    [
+        ("a block too much", {"AES_ECB wrap", "AES_CBC wrap", "AES_CTR wrap", "AES_CTS wrap"}),
+        ("a zero in front", {"RSA_X_509 wrap"}),
+        ("small temporary key", {"RSA_AES_KEY_WRAP wrap", "private key wrap"}),
+    ],
+)
+def test_the_wrapped_key_has_the_form_of_the_standard(
+    outcomes: Any, bug: str, wrong: set[str]
+) -> None:
+    """The host could open these, and another application need not be so patient."""
+    found = outcomes(bug)
+    assert {name for name, outcome in found.items() if outcome == "wrong_result"} == wrong
+
+
+def test_the_hybrid_mechanism_is_for_private_keys(outcomes: Any) -> None:
+    """The standard promises CKM_RSA_AES_KEY_WRAP for "a target asymmetric key" only."""
+    found = outcomes("only private keys")
+    assert found == {
+        **_all("pass"),
+        "RSA_AES_KEY_WRAP wrap": "skip",
+        "RSA_AES_KEY_WRAP unwrap": "skip",
+    }
+
+
 def test_a_refusal_is_an_expected_failure(outcomes: Any) -> None:
-    assert outcomes("refuses") == _all("xfail")
+    hybrid = dict.fromkeys(("RSA_AES_KEY_WRAP wrap", "RSA_AES_KEY_WRAP unwrap"), "skip")
+    assert outcomes("refuses") == {**_all("xfail"), **hybrid}
 
 
 def test_what_cannot_be_compared_is_said(outcomes: Any) -> None:
@@ -319,3 +424,36 @@ def test_the_unwrapped_key_is_the_wrapped_one(
     else:
         check()
     assert len(get_notes()) == (outcome == "note")
+
+
+_OLDER_TESTS = [
+    name for name in dir(test_rsa_extended.TestRSAAESKeyWrap) if name.startswith("test_")
+]
+
+
+@pytest.mark.parametrize("name", _OLDER_TESTS)
+@pytest.mark.parametrize(
+    ("code", "ended"),
+    [
+        (int(CKR_KEY_NOT_WRAPPABLE), pytest.skip.Exception),
+        (int(CKR_DEVICE_ERROR), pytest.xfail.Exception),
+    ],
+)
+def test_a_secret_key_need_not_be_wrapped(
+    monkeypatch: pytest.MonkeyPatch, name: str, code: int, ended: Any
+) -> None:
+    def refuse(*_args: Any, **_given: Any) -> bytes:
+        raise CkrAssertionError("refused", code, "C_WrapKey")
+
+    for each, stand_in in {
+        "_rsa_keypair": lambda *_args, **_given: (_PUBLIC, _PRIVATE),
+        "_make_extractable_aes": lambda *_args: _ORDINARY,
+        "read_attributes": lambda *_args: {CKA_VALUE: _VALUE},
+        "wrap_key": refuse,
+        "destroy_quietly": lambda *_args: None,
+    }.items():
+        monkeypatch.setattr(test_rsa_extended, each, stand_in)
+    rs = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    test: Any = getattr(test_rsa_extended.TestRSAAESKeyWrap(), name)
+    with pytest.raises(ended):
+        test(*((rs, None) if "p11_config" in test.__code__.co_varnames else (rs,)))

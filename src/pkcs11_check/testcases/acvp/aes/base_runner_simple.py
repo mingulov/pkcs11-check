@@ -408,8 +408,8 @@ def _note_multipart_length(update_fn: str, final_fn: str, given: int, wanted: in
             kind="crypto",
             label=label,
             operation=update_fn,
-            expected=wanted,
-            actual=given,
+            expected=f"{wanted} bytes",
+            actual=f"{given} bytes",
             spec_ref="PKCS#11 v3.2, tables 109 and 110",
             summary=f"{summary} (reported once)",
         )

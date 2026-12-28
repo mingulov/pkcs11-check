@@ -16,7 +16,8 @@ from functools import cache
 from typing import Any, NamedTuple, Protocol
 
 import pytest
-from cryptography.exceptions import InvalidTag
+from cryptography.exceptions import InvalidTag, UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
@@ -45,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_SENSITIVE,
+    CKA_SIGN,
     CKA_TOKEN,
     CKA_UNWRAP,
     CKA_VALUE_LEN,
@@ -52,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKF_UNWRAP,
     CKF_WRAP,
     CKK_AES,
+    CKK_RSA,
     CKM_AES_CBC,
     CKM_AES_CBC_PAD,
     CKM_AES_CCM,
@@ -64,6 +67,7 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_OAEP,
     CKM_RSA_X_509,
     CKM_SHA256,
+    CKO_PRIVATE_KEY,
     CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
     CKR_MECHANISM_PARAM_INVALID,
@@ -74,7 +78,15 @@ from pkcs11_check.testcases._negotiation import negotiate_request
 from pkcs11_check.testcases._oaep import oaep_with, with_usable_oaep
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._usable_sizes import AES, RSA, with_usable_size
-from pkcs11_check.testcases._wrap_keys import HOST_KEY, KeyStore, value_or_cipher
+from pkcs11_check.testcases._wrap_keys import (
+    HOST_KEY,
+    KeyStore,
+    check_rsa_private_key,
+    pkcs8,
+    skip_if_only_for_private_keys,
+    value_or_cipher,
+)
+from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     import_rsa_public_key_negotiated,
@@ -85,7 +97,15 @@ pytestmark = [pytest.mark.keymgmt, pytest.mark.wrap, pytest.mark.crossverify]
 
 _BLOCK = 16
 _TAG = 16
+#: Bytes of the AES key that CKM_RSA_AES_KEY_WRAP makes for each wrapped key.
+_TEMPORARY_KEY = 32
 _AES_KEY: dict[int, Any] = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
+_PRIVATE_KEY: dict[int, Any] = {
+    CKA_CLASS: CKO_PRIVATE_KEY,
+    CKA_KEY_TYPE: CKK_RSA,
+    CKA_TOKEN: False,
+    CKA_SIGN: True,
+}
 _READABLE: dict[int, Any] = {CKA_ENCRYPT: True, CKA_EXTRACTABLE: True, CKA_SENSITIVE: False}
 
 _iv_numbers = itertools.count(1)
@@ -224,22 +244,35 @@ def _new_iv(size: int) -> bytes:
 def _with_aes[Made](
     case: _AesCase, iv: bytes, size: int, function: str, use: Callable[[PackedMechanism], Made]
 ) -> Made:
-    """``use`` with the parameter of ``case``, or with the older one after a refusal of that."""
-    try:
-        return use(case.packed(iv, size))
-    except CkrAssertionError as exc:
-        if case.older is None or exc.rv not in (CKR_ARGUMENTS_BAD, CKR_MECHANISM_PARAM_INVALID):
-            raise
+    """``use`` with the parameter of ``case``, or with an older one after a refusal of that."""
+    tries: list[tuple[str, PackedMechanism, bool]] = [("", case.packed(iv, size), False)]
+    if case.mechanism == CKM_AES_CCM and function == "C_UnwrapKey":
+        # "Set the message/data length ulDataLen to Zero" (v3.2, section 6.13.5). Without the
+        # length, an older module may find no key at all in the data.
+        text = "refuses the length 0 and takes the length of the key"
+        tries = [("", case.packed(iv, 0), True), (text, case.packed(iv, size), False)]
+    if case.older is not None:
+        text = "refuses the parameter structure for wrapping and takes the one for encryption"
+        tries.append((text, case.older(iv, size), False))
+    first: CkrAssertionError | None = None
+    for text, packed, any_refusal in tries:
         try:
-            made = use(case.older(iv, size))
-        except CkrAssertionError:
-            raise exc from None
-        note(
-            f"{function} with {case.name} refuses the parameter structure for wrapping and takes "
-            "the one for encryption, as in older versions of the standard",
-            ComplianceLevel.STANDARD,
-        )
+            made = use(packed)
+        except CkrAssertionError as exc:
+            if not refuses_the_request(exc.rv):
+                raise  # the token is broken, whatever it said before
+            first = first or exc
+            if any_refusal or exc.rv in (CKR_ARGUMENTS_BAD, CKR_MECHANISM_PARAM_INVALID):
+                continue
+            break
+        if text:
+            note(
+                f"{function} with {case.name} {text}, as in older versions of the standard",
+                ComplianceLevel.STANDARD,
+            )
         return made
+    assert first is not None
+    raise first from None
 
 
 def _known_wrapping_value(value: bytes | None) -> bytes:
@@ -346,6 +379,8 @@ class _RsaRaw:
 
     def open(self, blob: bytes) -> bytes:
         assert isinstance(self.key, rsa.RSAPrivateKey)
+        if len(blob) != self.key.key_size // 8:
+            raise ValueError(f"{len(blob)} bytes and a modulus of {self.key.key_size // 8}")
         numbers = self.key.private_numbers()
         block = pow(int.from_bytes(blob, "big"), numbers.d, numbers.public_numbers.n)
         return block.to_bytes(self.key.key_size // 8, "big")
@@ -358,13 +393,16 @@ class _RsaAes:
     oaep: _RsaPadding
 
     def seal(self, value: bytes) -> bytes:
-        middle = bytes(range(0x80, 0xA0))
+        middle = bytes(range(0x80, 0x80 + _TEMPORARY_KEY))
         return self.oaep.seal(middle) + aes_key_wrap_with_padding(middle, value)
 
     def open(self, blob: bytes) -> bytes:
         size = self.oaep.key.key_size // 8
+        middle = self.oaep.open(blob[:size])
+        if len(middle) != _TEMPORARY_KEY:
+            raise ValueError(f"a temporary key of {len(middle)} bytes, not {_TEMPORARY_KEY}")
         try:
-            return aes_key_unwrap_with_padding(self.oaep.open(blob[:size]), blob[size:])
+            return aes_key_unwrap_with_padding(middle, blob[size:])
         except InvalidUnwrap as exc:
             raise ValueError("the second part is no AES key wrap") from exc
 
@@ -397,7 +435,7 @@ def _with_rsa[Made](case: _RsaCase, key: _RsaKey, asked: str, use: _Use[Made]) -
     sha256 = oaep_with(CKM_SHA256)
     if case.mechanism == CKM_RSA_AES_KEY_WRAP:
         host = _RsaAes(_RsaPadding(key, sha256.padding))
-        return use(mech_rsa_aes_key_wrap(256, "sha256"), host)
+        return use(mech_rsa_aes_key_wrap(8 * _TEMPORARY_KEY, "sha256"), host)
     if case.name != "RSA_PKCS_OAEP":
         return use(sha256.packed, _RsaPadding(key, sha256.padding))
     return with_usable_oaep(
@@ -454,6 +492,7 @@ class TestRsa:
         try:
             blob, host = _with_rsa(case, private, "wrap", wrap)
         except CkrAssertionError as exc:
+            skip_if_only_for_private_keys(case.mechanism, exc)
             if claim_refusal_passes(exc, rs, probe_key=f"{case.name}:wrap"):
                 return
         finally:
@@ -490,12 +529,117 @@ class TestRsa:
             try:
                 bits, key = _with_rsa(case, host_key, "unwrap", unwrap)
             except CkrAssertionError as exc:
+                skip_if_only_for_private_keys(case.mechanism, exc)
                 if claim_refusal_passes(exc, rs, probe_key=f"{case.name}:unwrap"):
                     return
             _check_unwrapped(rs, case.name, key, HOST_KEY[: bits // 8])
         finally:
             destroy_quietly(rs.raw, rs.sh, public)
             destroy_quietly(rs.raw, rs.sh, private)
+
+
+class TestPrivateKey:
+    """CKM_RSA_AES_KEY_WRAP with the target of the standard, an asymmetric key.
+
+    It is wrapped as PKCS #8 (PKCS#11 v3.2, sections 6.1.19 and 6.7).
+    """
+
+    CASE = _RsaCase("RSA_AES_KEY_WRAP", CKM_RSA_AES_KEY_WRAP)
+
+    @pytest.mark.needs_function("C_WrapKey")
+    def test_host_opens_the_wrapped_key(self, p11_module_session: Any) -> None:
+        rs = p11_module_session
+        skip_unless_mechanism_flag(rs, self.CASE.mechanism, CKF_WRAP)
+        label = f"{self.CASE.name}: another implementation opens the wrapped private key"
+        host_half, wrapping = _public_half(rs)
+        handles = [wrapping]
+        try:
+            pair = gen_rsa_keypair_or_xfail(
+                rs,
+                2048,
+                KeyUse.SIGN,
+                public_attrs={CKA_TOKEN: False},
+                private_attrs={CKA_TOKEN: False, CKA_EXTRACTABLE: True},
+            )
+            handles.extend(pair)
+            public = read_rsa_public_key_or_xfail(rs, pair[0], label="RSA key to wrap")
+
+            def wrap(packed: PackedMechanism, host: _Host) -> tuple[bytes, _Host]:
+                mechanism = self.CASE.mechanism
+                blob = wrap_key(rs.raw, rs.sh, wrapping, pair[1], mechanism, mech_param=packed)
+                return blob, host
+
+            try:
+                blob, host = _with_rsa(self.CASE, host_half, "wrap", wrap)
+            except CkrAssertionError as exc:
+                if claim_refusal_passes(exc, rs, probe_key=f"{self.CASE.name}:wrap private key"):
+                    return
+            try:
+                opened: Any = serialization.load_der_private_key(host.open(blob), password=None)
+                found = opened.public_key().public_numbers()
+                wrong = "" if found == public.public_numbers() else "it gets another key"
+            except (UnsupportedAlgorithm, ValueError) as exc:
+                wrong = f"it opens no private key ({str(exc) or type(exc).__name__})"
+            if wrong:
+                fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label=label,
+                    operation="C_WrapKey",
+                    mechanism=f"CKM_{self.CASE.name}",
+                    expected="the private key as PKCS #8",
+                    actual=wrong,
+                    summary=f"another implementation cannot use the private key that C_WrapKey "
+                    f"wrapped with {self.CASE.name}: {wrong}",
+                )
+        finally:
+            for handle in handles:
+                destroy_quietly(rs.raw, rs.sh, handle)
+
+    @pytest.mark.needs_function("C_UnwrapKey")
+    def test_module_opens_a_key_wrapped_by_the_host(self, p11_module_session: Any) -> None:
+        rs = p11_module_session
+        mechanism = self.CASE.mechanism
+        skip_unless_mechanism_flag(rs, mechanism, CKF_UNWRAP)
+        label = f"{self.CASE.name}: private key wrapped by another implementation"
+        handles = list(
+            gen_rsa_keypair_or_xfail(
+                rs,
+                2048,
+                KeyUse.WRAP,
+                public_attrs={CKA_WRAP: True, CKA_TOKEN: False},
+                private_attrs={CKA_UNWRAP: True, CKA_TOKEN: False},
+            )
+        )
+        try:
+            host_half = read_rsa_public_key_or_xfail(rs, handles[0], label="RSA key to wrap with")
+
+            def unwrap(packed: PackedMechanism, host: _Host) -> tuple[int, int]:
+                def open_key(bits: int) -> int:
+                    blob = host.seal(pkcs8(_host_rsa_key(bits)))
+                    attrs = _PRIVATE_KEY
+                    return unwrap_key(
+                        rs.raw, rs.sh, handles[1], blob, mechanism, attrs=attrs, mech_param=packed
+                    )
+
+                return with_usable_size(RSA, 2048, open_key, asked=(label,))
+
+            try:
+                bits, key = _with_rsa(self.CASE, host_half, "unwrap", unwrap)
+            except CkrAssertionError as exc:
+                if claim_refusal_passes(exc, rs, probe_key=f"{self.CASE.name}:unwrap private key"):
+                    return
+            handles.append(key)
+            try:
+                check_rsa_private_key(
+                    rs, key, _host_rsa_key(bits), label=label, mechanism=f"CKM_{self.CASE.name}"
+                )
+            except CkrAssertionError as exc:
+                if claim_refusal_passes(exc, rs, probe_key="SHA256_RSA_PKCS:unwrapped key"):
+                    return
+        finally:
+            for handle in handles:
+                destroy_quietly(rs.raw, rs.sh, handle)
 
 
 # --- both ---
@@ -547,8 +691,8 @@ def _check_wrapped(rs: Any, name: str, host: _Host, blob: bytes, ordinary: int, 
         in_front = isinstance(host, _RsaRaw)
         value = opened[-size:] if in_front else opened[:size]
         rest = opened[:-size] if in_front else opened[size:]
-        filled = in_front or (isinstance(host, _Mode) and host.fill == "zeros")
-        if len(value) != size or any(rest) or (rest and not filled):
+        zeros = -size % _BLOCK if isinstance(host, _Mode) and host.fill == "zeros" else 0
+        if len(value) != size or any(rest) or (len(rest) != zeros and not in_front):
             wrong = f"it gets {len(opened)} bytes that are not the key of {size} bytes"
         elif (compared := value_or_cipher(rs, ordinary, value)) is None:
             _not_compared("C_WrapKey")

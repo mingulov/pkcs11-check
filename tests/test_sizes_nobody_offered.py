@@ -568,3 +568,76 @@ def test_a_module_that_does_not_tell_its_sizes_gets_the_usual_one() -> None:
     """C_GetMechanismInfo may be missing in its function list."""
     missing = SimpleNamespace(raw=SimpleNamespace(), slot_id=0)
     assert normal_size(missing, AES, 128) == 128
+
+
+PRIME = b"\xc1" + bytes(range(255))
+X942 = int(ck.CKM_X9_42_DH_DERIVE)
+PRIVATE, PUBLIC = int(ck.CKO_PRIVATE_KEY), int(ck.CKO_PUBLIC_KEY)
+
+
+@pytest.mark.parametrize(
+    ("object_class", "key_type", "attrs", "bits"),
+    [
+        # The prime counts, and not the private exponent (v3.2, sections 6.2.11 and 6.4.14).
+        (PRIVATE, ck.CKK_DSA, {ck.CKA_PRIME: PRIME, ck.CKA_VALUE: bytes(32)}, 2048),
+        (PRIVATE, ck.CKK_DH, {ck.CKA_PRIME: PRIME, ck.CKA_VALUE: bytes(32)}, 2048),
+        (PRIVATE, ck.CKK_X9_42_DH, {ck.CKA_PRIME: PRIME, ck.CKA_VALUE: bytes(32)}, 2048),
+        (PUBLIC, ck.CKK_DH, {ck.CKA_PRIME: PRIME, ck.CKA_VALUE: bytes(255)}, 2048),
+        # The public key counts, also for a private key (sections 6.67.5, 6.68.5 and 6.69.5).
+        (
+            PRIVATE,
+            ck.CKK_ML_DSA,
+            {ck.CKA_PARAMETER_SET: ck.CKP_ML_DSA_65, ck.CKA_VALUE: bytes(4032)},
+            1952 * 8,
+        ),
+        (
+            PRIVATE,
+            ck.CKK_ML_KEM,
+            {ck.CKA_PARAMETER_SET: ck.CKP_ML_KEM_512, ck.CKA_VALUE: bytes(1632)},
+            800 * 8,
+        ),
+        (
+            PRIVATE,
+            ck.CKK_SLH_DSA,
+            {ck.CKA_PARAMETER_SET: ck.CKP_SLH_DSA_SHA2_256S, ck.CKA_VALUE: bytes(128)},
+            64 * 8,
+        ),
+        (PRIVATE, ck.CKK_ML_DSA, {ck.CKA_SEED: bytes(32), ck.CKA_VALUE: bytes(4032)}, None),
+        (PRIVATE, ck.CKK_ML_DSA, {ck.CKA_PARAMETER_SET: 99, ck.CKA_VALUE: bytes(4032)}, None),
+        (PUBLIC, ck.CKK_ML_DSA, {ck.CKA_VALUE: bytes(1952)}, 1952 * 8),
+        (int(ck.CKO_SECRET_KEY), ck.CKK_AES, {ck.CKA_VALUE: bytes(24)}, 192),
+    ],
+)
+def test_a_key_has_the_size_that_the_token_announces(
+    object_class: int, key_type: int, attrs: dict[Any, Any], bits: int | None
+) -> None:
+    template = {ck.CKA_CLASS: object_class, ck.CKA_KEY_TYPE: key_type, **attrs}
+    asked = recipes.size_asked("C_CreateObject", None, template)
+    assert (asked and asked.bits) == bits
+
+
+@pytest.mark.parametrize(("largest", "outcome"), [(2048, "xfail"), (1024, "skipped")])
+def test_a_refused_exponent_is_not_a_small_key(largest: int, outcome: str) -> None:
+    """A private key for Diffie-Hellman has a value of 32 bytes and a prime of 2048 bits."""
+    module = _module(
+        "refuses_objects", {X942: (1024, largest)}, int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+    )
+    template = {
+        ck.CKA_CLASS: PRIVATE,
+        ck.CKA_KEY_TYPE: ck.CKK_X9_42_DH,
+        ck.CKA_PRIME: PRIME,
+        ck.CKA_VALUE: bytes(32),
+    }
+
+    def test(rs: Any) -> None:
+        recipes.create_object(rs.raw, rs.sh, template)
+
+    assert _run(_judged(test), _Session(module))[0] == outcome
+
+
+def test_an_error_of_the_module_is_no_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first key is refused with a code for the size, and the second one breaks the token."""
+    rs = _Session(_module("refuses_objects", {ECB: (16, 16)}, int(ck.CKR_ATTRIBUTE_VALUE_INVALID)))
+    monkeypatch.setattr(secret_keys, "_answer", lambda *_args: int(ck.CKR_DEVICE_ERROR))
+    with pytest.raises(pytest.xfail.Exception, match="CKR_DEVICE_ERROR"):
+        secret_keys.test_create_without_value_len(rs, "aes")

@@ -38,7 +38,7 @@ from pkcs11_check.raw.recipes import (
     import_rsa_public_key,
     sign_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_DECRYPT,
@@ -69,6 +69,7 @@ from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._so_login import guard_user_lockout
 from pkcs11_check.testcases._subprocess_preamble import wrong_pin_like
+from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -440,6 +441,12 @@ class TestWeakKeySizeAcceptance:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
 
+def _raise_unless_refused(rv: int) -> None:
+    """A login that broke is an error of the token, and not only the end of the measurement."""
+    if not refuses_the_request(rv):
+        expect_rv(rv, CKR_OK, operation="C_Login")
+
+
 @pytest.mark.destructive
 class TestPinTimingSideChannel:
     """Analyse whether PIN validation timing leaks information."""
@@ -479,6 +486,7 @@ class TestPinTimingSideChannel:
                 t1 = time.perf_counter_ns()
                 if rv_ok != CKR_OK:
                     # Cannot measure, and without a good login a wrong PIN counts for the lock
+                    _raise_unless_refused(rv_ok)
                     return
                 correct_times.append(t1 - t0)
                 logout_quietly(rs.raw, rs.sh)
@@ -492,6 +500,7 @@ class TestPinTimingSideChannel:
                     return  # Cannot measure
                 if rv_bad != CKR_PIN_INCORRECT:
                     # Unexpected error -- abort measurement
+                    _raise_unless_refused(rv_bad)
                     return
                 wrong_times.append(t1 - t0)
 

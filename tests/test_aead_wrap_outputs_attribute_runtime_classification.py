@@ -21,6 +21,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_WRAPPED_KEY_INVALID,
 )
 from pkcs11_check.testcases import test_aead_wrap_outputs as aead
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
@@ -328,7 +329,7 @@ def test_missing_target_value_uses_constant_ccm_data_length(
 
     aead.test_ccm_wrap_generated_nonce_roundtrip(_rs("AES_CCM"), object(), "3.2")
 
-    assert calls == {"generated": [16, 16], "unwrap": [16, 16]}
+    assert calls == {"generated": [16, 16], "unwrap": [0, 0]}
     assert destroyed == [12, 12, 10, 11]
     assert C.get_records()[0].mechanism is None
     assert "producer_mechanism=CKM_AES_CCM" in C.get_records()[0].label
@@ -463,6 +464,8 @@ class _WrapToken:
         self.gcm = name == "AES_GCM"
         self.asked: list[int] = []
         self.unwraps = 0
+        #: The length in the parameter that CCM opens a key with.
+        self.opens_with = 0
 
     def used_iv(self, generator: int, call: int) -> bytes:
         return call.to_bytes(12, "big")
@@ -488,13 +491,26 @@ class _WrapToken:
     def _aad(self) -> bytes:
         return b"gcm wrap generated iv" if self.gcm else b"ccm wrap generated nonce"
 
-    def unwrap(self, *_args: Any, wrapped_key: bytes, mech_param: bytes, **_kwargs: Any) -> int:
+    def unwrap(
+        self, *_args: Any, wrapped_key: bytes, mech_param: tuple[bytes, int], **_kwargs: Any
+    ) -> int:
+        nonce, length = mech_param
+        if not self.gcm and length != self.opens_with:
+            raise CkrAssertionError("length", int(CKR_WRAPPED_KEY_INVALID))
         self.unwraps += 1
         try:
-            assert self._cipher().decrypt(mech_param, wrapped_key, self._aad()) == _TARGET
+            assert self._cipher().decrypt(nonce, wrapped_key, self._aad()) == _TARGET
         except InvalidTag:
             raise CkrAssertionError("tag", int(CKR_ENCRYPTED_DATA_INVALID)) from None
         return 12
+
+
+class _OpensAsBefore(_WrapToken):
+    """C_UnwrapKey with CCM wants the length of the key, as before version 3.2."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.opens_with = len(_TARGET)
 
 
 class _GenerateRestarts(_WrapToken):
@@ -529,6 +545,7 @@ class _RefusesBoth(_WrapToken):
     ("kind", "outcome", "label"),
     [
         (_WrapToken, None, ""),
+        (_OpensAsBefore, None, ""),
         (_GenerateRestarts, pytest.fail.Exception, "used twice (CKG_GENERATE)"),
         (_WritesOnlyFirst, pytest.fail.Exception, "(CKG_GENERATE)"),
         (_SecondIsWrong, pytest.fail.Exception, "does not open with the reported tag and IV"),
@@ -544,8 +561,10 @@ def test_both_generators_of_a_real_wrap(
     monkeypatch.setattr(aead, "_require_wrap_flags", lambda *_args: None)
     monkeypatch.setattr(aead, "wrap_key", token.wrap)
     monkeypatch.setattr(aead, "unwrap_key_for_mechanism_roundtrip", token.unwrap)
-    monkeypatch.setattr(aead, "mech_gcm_wrap", lambda _mech, iv, **_kwargs: iv)
-    monkeypatch.setattr(aead, "mech_ccm_wrap", lambda _mech, iv, **_kwargs: iv)
+    monkeypatch.setattr(aead, "mech_gcm_wrap", lambda _mech, iv, **_kwargs: (iv, 0))
+    monkeypatch.setattr(
+        aead, "mech_ccm_wrap", lambda _mech, iv, data_len, **_kwargs: (iv, data_len)
+    )
     monkeypatch.setattr(aead, "read_attributes", lambda *_args: {CKA_VALUE: _TARGET})
     monkeypatch.setattr(aead, "destroy_quietly", lambda *_args: None)
     test = (

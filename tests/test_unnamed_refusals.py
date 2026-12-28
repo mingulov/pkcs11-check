@@ -225,6 +225,9 @@ def test_a_chain_that_gives_other_lengths(held: int, at_the_end: int, wanted: st
         mct._raise_multipart_faults()
 
     assert outcome(chain) == wanted
+    if wanted != "pass":
+        record = C.get_records()[-1]
+        assert "bytes" in str(record.expected_ckr) and "bytes" in str(record.actual_ckr)
     assert outcome(chain) == "pass" or wanted == "fail"
 
 

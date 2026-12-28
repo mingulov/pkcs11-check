@@ -15,6 +15,7 @@ import pytest
 from pkcs11_check._vector_effect import VectorCase
 from pkcs11_check.classification import classify, fail_as, set_mechanism, xfail_as
 from pkcs11_check.raw.pack_mechanisms import mech_sign_context
+from pkcs11_check.raw.parameter_sets import PUBLIC_KEY_BYTES
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     import_pqc_private_key,
@@ -109,18 +110,8 @@ _PARAM_SET_MAP: dict[str, int] = {
 # never import input: without this a short key reaches import, the provider
 # rejects it with CKR_KEY_SIZE_RANGE, and the import xfail hides the defect.
 _SLH_DSA_PUBKEY_LEN: dict[str, int] = {
-    "SLH-DSA-SHA2-128s": 32,
-    "SLH-DSA-SHA2-128f": 32,
-    "SLH-DSA-SHAKE-128s": 32,
-    "SLH-DSA-SHAKE-128f": 32,
-    "SLH-DSA-SHA2-192s": 48,
-    "SLH-DSA-SHA2-192f": 48,
-    "SLH-DSA-SHAKE-192s": 48,
-    "SLH-DSA-SHAKE-192f": 48,
-    "SLH-DSA-SHA2-256s": 64,
-    "SLH-DSA-SHA2-256f": 64,
-    "SLH-DSA-SHAKE-256s": 64,
-    "SLH-DSA-SHAKE-256f": 64,
+    name: PUBLIC_KEY_BYTES[int(CKK_SLH_DSA), int(parameter_set)]
+    for name, parameter_set in _PARAM_SET_MAP.items()
 }
 
 # import-audit D3 boundary: SLH-DSA is advertised when these sites run (has_mechanism gate

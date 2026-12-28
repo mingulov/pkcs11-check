@@ -58,6 +58,7 @@ from .pack import (
     template,
     template_ptr_count,
 )
+from .parameter_sets import PUBLIC_KEY_BYTES, SIZED_BY_THE_PUBLIC_KEY
 from .rng_evidence import observe_rng_flag
 from .rv import (
     NO_REASON_RVS,
@@ -304,6 +305,20 @@ def _max_module_output_bytes() -> int:
     return parsed
 
 
+#: What an output buffer has before the call. With zeros there, a module that writes nothing
+#: would give the right answer to every vector with an answer of zeros.
+_FILL = 0xC7
+#: A larger buffer is not filled, since a module can ask for one of any size.
+_FILLED_UP_TO = 1 << 20
+
+
+def _unwritten(size: int) -> ctypes.Array[ctypes.c_ubyte]:
+    buffer = (ctypes.c_ubyte * size)()
+    if size <= _FILLED_UP_TO:
+        ctypes.memset(buffer, _FILL, size)
+    return buffer
+
+
 def _alloc_module_output(size: int, *, what: str) -> ctypes.Array[ctypes.c_ubyte]:
     """Allocate a ``CK_BYTE * size`` output buffer sized from a module-reported length.
 
@@ -323,7 +338,7 @@ def _alloc_module_output(size: int, *, what: str) -> ctypes.Array[ctypes.c_ubyte
             f"cap is {cap} bytes, override with {MAX_MODULE_OUTPUT_BYTES_ENV})"
         )
     try:
-        return (ctypes.c_ubyte * size)()
+        return _unwritten(size)
     except (OverflowError, MemoryError) as exc:
         raise ImplausibleModuleLengthError(
             f"{what}: module reported an implausible output length ({size} bytes)"
@@ -588,9 +603,10 @@ _MAY_BE_ABOUT_THE_BUFFER = (
 
 
 def _keep_output(refused: CkrAssertionError, function: str, buffer: Any) -> None:
-    """Keep what a refused decryption or wrap wrote: before the call the buffer was zero."""
+    """Keep what a refused decryption or wrap wrote, with zeros behind it."""
     if function in ("C_Decrypt", "C_WrapKey"):
-        refused.__dict__["output_left"] = bytes(buffer)
+        written = bytes(buffer).rstrip(bytes([_FILL]))
+        refused.__dict__["output_left"] = written.ljust(len(buffer), b"\0")
 
 
 def output_left_by(refused: BaseException | None) -> bytes:
@@ -643,7 +659,7 @@ def _two_call_output(
         # Required for modules where passing NULL on the first
         # call either fails to set the output length or consumes the operation state.
         out_len = CK_ULONG(output_size_hint)
-        out_buf = (ctypes.c_ubyte * output_size_hint)()
+        out_buf = _unwritten(output_size_hint)
         rv = fn(*args, out_buf, byref(out_len))
         if (
             retry_on_buffer_too_small
@@ -826,19 +842,33 @@ def size_asked(
 ) -> SizeAsked | None:
     """The size of the key that ``templates`` describe, or None if they do not tell it."""
     attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
-    curve, bits = attrs.get(CKA_EC_PARAMS), _length_in_bits(attrs)
-    if curve is not None:
-        bits = curve_bits(curve) if isinstance(curve, bytes) else None
-    elif bits is None:
-        prime, prime_bits = attrs.get(CKA_PRIME), attrs.get(CKA_PRIME_BITS)
-        if isinstance(prime, bytes):
-            bits = len(prime.lstrip(b"\0")) * 8
-        elif isinstance(prime_bits, int):
-            bits = prime_bits
-    key_type = attrs.get(CKA_KEY_TYPE)
+    bits, key_type = _announced_bits(attrs), attrs.get(CKA_KEY_TYPE)
     if bits is None:
         return None
     return SizeAsked(function, mechanism, key_type if isinstance(key_type, int) else None, bits)
+
+
+def _announced_bits(attrs: Mapping[int, object]) -> int | None:
+    """The size as C_GetMechanismInfo counts it for this type of key.
+
+    That is the length of CKA_VALUE for a secret key only. For Diffie-Hellman and DSA it is the
+    prime, and for the post-quantum keys the public key, also if ``attrs`` describe a private one.
+    """
+    if (curve := attrs.get(CKA_EC_PARAMS)) is not None:
+        return curve_bits(curve) if isinstance(curve, bytes) else None
+    if isinstance(prime := attrs.get(CKA_PRIME), bytes):
+        return len(prime.lstrip(b"\0")) * 8
+    key_type = attrs.get(CKA_KEY_TYPE)
+    if attrs.get(CKA_CLASS) == CKO_PRIVATE_KEY and key_type in SIZED_BY_THE_PUBLIC_KEY:
+        parameter_set = attrs.get(CKA_PARAMETER_SET)
+        if not isinstance(key_type, int) or not isinstance(parameter_set, int):
+            return None
+        length = PUBLIC_KEY_BYTES.get((key_type, parameter_set))
+        return None if length is None else length * 8
+    if (bits := _length_in_bits(attrs)) is not None:
+        return bits
+    prime_bits = attrs.get(CKA_PRIME_BITS)
+    return prime_bits if isinstance(prime_bits, int) else None
 
 
 def _length_in_bits(attrs: Mapping[int, object]) -> int | None:
@@ -1862,7 +1892,8 @@ def _look_for_a_refused_size(
             rv = raw.C_Sign(session, to_ubyte_buf(data), len(data), out, byref(out_len))
         else:
             for part in data:
-                raw.C_SignUpdate(session, to_ubyte_buf(part), len(part))
+                if raw.C_SignUpdate(session, to_ubyte_buf(part), len(part)) != CKR_OK:
+                    return  # it says nothing about the size
             rv = raw.C_SignFinal(session, out, byref(out_len))
         if rv == CKR_OK:
             if out_len.value <= length:
@@ -4602,6 +4633,7 @@ def encapsulate_key(
     # H-6: route the module-reported size through the capped allocator -- a raw
     # ctypes alloc here let a garbage ct_len OOM the runner with no diagnosis.
     ct_buf = _alloc_module_output(ct_len.value, what="C_EncapsulateKey")
+    made_by_the_question = first_call_handle if rv == CKR_OK else 0
     rv = raw.C_EncapsulateKey(
         session,
         mech.byref(),
@@ -4611,6 +4643,8 @@ def encapsulate_key(
         byref(ct_len),
         byref(key_handle),
     )
+    if made_by_the_question and (rv != CKR_OK or key_handle.value != made_by_the_question):
+        destroy_quietly(raw, session, made_by_the_question)  # the caller learns of one key only
     expect_rv(rv, CKR_OK, context="C_EncapsulateKey")
     # Use the handle returned by whichever call actually created the key.
     final_handle = key_handle.value if key_handle.value else first_call_handle

@@ -18,7 +18,9 @@ Mechanisms not covered here (skipped with clear message):
 
 from __future__ import annotations
 
+import ctypes
 import os
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -91,12 +93,15 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._genuine_data import valid_key_inside
 from pkcs11_check.testcases._gost_keys import gost_key
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._mechanism_requirements import skip_unless_mechanism_flag
 from pkcs11_check.testcases._named_length import output_after_a_query
 from pkcs11_check.testcases._oaep import with_usable_param
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
+from pkcs11_check.testcases._wrap_keys import open_with_ccm_length
+from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.conftest import (
     reject_or_classify,
     unwrap_key_for_mechanism_roundtrip,
@@ -396,6 +401,21 @@ def _make_wrap_mech_param(entry: MechEntry, target: int = 0) -> Any:
     return None
 
 
+def _open_with(entry: MechEntry, wrapped_with: Any, unwrap: Callable[[Any], int]) -> int:
+    """``unwrap`` with the parameter that wrapped the key, for CCM with the length it wants."""
+    if entry.config is None or entry.config.param_recipe.style != "ccm":
+        return unwrap(wrapped_with)
+    params = wrapped_with.params
+    nonce = ctypes.string_at(params.pNonce, params.ulNonceLen)
+    mac_len = int(params.ulMACLen)
+    return open_with_ccm_length(
+        int(params.ulDataLen),
+        lambda length: unwrap(
+            mech_ccm_wrap(CKM(entry.mech_id), nonce, data_len=length, mac_len=mac_len)
+        ),
+    )
+
+
 def _wrap_output_size_hint(entry: MechEntry) -> int:
     if _AES_KEY_WRAP_KWP_MECH_ID and int(entry.mech_id) == _AES_KEY_WRAP_KWP_MECH_ID:
         return 64
@@ -579,8 +599,10 @@ def _check_with_encryption(
     mechanism = CKM(entry.mech_id)
     try:
         encrypted = encrypt_single(rs.raw, rs.sh, key, mechanism, value, mech_param=mech_param)
-    except CkrAssertionError:  # audit-ok: the tests of the encryption judge its refusal
-        return
+    except CkrAssertionError as exc:
+        if not refuses_the_request(exc.rv):
+            raise
+        return  # audit-ok: the tests of the encryption judge its refusal
     if encrypted != wrapped:
         fail_as(
             "wrong_result",
@@ -745,16 +767,23 @@ class TestMechWrapRoundtrip:
             # Raw RSA unwrap needs the key length supplied in the template
             # because CKM_RSA_X_509 wraps only the raw key value bytes.
             try:
-                unwrapped_key = unwrap_key_for_mechanism_roundtrip(
-                    rs,
-                    p11_config,
-                    unwrapping_key=unwrap_handle,
-                    wrapped_key=wrapped_blob,
-                    mechanism=CKM(mech_id),
-                    attrs=unwrap_attrs,
-                    mech_param=mech_param,
-                    purpose=f"{entry.mech_name} wrap/unwrap roundtrip",
-                )
+                purpose = f"{entry.mech_name} wrap/unwrap roundtrip"
+                with valid_key_inside(purpose):
+                    unwrapped_key = _open_with(
+                        entry,
+                        mech_param,
+                        lambda param: unwrap_key_for_mechanism_roundtrip(
+                            rs,
+                            p11_config,
+                            unwrapping_key=unwrap_handle,
+                            wrapped_key=wrapped_blob,
+                            mechanism=CKM(mech_id),
+                            attrs=unwrap_attrs,
+                            mech_param=param,
+                            purpose=purpose,
+                            holds_valid_key=False,  # judged here, after the last try
+                        ),
+                    )
             except AssertionError as exc:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:unwrap"):
                     return
