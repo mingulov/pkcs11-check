@@ -331,10 +331,10 @@ class TestEngagedProbe:
         )
         assert probe.status == "error"
         assert "1234" not in probe.detail
-        assert "[redacted]" in probe.detail
+        assert "<redacted>" in probe.detail
         blob = counters.evidence_path.read_bytes().decode("utf-8")
         assert "1234" not in blob
-        assert "[redacted]" in blob
+        assert "<redacted>" in blob
 
     def test_error_detail_straddling_pin_scrubs_before_truncate(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -380,7 +380,7 @@ class TestEngagedProbe:
             counters=counters,
         )
         assert probe.status == "error"
-        assert probe.detail == "[redacted]"
+        assert probe.detail == "<redacted>"
         blob = counters.evidence_path.read_bytes().decode("utf-8")
         assert "1234" not in blob
 
@@ -390,15 +390,15 @@ class TestEngagedProbe:
 
         assert _scrub_pin(b"provider said boom", b"") == b"provider said boom"
         assert _scrub_pin(b"a b c", b" ") == b"a b c"
-        assert _scrub_pin(b"used 1234 here", b"1234") == b"used [redacted] here"
-        assert _scrub_pin(b"pin ab\rcd x", b"ab\rcd") == b"pin [redacted] x"
+        assert _scrub_pin(b"used 1234 here", b"1234") == b"used <redacted> here"
+        assert _scrub_pin(b"pin ab\rcd x", b"ab\rcd") == b"pin <redacted> x"
 
     def test_scrub_pin_text_never_nests_markers(self) -> None:
         """R26 nit: identical spellings apply once (short PIN "a" vs
-        the "a" inside its own "[redacted]" marker)."""
+        the "a" inside its own "<redacted>" marker)."""
         from pkcs11_check.core.doctor_probe import _scrub_pin_text
 
-        assert _scrub_pin_text("use a here", b"a") == "use [redacted] here"
+        assert _scrub_pin_text("use a here", b"a") == "use <redacted> here"
 
     def test_error_detail_cr_pin_scrubs_before_decoding(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -420,10 +420,10 @@ class TestEngagedProbe:
             counters=counters,
         )
         assert probe.status == "error"
-        assert probe.detail == "pin [redacted] leaked"
+        assert probe.detail == "pin <redacted> leaked"
         blob = counters.evidence_path.read_bytes().decode("utf-8")
         assert "ab\rcd" not in blob
-        assert "ab" not in blob.replace("[redacted]", "X")
+        assert "ab" not in blob.replace("<redacted>", "X")
 
     def test_error_detail_invalid_byte_pin_scrubs_before_decoding(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -446,9 +446,9 @@ class TestEngagedProbe:
             counters=counters,
         )
         assert probe.status == "error"
-        assert probe.detail == "pin [redacted] leaked"
+        assert probe.detail == "pin <redacted> leaked"
         blob = counters.evidence_path.read_bytes().decode("utf-8")
-        assert "ab" not in blob.replace("[redacted]", "X")
+        assert "ab" not in blob.replace("<redacted>", "X")
         assert "cd leaked" not in blob
 
     def test_json_detail_scrubs_pin(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -467,7 +467,7 @@ class TestEngagedProbe:
             timeout=5,
             counters=counters,
         )
-        assert (probe.status, probe.detail) == ("ok", "used [redacted]")
+        assert (probe.status, probe.detail) == ("ok", "used <redacted>")
 
     def test_pin_shaped_like_status_keeps_verdict(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -508,7 +508,7 @@ class TestEngagedProbe:
             timeout=5,
             counters=counters,
         )
-        assert probe.detail == "used [redacted] and ab\ufffdcd"
+        assert probe.detail == "used <redacted> and ab\ufffdcd"
         _patch_child(
             monkeypatch,
             _FakeProbeChild(
@@ -523,7 +523,7 @@ class TestEngagedProbe:
             timeout=5,
             counters=counters,
         )
-        assert probe.detail == "saw [redacted] and [redacted]"
+        assert probe.detail == "saw <redacted> and <redacted>"
 
     def test_login_status_passes_through_while_counts_fold(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

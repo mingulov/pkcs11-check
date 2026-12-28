@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pkcs11_check.core._secrets import Secret, hide_pins
 from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.crash_codes import (
     ctypes_access_violation_code,
@@ -362,7 +363,7 @@ def probe_login(
             pass  # finalize is best-effort during a probe
 
 
-_REDACTED = "[redacted]"
+_REDACTED = "<redacted>"
 
 
 def _real_pins(pins: Iterable[bytes]) -> set[bytes]:
@@ -378,19 +379,14 @@ def _scrub_pin(data: bytes, *pins: bytes) -> bytes:
     invalid bytes for U+FFFD), letting fragments of an exotic PIN leak
     past an exact match. An empty or blank PIN scrubs nothing (no-op,
     never corrupts or mangles).
-
-    All PINs go in one pass, the longest first. One after the other, a PIN that is
-    a part of another one would leave the rest of it, and the second pass could
-    also match inside the mark of the first.
     """
-    found = sorted(_real_pins(pins), key=len, reverse=True)
-    if not found:
-        return data
-    return re.sub(b"|".join(map(re.escape, found)), _REDACTED.encode(), data)
+    text = data.decode("utf-8", "surrogateescape")
+    spellings = {pin.decode("utf-8", "surrogateescape") for pin in _real_pins(pins)}
+    return _scrub(text, spellings, pins).encode("utf-8", "surrogateescape")
 
 
 def _scrub_pin_text(detail: str, *pins: bytes) -> str:
-    """Redact the PINs from a decoded JSON detail (R25-1), in one pass as `_scrub_pin`.
+    """Redact the PINs from a decoded JSON detail (R25-1).
 
     Stdout parses intact (bytes-scrubbing it would rewrite JSON
     structure, including the verdict status itself); the decoded
@@ -405,10 +401,22 @@ def _scrub_pin_text(detail: str, *pins: bytes) -> str:
         for pin in _real_pins(pins)
         for errors in ("replace", "surrogateescape")
     }
+    return _scrub(detail, spellings, pins)
+
+
+def _scrub(text: str, spellings: set[str], pins: Iterable[bytes]) -> str:
+    """Hide the PINs as in every other output, and here also a short one inside other text.
+
+    `hide_pins` knows the bytes of a PIN in a dump and as escapes. The rest goes in one pass,
+    the longest first. One after the other, a PIN that is a part of another one would leave
+    the rest of it, and the second pass could also match inside the mark of the first.
+    """
     if not spellings:
-        return detail
-    found = sorted(spellings, key=len, reverse=True)
-    return re.sub("|".join(map(re.escape, found)), _REDACTED, detail)
+        return text
+    secrets = {Secret(pin.decode("utf-8", "replace"), pin) for pin in _real_pins(pins)}
+    hidden = hide_pins(text, {secret for secret in secrets if len(secret.data) > 3})
+    found = re.compile("|".join(map(re.escape, sorted(spellings, key=len, reverse=True))))
+    return _REDACTED.join(found.sub(_REDACTED, part) for part in hidden.split(_REDACTED))
 
 
 def run_login_probe_subprocess(

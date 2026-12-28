@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import asdict
@@ -378,7 +379,7 @@ def test_no_part_of_either_pin_is_left(one: str, other: str, turned: bool) -> No
     if turned:
         pins.reverse()
     said = f"user={one}, so={other}." if one.strip() else f"so={other}."
-    clean = "user=[redacted], so=[redacted]." if one.strip() else "so=[redacted]."
+    clean = "user=<redacted>, so=<redacted>." if one.strip() else "so=<redacted>."
     assert doctor_probe._scrub_pin(said.encode(), *pins) == clean.encode()
     assert doctor_probe._scrub_pin_text(said, *pins) == clean
 
@@ -387,8 +388,28 @@ def test_no_part_of_either_pin_is_left(one: str, other: str, turned: bool) -> No
 def test_a_pin_that_is_no_text_is_found_in_every_spelling(errors: str) -> None:
     pins = (b"12\xff4", b"12\xff4\xfe78")
     said = "|".join(pin.decode("utf-8", errors) for pin in pins)
-    assert doctor_probe._scrub_pin_text(said, *pins) == "[redacted]|[redacted]"
-    assert doctor_probe._scrub_pin(b"|".join(pins), *pins) == b"[redacted]|[redacted]"
+    assert doctor_probe._scrub_pin_text(said, *pins) == "<redacted>|<redacted>"
+    assert doctor_probe._scrub_pin(b"|".join(pins), *pins) == b"<redacted>|<redacted>"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "00000000  31 32 33 34 35 36 37 38                          12345678",
+        "pin = 0x31, 0x32, 0x33, 0x34",
+        "3132333435363738",
+        r"\x31\x32\x33\x34",
+    ],
+)
+def test_the_bytes_of_a_pin_are_hidden_as_in_every_output(said: str) -> None:
+    """A call log shows them so, and `doctor` is run to report a module that ends at the login."""
+    for pins in ([b"1234", b"12345678"], [b"12345678", b"1234"]):
+        for hidden in (
+            doctor_probe._scrub_pin(said.encode(), *pins).decode(),
+            doctor_probe._scrub_pin_text(said, *pins),
+        ):
+            assert "<redacted>" in hidden
+            assert not re.search(r"31.{0,4}32|1234", hidden)
 
 
 def test_the_output_of_the_probe_shows_no_part_of_a_pin(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -409,4 +430,4 @@ def test_the_output_of_the_probe_shows_no_part_of_a_pin(monkeypatch: pytest.Monk
         probe = doctor_probe.run_login_probe_subprocess(
             Path("m.so"), interface="auto", slot=0, pin=b"1234", timeout=60, so_pin=b"12345678"
         )
-        assert probe.detail == "tried [redacted] and [redacted]"
+        assert probe.detail == "tried <redacted> and <redacted>"
