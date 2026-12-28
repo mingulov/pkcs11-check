@@ -204,6 +204,7 @@ reason = "self_contradiction"
 kind = "lifecycle"
 operation = "C_VerifyInit"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+params = { curve = "secp256r1" }
 
 [[case]]
 nodeid = 'testcases/test_ec_known_answers.py::test_ecdsa_signature_of_another_implementation[ECDSA-SigVer-1.0-tc155]'
@@ -220,6 +221,7 @@ reason = "self_contradiction"
 kind = "lifecycle"
 operation = "C_VerifyInit"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+vector_id = "ECDSA-SigVer-1.0-tc160"
 
 [[case]]
 nodeid = 'testcases/test_ec_known_answers.py::test_ecdsa_with_a_digest_shorter_than_the_order'
@@ -244,6 +246,8 @@ reason = "self_contradiction"
 kind = "lifecycle"
 operation = "C_VerifyInit"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+source = "rsa_pss_sha256.json"
+vector_id = "rsa_pss_sha256_0"
 
 [[case]]
 nodeid = 'testcases/test_verify_operability.py::TestVerifyOperability::test_module_verify_operability[RSA-PKCS1v15-SHA256]'
