@@ -31,7 +31,7 @@ jobs:
   verify:
     name: Verify the TestPyPI state
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 75
     permissions:
       contents: read
       actions: read

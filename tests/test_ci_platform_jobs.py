@@ -152,6 +152,7 @@ def test_linux_s390x_checks_the_byte_order_the_findings_and_the_counts() -> None
         "check_native_arch.py s390x",
         'sys.byteorder == "big"',
         "--require-hashes --no-build",
+        "-p no:hypothesispytest",
         'check_run_floor.py "$meta"',
         'check_smoke_results.py "$smoke"',
         'check_run_floor.py "$smoke"',
