@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from ctypes import sizeof, string_at
+from ctypes import c_ubyte, sizeof, string_at
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -116,7 +117,10 @@ TESTS: list[Callable[[Any], None]] = [
 def test_the_object_that_is_left_is_the_finding(
     test: Callable[[Any], None], code: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(lengths, "free_memory", lambda: None)  # this module makes no copy
+    # This module looks only at the length, and not every system has 4 GiB for the value.
+    monkeypatch.setattr(lengths, "free_memory", lambda: None)
+    memory = SimpleNamespace(ptr=(c_ubyte * 4096)())
+    monkeypatch.setattr(lengths, "demand_zero_region", lambda _length: memory)
     known_state.forget_everything()
     clean, leaving = Module(False, int(code)), Module(True, int(code))
     assert outcome(lambda: test(_session(clean))) != "fail"  # type: ignore[arg-type]
