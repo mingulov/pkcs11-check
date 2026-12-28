@@ -9,6 +9,7 @@ needs a Windows host).
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -170,6 +171,39 @@ def test_crash_reaps_grandchild_and_preserves_signal(tmp_path: Path) -> None:
         while not _pid_dead(grandchild) and time.monotonic() < deadline:
             time.sleep(0.1)
         assert _pid_dead(grandchild), "crash descendant still alive"
+    finally:
+        _reap_safety_net(grandchild)
+
+
+@needs_posix
+@pytest.mark.parametrize("finished", [False, True])
+@pytest.mark.parametrize("code", [0, 1, 5])
+def test_an_exit_code_of_pytest_counts_only_if_pytest_finished(
+    tmp_path: Path, code: int, finished: bool
+) -> None:
+    """A module can end the process with such a code too."""
+    pid_file, log = tmp_path / "grandchild.pid", tmp_path / "report.jsonl"
+    if finished:
+        record = {"$report_type": "SessionFinish", "exitstatus": code}
+        log.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    script = (
+        "import os, subprocess, sys, time; "
+        f"subprocess.Popen([sys.executable, '-c', {_SLEEPER!r}, {str(pid_file)!r}]); "
+        + _SPAWN_WAIT.format(pidfile=str(pid_file))
+        + f"os._exit({code})"
+    )
+    rc, _, _, _ = _run_subprocess_tee(
+        [sys.executable, "-c", script, "--report-log", str(log)],
+        env={"PATH": "/usr/bin:/bin"},
+        timeout=30,
+    )
+    assert rc == code and pid_file.exists()
+    grandchild = int(pid_file.read_text(encoding="utf-8"))
+    try:
+        deadline = time.monotonic() + 10
+        while not finished and not _pid_dead(grandchild) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert _pid_dead(grandchild) is not finished
     finally:
         _reap_safety_net(grandchild)
 

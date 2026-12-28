@@ -2077,7 +2077,10 @@ def _run_subprocess_tee(
         # (the branch above). A self-exit 124 is upgraded to a timeout by the
         # caller only with positive watchdog evidence, never here.
         timed_out = False
-        if proc.returncode not in {0, 1, 5}:
+        log = _report_log_of(cmd)
+        if proc.returncode not in {0, 1, 5} or (
+            log is not None and not _finished_with(log, proc.returncode)
+        ):
             # F-022: abnormal exits (crash, abrupt self-exit) contain the group
             # so stragglers cannot hold sessions or token state across units.
             # Clean exits are left alone. Best-effort: the child is reaped.
@@ -2254,6 +2257,12 @@ def _device_gone_file(folder: str, worker: str) -> Path:
     return Path(folder, f"device-gone-{worker}")
 
 
+def _report_log_of(cmd: Sequence[str]) -> Path | None:
+    """The report log that a command of pytest writes."""
+    place = cmd.index("--report-log") + 1 if "--report-log" in cmd else len(cmd)
+    return Path(cmd[place]) if place < len(cmd) else None
+
+
 def _finished_with(log: Path, returncode: int) -> bool:
     """Whether the last session in the log finished with this code: the usual case, and quick."""
     last = b""
@@ -2387,13 +2396,9 @@ def _run_outer_tee(
     if _shard_binding_ctx is not None:
         _apply_shard_allowlist_env(env, _shard_binding_ctx, target, alone=alone)
     # FW2: per-attempt cleanup-evidence sidecar next to the report log.
-    report_path: Path | None = None
-    if "--report-log" in cmd:
-        _rl_index = cmd.index("--report-log") + 1
-        if _rl_index < len(cmd):
-            report_path = Path(cmd[_rl_index])
-            env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(report_path))
-            env[PROGRESS_ENV] = str(progress_file_for(report_path))
+    if (report_path := _report_log_of(cmd)) is not None:
+        env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(report_path))
+        env[PROGRESS_ENV] = str(progress_file_for(report_path))
     else:
         env.pop(CLEANUP_EVIDENCE_ENV, None)
         env.pop(PROGRESS_ENV, None)
