@@ -2397,6 +2397,7 @@ def test_mech_wrap_kwp_uses_output_size_hint(
 
     monkeypatch.setattr(test_mech_wrap, "_build_aes_wrap_key", lambda *_args: 10)
     monkeypatch.setattr(test_mech_wrap, "_build_target_aes_key", lambda *_args: 20)
+    monkeypatch.setattr(test_mech_wrap, "_check_same_key", lambda *_args: None)
     monkeypatch.setattr(
         test_mech_wrap,
         "read_attributes",

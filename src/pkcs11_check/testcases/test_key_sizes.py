@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VALUE,
+    CKA_VALUE_LEN,
     CKA_VERIFY,
     CKF_DECRYPT,
     CKF_ENCRYPT,
@@ -53,7 +54,10 @@ from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._oaep import oaep_decrypt, oaep_encrypt
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
+from pkcs11_check.testcases._unwrapped_key import unwrapped_aes_key
+from pkcs11_check.testcases._usable_sizes import aes_len
 from pkcs11_check.testcases.conftest import (
+    assert_correct,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     skip_unless_mechanism_flag,
@@ -168,6 +172,31 @@ class TestAESKeySizes:
             )
             if exported is not MISSING_ATTRIBUTE:
                 assert exported == key_bytes
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+
+class TestUnwrappedKeySize:
+    """The size of a key that C_UnwrapKey made."""
+
+    def test_unwrapped_key_tells_its_length(self, p11_raw_session: Any) -> None:
+        """CKA_VALUE_LEN is the "length in bytes of key value", however the key was made."""
+        rs = p11_raw_session
+        key = unwrapped_aes_key(rs, {CKA_TOKEN: False, CKA_ENCRYPT: True})
+        label = "CKA_VALUE_LEN of an unwrapped AES key"
+        try:
+            read = read_attributes(rs.raw, rs.sh, key, [CKA_VALUE_LEN])
+            length = attr_or_record(
+                read, CKA_VALUE_LEN, label=label, inherit_mechanism=False, strict_delivery=True
+            )
+            if length is not MISSING_ATTRIBUTE:
+                assert_correct(
+                    actual=length,
+                    expected=aes_len(key),
+                    label=label,
+                    operation="C_UnwrapKey",
+                    kind="metadata",
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

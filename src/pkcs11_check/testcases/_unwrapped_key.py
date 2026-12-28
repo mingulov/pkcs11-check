@@ -18,7 +18,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
 )
 from pkcs11_check.testcases._genuine_data import valid_key_inside
-from pkcs11_check.testcases._usable_sizes import gen_aes_key
+from pkcs11_check.testcases._usable_sizes import gen_aes_key, sized_like
 from pkcs11_check.testcases._wrap_choice import (
     AES_CBC_PAD_WRAP,
     AES_KEY_WRAP,
@@ -29,7 +29,7 @@ from pkcs11_check.testcases.conftest import require_operational_aes_keygen
 
 
 def unwrapped_aes_key(rs: Any, attrs: dict[int, Any]) -> int:
-    """Wrap a new AES key and unwrap it with ``attrs``."""
+    """Wrap a new AES key and unwrap it with ``attrs``. The handle carries the size: `aes_len`."""
     way = wrap_mechanism_or_skip(
         rs,
         (AES_KEY_WRAP, AES_KEY_WRAP_KWP, AES_CBC_PAD_WRAP),
@@ -45,7 +45,7 @@ def unwrapped_aes_key(rs: Any, attrs: dict[int, Any]) -> int:
         blob = wrap_key(rs.raw, rs.sh, made[0], made[1], way.mechanism, mech_param=way.mech_param())
         wanted = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, **attrs}
         with valid_key_inside(f"CKM_{way.name}: AES key that the module wrapped"):
-            return unwrap_key(
+            key = unwrap_key(
                 rs.raw,
                 rs.sh,
                 made[0],
@@ -54,6 +54,7 @@ def unwrapped_aes_key(rs: Any, attrs: dict[int, Any]) -> int:
                 attrs=wanted,
                 mech_param=way.mech_param(),
             )
+        return sized_like(made[1], key)
     finally:
-        for key in made:
-            destroy_quietly(rs.raw, rs.sh, key)
+        for helper in made:
+            destroy_quietly(rs.raw, rs.sh, helper)

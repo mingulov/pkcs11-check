@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import ctypes
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -96,6 +97,7 @@ from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._genuine_data import valid_key_inside
 from pkcs11_check.testcases._gost_keys import gost_key
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._mechanism_requirements import skip_unless_mechanism_flag
 from pkcs11_check.testcases._named_length import output_after_a_query
 from pkcs11_check.testcases._oaep import with_usable_param
@@ -103,6 +105,7 @@ from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases._wrap_keys import open_with_ccm_length
 from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.conftest import (
+    assert_correct,
     reject_or_classify,
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
@@ -583,6 +586,32 @@ def _target_unwrap_attrs(entry: MechEntry, target: int = 0) -> dict[int, Any]:
     return attrs
 
 
+def _check_same_key(rs: Any, entry: MechEntry, key: int, value: bytes) -> None:
+    """The unwrapped ``key`` has the ``value`` that was wrapped, if the module gives it."""
+    label = f"{entry.mech_name}: key after wrapping and unwrapping"
+    after = read_value_if_given(rs, key, label=label, secret=True)
+    if after is not None:
+        assert_correct(
+            actual=after,
+            expected=value,
+            label=label,
+            operation="C_UnwrapKey",
+            mechanism=ckm_name(entry.mech_id),
+        )
+
+
+@contextmanager
+def _perhaps_another_key() -> Iterator[None]:
+    """The original key worked here. If the unwrapped one is refused, the unwrapping is in doubt."""
+    try:
+        yield
+    except CkrAssertionError as exc:
+        exc.did_before = (
+            "the key worked here before it was wrapped, so C_UnwrapKey may have made another one"
+        )
+        raise
+
+
 def _check_with_encryption(
     rs: Any, entry: MechEntry, key: int, wrapped: bytes, value: bytes | None, mech_param: Any
 ) -> None:
@@ -788,9 +817,13 @@ class TestMechWrapRoundtrip:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:unwrap"):
                     return
             assert unwrapped_key != 0, f"{entry.mech_name}: unwrap returned handle 0"
+            # A raw RSA block has the zeros in front too, see `_raw_rsa_unwrap_hint`.
+            if original_value is not None and config.input_constraint != "raw_block":
+                _check_same_key(rs, entry, unwrapped_key, original_value)
 
             # Decrypt with the unwrapped key -- must recover original plaintext
-            recovered = cipher.decrypt(rs, unwrapped_key, ciphertext)
+            with _perhaps_another_key():
+                recovered = cipher.decrypt(rs, unwrapped_key, ciphertext)
             diagnostic = ""
             if (
                 recovered != plaintext
