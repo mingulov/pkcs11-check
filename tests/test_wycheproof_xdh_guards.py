@@ -304,7 +304,7 @@ def test_xdh_setup_rejection_preserves_capability_disposition(
         ),
     )
 
-    monkeypatch.setattr(xdh, "_UNSUPPORTED_CURVE_OIDS", set())
+    monkeypatch.setattr(xdh, "_UNSUPPORTED_CURVE_OIDS", {})
     monkeypatch.setattr(xdh, "_IMPORTED_CURVE_OIDS", {xdh.X25519_OID})
     with pytest.raises(pytest.xfail.Exception, match="advertised but not operational"):
         xdh.test_xdh(_XdhSession(), None, f"synthetic:tc1-{result}", _vector(result))
@@ -319,8 +319,17 @@ def test_xdh_setup_rejection_preserves_capability_disposition(
         _vector(result),
         match="no mechanism for Montgomery curves is listed",
     )
-    assert xdh._UNSUPPORTED_CURVE_OIDS == {xdh.X25519_OID}
-    monkeypatch.setattr(xdh, "_UNSUPPORTED_CURVE_OIDS", set())
+    assert set(xdh._UNSUPPORTED_CURVE_OIDS) == {xdh.X25519_OID}
+    # The later vectors say why, and not only that the curve is missing.
+    assert_skips(
+        xdh.test_xdh,
+        _XdhSession(),
+        None,
+        f"synthetic:tc2-{result}",
+        _vector(result),
+        match="CKR_ATTRIBUTE_VALUE_INVALID",
+    )
+    monkeypatch.setattr(xdh, "_UNSUPPORTED_CURVE_OIDS", {})
     monkeypatch.setattr(_XdhSession, "has_mechanism", lambda _self, _name: True)
     with pytest.raises(pytest.xfail.Exception, match="advertised but not operational"):
         xdh.test_xdh(_XdhSession(), None, f"synthetic:tc1-{result}", _vector(result))
@@ -574,3 +583,21 @@ def test_acceptable_xdh_unexpected_derive_errors_propagate(
 
     assert classification.get_records() == []
     assert destroyed == [101]
+
+
+def test_a_fault_of_the_module_does_not_say_that_the_curve_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*_args: object, **_kwargs: object) -> int:
+        raise CkrAssertionError("C_CreateObject", int(CKR_DEVICE_ERROR))
+
+    monkeypatch.setattr(xdh, "provision_ec_private_key", broken)
+    monkeypatch.setattr(xdh, "_UNSUPPORTED_CURVE_OIDS", {})
+    monkeypatch.setattr(xdh, "_IMPORTED_CURVE_OIDS", set())
+    for number in (1, 2):
+        try:
+            with pytest.raises(pytest.xfail.Exception, match="advertised but not operational"):
+                xdh.test_xdh(_XdhSession(), None, f"synthetic:tc{number}-valid", _vector("valid"))
+        except pytest.skip.Exception as exc:
+            pytest.fail(f"skipped: {exc}")
+    assert not xdh._UNSUPPORTED_CURVE_OIDS

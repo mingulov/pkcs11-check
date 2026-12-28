@@ -1603,6 +1603,25 @@ class TestSessionCloseEffects:
             if not s1_closed:
                 close_session_quietly(rs.raw, s1)
 
+    @pytest.mark.parametrize("function", ["C_CloseSession", "C_GetSessionInfo"])
+    def test_a_closed_session_is_refused(self, p11_raw_session: Any, function: str) -> None:
+        """The handle names no session any more.
+
+        CKR_OK for a second close hides that a client mixed up its sessions. With threads the
+        handle may belong to another one by then.
+        """
+        rs = p11_raw_session
+        closed = open_alongside(rs, read_only_ok=True)
+        expect_rv(rs.raw.C_CloseSession(closed), CKR_OK, context="C_CloseSession")
+        more = (byref(CK_SESSION_INFO()),) if function == "C_GetSessionInfo" else ()
+        classify_negative_rv(
+            getattr(rs.raw, function)(closed, *more),
+            (CKR_SESSION_HANDLE_INVALID, CKR_SESSION_CLOSED),
+            label=f"{function} with the handle of a closed session",
+            kind="lifecycle",
+            operation=function,
+        )
+
     def test_close_session_destroys_its_session_objects(
         self, p11_raw_session: Any, p11_config: Any
     ) -> None:

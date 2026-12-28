@@ -154,11 +154,13 @@ def fail_if_done(
         fail_if_it_happened(rv, function=function, label=label, happened=lambda: found)
 
 
-def fail_if_left_over(rs: Any, rv: int, label: bytes, *, function: str = "C_CreateObject") -> None:
+def fail_if_left_over(
+    rs: Any, rv: int, label: bytes, *, asked: str, function: str = "C_CreateObject"
+) -> None:
     """Fail if ``function`` refused a bad template with ``rv``, but made the object.
 
     Only this template had ``label``, see `made_with_label`. Nothing was protected here, so a
-    module that cannot be searched is not blamed.
+    module that cannot be searched is not blamed. ``asked`` names the call and the defect.
     """
     if not refuses_the_request(rv):
         return
@@ -171,7 +173,7 @@ def fail_if_left_over(rs: Any, rv: int, label: bytes, *, function: str = "C_Crea
         fail_if_it_happened(
             rv,
             function=function,
-            label=f"{function} with a bad template",
+            label=asked,
             happened=lambda: found,
             kind="lifecycle",
         )

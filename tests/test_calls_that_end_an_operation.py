@@ -128,6 +128,78 @@ def test_a_final_that_keeps_the_operation_fails(operation: str) -> None:
         ending.test_final_ends_an_operation_in_one_part(_session(raw), operation)
 
 
+@pytest.mark.parametrize("operation", ["sign", "verify"])
+def test_a_function_that_the_module_does_not_have_ends_nothing(operation: str) -> None:
+    """v3.2: its stub "simply returns" the code."""
+    raw = _Module("final keeps it", final=int(ck.CKR_FUNCTION_NOT_SUPPORTED))
+    with pytest.raises(pytest.skip.Exception, match="C_(Sign|Verify)Final is not supported"):
+        ending.test_final_ends_an_operation_in_one_part(_session(raw), operation)
+    assert not raw.active
+
+
+class _WithoutParts:
+    """The cipher adds one to each byte. Update and Final are stubs."""
+
+    def __init__(self) -> None:
+        self.active: set[str] = set()
+
+    def _start(self, kind: str) -> int:
+        if kind in self.active:
+            return int(ck.CKR_OPERATION_ACTIVE)
+        self.active.add(kind)
+        return _OK
+
+    def _crypt(self, kind: str, data: Any, size: int, out: Any, length: Any) -> int:
+        self.active.discard(kind)
+        if data is None or length is None:
+            return int(ck.CKR_ARGUMENTS_BAD)
+        if size % 16:
+            return int(ck.CKR_DATA_LEN_RANGE)
+        step = 1 if kind == "encrypt" else -1
+        out[:size] = bytes((each + step) % 256 for each in data[:size])
+        length._obj.value = size
+        return _OK
+
+    def C_EncryptInit(self, *_args: Any) -> int:  # noqa: N802
+        return self._start("encrypt")
+
+    def C_DecryptInit(self, *_args: Any) -> int:  # noqa: N802
+        return self._start("decrypt")
+
+    def C_Encrypt(self, _session: int, *args: Any) -> int:  # noqa: N802
+        return self._crypt("encrypt", *args)
+
+    def C_Decrypt(self, _session: int, *args: Any) -> int:  # noqa: N802
+        return self._crypt("decrypt", *args)
+
+    def C_SessionCancel(self, *_args: Any) -> int:  # noqa: N802
+        self.active.clear()
+        return _OK
+
+    def _stub(self, *_args: Any) -> int:
+        return int(ck.CKR_FUNCTION_NOT_SUPPORTED)
+
+    C_EncryptUpdate = C_DecryptUpdate = C_EncryptFinal = C_DecryptFinal = _stub
+
+
+@pytest.mark.parametrize("operation", ["encrypt", "decrypt"])
+def test_a_cipher_without_parts_is_skipped_there(
+    monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    monkeypatch.setattr(ending, "gen_aes_key_or_xfail", lambda *_args, **_kwargs: 1)
+    raw = _WithoutParts()
+    in_parts = f"{operation} in parts, more than a block"
+    with pytest.raises(pytest.skip.Exception, match="Update is not supported"):
+        ending.test_refused_data_ends_the_encryption_or_decryption(_session(raw), in_parts)
+    assert not raw.active
+    null_argument = ending.test_null_argument_rejection_terminates_encrypt_decrypt_operation
+    for argument in ("input", "length"):
+        with pytest.raises(pytest.skip.Exception, match="Update is not supported"):
+            null_argument(_session(raw), operation, "update", argument)
+        assert not raw.active
+        null_argument(_session(raw), operation, "single", argument)
+
+
 def test_a_buffer_called_too_small_may_keep_the_signature() -> None:
     raw = _Module("final keeps it", final=int(ck.CKR_BUFFER_TOO_SMALL))
     ending.test_final_ends_an_operation_in_one_part(_session(raw), "sign")

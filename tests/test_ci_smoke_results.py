@@ -174,7 +174,8 @@ def test_smoke_accepts_real_positive_mixed_with_skip(tmp_path: Path) -> None:
 def test_functional_smoke_policy_is_gating(job: str) -> None:
     import yaml
 
-    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    source = ROOT / ".github/workflows" / ("macos.yml" if job == "meta-macos" else "ci.yml")
+    jobs = yaml.safe_load(source.read_text(encoding="utf-8"))["jobs"]
     steps = [
         s
         for s in jobs[job]["steps"]

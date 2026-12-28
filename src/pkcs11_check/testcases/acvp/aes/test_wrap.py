@@ -43,6 +43,7 @@ from pkcs11_check.testcases._operability import (
     OperabilityResult,
     classify_kat_clean_error,
     probe_operability,
+    refused_control,
     xfail_vacuous_reject,
 )
 from pkcs11_check.testcases.acvp.acvp_loader import require_acvp_vectors
@@ -121,10 +122,7 @@ def _canonical_wrap_probe(rs: Any, mech_name: str, direction: str) -> Operabilit
                 )
                 want = pt
         except CkrAssertionError as exc:
-            return OperabilityResult(
-                Operability.NOT_OPERATIONAL,
-                f"canonical {mech_name} {direction} rejected: {exc}",
-            )
+            return refused_control(exc, f"canonical {mech_name} {direction}")
         if got != want:
             return OperabilityResult(
                 Operability.WRONG_OUTPUT,

@@ -184,7 +184,10 @@ def _attribute(element: Element, *, reading: bool) -> Attribute:
             nested = tuple(_attribute(child, reading=False) for child in element.children)
             return Attribute(kind_of, result.name, kind, line, nested=nested)
         if kind == "array" and text is None:
-            family = "CKM" if result.name == "ALLOWED_MECHANISMS" else "number"
+            if any(child.name != "Type" for child in element.children):
+                raise ScenarioError(f"{result.name} has only Type elements", line)
+            is_mechanism = kind_of == int(types_std.CKA_ALLOWED_MECHANISMS)
+            family = "CKM" if is_mechanism else "number"
             items = tuple(_number(_value(child, family), child) for child in element.children)
             return Attribute(kind_of, result.name, kind, line, items=items)
         raise ScenarioError(f"{result.name} cannot have elements inside here", line)
@@ -555,9 +558,13 @@ def _expected(
     if kind in ("list", "find"):
         _only(element, _LENGTH, children=True)
         item_kind = {"SlotID": "slot", "Type": "CKM"}.get(parameter.item, "handle")
-        found = [Expected(f"{name}.length", name, "number", element.line, length=_length(element))]
-        if found[0].length is None:
-            found = []
+        length = _length(element)
+        count = None if length is not None and not element.children else len(element.children)
+        found = []
+        if kind == "find" and isinstance(length, int):
+            count = length  # Compared with the number of objects that the search found.
+        elif length is not None:
+            found.append(Expected(f"{name}.length", name, "number", element.line, length=length))
         for place, child in enumerate(element.children):
             if child.name != parameter.item:
                 raise ScenarioError(f"{name} has only {parameter.item} elements", child.line)
@@ -565,7 +572,7 @@ def _expected(
             found.append(
                 Expected(item, parameter.item, item_kind, child.line, _value(child, item_kind))
             )
-        return found, len(element.children)
+        return found, count
     if kind in ("out", "fill"):
         _only(element, _VALUE | _LENGTH)
         if len(element.attributes) != 1:

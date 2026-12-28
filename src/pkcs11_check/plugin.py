@@ -127,6 +127,9 @@ from pkcs11_check._plugin_report_attach import (
     _skip_refused_write as _skip_refused_write,
 )
 from pkcs11_check._plugin_report_attach import (
+    _skip_size_never_offered as _skip_size_never_offered,
+)
+from pkcs11_check._plugin_report_attach import (
     _skip_use_without_its_flag as _skip_use_without_its_flag,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -276,7 +279,12 @@ from pkcs11_check._vector_effect import (
 )
 from pkcs11_check.core import changed_pins, child_progress, device_gone
 from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
-from pkcs11_check.core._secrets import hide_pins, hide_pins_in, secret_values
+from pkcs11_check.core._secrets import (
+    Secret,
+    hide_pins,
+    hide_pins_in_properties,
+    secret_values,
+)
 from pkcs11_check.core.bounded_output import shorten
 from pkcs11_check.core.disabled_baseline import format_unresolved_moves
 from pkcs11_check.core.moved_tests import MovedTestsError
@@ -1325,10 +1333,10 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
         pytest.skip(reason)
 
 
-_SECRETS = pytest.StashKey[set[str]]()
+_SECRETS = pytest.StashKey[set[Secret]]()
 
 
-def _secrets_of(config: pytest.Config) -> set[str]:
+def _secrets_of(config: pytest.Config) -> set[Secret]:
     """The PINs and keys of the user, from each place that a run takes them from."""
     from pkcs11_check.config_layers import read_toml_settings
 
@@ -1342,19 +1350,21 @@ def _secrets_of(config: pytest.Config) -> set[str]:
     return known
 
 
-def _hide_pins_in_the_report(report: pytest.TestReport, secrets: set[str]) -> None:
+def _hide_pins_in_the_report(report: pytest.TestReport, secrets: set[Secret]) -> None:
     """The reason and the records of a test can have the output of a module in them."""
     if not secrets:
         return
     reason = report.longrepr
     if isinstance(reason, tuple):
-        report.longrepr = hide_pins_in(reason, secrets)
+        path, line, text = reason
+        report.longrepr = (path, line, hide_pins(text, secrets))
     elif reason is not None and (hidden := hide_pins(text := str(reason), secrets)) != text:
         report.longrepr = hidden
     if isinstance(expected := getattr(report, "wasxfail", None), str):
         report.wasxfail = hide_pins(expected, secrets)
     # Pytest uses one list for all reports of a test, so an unchanged one stays the same.
-    if (records := hide_pins_in(report.user_properties, secrets)) != report.user_properties:
+    records = hide_pins_in_properties(report.user_properties, secrets)
+    if records != report.user_properties:
         report.user_properties = records
 
 
@@ -1374,6 +1384,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
             _convert_missing_function_to_skip(report, call)
             _judge_unjudged_refusal(item, report, call)
         _skip_use_without_its_flag(item, report, call)
+        _skip_size_never_offered(item, report, call)
         _name_missing_function(report, call)
         _skip_for_want_of_a_function(report, call)
         _expect_function_that_works(report, call)

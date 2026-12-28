@@ -1066,6 +1066,19 @@ def test_a_duplicate_that_replaces_a_case_is_a_loss(
     assert moved["changed"] == [_name(CASES[2], p) for p in ("call", "setup", "teardown")]
 
 
+def test_a_moved_case_without_an_outcome_is_not_known(
+    ledger: Callable[..., Path], tmp_path: Path
+) -> None:
+    base, curr = _run(tmp_path / "a", OLD), _run(tmp_path / "b", NEW)
+    log = curr.with_name("report.jsonl")
+    text = log.read_text(encoding="utf-8")
+    log.write_text(text.replace(', "outcome": "passed"', "", 1), encoding="utf-8")
+    code, report, _ = _compare(base, curr)
+    assert code == 1
+    assert report["moved_files"][0]["cases"] == "unknown"
+    assert "without an outcome" in report["moved_files"][0]["problems"][0]
+
+
 def test_failed_moved_file_is_a_regression(ledger: Callable[..., Path], tmp_path: Path) -> None:
     code, report, _ = _compare(
         _run(tmp_path / "a", OLD), _run(tmp_path / "b", NEW, status="failed")

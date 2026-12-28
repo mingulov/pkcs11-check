@@ -20,7 +20,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import known_state
-from .rv import CkrAssertionError, last_call
+from .rv import CkrAssertionError, last_call, refusal_name
 from .types_std import (
     CK_ATTRIBUTE,
     CK_BBOOL,
@@ -35,8 +35,8 @@ from .types_std import (
 
 #: The PIN of the user by slot, in a buffer of C, which shows nothing when it is printed.
 _pins: dict[int, ctypes.Array[Any]] = {}
-#: The slots whose token refused such a login.
-_refused: set[int] = set()
+#: The slots whose token refused such a login, with its answer.
+_refused: dict[int, int] = {}
 #: The slots with a note about their keys.
 _noted: set[int] = set()
 
@@ -98,9 +98,8 @@ def _reads_true(raw: Any, session: int, key: int) -> bool:
     asked = CK_ATTRIBUTE(
         CKA_ALWAYS_AUTHENTICATE, ctypes.cast(ctypes.byref(value), ctypes.c_void_p), 1
     )
-    seen = last_call.seen, last_call.work
-    rv = raw.C_GetAttributeValue(session, key, ctypes.byref(asked), 1)
-    last_call.seen, last_call.work = seen  # the refusal is still what has to be judged
+    with last_call.kept():
+        rv = raw.C_GetAttributeValue(session, key, ctypes.byref(asked), 1)
     return bool(rv == CKR_OK and asked.ulValueLen == 1 and value.value)
 
 
@@ -125,13 +124,21 @@ def log_in(raw: Any, session: int, key: int, send: Callable[..., int] | None = N
     rv = raw.C_Login(session, *args) if send is None else send(*args)
     if rv not in (CKR_OK, CKR_OPERATION_NOT_INITIALIZED):
         _pins.pop(slot, None)
-        _refused.add(slot)
+        _refused[slot] = int(rv)
+
+
+def _tell_the_login(refused: CkrAssertionError, session: int) -> None:
+    slot = _slot(session)
+    if refused.rv == CKR_USER_NOT_LOGGED_IN and slot in _refused:
+        answer = refusal_name(_refused[slot])
+        refused.add_note(f"C_Login(CKU_CONTEXT_SPECIFIC) for such a key returned {answer}")
 
 
 def with_login[**P, T](use: Callable[P, T]) -> Callable[P, T]:
     """For a recipe ``use(raw, session, key, ...)`` that calls `log_in` after its C_*Init.
 
-    If the token refuses the operation because the key wants a login, it runs again.
+    If the token refuses the operation because the key wants a login, it runs again. If it
+    refused that login too, the error of the operation says so: its own code does not.
     """
 
     @functools.wraps(use)
@@ -142,7 +149,12 @@ def with_login[**P, T](use: Callable[P, T]) -> Callable[P, T]:
             given: dict[str, Any] = dict(zip(("raw", "session", "key"), args, strict=False))
             given |= kwargs
             if not wanted(given["raw"], given["session"], given["key"], exc.rv):
+                _tell_the_login(exc, given["session"])
                 raise
-        return use(*args, **kwargs)
+        try:
+            return use(*args, **kwargs)
+        except CkrAssertionError as exc:
+            _tell_the_login(exc, given["session"])
+            raise
 
     return again

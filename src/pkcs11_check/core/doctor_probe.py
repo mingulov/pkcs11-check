@@ -18,16 +18,20 @@ import re
 import subprocess
 import sys
 import warnings
-from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pkcs11_check.core._secrets import Secret, hide_pins
 from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.crash_codes import (
+    AT_THE_END,
     ctypes_access_violation_code,
     death_text,
     is_crash_returncode,
+    is_external_kill,
+    text_of_end,
 )
 from pkcs11_check.core.preflight import (
     PreflightCounters,
@@ -63,6 +67,9 @@ class LoginProbe:
     returncode: int | None = None
     #: The token refused a read/write session as write-protected, and opened a read-only one.
     write_protected: bool = False
+    #: What the module did after it had answered, in C_Finalize or when the process ended, if
+    #: that was a crash or an exit of its own. The answer counts all the same.
+    died_at_end: str | None = None
 
 
 def _probe_profile_login(
@@ -234,19 +241,69 @@ def probe_login(
     so_pin: bytes = b"",
     fresh_public_session: bool = False,
     expected_slot_id: int | None = None,
+    expected_identity: str | None = None,
+    answered: Callable[[LoginProbe], None] | None = None,
 ) -> LoginProbe:
     """Open the session that the tests use and attempt a single C_Login, mapping the result.
 
     Without a PIN only the session is tried. With ``so_pin`` a single login as security
-    officer follows, unless the user PIN was refused.
+    officer follows, unless the user PIN was refused. No PIN is sent if the token is not the
+    one of ``expected_identity`` (``fresh_public_session`` does not look at it). ``answered``
+    gets the result before C_Finalize, from which the module may not return.
     """
     from pkcs11_check.raw.api import RawPKCS11
+    from pkcs11_check.raw.types_std import CKR_OK
+
+    raw = RawPKCS11.from_lib(str(module), interface=interface)
+    initialized = raw.C_Initialize(None)
+    if fresh_public_session:
+        if initialized != CKR_OK:
+            return LoginProbe("error", f"Fresh C_Initialize returned 0x{initialized:08x}")
+        try:
+            result = _probe_profile_login(raw, slot, pin, expected_slot_id)
+        finally:
+            finalized = raw.C_Finalize(None)
+        if finalized != CKR_OK and result.status == "ok":
+            return LoginProbe("error", f"Profile C_Finalize returned 0x{finalized:08x}")
+        return result
+    try:
+        result = _ask_for_login(
+            raw,
+            slot,
+            pin,
+            so_pin=so_pin,
+            expected_slot_id=expected_slot_id,
+            expected_identity=expected_identity,
+        )
+        if answered is not None:
+            answered(result)
+        return result
+    finally:
+        try:
+            raw.C_Finalize(None)
+        except (AttributeError, OSError, ctypes.ArgumentError) as exc:
+            if ctypes_access_violation_code(exc) is not None:
+                raise
+            pass  # finalize is best-effort during a probe
+
+
+def _ask_for_login(
+    raw: RawPKCS11,
+    slot: int,
+    pin: bytes,
+    *,
+    so_pin: bytes,
+    expected_slot_id: int | None,
+    expected_identity: str | None,
+) -> LoginProbe:
+    """The questions of `probe_login` to an initialized module."""
     from pkcs11_check.raw.bootstrap import (
         UnconfirmedSessionHandleError,
         confirmed_session_handle,
         resolve_slot_id,
         session_handle_output,
         slot_positions,
+        target_not_confirmed,
     )
     from pkcs11_check.raw.types_std import (
         CK_NOTIFY,
@@ -263,106 +320,92 @@ def probe_login(
         CKU_USER,
     )
 
-    raw = RawPKCS11.from_lib(str(module), interface=interface)
-    initialized = raw.C_Initialize(None)
-    if fresh_public_session:
-        if initialized != CKR_OK:
-            return LoginProbe("error", f"Fresh C_Initialize returned 0x{initialized:08x}")
-        try:
-            result = _probe_profile_login(raw, slot, pin, expected_slot_id)
-        finally:
-            finalized = raw.C_Finalize(None)
-        if finalized != CKR_OK and result.status == "ok":
-            return LoginProbe("error", f"Profile C_Finalize returned 0x{finalized:08x}")
-        return result
+    slot_ids = slot_positions(raw, token_present=True)
+    if not 0 <= slot < len(slot_ids):
+        return LoginProbe(
+            "error",
+            f"slot index {slot} out of range ({len(slot_ids)} token-present slots)",
+        )
     try:
-        slot_ids = slot_positions(raw, token_present=True)
-        if not 0 <= slot < len(slot_ids):
-            return LoginProbe(
-                "error",
-                f"slot index {slot} out of range ({len(slot_ids)} token-present slots)",
+        slot_id = resolve_slot_id(slot_ids, slot)
+    except ValueError:
+        return LoginProbe("error", "Selected slot not confirmed; reselect the intended token.")
+    assert slot_id is not None
+    if expected_slot_id is not None and slot_id != expected_slot_id:
+        return LoginProbe("error", "Selected slot changed since discovery; reselect the token.")
+    if expected_identity is not None:
+        from pkcs11_check.core.target_binding import read_token
+
+        if read_token(raw, slot_id, with_slot_info=False).identity != expected_identity:
+            raise target_not_confirmed(
+                "another token is in the slot now, or its label and serial number "
+                "could not be read; no PIN was sent"
             )
-        try:
-            slot_id = resolve_slot_id(slot_ids, slot)
-        except ValueError:
-            return LoginProbe("error", "Selected slot not confirmed; reselect the intended token.")
-        assert slot_id is not None
-        if expected_slot_id is not None and slot_id != expected_slot_id:
-            return LoginProbe("error", "Selected slot changed since discovery; reselect the token.")
-        sess = session_handle_output()
-        kind = "read/write"
-        rv = raw.C_OpenSession(
-            slot_id, int(CKF_SERIAL_SESSION | CKF_RW_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
-        )
-        protected = LoginProbe("ok")
-        if rv == int(CKR_TOKEN_WRITE_PROTECTED):
-            info = CK_TOKEN_INFO()
-            known = raw.C_GetTokenInfo(slot_id, ctypes.byref(info)) == int(CKR_OK)
-            missing = known and not info.flags & CKF_WRITE_PROTECTED
-            protected = LoginProbe(
-                "ok", REASON + (FLAG_MISSING if missing else ""), write_protected=True
-            )
-            sess = session_handle_output()
-            kind = "read-only"
-            rv = raw.C_OpenSession(
-                slot_id, int(CKF_SERIAL_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
-            )
-        if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
-            return LoginProbe(
-                "token_not_recognized", "C_OpenSession returned CKR_TOKEN_NOT_RECOGNIZED"
-            )
-        if rv != int(CKR_OK):
-            return LoginProbe(
-                "error",
-                f"C_OpenSession returned {ckr_name(rv)} (0x{rv:08x}) for a {kind} session,"
-                " which the tests need",
-            )
-        try:
-            confirmed_session_handle(sess.value)
-        except UnconfirmedSessionHandleError as exc:
-            return LoginProbe("error", str(exc))
-        rv = int(CKR_OK)
-        if pin:
-            pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
-            rv = raw.C_Login(sess.value, int(CKU_USER), pin_buf, len(pin))
-        refusal = _pin_refusal(rv)
-        if rv == int(CKR_USER_TYPE_INVALID):
-            refusal = LoginProbe("pin_unusable", NO_USER)
+    sess = session_handle_output()
+    kind = "read/write"
+    rv = raw.C_OpenSession(
+        slot_id, int(CKF_SERIAL_SESSION | CKF_RW_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
+    )
+    protected = LoginProbe("ok")
+    if rv == int(CKR_TOKEN_WRITE_PROTECTED):
         info = CK_TOKEN_INFO()
-        at_reader = (
-            rv == int(CKR_ARGUMENTS_BAD)
-            and raw.C_GetTokenInfo(slot_id, ctypes.byref(info)) == int(CKR_OK)
-            and bool(info.flags & CKF_PROTECTED_AUTHENTICATION_PATH)
+        known = raw.C_GetTokenInfo(slot_id, ctypes.byref(info)) == int(CKR_OK)
+        missing = known and not info.flags & CKF_WRITE_PROTECTED
+        protected = LoginProbe(
+            "ok", REASON + (FLAG_MISSING if missing else ""), write_protected=True
         )
-        try:
-            if pin and rv == int(CKR_OK):
-                raw.C_Logout(sess.value)
-            if so_pin and refusal is None and not protected.write_protected:
-                refusal = _check_so_pin(raw, sess.value, slot_id, so_pin)
-            raw.C_CloseSession(sess.value)
-        except (AttributeError, OSError, ctypes.ArgumentError) as exc:
-            if ctypes_access_violation_code(exc) is not None:
-                raise
-            pass  # cleanup of the probe session is best-effort
-        if refusal is not None:
-            return refusal
-        if rv == int(CKR_OK):
-            return protected
-        if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
-            return LoginProbe("token_not_recognized")
-        if at_reader:
-            return LoginProbe("pin_unusable", PIN_AT_READER)
-        return _unclear_login(rv)
-    finally:
-        try:
-            raw.C_Finalize(None)
-        except (AttributeError, OSError, ctypes.ArgumentError) as exc:
-            if ctypes_access_violation_code(exc) is not None:
-                raise
-            pass  # finalize is best-effort during a probe
+        sess = session_handle_output()
+        kind = "read-only"
+        rv = raw.C_OpenSession(
+            slot_id, int(CKF_SERIAL_SESSION), None, CK_NOTIFY(), ctypes.byref(sess)
+        )
+    if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
+        return LoginProbe("token_not_recognized", "C_OpenSession returned CKR_TOKEN_NOT_RECOGNIZED")
+    if rv != int(CKR_OK):
+        return LoginProbe(
+            "error",
+            f"C_OpenSession returned {ckr_name(rv)} (0x{rv:08x}) for a {kind} session,"
+            " which the tests need",
+        )
+    try:
+        confirmed_session_handle(sess.value)
+    except UnconfirmedSessionHandleError as exc:
+        return LoginProbe("error", str(exc))
+    rv = int(CKR_OK)
+    if pin:
+        pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
+        rv = raw.C_Login(sess.value, int(CKU_USER), pin_buf, len(pin))
+    refusal = _pin_refusal(rv)
+    if rv == int(CKR_USER_TYPE_INVALID):
+        refusal = LoginProbe("pin_unusable", NO_USER)
+    info = CK_TOKEN_INFO()
+    at_reader = (
+        rv == int(CKR_ARGUMENTS_BAD)
+        and raw.C_GetTokenInfo(slot_id, ctypes.byref(info)) == int(CKR_OK)
+        and bool(info.flags & CKF_PROTECTED_AUTHENTICATION_PATH)
+    )
+    try:
+        if pin and rv == int(CKR_OK):
+            raw.C_Logout(sess.value)
+        if so_pin and refusal is None and not protected.write_protected:
+            refusal = _check_so_pin(raw, sess.value, slot_id, so_pin)
+        raw.C_CloseSession(sess.value)
+    except (AttributeError, OSError, ctypes.ArgumentError) as exc:
+        if ctypes_access_violation_code(exc) is not None:
+            raise
+        pass  # cleanup of the probe session is best-effort
+    if refusal is not None:
+        return refusal
+    if rv == int(CKR_OK):
+        return protected
+    if rv == int(CKR_TOKEN_NOT_RECOGNIZED):
+        return LoginProbe("token_not_recognized")
+    if at_reader:
+        return LoginProbe("pin_unusable", PIN_AT_READER)
+    return _unclear_login(rv)
 
 
-_REDACTED = "[redacted]"
+_REDACTED = "<redacted>"
 
 
 def _real_pins(pins: Iterable[bytes]) -> set[bytes]:
@@ -378,19 +421,14 @@ def _scrub_pin(data: bytes, *pins: bytes) -> bytes:
     invalid bytes for U+FFFD), letting fragments of an exotic PIN leak
     past an exact match. An empty or blank PIN scrubs nothing (no-op,
     never corrupts or mangles).
-
-    All PINs go in one pass, the longest first. One after the other, a PIN that is
-    a part of another one would leave the rest of it, and the second pass could
-    also match inside the mark of the first.
     """
-    found = sorted(_real_pins(pins), key=len, reverse=True)
-    if not found:
-        return data
-    return re.sub(b"|".join(map(re.escape, found)), _REDACTED.encode(), data)
+    text = data.decode("utf-8", "surrogateescape")
+    spellings = {pin.decode("utf-8", "surrogateescape") for pin in _real_pins(pins)}
+    return _scrub(text, spellings, pins).encode("utf-8", "surrogateescape")
 
 
 def _scrub_pin_text(detail: str, *pins: bytes) -> str:
-    """Redact the PINs from a decoded JSON detail (R25-1), in one pass as `_scrub_pin`.
+    """Redact the PINs from a decoded JSON detail (R25-1).
 
     Stdout parses intact (bytes-scrubbing it would rewrite JSON
     structure, including the verdict status itself); the decoded
@@ -405,10 +443,22 @@ def _scrub_pin_text(detail: str, *pins: bytes) -> str:
         for pin in _real_pins(pins)
         for errors in ("replace", "surrogateescape")
     }
+    return _scrub(detail, spellings, pins)
+
+
+def _scrub(text: str, spellings: set[str], pins: Iterable[bytes]) -> str:
+    """Hide the PINs as in every other output, and here also a short one inside other text.
+
+    `hide_pins` knows the bytes of a PIN in a dump and as escapes. The rest goes in one pass,
+    the longest first. One after the other, a PIN that is a part of another one would leave
+    the rest of it, and the second pass could also match inside the mark of the first.
+    """
     if not spellings:
-        return detail
-    found = sorted(spellings, key=len, reverse=True)
-    return re.sub("|".join(map(re.escape, found)), _REDACTED, detail)
+        return text
+    secrets = {Secret(pin.decode("utf-8", "replace"), pin) for pin in _real_pins(pins)}
+    hidden = hide_pins(text, {secret for secret in secrets if len(secret.data) > 3})
+    found = re.compile("|".join(map(re.escape, sorted(spellings, key=len, reverse=True))))
+    return _REDACTED.join(found.sub(_REDACTED, part) for part in hidden.split(_REDACTED))
 
 
 def run_login_probe_subprocess(
@@ -422,12 +472,14 @@ def run_login_probe_subprocess(
     fresh_public_session: bool = False,
     expected_slot_id: int | None = None,
     target_binding: str | None = None,
+    expected_identity: str | None = None,
     so_pin: bytes = b"",
 ) -> LoginProbe:
     """Run the login probe in a fresh subprocess (crash survival).
 
     ``target_binding`` makes the child re-confirm a URI selection before it opens
-    a session.
+    a session. ``expected_identity`` does it for a slot number: it is the digest of the
+    token information that the preflight found there.
 
     ``counters`` engages counter collection for the probe child (the
     test-path U1 probe, preflight unit / attempt 1); ``None`` (doctor)
@@ -453,6 +505,8 @@ def run_login_probe_subprocess(
     ]
     if expected_slot_id is not None:
         cmd.extend(["--expected-slot-id", str(expected_slot_id)])
+    if expected_identity is not None:
+        cmd.extend(["--expected-identity", expected_identity])
     if fresh_public_session:
         cmd.append("--fresh-public-session")
     # Output goes to files, so a process that the module leaves behind cannot
@@ -471,7 +525,10 @@ def run_login_probe_subprocess(
         except subprocess.TimeoutExpired:
             process.kill()
             returncode = process.wait()
-            raw_out, raw_err = b"", b""
+            raw_out, raw_err = (
+                value.encode() if isinstance(value, str) else value
+                for value in files.read((None, None))
+            )
             timed_out = True
         except BaseException:
             # run() parity: Ctrl-C and any error kill the direct child instead of
@@ -520,30 +577,35 @@ def run_login_probe_subprocess(
             return
         commit()
 
+    answer, in_finalize = _last_answer(out, returncode, pin, so_pin)
     if timed_out:
         # Our own format string (ints only): nothing to scrub, and scrubbing
         # here would redact the timeout seconds on a numeric-PIN collision.
         detail = f"login probe timed out after {timeout}s; {slow_module_advice()}"
+        if answer is not None:
+            where = "C_Finalize did not return" if in_finalize else "the process did not end"
+            detail = (
+                f"{where} within {timeout}s, after the login had been checked; "
+                f"{slow_module_advice()}"
+            )
         _retain("timeout", detail)
+        if answer is not None and answer.status != "ok":
+            return answer
+        # Each test process would wait there as long as this one did.
         return LoginProbe("timeout", detail, returncode)
     assert returncode is not None
-    if is_crash_returncode(returncode):
+    crashed = is_crash_returncode(returncode)
+    # The strict login of a Profile is complete only with its own C_Finalize.
+    if crashed and (answer is None or fresh_public_session or is_external_kill(returncode)):
         detail = f"login probe {death_text(returncode)}"
         _retain("crashed", detail)
         return LoginProbe("crashed", detail, returncode)
-    for line in reversed(out.strip().splitlines()):
-        try:
-            payload = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(payload, dict) and "status" in payload:
-            _retain("ok", None)
-            return LoginProbe(
-                str(payload["status"]),
-                _scrub_pin_text(str(payload.get("detail", "")), pin, so_pin),
-                returncode,
-                write_protected=payload.get("write_protected") is True,
-            )
+    if answer is not None:
+        _retain("ok", None)
+        if in_finalize or returncode != 0:
+            where = "in C_Finalize" if in_finalize else AT_THE_END
+            answer = replace(answer, died_at_end=text_of_end(returncode, where, err))
+        return answer
     detail = (
         "Profile login probe returned no verified diagnostic."
         if fresh_public_session
@@ -553,6 +615,24 @@ def run_login_probe_subprocess(
     return LoginProbe("error", detail, returncode)
 
 
+def _last_answer(out: str, returncode: int | None, *pins: bytes) -> tuple[LoginProbe | None, bool]:
+    """The last result that the child wrote, and whether C_Finalize had not returned by then."""
+    for line in reversed(out.strip().splitlines()):
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict) and "status" in payload:
+            answer = LoginProbe(
+                str(payload["status"]),
+                _scrub_pin_text(str(payload.get("detail", "")), *pins),
+                returncode,
+                write_protected=payload.get("write_protected") is True,
+            )
+            return answer, payload.get("closing") == "C_Finalize"
+    return None, False
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="PKCS#11 token/login probe")
     parser.add_argument("--module", required=True)
@@ -560,6 +640,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--slot", type=int, default=0)
     parser.add_argument("--fresh-public-session", action="store_true")
     parser.add_argument("--expected-slot-id", type=int)
+    parser.add_argument("--expected-identity")
     return parser.parse_args()
 
 
@@ -578,11 +659,20 @@ def main() -> None:
             pin=pin,
             fresh_public_session=args.fresh_public_session,
             expected_slot_id=args.expected_slot_id,
+            expected_identity=args.expected_identity,
             so_pin=so_pin,
+            answered=lambda answer: _write(answer, closing="C_Finalize"),
         )
     except TargetNotConfirmedError as exc:
         result = LoginProbe("target_unconfirmed", str(exc))
-    sys.stdout.write(json.dumps(asdict(result)) + "\n")
+    _write(result)
+
+
+def _write(result: LoginProbe, closing: str | None = None) -> None:
+    """One line for the parent, at once: the module may end the process in the next step."""
+    line = asdict(result) if closing is None else {**asdict(result), "closing": closing}
+    sys.stdout.write(json.dumps(line) + "\n")
+    sys.stdout.flush()
 
 
 if __name__ == "__main__":

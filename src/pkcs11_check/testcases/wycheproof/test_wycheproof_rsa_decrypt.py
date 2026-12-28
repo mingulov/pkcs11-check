@@ -36,7 +36,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._operability import not_operational_reason
+from pkcs11_check.testcases._announced_sizes import classify_refused_before
+from pkcs11_check.testcases._operability import not_operational_reason, xfail_if_start_refused
 from pkcs11_check.testcases._provisioning import provision_rsa_private_key
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -54,7 +55,7 @@ from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa
 
 # The kinds of keys that the module refused: size in bits and public exponent. The next vectors with
 # such a key do not ask again.
-_REFUSED_RSA_KEYS: set[tuple[int, int]] = set()
+_REFUSED_RSA_KEYS: dict[tuple[int, int], CkrAssertionError] = {}
 
 _RSA_PRIVATE_IMPORT_UNSUPPORTED_CKRS = (
     CKR_KEY_SIZE_RANGE,
@@ -125,7 +126,7 @@ def _skip_or_xfail_rsa_pkcs1_private_import_reject(
     if not isinstance(exc, CkrAssertionError):
         raise exc
     if is_known_error(exc, _RSA_PRIVATE_IMPORT_UNSUPPORTED_CKRS):
-        _REFUSED_RSA_KEYS.add((key_bits, exponent))
+        _REFUSED_RSA_KEYS[key_bits, exponent] = exc
         classify(
             "not_operational",
             summary=not_operational_reason(
@@ -193,12 +194,12 @@ def test_rsa_pkcs1_decrypt(
     set_params({"rsa_bits": str(key_bits)})
 
     exponent = int.from_bytes(pub_exponent, "big")
-    if (key_bits, exponent) in _REFUSED_RSA_KEYS:
+    if (refused := _REFUSED_RSA_KEYS.get((key_bits, exponent))) is not None:
         # Cached broad import-reject: same advertised-but-not-operational signal
         # the first failure recorded (import-skip audit A12) -> xfail, not skip.
-        classify(
-            "not_operational",
-            summary=not_operational_reason(
+        classify_refused_before(
+            refused,
+            not_operational_reason(
                 "RSA_PKCS:key-import",
                 f"{key_bits}-bit private key import not operational (cached)",
             ),
@@ -230,6 +231,12 @@ def test_rsa_pkcs1_decrypt(
             _xfail_if_rsa_pkcs1_decrypt_runtime_reject(exc, vec_id)
         if not isinstance(exc, CkrAssertionError):
             raise
+        xfail_if_start_refused(
+            exc,
+            label=f"RSA-PKCS1:{vec_id}",
+            source=vec.get("_source"),
+            vector_id=vec.get("_vector_id"),
+        )
         # Invalid-padding rejection is correct only with one of the two
         # encrypted-data CKRs; other CKRs remain visible deviations.
         reject_or_classify(

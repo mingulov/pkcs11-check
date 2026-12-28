@@ -424,9 +424,9 @@ def test_verify_retry_releases_first_buffer_before_realloc(
     max_live = 0
     orig = raw_recipes._alloc_module_output
 
-    def _tracking(size: int, *, what: str) -> Any:
+    def _tracking(size: int, **how: Any) -> Any:
         nonlocal max_live
-        buf = orig(size, what=what)
+        buf = orig(size, **how)
         live[:] = [ref for ref in live if ref() is not None]
         live.append(weakref.ref(buf))
         max_live = max(max_live, len(live))
@@ -1763,9 +1763,9 @@ def test_reread_releases_paired_buffers_before_realloc(
     max_live = 0
     orig = raw_recipes._alloc_module_output
 
-    def _tracking(size: int, *, what: str) -> Any:
+    def _tracking(size: int, **how: Any) -> Any:
         nonlocal max_live
-        buf = orig(size, what=what)
+        buf = orig(size, **how)
         live[:] = [ref for ref in live if ref() is not None]
         live.append(weakref.ref(buf))
         max_live = max(max_live, len(live))
@@ -3360,9 +3360,9 @@ def test_multi_read_releases_paired_buffers_before_realloc(
     max_live = 0
     orig = raw_recipes._alloc_module_output
 
-    def _tracking(size: int, *, what: str) -> Any:
+    def _tracking(size: int, **how: Any) -> Any:
         nonlocal max_live
-        buf = orig(size, what=what)
+        buf = orig(size, **how)
         live[:] = [ref for ref in live if ref() is not None]
         live.append(weakref.ref(buf))
         max_live = max(max_live, len(live))

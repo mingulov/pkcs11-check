@@ -236,22 +236,36 @@ class TestDecryptDataErrors:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_cbc_pad_bad_padding(self, p11_raw_session: Any, ckr_strict: bool) -> None:
-        """AES-CBC-PAD decrypt garbage -> CKR_ENCRYPTED_DATA_INVALID (bad padding)."""
+        """A last byte of zero, which is no padding of PKCS #7 -> CKR_ENCRYPTED_DATA_INVALID.
+
+        In CBC mode the IV changes the same bits of the first block. So the second block of a
+        genuine ciphertext, 16 bytes of padding, gets any end with the right IV.
+        """
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, CKM_AES_CBC_PAD, int(CKF_DECRYPT))
         key = gen_aes_key_or_xfail(rs, 256, purpose="CKR AES-CBC-PAD decrypt setup")
         try:
-            mech = mech_bytes(CKM_AES_CBC_PAD, b"\x00" * 16)
+            iv, block, certain = bytes(16), b"\xdd" * 16, False
+            try:
+                mech = mech_bytes(CKM_AES_CBC_PAD, iv)
+                sealed = encrypt_single(
+                    rs.raw, rs.sh, key, CKM_AES_CBC_PAD, bytes(16), mech_param=mech
+                )
+            except CkrAssertionError as refused:  # C_Encrypt has its own tests
+                record_replaced(refused, "a ciphertext with a padding of zero", "a random block")
+            else:
+                if len(sealed) == 32:
+                    iv = sealed[:15] + bytes([sealed[15] ^ 16])
+                    block, certain = sealed[16:], True
+            mech = mech_bytes(CKM_AES_CBC_PAD, iv)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
             judge_valid_start(rs, rv, "C_DecryptInit", CKM_AES_CBC_PAD)
-            # Garbage 16 bytes - will have invalid PKCS#7 padding
-            data = (ctypes.c_ubyte * 16)(*([0xDD] * 16))
             out_len = CK_ULONG(16)
             out_buf = (ctypes.c_ubyte * 16)()
-            rv = rs.raw.C_Decrypt(rs.sh, data, 16, out_buf, byref(out_len))
-            if rv != CKR_OK:
+            rv = rs.raw.C_Decrypt(rs.sh, to_ubyte_buf(block), 16, out_buf, byref(out_len))
+            # One random block in 256 has a valid padding, so its acceptance shows nothing.
+            if certain or rv != CKR_OK:
                 assert_ckr(CKR_DECRYPT["encrypted_data_cbc_wrong_padding"], rv, ckr_strict)
-            # Some modules may "decrypt" garbage without checking padding
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

@@ -18,6 +18,7 @@ from pkcs11_check.core.characterization.validation import (
 )
 from pkcs11_check.core.loader import InterfaceDiscovery
 from pkcs11_check.fixtures import RawSession
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_FLAGS_PTR,
     CK_MECHANISM,
@@ -38,6 +39,7 @@ from pkcs11_check.report.profile import main
 from pkcs11_check.testcases import _nss_fips_status as vendor
 from pkcs11_check.testcases.characterization import _validation as producer
 from pkcs11_check.testcases.characterization import probe_validation
+from tests._scenario_module import ScenarioModule
 
 NODE = "testcases/characterization/probe_validation.py::test_sha256_validation_indicator[single]"
 FIELDS = (
@@ -283,7 +285,9 @@ NO_VENDOR = SimpleNamespace(inspect_interfaces=lambda: InterfaceDiscovery("not_a
 @pytest.fixture
 def objects(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     shown = [_validation(flag=1, module_id="stand-in")]
-    monkeypatch.setattr(producer, "read_validations", lambda *_: {"ckr": 0, "objects": list(shown)})
+    monkeypatch.setattr(
+        producer, "read_validations", lambda *_: ({"ckr": 0, "objects": list(shown)}, None)
+    )
     return shown
 
 
@@ -450,11 +454,61 @@ def test_validation_objects_are_read_field_by_field(monkeypatch: pytest.MonkeyPa
     answers[2].unproved_delivery.add(CKA_VALIDATION_FLAG)
     monkeypatch.setattr(producer, "find_objects_exhaustive", lambda *_: [0, 1, 2])
     monkeypatch.setattr(producer, "read_attributes", lambda _r, _s, h, *_a, **_k: answers[h])
-    found = producer.read_validations(None, 3)  # type: ignore[arg-type]
+    found, _ = producer.read_validations(None, 3)  # type: ignore[arg-type]
     first, second = found["objects"]
     assert (first["flag"], first["version"]) == (2, [3, 0])
     assert len(first["module_id"]) == 512 and first["level"] is None
     assert second["flag"] is None
+
+
+@pytest.mark.parametrize(
+    ("failing", "searched"),
+    [
+        ("C_FindObjectsInit", False),
+        ("C_FindObjects", False),
+        ("C_FindObjectsFinal", False),
+        ("C_GetAttributeValue", True),
+    ],
+)
+def test_an_error_while_the_validations_are_read_names_its_call(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, failing: str, searched: bool
+) -> None:
+    raw = ScenarioModule()
+    raw.searches = [[101], []]
+    raw.returns[failing] = 0x30
+    facts: list[tuple[str, Any]] = []
+    with pytest.raises(CkrAssertionError) as caught:
+        probe_validation.test_validation_objects(
+            RawSession(raw, 41, 0),  # type: ignore[arg-type]
+            SimpleNamespace(raw=raw, inspect_interfaces=NO_VENDOR.inspect_interfaces),
+            lambda *item: facts.append(item),
+        )
+    assert (caught.value.operation, caught.value.rv) == (failing, 0x30)
+    # What the search found before stays: one object that tells nothing.
+    path = tmp_path / "report.jsonl"
+    node = "testcases/characterization/probe_validation.py::test_validation_objects"
+    rows: list[dict[str, Any]] = [{"$report_type": "SessionStart"}]
+    for when in ("setup", "call", "teardown"):
+        called = when == "call"
+        rows.append(
+            {
+                "$report_type": "TestReport",
+                "nodeid": node,
+                "when": when,
+                "outcome": "failed" if called else "passed",
+                "user_properties": [list(fact) for fact in facts] if called else [],
+            }
+        )
+    rows.append({"$report_type": "SessionFinish", "exitstatus": 1})
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    assert main(["--report", str(path), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)["profiles"]["profile"]
+    assert view["source"]["invalid_observations"] == 0
+    (attempt,) = view["attempts"]
+    assert attempt["measurement_error"]["stage"] == failing
+    assert attempt["measurement_error"]["ckr"] == 0x30
+    assert [each["operation"] for each in attempt["observations"]] == ["C_FindObjects"] * searched
+    assert len(attempt["validation"][0]["validations"]["objects"]) == searched
 
 
 def test_more_validations_than_a_record_holds_are_no_complete_list(
@@ -465,7 +519,7 @@ def test_more_validations_than_a_record_holds_are_no_complete_list(
     monkeypatch.setattr(
         producer, "_read_object", lambda _r, _s, h: None if h < 3 else _validation(flag=1 << h % 60)
     )
-    found = producer.read_validations(None, 3)  # type: ignore[arg-type]
+    found, _ = producer.read_validations(None, 3)  # type: ignore[arg-type]
     assert len(found["objects"]) == 64
     row = _session_flags(1 << 61, found["objects"])
     assert row["mapping_complete"] is False

@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,6 +27,7 @@ from pkcs11_check.core.doctor_probe import LoginProbe, probe_login
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.bootstrap import TargetNotConfirmedError
 from pkcs11_check.raw.rv import ckr_name
 from tests._plain_cli_runner import PlainCliRunner
 from tests.test_write_protection import PROTECTED, SLOT, LoginToken
@@ -62,6 +65,29 @@ def _probe(monkeypatch: pytest.MonkeyPatch, token: _Token, pin: bytes = b"1234")
 
 _USER_LOGIN = [(USER, b"1234"), "logout"]
 _SO_LOGIN = (SO, SO_PIN.encode())
+
+
+@pytest.mark.parametrize("found", ["the token of before", "a new token", None])
+def test_no_pin_goes_to_a_token_that_took_the_place_of_another(
+    monkeypatch: pytest.MonkeyPatch, found: str | None
+) -> None:
+    token = _Token()
+    _probe(monkeypatch, token)
+    token.said.clear()
+    read = SimpleNamespace(identity=found)
+    monkeypatch.setattr("pkcs11_check.core.target_binding.read_token", lambda *_a, **_k: read)
+
+    def probe() -> LoginProbe:
+        return probe_login(
+            Path("m.so"), "auto", 0, b"1234", expected_identity="the token of before"
+        )
+
+    if found == "the token of before":
+        assert probe() == LoginProbe("ok") and token.said == _USER_LOGIN
+    else:
+        with pytest.raises(TargetNotConfirmedError, match="another token"):
+            probe()
+        assert token.said == []
 
 
 def test_a_right_so_pin_costs_one_login_after_the_user_left(
@@ -378,7 +404,7 @@ def test_no_part_of_either_pin_is_left(one: str, other: str, turned: bool) -> No
     if turned:
         pins.reverse()
     said = f"user={one}, so={other}." if one.strip() else f"so={other}."
-    clean = "user=[redacted], so=[redacted]." if one.strip() else "so=[redacted]."
+    clean = "user=<redacted>, so=<redacted>." if one.strip() else "so=<redacted>."
     assert doctor_probe._scrub_pin(said.encode(), *pins) == clean.encode()
     assert doctor_probe._scrub_pin_text(said, *pins) == clean
 
@@ -387,8 +413,28 @@ def test_no_part_of_either_pin_is_left(one: str, other: str, turned: bool) -> No
 def test_a_pin_that_is_no_text_is_found_in_every_spelling(errors: str) -> None:
     pins = (b"12\xff4", b"12\xff4\xfe78")
     said = "|".join(pin.decode("utf-8", errors) for pin in pins)
-    assert doctor_probe._scrub_pin_text(said, *pins) == "[redacted]|[redacted]"
-    assert doctor_probe._scrub_pin(b"|".join(pins), *pins) == b"[redacted]|[redacted]"
+    assert doctor_probe._scrub_pin_text(said, *pins) == "<redacted>|<redacted>"
+    assert doctor_probe._scrub_pin(b"|".join(pins), *pins) == b"<redacted>|<redacted>"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "00000000  31 32 33 34 35 36 37 38                          12345678",
+        "pin = 0x31, 0x32, 0x33, 0x34",
+        "3132333435363738",
+        r"\x31\x32\x33\x34",
+    ],
+)
+def test_the_bytes_of_a_pin_are_hidden_as_in_every_output(said: str) -> None:
+    """A call log shows them so, and `doctor` is run to report a module that ends at the login."""
+    for pins in ([b"1234", b"12345678"], [b"12345678", b"1234"]):
+        for hidden in (
+            doctor_probe._scrub_pin(said.encode(), *pins).decode(),
+            doctor_probe._scrub_pin_text(said, *pins),
+        ):
+            assert "<redacted>" in hidden
+            assert not re.search(r"31.{0,4}32|1234", hidden)
 
 
 def test_the_output_of_the_probe_shows_no_part_of_a_pin(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -409,4 +455,4 @@ def test_the_output_of_the_probe_shows_no_part_of_a_pin(monkeypatch: pytest.Monk
         probe = doctor_probe.run_login_probe_subprocess(
             Path("m.so"), interface="auto", slot=0, pin=b"1234", timeout=60, so_pin=b"12345678"
         )
-        assert probe.detail == "tried [redacted] and [redacted]"
+        assert probe.detail == "tried <redacted> and <redacted>"

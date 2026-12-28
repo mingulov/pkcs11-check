@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.cli import test_cmd
+from pkcs11_check.core import _run_state
 from pkcs11_check.core.preflight import FIRST_LOOK_SECONDS
 
 
@@ -30,6 +31,35 @@ def test_names_that_are_no_names(tmp_path: Path, changed: dict[str, Any], usable
     path = tmp_path / "state.json"
     path.write_text(json.dumps({**state, **changed}), encoding="utf-8")
     assert (test_cmd._unusable_state_reason(path) is None) == usable
+
+
+def test_the_first_look_at_a_state_changes_no_file(tmp_path: Path) -> None:
+    """The run that owns the file may be going on. Only its own guard allows a change."""
+    path = tmp_path / "state.json"
+    unit = "tests/test_a.py"
+    path.write_text(
+        json.dumps({"units": [unit], "fingerprint": "f", "results": []}), encoding="utf-8"
+    )
+    attempt = {
+        "target": unit,
+        "reason": "daemon-recovery-requeue",
+        "status": "failed",
+        "returncode": 1,
+        "completion_verified": True,
+        "attempt": 1,
+        "records": [],
+    }
+    journal = {"$report_type": "RecoveryAttempt", "target": unit, "attempt": attempt}
+    _run_state._recovery_attempts_path(path).write_text(
+        json.dumps(journal) + "\n", encoding="utf-8"
+    )
+    cache = _run_state._report_record_cache_path(path, unit)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text("{}\n", encoding="utf-8")
+    assert test_cmd._unusable_state_reason(path) is None
+    assert cache.exists()
+    _run_state.load_run_state(path)
+    assert not cache.exists(), "the run itself removes it"
 
 
 @pytest.mark.parametrize(("limit", "expected"), [(5, 10), (180, 180), (900, 900)])

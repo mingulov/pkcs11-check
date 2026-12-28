@@ -18,7 +18,7 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -37,6 +37,7 @@ from pkcs11_check.testcases._operability import (
     OperabilityResult,
     not_operational_reason,
     probe_operability,
+    refused_control,
 )
 from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases.conftest import (
@@ -115,7 +116,7 @@ def _chacha_decrypt_operability(rs: Any) -> OperabilityResult:
                     output_size_hint=len(bytes.fromhex(vec["ct"] + vec["tag"])),
                 )
             except CkrAssertionError as exc:
-                return OperabilityResult(Operability.NOT_OPERATIONAL, ckr_name(exc.rv))
+                return refused_control(exc, "canonical decrypt")
             expected = bytes.fromhex(vec["msg"])
             if plaintext == expected:
                 return OperabilityResult(Operability.OPERATIONAL, "canonical valid decrypt worked")

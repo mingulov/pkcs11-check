@@ -313,7 +313,7 @@ def test_importaudit_a11_oaep_cached_keysize_early_exit_xfails(
     # Seed the cache with whatever key size this vector reports.
     modulus = oa.pkcs11_bigint_from_hex(vec["_group"]["privateKey"]["modulus"])
     oa._REFUSED_RSA_KEYS.clear()
-    oa._REFUSED_RSA_KEYS.add((len(modulus) * 8, 65537, False))
+    oa._REFUSED_RSA_KEYS[len(modulus) * 8, 65537, False] = _TEMPLATE_INCONS
     monkeypatch.setattr(
         oa.pytest, "skip", lambda message: pytest.fail(f"unexpected skip: {message}")
     )

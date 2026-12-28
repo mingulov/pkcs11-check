@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 # DER-encoded OIDs for named curves used in PKCS#11 CKA_EC_PARAMS.
 # Each value is a complete ASN.1 OID TLV (tag 0x06 + length + OID bytes).
 _CURVE_OIDS: dict[str, bytes] = {
@@ -105,6 +107,12 @@ def named_curve(ec_params: bytes) -> str | None:
     return _NAMES.get(ec_params)
 
 
+def curve_bits(ec_params: bytes) -> int | None:
+    """The size of the field of a known Weierstrass curve, which is how a token counts them."""
+    found = re.fullmatch(r"(?:secp|sect|brainpoolp)(\d{3})[kr]\d", named_curve(ec_params) or "")
+    return int(found[1]) if found else None
+
+
 def same_curve(one: bytes, other: bytes) -> bool:
     """Whether two CKA_EC_PARAMS name the same curve.
 
@@ -117,6 +125,7 @@ def same_curve(one: bytes, other: bytes) -> bool:
 
 
 __all__ = [
+    "curve_bits",
     "encode_edwards_curve_name_parameters",
     "encode_named_curve_parameters",
     "named_curve",

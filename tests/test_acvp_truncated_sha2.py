@@ -21,6 +21,8 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA512_224,
     CKM_SHA512_256,
     CKR_ARGUMENTS_BAD,
+    CKR_DATA_INVALID,
+    CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_INVALID,
@@ -148,9 +150,12 @@ def test_truncated_digest_does_not_collect_a_placeholder(
         ("absent", CKR_OK, pytest.skip.Exception, None),
         ("init", CKR_FUNCTION_NOT_SUPPORTED, pytest.xfail.Exception, "C_DigestInit"),
         ("init", CKR_MECHANISM_INVALID, pytest.xfail.Exception, "C_DigestInit"),
-        ("init", CKR_ARGUMENTS_BAD, pytest.fail.Exception, "C_DigestInit"),
-        ("size", CKR_FUNCTION_NOT_SUPPORTED, pytest.fail.Exception, "C_Digest"),
-        ("output", CKR_DEVICE_ERROR, pytest.fail.Exception, "C_Digest"),
+        # A clean refusal is the same as in the tests of the other hashes, at each step.
+        ("init", CKR_ARGUMENTS_BAD, pytest.xfail.Exception, "C_DigestInit"),
+        ("size", CKR_FUNCTION_NOT_SUPPORTED, pytest.xfail.Exception, "C_Digest"),
+        ("size", CKR_DATA_LEN_RANGE, pytest.xfail.Exception, "C_Digest"),
+        ("output", CKR_DEVICE_ERROR, pytest.xfail.Exception, "C_Digest"),
+        ("output", CKR_DATA_INVALID, pytest.fail.Exception, "C_Digest"),
     ],
 )
 def test_truncated_digest_keeps_return_and_exact_stage(

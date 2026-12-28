@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA_SHA256,
     CKM_ECDSA_SHA384,
     CKM_ECDSA_SHA512,
+    CKM_HASH_ML_DSA,
     CKM_ML_KEM_KEY_PAIR_GEN,
     CKM_RSA_PKCS_OAEP,
     CKM_SHA256,
@@ -418,6 +419,42 @@ def test_a_token_without_any_parameter_set_is_not_skipped() -> None:
     with pytest.raises(CkrAssertionError) as caught:
         refuse(CKP_ML_KEM_768)
     assert _parameter_sets.skip_reason(caught.value) is not None
+
+
+@pytest.mark.parametrize(
+    ("announced", "size", "code", "skipped"),
+    [
+        ((1952, 1952), 1312, CKR_KEY_SIZE_RANGE, True),
+        ((1952, 1952), 2592, CKR_ATTRIBUTE_VALUE_INVALID, True),
+        ((1952, 1952), 1952, CKR_KEY_SIZE_RANGE, False),
+        ((1312, 2592), 1952, CKR_KEY_SIZE_RANGE, False),
+        ((1952, 1952), 1312, CKR_DEVICE_ERROR, False),
+        ((0, 0), 1312, CKR_KEY_SIZE_RANGE, False),
+        ((128, 256), 1312, CKR_KEY_SIZE_RANGE, False),  # another unit says nothing
+    ],
+)
+def test_a_key_outside_the_announced_sizes_is_no_fault(
+    monkeypatch: pytest.MonkeyPatch,
+    announced: tuple[int, int],
+    size: int,
+    code: int,
+    skipped: bool,
+) -> None:
+    """A token may have only some of the parameter sets, and here it says which."""
+    info = dict(zip(("min_key_size", "max_key_size"), announced, strict=True))
+    monkeypatch.setattr(sizes.recipes, "get_mechanism_info", lambda *_args: info)
+    rs = SimpleNamespace(raw=None, slot_id=0)
+    refused = CkrAssertionError("refused", int(code), "C_CreateObject")
+
+    def ask() -> None:
+        sizes_of = {1312, 1952, 2592}
+        _parameter_sets.skip_if_never_offered(rs, CKM_HASH_ML_DSA, refused, size, sizes_of)
+
+    if skipped:
+        with pytest.raises(pytest.skip.Exception, match=f"{size} bytes"):
+            ask()
+    else:
+        ask()
 
 
 class _AesOnly:

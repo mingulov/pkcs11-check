@@ -18,21 +18,27 @@ Mechanisms not covered here (skipped with clear message):
 
 from __future__ import annotations
 
+import ctypes
 import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import mech_bytes, mech_ccm_wrap, mech_ctr, mech_gcm_wrap
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
+    encrypt_single,
     gen_secret_key,
     read_attributes,
     wrap_key,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -88,13 +94,18 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._genuine_data import valid_key_inside
 from pkcs11_check.testcases._gost_keys import gost_key
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._mechanism_requirements import skip_unless_mechanism_flag
 from pkcs11_check.testcases._named_length import output_after_a_query
 from pkcs11_check.testcases._oaep import with_usable_param
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
+from pkcs11_check.testcases._wrap_keys import open_with_ccm_length
+from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.conftest import (
+    assert_correct,
     reject_or_classify,
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
@@ -393,6 +404,21 @@ def _make_wrap_mech_param(entry: MechEntry, target: int = 0) -> Any:
     return None
 
 
+def _open_with(entry: MechEntry, wrapped_with: Any, unwrap: Callable[[Any], int]) -> int:
+    """``unwrap`` with the parameter that wrapped the key, for CCM with the length it wants."""
+    if entry.config is None or entry.config.param_recipe.style != "ccm":
+        return unwrap(wrapped_with)
+    params = wrapped_with.params
+    nonce = ctypes.string_at(params.pNonce, params.ulNonceLen)
+    mac_len = int(params.ulMACLen)
+    return open_with_ccm_length(
+        int(params.ulDataLen),
+        lambda length: unwrap(
+            mech_ccm_wrap(CKM(entry.mech_id), nonce, data_len=length, mac_len=mac_len)
+        ),
+    )
+
+
 def _wrap_output_size_hint(entry: MechEntry) -> int:
     if _AES_KEY_WRAP_KWP_MECH_ID and int(entry.mech_id) == _AES_KEY_WRAP_KWP_MECH_ID:
         return 64
@@ -560,6 +586,66 @@ def _target_unwrap_attrs(entry: MechEntry, target: int = 0) -> dict[int, Any]:
     return attrs
 
 
+def _check_same_key(rs: Any, entry: MechEntry, key: int, value: bytes) -> None:
+    """The unwrapped ``key`` has the ``value`` that was wrapped, if the module gives it."""
+    label = f"{entry.mech_name}: key after wrapping and unwrapping"
+    after = read_value_if_given(rs, key, label=label, secret=True)
+    if after is not None:
+        assert_correct(
+            actual=after,
+            expected=value,
+            label=label,
+            operation="C_UnwrapKey",
+            mechanism=ckm_name(entry.mech_id),
+        )
+
+
+@contextmanager
+def _perhaps_another_key() -> Iterator[None]:
+    """The original key worked here. If the unwrapped one is refused, the unwrapping is in doubt."""
+    try:
+        yield
+    except CkrAssertionError as exc:
+        exc.did_before = (
+            "the key worked here before it was wrapped, so C_UnwrapKey may have made another one"
+        )
+        raise
+
+
+def _check_with_encryption(
+    rs: Any, entry: MechEntry, key: int, wrapped: bytes, value: bytes | None, mech_param: Any
+) -> None:
+    """The wrapped key is what C_Encrypt makes of its value with the same parameter.
+
+    The round trip only shows that both functions for wrapping agree, and C_Encrypt has vectors.
+    AES and RSA are compared in test_wrap_with_another_implementation.
+    """
+    config = entry.config
+    if value is None or config is None or config.key_type in (None, CKK_AES, CKK_RSA):
+        return
+    if not ckm_name(entry.mech_id).endswith(("_ECB", "_CBC", "_CBC_PAD")):
+        return
+    mechanism = CKM(entry.mech_id)
+    try:
+        encrypted = encrypt_single(rs.raw, rs.sh, key, mechanism, value, mech_param=mech_param)
+    except CkrAssertionError as exc:
+        if not refuses_the_request(exc.rv):
+            raise
+        return  # audit-ok: the tests of the encryption judge its refusal
+    if encrypted != wrapped:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"{entry.mech_name}: wrapped key",
+            operation="C_WrapKey",
+            mechanism=ckm_name(entry.mech_id),
+            expected=encrypted,
+            actual=wrapped,
+            summary=f"C_WrapKey with {entry.mech_name} gives other bytes than C_Encrypt gives "
+            "for the value of the key, so nobody else can open the wrapped key",
+        )
+
+
 def _raw_rsa_unwrap_hint(
     original_value: bytes,
     decrypted_block: bytes,
@@ -700,6 +786,7 @@ class TestMechWrapRoundtrip:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:wrap"):
                     return
             assert len(wrapped_blob) > 0, f"{entry.mech_name}: wrap produced empty blob"
+            _check_with_encryption(rs, entry, wrap_handle, wrapped_blob, original_value, mech_param)
 
             # Destroy the original target key -- unwrapped copy must still work
             destroy_quietly(rs.raw, rs.sh, target_key)
@@ -709,23 +796,34 @@ class TestMechWrapRoundtrip:
             # Raw RSA unwrap needs the key length supplied in the template
             # because CKM_RSA_X_509 wraps only the raw key value bytes.
             try:
-                unwrapped_key = unwrap_key_for_mechanism_roundtrip(
-                    rs,
-                    p11_config,
-                    unwrapping_key=unwrap_handle,
-                    wrapped_key=wrapped_blob,
-                    mechanism=CKM(mech_id),
-                    attrs=unwrap_attrs,
-                    mech_param=mech_param,
-                    purpose=f"{entry.mech_name} wrap/unwrap roundtrip",
-                )
+                purpose = f"{entry.mech_name} wrap/unwrap roundtrip"
+                with valid_key_inside(purpose):
+                    unwrapped_key = _open_with(
+                        entry,
+                        mech_param,
+                        lambda param: unwrap_key_for_mechanism_roundtrip(
+                            rs,
+                            p11_config,
+                            unwrapping_key=unwrap_handle,
+                            wrapped_key=wrapped_blob,
+                            mechanism=CKM(mech_id),
+                            attrs=unwrap_attrs,
+                            mech_param=param,
+                            purpose=purpose,
+                            holds_valid_key=False,  # judged here, after the last try
+                        ),
+                    )
             except AssertionError as exc:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:unwrap"):
                     return
             assert unwrapped_key != 0, f"{entry.mech_name}: unwrap returned handle 0"
+            # A raw RSA block has the zeros in front too, see `_raw_rsa_unwrap_hint`.
+            if original_value is not None and config.input_constraint != "raw_block":
+                _check_same_key(rs, entry, unwrapped_key, original_value)
 
             # Decrypt with the unwrapped key -- must recover original plaintext
-            recovered = cipher.decrypt(rs, unwrapped_key, ciphertext)
+            with _perhaps_another_key():
+                recovered = cipher.decrypt(rs, unwrapped_key, ciphertext)
             diagnostic = ""
             if (
                 recovered != plaintext

@@ -25,13 +25,13 @@ import re
 import sys
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from typing import Any, Literal, NoReturn, cast
+from typing import Any, Literal, NamedTuple, NoReturn, cast
 
 import pytest
 
 from pkcs11_check.raw.rv import (
-    DID_AS_MUCH,
     CkrAssertionError,
+    SizeAsked,
     answer_contradicts,
     ckr_name,
     is_undefined_ckr,
@@ -138,6 +138,18 @@ class Classification:
 REFUSED_USES = "_pkcs11_check_refused_uses"
 #: The same for CKR_FUNCTION_NOT_SUPPORTED: the functions that it may be about.
 MISSING_FUNCTIONS = "_pkcs11_check_missing_functions"
+#: The same for a refusal that may be about the size of a key: a `RefusedSize`.
+REFUSED_SIZE = "_pkcs11_check_refused_size"
+
+
+class RefusedSize(NamedTuple):
+    """A refused call with a key of a known size."""
+
+    asked: SizeAsked
+    rv: int
+    #: What an earlier file of the run must not have had accepted.
+    unless_before: tuple[tuple[object, ...], ...]
+
 
 # Global collector for the current test run.
 _records: list[Classification] = []
@@ -274,7 +286,27 @@ def record(rec: Classification) -> None:
         setattr(rec, REFUSED_USES, refused_uses(sys.exc_info()[1]))
     if rec.outcome == "xfail" and not hasattr(rec, MISSING_FUNCTIONS):
         setattr(rec, MISSING_FUNCTIONS, _missing_functions(rec))
+    if rec.outcome == "xfail" and not hasattr(rec, REFUSED_SIZE):
+        setattr(rec, REFUSED_SIZE, _refused_size(rec))
     _records.append(rec)
+
+
+def _refused_size(rec: Classification) -> RefusedSize | None:
+    """The refusal being handled, if ``rec`` is about it and the size of its key is known.
+
+    Not if the test wanted a refusal: it names the codes that fit.
+    """
+    refused = sys.exc_info()[1]
+    valid_request = rec.reason == "not_operational" or (
+        rec.reason == "nonspec_reject" and not rec.expected_ckr
+    )
+    if not valid_request or not isinstance(refused, CkrAssertionError):
+        return None
+    if refused.key_size is None or refused.seen_accepted:
+        return None
+    if rec.actual_ckr not in (None, ckr_name(refused.rv)):
+        return None
+    return RefusedSize(refused.key_size, int(refused.rv), refused.unless_before)
 
 
 def _is_about_a_mechanism(rec: Classification) -> bool:
@@ -456,11 +488,17 @@ def serialize(records: list[Classification]) -> list[dict[str, Any]]:
     return [asdict(r) for r in records]
 
 
+def _hex(value: bytes | bytearray | memoryview) -> str:
+    return value.hex() or "no bytes"
+
+
 def _ckr_names(codes: object) -> list[str] | None:
     if codes is None:
         return None
     if isinstance(codes, int):
         return [ckr_name(codes)]
+    if isinstance(codes, (bytes, bytearray, memoryview)):
+        return [_hex(codes)]  # a value that was compared, and no list of codes
     if isinstance(codes, str):
         # A bare string is one symbolic name, not an iterable of characters.
         return [codes]
@@ -471,6 +509,8 @@ def _ckr_names(codes: object) -> list[str] | None:
 def _ckr_name(code: object) -> str | None:
     if code is None:
         return None
+    if isinstance(code, (bytes, bytearray, memoryview)):
+        return _hex(code)
     return ckr_name(code) if isinstance(code, int) else str(code)
 
 
@@ -531,30 +571,29 @@ def classify(
         raise_for_record(rec)
 
 
-def _contradicts(refused: BaseException | None, actual: object, operation: str | None) -> bool:
-    """Whether the refusal being judged is one of a request that the module accepted before."""
+def _contradicts(
+    refused: BaseException | None, actual: object, operation: str | None
+) -> str | None:
+    """What the module did before, if the refusal being judged contradicts it."""
     # A vector that has to be refused, or may be: its data are no good data.
     wrong_data = _active_operation is not None and not _active_expect_success
     if not isinstance(refused, CkrAssertionError) and isinstance(actual, int):
         if wrong_data:
-            return False
+            return None
         by_name = operation is not None and operation.startswith("C_")
         return answer_contradicts(int(actual), operation if by_name else None)
-    if not getattr(refused, "wanted_ok", False):
-        return False
+    if not isinstance(refused, CkrAssertionError) or not refused.wanted_ok:
+        return None
     if isinstance(actual, int):
-        if int(actual) != getattr(refused, "rv", None):
-            return False
+        if int(actual) != refused.rv:
+            return None
     # Without a code the record may be about another call than the one that was refused.
-    elif operation is not None and operation not in (
-        getattr(refused, "operation", None),
-        getattr(refused, "called", None),
-    ):
-        return False
-    if wrong_data and isinstance(refused, CkrAssertionError):
+    elif operation is not None and operation not in (refused.operation, refused.called):
+        return None
+    if wrong_data:
         refused.had_wrong_data()
     # Last, because the verdict relies on the answer from here on.
-    return bool(getattr(refused, "contradicts", False))
+    return refused.did_before if refused.contradicts else None
 
 
 def _code_of(refused: BaseException | None, actual: object) -> tuple[int, str | None] | None:
@@ -602,10 +641,14 @@ def record_as(
     if operation is None:
         operation = _active_operation
     refused = sys.exc_info()[1]
-    if reason == "not_operational" and _contradicts(refused, actual, operation):
+    # A module may dislike one request of a mechanism that works, but not break its own word.
+    may_contradict = reason == "not_operational" or (
+        reason == "honest_deviation" and getattr(refused, "broke_its_word", False)
+    )
+    before = _contradicts(refused, actual, operation) if may_contradict else None
+    if before is not None:
         # "Advertised but not operational" is not what happened, whichever helper says it.
         reason, kind = "self_contradiction", "lifecycle"
-        before = refused.did_before if isinstance(refused, CkrAssertionError) else DID_AS_MUCH
         summary = f"{summary or label}; {before}"
     outcome, severity = derive_verdict(reason, kind)
     code, function = (outcome == "xfail" and _code_of(refused, actual)) or (None, None)

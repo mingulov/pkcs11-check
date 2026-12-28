@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 import multiprocessing
+import os
+import sys
+import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +20,7 @@ from rich.table import Table
 
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.core import interface_comparison as comparison
+from pkcs11_check.core._secrets import HideInParts, Secret
 from pkcs11_check.core.crash_codes import death_text, is_external_kill
 from pkcs11_check.core.loader import (
     InterfaceDiscovery,
@@ -375,9 +380,21 @@ def _incomplete_info(observed: MechanismInfoEvidence) -> str:
     return "C_GetMechanismInfo returns CKR_OK but " + " and ".join(parts)
 
 
-def _isolated_entry(fn: Callable[..., Any], args: tuple[Any, ...], out: Any) -> None:
-    """Spawn-child entry: run ``fn`` and report (ok, payload) back."""
+def _isolated_entry(
+    fn: Callable[..., Any], args: tuple[Any, ...], out: Any, printed: str | None = None
+) -> None:
+    """Spawn-child entry: run ``fn`` and report (ok, payload) back.
+
+    ``printed`` is a folder for what the module prints.
+    """
     global _sender
+    if printed is not None:
+        for number in (1, 2):
+            file = os.open(
+                Path(printed, str(number)), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
+            )
+            os.dup2(file, number)
+            os.close(file)
 
     def send(kind: str, row: Any) -> None:
         out.send(("prefix", (kind, row)))
@@ -393,15 +410,35 @@ def _isolated_entry(fn: Callable[..., Any], args: tuple[Any, ...], out: Any) -> 
         _sender = None
 
 
+@contextmanager
+def _printed_without(secrets: Collection[Secret]) -> Iterator[str | None]:
+    """A folder for what the child prints, which is shown after the block, or None."""
+    if not secrets:
+        yield None
+        return
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        try:
+            yield folder
+        finally:
+            for number, stream in ((1, sys.stdout), (2, sys.stderr)):
+                if (file := Path(folder, str(number))).exists():
+                    hide = HideInParts(secrets)
+                    stream.flush()
+                    stream.buffer.write(hide.feed(file.read_bytes()) + hide.finish())
+                    stream.flush()
+
+
 def _run_isolated(
     fn: Callable[..., Any],
     *args: Any,
     timeout: float = 120.0,
     observe: Callable[[str, Any], None] | None = None,
+    secrets: Collection[Secret] = (),
 ) -> Any:
     """Run ``fn`` in a spawned child; survive its crash, error, or hang.
 
     ``observe`` gets what the child sends with ``_progress``, also of one that ends early.
+    If there are ``secrets``, what the module prints is shown at the end, without them.
 
     F-019: native module code must not be able to take down the parent.
     ``fn`` must be a top-level (picklable) callable; its return value must
@@ -413,55 +450,56 @@ def _run_isolated(
     # Send progress synchronously. A queue feeder can lose an accepted row
     # if the next provider call exits the process. The child alone must own
     # the writer so a torn final frame reaches EOF in the parent.
-    reader, writer = ctx.Pipe(duplex=False)
-    proc = ctx.Process(target=_isolated_entry, args=(fn, args, writer), daemon=True)
-    progress = _InfoStream()
-    with reader:
-        with writer:
-            with without_target_binding():  # One left in the environment is not ours.
-                proc.start()
-        limit = stretched(timeout)
-        deadline = time.monotonic() + limit
-        answer: Any = None
-        try:
-            # Drain before joining. Even a healthy response can exceed the
-            # pipe buffer, in which case the child needs us to read first.
-            while (remaining := deadline - time.monotonic()) > 0:
-                try:
-                    if not reader.poll(remaining):
+    with _printed_without(secrets) as printed:
+        reader, writer = ctx.Pipe(duplex=False)
+        proc = ctx.Process(target=_isolated_entry, args=(fn, args, writer, printed), daemon=True)
+        progress = _InfoStream()
+        with reader:
+            with writer:
+                with without_target_binding():  # One left in the environment is not ours.
+                    proc.start()
+            limit = stretched(timeout)
+            deadline = time.monotonic() + limit
+            answer: Any = None
+            try:
+                # Drain before joining. Even a healthy response can exceed the
+                # pipe buffer, in which case the child needs us to read first.
+                while (remaining := deadline - time.monotonic()) > 0:
+                    try:
+                        if not reader.poll(remaining):
+                            break
+                        kind, payload = reader.recv()
+                    except (EOFError, OSError):
                         break
-                    kind, payload = reader.recv()
-                except (EOFError, OSError):
-                    break
-                if kind != "prefix":
-                    answer = kind, payload
-                    break
-                (observe or progress.observe)(*payload)
-            proc.join(max(0.0, deadline - time.monotonic()))
-            if proc.is_alive():
-                raise InfoQueryError(
-                    f"module query timed out after {limit:g}s; {slow_module_advice()}",
-                    progress.snapshot(),
-                )
-            if proc.exitcode != 0:
-                raise InfoQueryCrashError(proc.exitcode, progress.snapshot())
-            if answer is None:
-                raise InfoQueryError(
-                    "module query ended without a final result", progress.snapshot()
-                )
-            ok, payload = answer
-            if isinstance(payload, WrongSlotError):
-                raise payload
-            if not ok:
-                raise InfoQueryError(str(payload), progress.snapshot())
-            return payload
-        finally:
-            if proc.is_alive():
-                proc.terminate()
-                proc.join(stretched(10))
+                    if kind != "prefix":
+                        answer = kind, payload
+                        break
+                    (observe or progress.observe)(*payload)
+                proc.join(max(0.0, deadline - time.monotonic()))
                 if proc.is_alive():
-                    proc.kill()
+                    raise InfoQueryError(
+                        f"module query timed out after {limit:g}s; {slow_module_advice()}",
+                        progress.snapshot(),
+                    )
+                if proc.exitcode != 0:
+                    raise InfoQueryCrashError(proc.exitcode, progress.snapshot())
+                if answer is None:
+                    raise InfoQueryError(
+                        "module query ended without a final result", progress.snapshot()
+                    )
+                ok, payload = answer
+                if isinstance(payload, WrongSlotError):
+                    raise payload
+                if not ok:
+                    raise InfoQueryError(str(payload), progress.snapshot())
+                return payload
+            finally:
+                if proc.is_alive():
+                    proc.terminate()
                     proc.join(stretched(10))
+                    if proc.is_alive():
+                        proc.kill()
+                        proc.join(stretched(10))
 
 
 def _interface_flags(value: int | None) -> str:

@@ -106,6 +106,7 @@ from pkcs11_check.testcases._dh_fixture import (
 from pkcs11_check.testcases._dh_fixture import (
     GROUP14_EXPECTED_SECRET_32 as _DH_RFC3526_GROUP14_EXPECTED_SECRET_32,
 )
+from pkcs11_check.testcases._domain_parameters import check_generated_parameters
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
 from pkcs11_check.testcases._usable_sizes import DH_PARAMETERS, with_usable_size
 from pkcs11_check.testcases._well_formed import judge_valid_start
@@ -1378,16 +1379,27 @@ class TestDHParameterGeneration:
         try:
             assert dp_handle.value != 0
 
-            attrs = read_attributes(rs.raw, rs.sh, dp_handle.value, [CKA_PRIME])
+            attrs = read_attributes(rs.raw, rs.sh, dp_handle.value, [CKA_PRIME, CKA_BASE])
             prime = attr_or_record(
                 attrs,
                 CKA_PRIME,
                 label="CKM_DH_PKCS_PARAMETER_GEN:CKA_PRIME readback",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if prime is MISSING_ATTRIBUTE:
                 return
             if type(prime) is bytes and len(prime) * 8 >= bits:
+                base = attr_or_record(
+                    attrs,
+                    CKA_BASE,
+                    label="CKM_DH_PKCS_PARAMETER_GEN:CKA_BASE readback",
+                    inherit_mechanism=False,
+                    strict_delivery=True,
+                )
+                if base is MISSING_ATTRIBUTE:
+                    base = None
+                check_generated_parameters("CKM_DH_PKCS_PARAMETER_GEN", prime, base)
                 return
             try:
                 actual: dict[str, Any] = {"type": type(prime).__name__, "bits": len(prime) * 8}

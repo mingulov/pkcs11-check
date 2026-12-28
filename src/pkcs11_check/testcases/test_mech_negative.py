@@ -1681,7 +1681,7 @@ class TestEdDSAParameters:
             classify_negative_rv(
                 rv,
                 _MISSING_REQUIRED_PARAM_RVS,
-                label="CKM_EDDSA C_SignInit with missing required params",
+                label="C_SignInit with CKM_EDDSA and an Ed448 key, but no CK_EDDSA_PARAMS",
                 kind="crypto",
             )
         finally:
@@ -1700,7 +1700,7 @@ class TestEdDSAParameters:
             classify_negative_rv(
                 rv,
                 _EDDSA_MALFORMED_PARAM_RVS,
-                label="CKM_EDDSA C_SignInit with malformed non-NULL params",
+                label="C_SignInit with CKM_EDDSA and an Ed448 key, but 1 byte as CK_EDDSA_PARAMS",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -1718,7 +1718,7 @@ class TestEdDSAParameters:
             classify_negative_rv(
                 rv,
                 _MISSING_REQUIRED_PARAM_RVS,
-                label="CKM_EDDSA C_VerifyInit with missing required params",
+                label="C_VerifyInit with CKM_EDDSA and an Ed448 key, but no CK_EDDSA_PARAMS",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -1736,7 +1736,7 @@ class TestEdDSAParameters:
             classify_negative_rv(
                 rv,
                 _EDDSA_MALFORMED_PARAM_RVS,
-                label="CKM_EDDSA C_VerifyInit with malformed non-NULL params",
+                label="C_VerifyInit with CKM_EDDSA and an Ed448 key, but 1 byte as CK_EDDSA_PARAMS",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)

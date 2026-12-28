@@ -6,7 +6,8 @@ Moved verbatim from file_runner.py (god-module split, 2026-07-17).
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,7 @@ from pkcs11_check.core._report_records import (
 from pkcs11_check.core._report_records import (
     _load_report_log_records as _load_report_log_records,
 )
+from pkcs11_check.core._report_records import _marker_is_wellformed
 from pkcs11_check.core._report_records import (
     _ordered_report_record_units as _ordered_report_record_units,
 )
@@ -282,6 +284,7 @@ from pkcs11_check.core._unit_discovery import (
 )
 from pkcs11_check.core.crash_codes import death_text, is_crash_returncode, is_external_kill
 from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.report_log import _ISOLATED_UNIT_REPORT_TYPE, records_of_types
 from pkcs11_check.core.test_selection import extract_required_mechanisms
 from pkcs11_check.core.test_selection import (
     write_deselect_file as write_deselect_file,
@@ -1039,6 +1042,72 @@ def _final_state_exit_code(
     return existing_exit_code
 
 
+def _records_reach_the_end(path: Path) -> bool:
+    """Whether the saved records of a unit go on to the end of its last pytest session."""
+    ended = False
+    try:
+        with path.open("rb") as lines:
+            for _line, kind, record in records_of_types(
+                lines, "SessionStart", "TestReport", "SessionFinish", _ISOLATED_UNIT_REPORT_TYPE
+            ):
+                if kind == _ISOLATED_UNIT_REPORT_TYPE:
+                    # A file that was skipped as a whole has no session.
+                    ended = ended or (record is not None and _marker_is_wellformed(record))
+                elif kind:
+                    ended = kind == "SessionFinish"
+    except OSError:
+        return False
+    return ended
+
+
+def mark_cut_records(
+    state: FileRunState,
+    state_file: Path,
+    details: dict[str, dict[str, Any]],
+    *,
+    ran_now: Container[str] = (),
+) -> list[str]:
+    """Mark the finished units of an earlier run whose saved records are cut or gone.
+
+    What is left of them is reported, but nobody knows what else the tests showed.
+    """
+    cut = [
+        result.target
+        for result in state.results
+        if result.target not in ran_now
+        and result.status in {"passed", "failed"}
+        and result.completion_verified
+        and not result.cut_off
+        and result.target not in state.report_records_by_unit
+        and not _records_reach_the_end(_report_record_cache_path(state_file, result.target))
+    ]
+    for unit in cut:
+        details[unit] = {**details.get(unit, {}), "incomplete": True}
+    return cut
+
+
+def with_interrupted_units(
+    state: FileRunState, details: Mapping[str, Mapping[str, Any]]
+) -> FileRunState:
+    """Add a result to an output-only copy for each unit that an interrupt cut off.
+
+    Such a unit has no result in the state, so that ``--resume`` runs it again, but some of
+    its tests have one.
+    """
+    ended = {result.target for result in state.results}
+    cut_off = []
+    for unit in state.units:
+        counts = details.get(unit, {}).get("counts") or {}
+        if unit not in ended and any(counts.values()):
+            bad = any(counts.get(name) for name in ("failed", "error", "crashed", "timeout"))
+            cut_off.append(
+                FileRunResult(
+                    unit, "failed" if bad else "passed", 2, 0.0, completion_verified=False
+                )
+            )
+    return replace(state, results=[*state.results, *cut_off]) if cut_off else state
+
+
 def _resume_exit_code(state_file: Path, existing_exit_code: int) -> int:
     """Apply durable resume findings, including cached and inline report details.
 
@@ -1060,7 +1129,9 @@ def _resume_exit_code(state_file: Path, existing_exit_code: int) -> int:
         units=units,
         inline_records_by_unit=inline_records,
     )
-    return _final_state_exit_code(state, existing_exit_code, details)
+    return _final_state_exit_code(
+        with_interrupted_units(state, details), existing_exit_code, details
+    )
 
 
 def supplemental_counts(detail: Mapping[str, Any]) -> dict[str, int]:

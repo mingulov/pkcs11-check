@@ -64,7 +64,9 @@ def test_cctv_ed25519_verify_non_clean_reject_is_xfail(
     )
     monkeypatch.setattr(test_cctv_ed25519, "destroy_quietly", lambda *_args: None)
 
-    with pytest.raises(pytest.xfail.Exception, match="signature verification rejected"):
+    with pytest.raises(
+        pytest.xfail.Exception, match="C_Verify refused a signature with CKR_DEVICE_ERROR"
+    ):
         test_cctv_ed25519.test_ed25519_cctv(_vec(["low_order_R"]), _EdDsaSession(), None)
 
 

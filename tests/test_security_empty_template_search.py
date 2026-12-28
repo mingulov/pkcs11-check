@@ -18,9 +18,25 @@ NO_SKIP_OR_XFAIL = True
 
 
 class _Module:
-    def __init__(self, find: int = 0, objects: int = 1, final: int = 0) -> None:
-        self.find, self.objects, self.final = find, objects, final
+    def __init__(
+        self,
+        find: int = 0,
+        objects: int = 1,
+        final: int = 0,
+        create: int = int(t.CKR_ATTRIBUTE_VALUE_INVALID),
+    ) -> None:
+        self.find, self.objects, self.final, self.create = find, objects, final, create
         self.closed = 0
+        self.asked: list[int] = []
+        self.destroyed: list[int] = []
+
+    def C_CreateObject(self, _sh: int, _template: Any, _count: int, handle: Any) -> int:
+        handle._obj.value = 9
+        return self.create
+
+    def C_DestroyObject(self, _sh: int, handle: int) -> int:
+        self.destroyed.append(int(handle))
+        return 0
 
     def C_FindObjectsInit(self, *_args: Any) -> int:
         return 0
@@ -36,7 +52,7 @@ class _Module:
         return self.final
 
     def C_GetAttributeValue(self, _sh: int, handle: int, _template: Any, _count: int) -> int:
-        assert handle == 7
+        self.asked.append(int(handle))
         return 0
 
 
@@ -52,6 +68,15 @@ def test_working_search() -> None:
     rs = _session()
     assert_runs(_TEST, rs)
     assert rs.raw.closed == 1
+    assert rs.raw.asked == [7]
+
+
+@pytest.mark.parametrize("objects", [0, 1])
+def test_the_test_asks_about_an_object_of_its_own(objects: int) -> None:
+    """The result may not depend on the objects that another run left on the token."""
+    rs = _session(objects=objects, create=0)
+    assert_runs(_TEST, rs)
+    assert (rs.raw.asked, rs.raw.destroyed, rs.raw.closed) == ([9], [9], 0)
 
 
 def test_token_without_objects_is_skipped() -> None:

@@ -68,6 +68,7 @@ from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._size_limit import large_request
+from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._well_formed import (
     DATA_OBJECT,
     judge_valid_start,
@@ -121,7 +122,7 @@ class TestCKRTemplateCompliance:
                 actual=rv,
                 summary="Should have raised for missing CKA_CLASS",
             )
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(rs, rv, own, asked="C_CreateObject without CKA_CLASS")
         _check_ckr("C_CreateObject(missing CLASS)", CKR_TEMPLATE_INCOMPLETE, rv)
         require_import(rs, rv, DATA_OBJECT, "data object")
 
@@ -145,7 +146,7 @@ class TestCKRTemplateCompliance:
                 actual=rv,
                 summary="Should have raised for invalid CLASS",
             )
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(rs, rv, own, asked="C_CreateObject with CKA_CLASS 0xdeadbeef")
         _check_ckr("C_CreateObject(bad CLASS)", CKR_ATTRIBUTE_VALUE_INVALID, rv)
         require_import(rs, rv, DATA_OBJECT, "data object")
 
@@ -197,7 +198,7 @@ class TestCKRTemplateCompliance:
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_EXTRACTABLE, True),
-            attr_bytes(CKA_VALUE, b"\x00" * 16),
+            attr_bytes(CKA_VALUE, bytes(normal_size(rs, AES, 128) // 8)),
         )
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))

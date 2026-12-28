@@ -70,6 +70,7 @@ from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
+from pkcs11_check.testcases._wrap_keys import skip_if_only_for_private_keys
 from pkcs11_check.testcases._x931 import verify_x931_signature, x931_sign_input
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -587,6 +588,7 @@ class TestRSAAESKeyWrap:
                     mech_param=wrap_param,
                 )
             except AssertionError as exc:
+                skip_if_only_for_private_keys(CKM_RSA_AES_KEY_WRAP, exc)
                 xfail_if_known_ckr(
                     exc, _RSA_OP_REJECT_RVS, "CKM_RSA_AES_KEY_WRAP wrap not operational"
                 )
@@ -678,6 +680,7 @@ class TestRSAAESKeyWrap:
                     mech_param=wrap_param,
                 )
             except AssertionError as exc:
+                skip_if_only_for_private_keys(CKM_RSA_AES_KEY_WRAP, exc)
                 xfail_if_known_ckr(
                     exc, _RSA_OP_REJECT_RVS, "CKM_RSA_AES_KEY_WRAP wrap not operational"
                 )
@@ -766,6 +769,7 @@ class TestRSAAESKeyWrap:
                     mech_param=wrap_param,
                 )
             except AssertionError as exc:
+                skip_if_only_for_private_keys(CKM_RSA_AES_KEY_WRAP, exc)
                 xfail_if_known_ckr(
                     exc, _RSA_OP_REJECT_RVS, "CKM_RSA_AES_KEY_WRAP wrap not operational"
                 )
@@ -810,6 +814,7 @@ class TestRSAAESKeyWrap:
                     mech_param=_mech_rsa_aes_key_wrap(256),
                 )
             except AssertionError as exc:
+                skip_if_only_for_private_keys(CKM_RSA_AES_KEY_WRAP, exc)
                 xfail_if_known_ckr(
                     exc, _RSA_OP_REJECT_RVS, "CKM_RSA_AES_KEY_WRAP wrap not operational"
                 )

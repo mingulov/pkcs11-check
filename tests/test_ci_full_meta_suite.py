@@ -20,7 +20,8 @@ _BROAD_JOBS = {
 #: busy test, which a test with a longer limit of its own is after 50 s.
 _PARALLEL = "--dist=loadfile --max-worker-restart=0"
 _PART = "--ci-part=${{ matrix.part }}/2"
-_WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
+_WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+_WORKFLOW = _WORKFLOWS / "ci.yml"
 
 
 @pytest.mark.parametrize("lane", list(_BROAD_JOBS))
@@ -35,7 +36,8 @@ def test_broad_lane_runs_the_full_suite(lane: str) -> None:
     """
     import yaml
 
-    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    source = _WORKFLOWS / "macos.yml" if lane == "meta-macos" else _WORKFLOW
+    workflow = yaml.safe_load(source.read_text(encoding="utf-8"))
     job = workflow["jobs"][lane]
     runner, verbosity, processes = _BROAD_JOBS[lane]
     assert job["runs-on"] == runner

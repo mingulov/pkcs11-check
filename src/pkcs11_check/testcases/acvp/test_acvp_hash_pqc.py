@@ -44,6 +44,8 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA512,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._local_verify import ml_dsa_public_key_length
+from pkcs11_check.testcases._parameter_sets import skip_if_never_offered
 from pkcs11_check.testcases._signature_policy import (
     judge_refused_genuine,
     require_rejected,
@@ -54,7 +56,7 @@ from pkcs11_check.testcases.acvp._mldsa_helpers import (
     get_mldsa_mechanism,
 )
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_vectors
-from pkcs11_check.testcases.acvp.test_acvp_slhdsa import _PARAM_SET_MAP
+from pkcs11_check.testcases.acvp.test_acvp_slhdsa import _PARAM_SET_MAP, _SLH_DSA_PUBKEY_LEN
 from pkcs11_check.testcases.conftest import skip_unless_mechanism_flag
 
 pytestmark = [pytest.mark.pqc, pytest.mark.kat, pytest.mark.acvp]
@@ -160,6 +162,11 @@ _WITH_CONTEXT = [
 ]
 
 
+#: Bytes of the public keys of each parameter set.
+ML_DSA_KEY_BYTES = frozenset(map(ml_dsa_public_key_length, _ML_DSA_PARAM_MAP.values()))
+SLH_DSA_KEY_BYTES = frozenset(_SLH_DSA_PUBKEY_LEN.values())
+
+
 def _require_mechanism(rs: Any, mechanism: int) -> None:
     if not rs.has_mechanism(str(mechanism).removeprefix("CKM_")):
         pytest.skip(f"{mechanism} not supported")
@@ -175,14 +182,19 @@ def _accepts(
     *,
     genuine: bool,
 ) -> bool:
-    key = import_pqc_public_key(
-        rs.raw,
-        rs.sh,
-        key_type=row.key_type,
-        value=row.public_key,
-        parameter_set=row.parameter_set,
-        attrs={CKA_VERIFY: True},
-    )
+    try:
+        key = import_pqc_public_key(
+            rs.raw,
+            rs.sh,
+            key_type=row.key_type,
+            value=row.public_key,
+            parameter_set=row.parameter_set,
+            attrs={CKA_VERIFY: True},
+        )
+    except AssertionError as exc:
+        sizes = SLH_DSA_KEY_BYTES if row.key_type == CKK_SLH_DSA else ML_DSA_KEY_BYTES
+        skip_if_never_offered(rs, mechanism, exc, len(row.public_key), sizes)
+        raise
     try:
         return verify_single(
             rs.raw, rs.sh, key, mechanism, data, row.signature, mech_param=parameter

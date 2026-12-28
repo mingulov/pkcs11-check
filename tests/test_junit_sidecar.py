@@ -3070,3 +3070,27 @@ def test_primary_junit_ignores_d1_evidence_rows(tmp_path: Path) -> None:
     assert root.attrib["failures"] == "0"
     assert root.attrib["errors"] == "0"
     assert "::test_x" not in ET.tostring(root, encoding="unicode")
+
+
+@pytest.mark.parametrize("counts", [{"error": 1}, {"error": 1, "xfailed": 1}], ids=["one", "two"])
+def test_sidecar_has_one_case_for_a_test_that_counts_once(
+    tmp_path: Path, counts: dict[str, int]
+) -> None:
+    """An xfailed test with a failed teardown is one error. Two counted results stay two."""
+    records = [
+        {"nodeid": "d.py::test_y", "outcome": "xfailed", "wasxfail": "refused"},
+        {"nodeid": "d.py::test_y", "outcome": "error", "when": "teardown", "longrepr": "left open"},
+    ]
+    unit = {"target": "d.py", "counts": counts, "tests": records}
+    out = tmp_path / "sidecar.xml"
+    _renderer()(out, _sidecar_payload_for(unit, {"total": len(counts), **counts}))
+    suite = ET.parse(out).getroot()
+    cases = suite.findall("testcase")
+    assert int(suite.attrib["tests"]) == len(cases) == len(counts)
+    assert suite.attrib["errors"] == "1"
+    assert suite.attrib["skipped"] == str(counts.get("xfailed", 0))
+    if len(counts) == 1:
+        (case,) = cases
+        assert case.attrib["name"] == "test_y"
+        assert case.findtext("error") == "left open"
+        assert case.findtext("system-out") == "also xfailed: refused"

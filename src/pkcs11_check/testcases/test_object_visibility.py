@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKO_DATA,
     CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_SESSION_COUNT,
     CKR_TEMPLATE_INCOMPLETE,
@@ -78,6 +79,7 @@ from pkcs11_check.testcases.conftest import (
 #: What a module says that does not let anyone change the value of a data object.
 _VALUE_STAYS = (
     CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -565,7 +567,8 @@ class TestCrossSessionModification:
                             kind="metadata",
                             label="CKA_VALUE mutability (C_SetAttributeValue on CKO_DATA)",
                             operation="C_SetAttributeValue",
-                            summary=("Module treats CKA_VALUE as read-only after object creation"),
+                            summary="C_SetAttributeValue refused another CKA_VALUE for a data "
+                            f"object: {e}",
                         )
                     what = "CKA_VALUE mutability (C_SetAttributeValue on CKO_DATA)"
                     if isinstance(e, CkrAssertionError):

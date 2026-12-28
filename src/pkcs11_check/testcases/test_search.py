@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
+from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template, template_from_dict
 from pkcs11_check.raw.recipes import (
     destroy_object,
     destroy_quietly,
@@ -15,17 +16,21 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     read_attributes,
 )
+from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
+    CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKK_AES,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
+    CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._exact_search import observe_exact_search
+from pkcs11_check.testcases._find_pages import read_find_pages
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._object_labels import new_object_label
@@ -179,6 +184,56 @@ class TestObjectSearch:
                 # Not the labels found: they may be those of the user.
                 missing = {f"bulk-{i:03d}" for i in range(len(keys))} - found_labels
                 assert missing == set(), "objects missing from the search"
+
+    @pytest.mark.parametrize("size", [1, 3])
+    def test_search_in_small_pages_finds_each_object_once(
+        self, p11_raw_session: Any, size: int
+    ) -> None:
+        """C_FindObjects goes on where the last call ended (PKCS#11 v3.2, section 5.7.8).
+
+        Each object has its own CKA_ID, because a module may give it a new handle.
+        """
+        rs = p11_raw_session
+        name = new_object_label()
+
+        def make(index: int) -> int:
+            attrs = {CKA_LABEL: name, CKA_ID: bytes([index + 1])}
+            return gen_aes_key_or_xfail(rs, 128, attrs=attrs, purpose="search in pages")
+
+        with many_objects(rs, 7, make) as keys:
+            tmpl = template_from_dict({CKA_LABEL: name})
+            rv = rs.raw.C_FindObjectsInit(rs.sh, tmpl.ptr, tmpl.count)
+            expect_rv(rv, CKR_OK, operation="C_FindObjectsInit", context="C_FindObjectsInit")
+            pages = read_find_pages(rs.raw, rs.sh, page_size=size)
+            rv = rs.raw.C_FindObjectsFinal(rs.sh)
+            expect_rv(pages.rv, CKR_OK, operation="C_FindObjects", context="C_FindObjects")
+            expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal", context="C_FindObjectsFinal")
+            label = f"search with room for {size} of {len(keys)} objects"
+            found = Counter[bytes]()
+            for handle in pages.handles:
+                read = read_attributes(rs.raw, rs.sh, handle, [CKA_ID])
+                value = attr_or_record(
+                    read, CKA_ID, label=label, inherit_mechanism=False, strict_delivery=True
+                )
+                if value is MISSING_ATTRIBUTE:
+                    return  # Recorded, and nothing else tells the objects apart.
+                found[value] += 1
+            wrong = {
+                "did not find": [n for n in range(1, len(keys) + 1) if not found[bytes([n])]],
+                "found more than once": [n[0] for n, times in found.items() if times > 1],
+            }
+            if any(wrong.values()):
+                said = " and ".join(f"{what} object {n}" for what, n in wrong.items() if n)
+                if pages.end == "repeated":
+                    said = f"gave a page with no new object before it had given all ({said})"
+                C.fail_as(
+                    "self_contradiction",
+                    kind="metadata",
+                    label=label,
+                    operation="C_FindObjects",
+                    inherit_mechanism=False,
+                    summary=f"{label}: C_FindObjects {said}",
+                )
 
     def test_find_after_destroy(self, p11_raw_session: Any) -> None:
         """Destroyed objects should not appear in search."""

@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+from collections import Counter, defaultdict
 from collections.abc import Container, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -345,6 +346,7 @@ from pkcs11_check.core._unit_discovery import (
 from pkcs11_check.core.crash_codes import death_text, is_external_kill
 from pkcs11_check.core.missing_functions import describe_missing_functions
 from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.report_log import outcome_is_higher
 from pkcs11_check.core.run_metrics import (
     RESULT_OUTCOME_KEYS,
     compute_child_subprocess_counts,
@@ -1759,6 +1761,34 @@ def _append_junit_outcome(case: ET.Element, outcome: str, detail: str) -> str:
     return "passed"
 
 
+def _junit_one_case_per_test(
+    records: Sequence[Mapping[str, Any]], counts: Mapping[str, Any]
+) -> list[tuple[Mapping[str, Any], list[Mapping[str, Any]]]]:
+    """The records that are a testcase, each with the other records of the same test.
+
+    A test counts once, by its worst outcome, but can have a record for its call and one
+    for its teardown. Records that the counts cover stay testcases of their own.
+    """
+    surplus = Counter(str(record.get("outcome", "")) for record in records)
+    surplus.subtract({key: value for key, value in counts.items() if isinstance(value, int)})
+    worst: dict[str, Mapping[str, Any]] = {}
+    for record in records:
+        nodeid = str(record.get("nodeid") or "")
+        kept = worst.get(nodeid)
+        if kept is None or outcome_is_higher(str(record.get("outcome")), str(kept.get("outcome"))):
+            worst[nodeid] = record
+    others: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    cases: list[tuple[str, Mapping[str, Any]]] = []
+    for record in records:
+        nodeid, outcome = str(record.get("nodeid") or ""), str(record.get("outcome", ""))
+        if counts and nodeid and record is not worst[nodeid] and surplus[outcome] > 0:
+            surplus[outcome] -= 1
+            others[nodeid].append(record)
+        else:
+            cases.append((nodeid, record))
+    return [(record, others[nodeid] if record is worst[nodeid] else []) for nodeid, record in cases]
+
+
 def write_junit_from_results_payload(
     path: Path,
     payload: Mapping[str, Any],
@@ -1769,7 +1799,7 @@ def write_junit_from_results_payload(
 
     The ``--junit-file`` sidecar (#134): the same evidence the JSON
     summary uses (units + counts + test records), one ``<testcase>`` per
-    test record, so the testsuite counts equal the JSON summary totals:
+    test, so the testsuite counts equal the JSON summary totals:
     ``tests`` = total, ``failures`` = failed, ``errors`` =
     error+crashed+timeout+crash_limited, ``skipped`` = skipped+xfailed
     (xpassed renders as a plain passing case).
@@ -1781,7 +1811,9 @@ def write_junit_from_results_payload(
     ``<name>::<outcome>#<n>`` cases so the XML stays self-consistent with
     the JSON totals; the index suffix keeps each synthetic identity
     unique so CI cannot dedup them (CX6b). Records are never dropped: a
-    surplus renders in full and the counts follow the rendered cases.
+    second record of a test that counts once, such as its failed teardown,
+    is in the ``<system-out>`` of its case; any other surplus renders in
+    full and the counts follow the rendered cases.
     Every rendered string has non-XML characters backslash-escaped (CX6a/DX6).
     Identities that still collide gain a deterministic hash suffix (the
     first keeps the clean name), re-checked, so a first-wins consumer
@@ -1804,10 +1836,9 @@ def write_junit_from_results_payload(
         counts = raw_counts if isinstance(raw_counts, Mapping) else {}
         raw_tests = unit.get("tests")
         records = raw_tests if isinstance(raw_tests, list) else []
+        records = [record for record in records if isinstance(record, Mapping)]
         rendered: dict[str, int] = {}
-        for record in records:
-            if not isinstance(record, Mapping):
-                continue
+        for record, others in _junit_one_case_per_test(records, counts):
             outcome = str(record.get("outcome", ""))
             nodeid = record.get("nodeid")
             raw_class, raw_case = _junit_case_identity(str(nodeid) if nodeid else target)
@@ -1823,6 +1854,9 @@ def write_junit_from_results_payload(
                 {"classname": class_name, "name": case_name, "time": "0.000000"},
             )
             bucket = _append_junit_outcome(case, outcome, detail)
+            if others:
+                texts = (f"also {o.get('outcome')}: {_junit_detail_text(o)}" for o in others)
+                ET.SubElement(case, "system-out").text = _junit_sanitize_xml_text("\n".join(texts))
             if bucket == "failure":
                 failures += 1
             elif bucket == "error":

@@ -11,7 +11,8 @@ Output protocol lines: ``DESTROY_RV:0x...``, ``SIGN_RV:0x...``, ``ENCRYPT_RV:0x.
 ``SETUP_XFAIL:...`` etc.; ``EXPECTED:<hex>`` is the right output (with
 ``EXPECTED_FROM:live key`` if the module itself gave it), ``SIGN_OUT:<hex>``,
 ``ENCRYPT_CT:<hex>`` and ``DECRYPT_OUT:<hex>`` the output after the destroy, and
-``EC_POINT:<hex>`` the public key of an ECDSA signature (empty: not readable).
+``EC_POINT:<hex>`` the public key of an ECDSA signature (empty: not readable), and
+``EC_CURVE:<name>`` its curve.
 
 All probes run at Level.LOGIN; the parent forwards the PIN via
 ``run_probe(pin=pin_from_config(...))`` -> ``_P11CHECK_PIN`` (Invariant I3).
@@ -100,7 +101,7 @@ from pkcs11_check.testcases._key_pairs import gen_nist_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._probes._emit import emit_setup_xfail
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
-from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
+from pkcs11_check.testcases._usable_sizes import EC, gen_aes_key, key_size, rsa_len
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -872,7 +873,7 @@ def _run_ecdsa_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     sh = ctx.sh
     cleanup = ctx.cleanup
 
-    # --- generate a session P-256 EC keypair (CKA_SIGN on private) ---
+    # --- generate a session EC keypair (CKA_SIGN on private) ---
     try:
         pub_h, priv_h = gen_nist_keypair(
             raw,
@@ -917,6 +918,7 @@ def _run_ecdsa_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
         if sign_rv2 == CKR_OK:
             print("SIGN_OUT:" + output_bytes("C_Sign", sig_buf, sig_len.value).hex())
             point = _read_public(raw, sh, pub_h, CKA_EC_POINT)
+            print(f"EC_CURVE:{key_size(EC, pub_h)}")
             print("EC_POINT:" + ("" if point is None else point[0].hex()))
 
     raw.C_DestroyObject(sh, pub_h)

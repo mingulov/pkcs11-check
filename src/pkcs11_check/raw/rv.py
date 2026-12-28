@@ -6,12 +6,13 @@ import hashlib
 import json
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any, NamedTuple
 
 from . import metadata_std
 from .extensions import lookup_symbol_name
-from .known_state import is_known_key
+from .known_state import is_known_key, size_in_bits
 from .types_std import (
     CKA_ID,
     CKA_LABEL,
@@ -21,6 +22,7 @@ from .types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
@@ -99,6 +101,17 @@ class Work(NamedTuple):
     size: int
 
 
+class SizeAsked(NamedTuple):
+    """The size of the key that a call was to make or to use."""
+
+    function: str
+    #: None for an import, which names no mechanism.
+    mechanism: int | None
+    #: The type of an imported key. For any other call the mechanism tells it.
+    key_type: int | None
+    bits: int
+
+
 class CkrAssertionError(AssertionError):
     """AssertionError raised by ``expect_rv`` carrying the offending CKR int.
 
@@ -129,12 +142,19 @@ class CkrAssertionError(AssertionError):
     of_length: Work | None = None
     #: The output buffer had the size that the module had just asked for.
     own_size: int | None = None
+    #: `contradicts` for a reason in the module alone, whatever the request was: it does not know
+    #: a key that it made, or refuses a size that it named.
+    broke_its_word: bool = False
     #: What the module did before, if `contradicts`.
     did_before: str = "the module accepted the same request earlier in this run"
     #: The object of a refused C_CreateObject with all its values, and the state of the session.
     same_object: Kind | None = None
     #: The call of one of `ABOUT_OBJECTS` for which the module says that it has no function.
     missing: ObjectCall | None = None
+    #: The size of the key, if it is known.
+    key_size: SizeAsked | None = None
+    #: The function that made the key, if that is known.
+    key_made_by: str | None = None
 
     def __init__(self, message: str, rv: int, operation: str | None = None) -> None:
         super().__init__(message)
@@ -189,6 +209,20 @@ class CkrAssertionError(AssertionError):
         self.did_before = DID_AS_MUCH
         self._contradicts = did_as_much(work)
         self.unless_worked = None if self._contradicts else work
+
+    def lost_a_key(self) -> None:
+        """The module calls the handle of a key invalid that it made and must still have."""
+        self._broke_its_word(MADE_THE_KEY)
+
+    def refused_own_size(self, size: int) -> None:
+        """The output buffer had the ``size`` that the module had just asked for."""
+        self.own_size = size
+        if self.rv == CKR_BUFFER_TOO_SMALL:
+            self._broke_its_word(f"the module had just asked for a buffer of {size} bytes")
+
+    def _broke_its_word(self, did_before: str) -> None:
+        self._contradicts, self.unless_contradicts, self.unless_worked = True, (), None
+        self.may_be_wrong, self.did_before, self.broke_its_word = False, did_before, True
 
     def is_more_than_worked(self) -> bool:
         """The module refused a length, and it did the same with less data only, or not at all.
@@ -257,6 +291,21 @@ class _LastCall(threading.local):
     work: Work | None = None
     #: It opened or checked data that nobody has shown to be good.
     may_be_wrong: bool = False
+    #: ``seen`` again, if the call used only keys that the module made and must still have, and
+    #: the module calls a handle invalid.
+    lost_a_key: tuple[Asked, int] | None = None
+    #: The function that made the first key that it used, if that is known.
+    key_made_by: str | None = None
+
+    @contextmanager
+    def kept(self) -> Iterator[None]:
+        """For a call in between: the one before it is still what has to be judged."""
+        before = dict(self.__dict__)
+        try:
+            yield
+        finally:
+            self.__dict__.clear()
+            self.__dict__.update(before)
 
 
 last_call = _LastCall()
@@ -286,6 +335,8 @@ _raised: list[Any] = ["", {}]
 _unwritten: set[Kind] = set()
 #: What `CkrAssertionError.did_before` says of an operation.
 DID_AS_MUCH = "the module did the same operation with as much data earlier in this run"
+#: The same of a key that the module then does not know.
+MADE_THE_KEY = "the module returned the handle of that key before"
 
 #: Codes about the mechanism as a whole, whatever the key.
 _ABOUT_THE_MECHANISM = frozenset({int(CKR_MECHANISM_INVALID), int(CKR_FUNCTION_NOT_SUPPORTED)})
@@ -465,22 +516,32 @@ def _is_said_to_be_good() -> bool:
     return current_claimed_op() is not None
 
 
-def answer_contradicts(rv: int, function: str | None) -> bool:
-    """Whether the last call contradicts an operation that worked, if it returned ``rv``.
+def lost_a_key(rv: int, function: str | None = None) -> bool:
+    """Whether the last call returned ``rv`` for a key that the module made and must still have."""
+    seen = last_call.seen
+    if seen is None or seen[1] != int(rv) or function not in (None, seen[0].function):
+        return False
+    return last_call.lost_a_key is seen
+
+
+def answer_contradicts(rv: int, function: str | None) -> str | None:
+    """What the module did before, if the last call contradicts it and returned ``rv``.
 
     For a test that reads the code itself, and calls it the refusal of a valid request.
     """
+    if lost_a_key(rv, function):
+        return MADE_THE_KEY
     seen, work = last_call.seen, last_call.work
     if seen is None or work is None or seen[1] != int(rv) or int(rv) not in NO_REASON_RVS:
-        return False
+        return None
     if function is not None and function != seen[0].function:
-        return False
+        return None
     if last_call.may_be_wrong and not _is_said_to_be_good():
-        return False
+        return None
     if did_as_much(work):
-        return True
+        return DID_AS_MUCH
     note_assumed_limit(work)
-    return False
+    return None
 
 
 def note_missing(function: str) -> None:
@@ -725,6 +786,12 @@ def expect_rv(
         if work is not None and int(rv) == int(CKR_DATA_LEN_RANGE):
             error.of_length = work
         error.called, error.mechanism = seen[0][:2]
+        error.key_made_by = last_call.key_made_by
+        if last_call.lost_a_key is seen:
+            error.lost_a_key()
+        bits = size_in_bits(seen[0].keys[0]) if seen[0].keys else None
+        if bits is not None and error.mechanism is not None:
+            error.key_size = SizeAsked(seen[0].function, error.mechanism, None, bits)
         error.accepted_before, error.unless_before = _accepted_unless(seen[0], rv)
         if request is None and may_contradict(rv) and _is_operation(seen[0]):
             # The module may dislike an IV, for example because it was used before.
@@ -759,6 +826,7 @@ __all__ = [
     "note_object_call",
     "CkrAssertionError",
     "Asked",
+    "SizeAsked",
     "NO_REASON_RVS",
     "REFUSAL_RVS",
     "share_requests",
@@ -785,6 +853,7 @@ __all__ = [
     "worked_in",
     "Work",
     "answer_contradicts",
+    "lost_a_key",
     "did_as_much",
     "most_data",
     "note_worked",

@@ -146,7 +146,17 @@ def test_fingerprint_env_redacts_wrap_key_value() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["PKCS11_PIN", "PKCS11_USER_PIN", "PKCS11_PROXY_PASSWORD", "P11TEST_EXTRA_SECRET"]
+    "name",
+    [
+        "PKCS11_PIN",
+        "PKCS11_USER_PIN",
+        "PKCS11_PROXY_PASSWORD",
+        "P11TEST_EXTRA_SECRET",
+        "PKCS11_PROXY_PASS",
+        "PKCS11_PASSWD",
+        "PKCS11_PROXY_PSK",
+        "PKCS11_API_KEY",
+    ],
 )
 def test_a_state_file_keeps_no_secret_of_another_tool(name: str) -> None:
     """The prefixes also fit variables that pkcs11-check does not know."""
@@ -154,7 +164,12 @@ def test_a_state_file_keeps_no_secret_of_another_tool(name: str) -> None:
 
     assert _fingerprint_env({name: "4711"}) == {name: "<set>"}
     assert _fingerprint_env({name: ""}) == {name: "<unset>"}
-    others = {"PKCS11_SPINLOCK": "on", "PKCS11_PIN_FILE": "/run/pin", "P11TEST_SLOT": "3"}
+    others = {
+        "PKCS11_SPINLOCK": "on",
+        "PKCS11_PIN_FILE": "/run/pin",
+        "PKCS11_BYPASS": "1",
+        "P11TEST_SLOT": "3",
+    }
     assert _fingerprint_env(others) == others
 
 

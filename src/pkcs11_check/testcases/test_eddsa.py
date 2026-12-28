@@ -552,6 +552,17 @@ def _refute_ignored_structure(label: str, summary: str) -> None:
     )
 
 
+def _refute_ignored_context(rs: Any, pub: int, data: bytes, signature: bytes, scheme: str) -> None:
+    """Verify a signature for ``_CTX_A``, which is valid there, with another context."""
+    other = mech_eddsa(CKM_EDDSA, context_data=_CTX_B, prehash=scheme.endswith("ph"))
+    if _accepts_wrong(rs, pub, data, signature, other):
+        _refute_ignored_structure(
+            f"CKM_EDDSA:{scheme} context",
+            f"C_Verify accepted an {scheme} signature with another context than C_Sign had: the "
+            "module ignores the context in CK_EDDSA_PARAMS",
+        )
+
+
 class TestEdDSAParametrizedModes:
     """RFC8032 scheme rows: NULL pure plus ctx/ph structures by key profile."""
 
@@ -581,6 +592,7 @@ class TestEdDSAParametrizedModes:
         assert len(signature) == 64
 
         require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
+        _refute_ignored_context(rs, pub, data, signature, "Ed25519ctx")
 
     def test_edwards25519_ph_roundtrip(
         self, p11_raw_session: Any, edwards25519_curve_name_keypair: tuple[int, int]
@@ -595,6 +607,7 @@ class TestEdDSAParametrizedModes:
         assert len(signature) == 64
 
         require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
+        _refute_ignored_context(rs, pub, data, signature, "Ed25519ph")
 
     def test_edwards448_ctx_roundtrip(
         self, p11_raw_session: Any, edwards448_curve_name_keypair: tuple[int, int]
@@ -609,6 +622,7 @@ class TestEdDSAParametrizedModes:
         assert len(signature) == 114
 
         require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
+        _refute_ignored_context(rs, pub, data, signature, "Ed448")
 
     def test_edwards448_ph_roundtrip(
         self, p11_raw_session: Any, edwards448_curve_name_keypair: tuple[int, int]
@@ -623,6 +637,7 @@ class TestEdDSAParametrizedModes:
         assert len(signature) == 114
 
         require_verified(_verify_eddsa_params(rs, pub, data, signature, mech), mechanism=CKM_EDDSA)
+        _refute_ignored_context(rs, pub, data, signature, "Ed448ph")
 
     def test_eddsa_context_mismatch_does_not_verify(
         self, p11_raw_session: Any, edwards25519_curve_name_keypair: tuple[int, int]

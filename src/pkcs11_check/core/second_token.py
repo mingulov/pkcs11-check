@@ -65,6 +65,14 @@ def encode(module: Path, selector: str, slot_index: int, raw_id: int, identity: 
     return json.dumps(found, sort_keys=True, separators=(",", ":"))
 
 
+def identity_in(binding: str | None) -> str | None:
+    """Which token the binding names: the digest of its token information."""
+    try:
+        return str(json.loads(binding)["identity"]) if binding else None
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
 def _confirmed(raw: Any, positions: Sequence[int | None], binding: str) -> int:
     from pkcs11_check.core.target_binding import read_token
     from pkcs11_check.raw.bootstrap import target_not_confirmed

@@ -69,6 +69,7 @@ CountMode = Literal["none", "exact", "range", "query"]
 
 _EC_SETUP_PREFIX = "EC_SETUP:"
 _NOT_IMPLEMENTED_PREFIX = "SKIP:not_implemented:"
+_TOO_FEW_PREFIX = "SKIP:too_few:"
 _EC_CLEANUP_PREFIX = "EC_CLEANUP:"
 _EC_PROBE = "ecdh_aes_wrap_compressed_public_key_buffer_too_small"
 _EC_MECHANISM = "CKM_ECDH_AES_KEY_WRAP"
@@ -1241,10 +1242,17 @@ def _check_buffer_probe(
         expected_probe=probe,
     )
     malformed_marker: str | None = None
-    absent: str | None = None  # an optional function that the module does not implement
+    nothing_to_test: str | None = None
     for line in output.splitlines():
         if line.startswith(_NOT_IMPLEMENTED_PREFIX):
-            absent = line.removeprefix(_NOT_IMPLEMENTED_PREFIX)
+            function = line.removeprefix(_NOT_IMPLEMENTED_PREFIX)
+            nothing_to_test = f"{function} is not implemented by the module"
+            continue
+        if line.startswith(_TOO_FEW_PREFIX):
+            nothing_to_test = (
+                f"the module has only {line.removeprefix(_TOO_FEW_PREFIX)}, "
+                "so a list for one entry is not too small"
+            )
             continue
         if line.startswith("SETUP_XFAIL:"):
             prefix = "SETUP_XFAIL:"
@@ -1496,8 +1504,8 @@ def _check_buffer_probe(
         # outrank this skip. Probe-scoped: only the two digest-setup
         # children emit this marker.
         pytest.skip(f"{context}: CKM_SHA256 not advertised by module")
-    if absent is not None and not (semantic or failures or fields or has_terminal_marker):
-        pytest.skip(f"{context}: {absent} is not implemented by the module")
+    if nothing_to_test and not (semantic or failures or fields or has_terminal_marker):
+        pytest.skip(f"{context}: {nothing_to_test}")
     if not any(line == "OK" or line.startswith("OK:") for line in output.splitlines()):
         fail_as(
             "probe_incomplete",
@@ -1555,7 +1563,7 @@ class TestBufferTooSmall:
             out,
             err,
             context="C_Sign undersized buffer",
-            expected_count=256,
+            expected_count=int(_parse_buffer_fields(out).get("INITIAL_COUNT", "256")),
             count_mode="exact",
             at_least=True,
             require_retry=True,

@@ -14,6 +14,9 @@ from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.testcases._interface_version import check_interface_version
+from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 
 pytestmark = pytest.mark.access
 
@@ -65,6 +68,28 @@ class TestSlotDiscovery:
             mechs = slot.get_mechanisms()
             assert isinstance(mechs, (list, set, frozenset))
             assert len(mechs) > 0
+
+
+class TestEndOfTheProcess:
+    """What the module does by itself when a program ends."""
+
+    @pytest.mark.parametrize("session", [False, True], ids=["initialized", "open-session"])
+    def test_a_program_that_ends_without_c_finalize(self, p11_config: Any, session: bool) -> None:
+        """A program that stops at an error does so, and must not crash in its end.
+
+        PKCS#11 does not speak about that. So nothing but a crash or a hang is a failure.
+        """
+        result = run_probe(
+            "end_without_finalize",
+            {"module_path": str(p11_config.module), "slot_id": p11_config.slot, "session": session},
+            interface=getattr(p11_config, "interface", "auto"),
+        )
+        context = "a program that ends without C_Finalize"
+        answer = (result.returncode, result.stdout, result.stderr)
+        assert_subprocess_completed(
+            *answer, context=context, observation=result.observation, crash_kind="lifecycle"
+        )
+        assert_subprocess_no_crash(*answer, context=context, observation=result.observation)
 
 
 class TestRepeatedInit:

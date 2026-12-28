@@ -107,6 +107,21 @@ kind = "metadata"
 operation = "C_GetTokenInfo"
 
 [[case]]
+nodeid = 'testcases/test_token_flags.py::TestTokenInfo::test_session_count_follows_the_sessions'
+note = "C_GetTokenInfo reports 0 open sessions, however many are open"
+reason = "wrong_result"
+kind = "metadata"
+operation = "C_GetTokenInfo"
+
+[[case]]
+nodeid = 'testcases/test_in_place.py::test_decrypt_in_place_in_parts[AES_CBC_PAD]'
+note = "C_DecryptUpdate gives wrong bytes with CKR_OK if the output is written over the input"
+reason = "wrong_result"
+kind = "crypto"
+mechanism = "CKM_AES_CBC_PAD"
+operation = "C_DecryptUpdate"
+
+[[case]]
 nodeid = 'testcases/test_misc_kdf.py::TestByteKdfTypeAndLength::test_aes_128_out_of_32_bytes[CKM_CONCATENATE_BASE_AND_KEY]'
 note = "C_DeriveKey gives a key of 32 bytes and CKR_OK, whatever CKA_VALUE_LEN in the template says"
 reason = "wrong_result"
@@ -167,6 +182,13 @@ nodeid = 'testcases/test_several_processes.py::TestSeveralProcesses::test_each_p
 note = "Processes that write at the same time undo changes of each other, although each call returned CKR_OK"
 reason = "wrong_result"
 kind = "lifecycle"
+
+# In about one run of twenty nothing is lost, but a process cannot destroy its own object.
+[[case.or]]
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_DestroyObject"
+actual_ckr = "CKR_FUNCTION_FAILED"
 
 [[case]]
 nodeid = 'testcases/test_several_processes.py::TestSeveralProcesses::test_changes_of_another_process_stay'

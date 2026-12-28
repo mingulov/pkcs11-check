@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_VENDOR_DEFINED,
 )
+from pkcs11_check.testcases._operability import Operability, OperabilityResult
 from pkcs11_check.testcases.wycheproof import (
     test_wycheproof_rsa_decrypt as rsa_dec,
 )
@@ -242,7 +243,7 @@ def test_importaudit_a12_cached_keysize_early_exit_xfails(monkeypatch: pytest.Mo
     modulus = rsa_dec.pkcs11_bigint_from_hex(vec["_group"]["privateKey"]["modulus"])
     key_bits = len(modulus) * 8
     rsa_dec._REFUSED_RSA_KEYS.clear()
-    rsa_dec._REFUSED_RSA_KEYS.add((key_bits, 65537))
+    rsa_dec._REFUSED_RSA_KEYS[key_bits, 65537] = _TEMPLATE_INCONS
     monkeypatch.setattr(
         rsa_dec.pytest, "skip", lambda message: pytest.fail(f"unexpected skip: {message}")
     )
@@ -357,6 +358,8 @@ def test_rsa_negative_expected_rejects_are_accepted(
 ) -> None:
     """Padding-invalid vectors accept both PKCS#11 encrypted-data rejects."""
     vec_id, vec = vector()
+    works = OperabilityResult(Operability.OPERATIONAL, "the control decryption worked")
+    monkeypatch.setattr(rsa_oaep, "probe_operability", lambda *_a: works)
     _run_negative_reject(
         module,
         session,

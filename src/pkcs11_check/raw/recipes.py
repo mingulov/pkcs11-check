@@ -33,7 +33,7 @@ from . import key_login, types_std
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
-from .ec import named_curve
+from .ec import curve_bits, named_curve
 from .known_state import (
     KeyRules,
     ObjectFacts,
@@ -41,7 +41,6 @@ from .known_state import (
     key_facts,
     key_for,
     key_rules,
-    made_by,
     not_destroyable,
     note_destroyable,
     object_facts,
@@ -58,10 +57,12 @@ from .pack import (
     template,
     template_ptr_count,
 )
+from .parameter_sets import PUBLIC_KEY_BYTES, SIZED_BY_THE_PUBLIC_KEY
 from .rng_evidence import observe_rng_flag
 from .rv import (
     NO_REASON_RVS,
     CkrAssertionError,
+    SizeAsked,
     ckr_name,
     expect_rv,
     is_refusal,
@@ -303,7 +304,23 @@ def _max_module_output_bytes() -> int:
     return parsed
 
 
-def _alloc_module_output(size: int, *, what: str) -> ctypes.Array[ctypes.c_ubyte]:
+#: What an output buffer has before the call. With zeros there, a module that writes nothing
+#: would give the right answer to every vector with an answer of zeros.
+_FILL = 0xC7
+#: A larger buffer is not filled, since a module can ask for one of any size.
+_FILLED_UP_TO = 1 << 20
+
+
+def _unwritten(size: int) -> ctypes.Array[ctypes.c_ubyte]:
+    buffer = (ctypes.c_ubyte * size)()
+    if size <= _FILLED_UP_TO:
+        ctypes.memset(buffer, _FILL, size)
+    return buffer
+
+
+def _alloc_module_output(
+    size: int, *, what: str, zeros: bool = False
+) -> ctypes.Array[ctypes.c_ubyte]:
     """Allocate a ``CK_BYTE * size`` output buffer sized from a module-reported length.
 
     A conformant module reports its real output length; a module that reports an absurd
@@ -322,7 +339,7 @@ def _alloc_module_output(size: int, *, what: str) -> ctypes.Array[ctypes.c_ubyte
             f"cap is {cap} bytes, override with {MAX_MODULE_OUTPUT_BYTES_ENV})"
         )
     try:
-        return (ctypes.c_ubyte * size)()
+        return (ctypes.c_ubyte * size)() if zeros else _unwritten(size)
     except (OverflowError, MemoryError) as exc:
         raise ImplausibleModuleLengthError(
             f"{what}: module reported an implausible output length ({size} bytes)"
@@ -551,20 +568,6 @@ def _init_or_recover(
     return rv
 
 
-def _expect_started(
-    rv: int, key: int, context: str | None = None, operation: str | None = None
-) -> None:
-    """The start of an operation with ``key`` must succeed; an error says who made the key.
-
-    It is judged after the test, when the key may be gone.
-    """
-    try:
-        expect_rv(rv, CKR_OK, context=context, operation=operation)
-    except CkrAssertionError as exc:
-        setattr(exc, "key_made_by", made_by(key))
-        raise
-
-
 def _resolve_mech(
     mechanism: CKM | int,
     mech_param: PackedMechanism | None,
@@ -587,9 +590,10 @@ _MAY_BE_ABOUT_THE_BUFFER = (
 
 
 def _keep_output(refused: CkrAssertionError, function: str, buffer: Any) -> None:
-    """Keep what a refused decryption or wrap wrote: before the call the buffer was zero."""
+    """Keep what a refused decryption or wrap wrote, with zeros behind it."""
     if function in ("C_Decrypt", "C_WrapKey"):
-        refused.__dict__["output_left"] = bytes(buffer)
+        written = bytes(buffer).rstrip(bytes([_FILL]))
+        refused.__dict__["output_left"] = written.ljust(len(buffer), b"\0")
 
 
 def output_left_by(refused: BaseException | None) -> bytes:
@@ -642,7 +646,7 @@ def _two_call_output(
         # Required for modules where passing NULL on the first
         # call either fails to set the output length or consumes the operation state.
         out_len = CK_ULONG(output_size_hint)
-        out_buf = (ctypes.c_ubyte * output_size_hint)()
+        out_buf = _unwritten(output_size_hint)
         rv = fn(*args, out_buf, byref(out_len))
         if (
             retry_on_buffer_too_small
@@ -688,7 +692,7 @@ def _two_call_output(
     try:
         expect_rv(rv, CKR_OK, context=context, operation=call_fn)
     except CkrAssertionError as exc:
-        exc.own_size = size
+        exc.refused_own_size(size)
         _keep_output(exc, call_fn, out_buf)
         raise
     return output_bytes(call_fn, out_buf, out_len.value)
@@ -820,6 +824,55 @@ def _describe_template(attrs: Mapping[Any, Any]) -> tuple[object, ...]:
     )
 
 
+def size_asked(
+    function: str, mechanism: int | None, *templates: Mapping[Any, Any] | None
+) -> SizeAsked | None:
+    """The size of the key that ``templates`` describe, or None if they do not tell it."""
+    attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
+    bits, key_type = _announced_bits(attrs), attrs.get(CKA_KEY_TYPE)
+    if bits is None:
+        return None
+    return SizeAsked(function, mechanism, key_type if isinstance(key_type, int) else None, bits)
+
+
+def _announced_bits(attrs: Mapping[int, object]) -> int | None:
+    """The size as C_GetMechanismInfo counts it for this type of key.
+
+    That is the length of CKA_VALUE for a secret key only. For Diffie-Hellman and DSA it is the
+    prime, and for the post-quantum keys the public key, also if ``attrs`` describe a private one.
+    """
+    if (curve := attrs.get(CKA_EC_PARAMS)) is not None:
+        return curve_bits(curve) if isinstance(curve, bytes) else None
+    if isinstance(prime := attrs.get(CKA_PRIME), bytes):
+        return len(prime.lstrip(b"\0")) * 8
+    key_type = attrs.get(CKA_KEY_TYPE)
+    if attrs.get(CKA_CLASS) == CKO_PRIVATE_KEY and key_type in SIZED_BY_THE_PUBLIC_KEY:
+        parameter_set = attrs.get(CKA_PARAMETER_SET)
+        if not isinstance(key_type, int) or not isinstance(parameter_set, int):
+            return None
+        length = PUBLIC_KEY_BYTES.get((key_type, parameter_set))
+        return None if length is None else length * 8
+    if (bits := _length_in_bits(attrs)) is not None:
+        return bits
+    prime_bits = attrs.get(CKA_PRIME_BITS)
+    return prime_bits if isinstance(prime_bits, int) else None
+
+
+def _length_in_bits(attrs: Mapping[int, object]) -> int | None:
+    for attr, bits in ((CKA_VALUE_LEN, 8), (CKA_MODULUS_BITS, 1)):
+        given = attrs.get(attr)
+        if isinstance(given, bytes):
+            given = int.from_bytes(given, sys.byteorder)
+        if isinstance(given, int):
+            return given * bits
+    modulus, value = attrs.get(CKA_MODULUS), attrs.get(CKA_VALUE)
+    if isinstance(modulus, bytes):
+        return len(modulus.lstrip(b"\0")) * 8
+    if isinstance(value, bytes):
+        return len(value) * 8
+    return None
+
+
 def _attribute_text(attr: int, given: Any) -> str:
     """``attr`` with its value, or only its name if the value may be a secret or is long."""
     name = ATTR_NAMES.get(attr, f"0x{attr:08x}")
@@ -835,17 +888,24 @@ def _attribute_text(attr: int, given: Any) -> str:
     return name
 
 
+def _place(attrs: Mapping[Any, Any]) -> list[str]:
+    """What a template without CKA_TOKEN asks for: some modules keep keys on the token only."""
+    return [] if CKA_TOKEN in attrs else ["no CKA_TOKEN: a session object"]
+
+
 def _expect_made(rv: int, templates: Mapping[str, Mapping[Any, Any] | None], **about: Any) -> None:
     """`expect_rv` for a key generation. The error gets a note with the attributes asked for."""
     try:
         expect_rv(rv, CKR_OK, **about)
     except CkrAssertionError as exc:
         parts = [
-            side + ", ".join(_attribute_text(int(attr), given) for attr, given in attrs.items())
+            side + ", ".join([_attribute_text(int(k), v) for k, v in attrs.items()] + _place(attrs))
             for side, attrs in templates.items()
             if attrs
         ]
         exc.add_note(ASKED_FOR + "; ".join(parts))
+        function, mechanism = about["request"][:2]
+        exc.key_size = size_asked(function, mechanism, *templates.values())
         raise
 
 
@@ -961,6 +1021,7 @@ def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: Templ
         if was_given(attrs):
             exc.unless_before = ()
         _set_missing(exc, import_call(session, attrs))  # not about this object, but its kind
+        exc.key_size = size_asked(name, None, attrs)
         raise
     note_object(session, attrs)
     note_object_call(import_call(session, attrs))
@@ -1007,19 +1068,8 @@ def _note_key(
     """
     note_given(*templates)
     attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
-    size: object = None
-    for attr, bits in ((CKA_MODULUS_BITS, 1), (CKA_VALUE_LEN, 8)):
-        given = attrs.get(attr)
-        if isinstance(given, bytes):
-            given = int.from_bytes(given, sys.byteorder)
-        if isinstance(given, int):
-            size = given * bits
-    for attr in (CKA_MODULUS, CKA_VALUE):
-        given = attrs.get(attr)
-        if size is None and isinstance(given, bytes):
-            size = len(given) * 8
-    if CKA_EC_PARAMS in attrs:
-        size = None  # the curve says it, for both keys of a pair
+    # The curve says it, for both keys of a pair.
+    size = None if CKA_EC_PARAMS in attrs else _length_in_bits(attrs)
     exponent = attrs.get(CKA_PUBLIC_EXPONENT)
     if isinstance(exponent, bytes):
         exponent = int.from_bytes(exponent, "big")
@@ -1724,7 +1774,7 @@ def encrypt_single(
         lambda: raw.C_EncryptInit(session, mech.byref(), key),
         operation="C_EncryptInit",
     )
-    _expect_started(rv, key, context="C_EncryptInit", operation="C_EncryptInit")
+    expect_rv(rv, CKR_OK, context="C_EncryptInit", operation="C_EncryptInit")
     in_buf = to_ubyte_buf(plaintext)
     hint = output_size_hint or ((len(plaintext) + output_overhead) if output_overhead > 0 else 0)
     try:
@@ -1769,7 +1819,7 @@ def sign_single(
         lambda: raw.C_SignInit(session, mech.byref(), key),
         operation="C_SignInit",
     )
-    _expect_started(rv, key, operation="C_SignInit")
+    expect_rv(rv, CKR_OK, operation="C_SignInit")
     in_buf = to_ubyte_buf(data)
     key_login.log_in(raw, session, key)
     try:
@@ -1835,7 +1885,8 @@ def _look_for_a_refused_size(
             rv = raw.C_Sign(session, to_ubyte_buf(data), len(data), out, byref(out_len))
         else:
             for part in data:
-                raw.C_SignUpdate(session, to_ubyte_buf(part), len(part))
+                if raw.C_SignUpdate(session, to_ubyte_buf(part), len(part)) != CKR_OK:
+                    return  # it says nothing about the size
             rv = raw.C_SignFinal(session, out, byref(out_len))
         if rv == CKR_OK:
             if out_len.value <= length:
@@ -1877,7 +1928,7 @@ def decrypt_single(
         lambda: raw.C_DecryptInit(session, mech.byref(), key),
         operation="C_DecryptInit",
     )
-    _expect_started(rv, key, context="C_DecryptInit", operation="C_DecryptInit")
+    expect_rv(rv, CKR_OK, context="C_DecryptInit", operation="C_DecryptInit")
     in_buf = to_ubyte_buf(ciphertext)
     key_login.log_in(raw, session, key)
     try:
@@ -1917,7 +1968,7 @@ def verify_single(
         lambda: raw.C_VerifyInit(session, mech.byref(), key),
         operation="C_VerifyInit",
     )
-    _expect_started(rv, key, operation="C_VerifyInit")
+    expect_rv(rv, CKR_OK, operation="C_VerifyInit")
 
     data_buf = to_ubyte_buf(data)
     sig_buf = to_ubyte_buf(signature)
@@ -1960,7 +2011,7 @@ def sign_recover_single(
     )
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise NotImplementedError("C_SignRecover not supported by this module")
-    _expect_started(rv, key)
+    expect_rv(rv, CKR_OK)
     key_login.log_in(raw, session, key)
     in_buf = to_ubyte_buf(data)
     return _two_call_output(raw, "C_SignRecover", session, in_buf, len(data))
@@ -1991,7 +2042,7 @@ def verify_recover_single(
     )
     if rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise NotImplementedError("C_VerifyRecover not supported by this module")
-    _expect_started(rv, key)
+    expect_rv(rv, CKR_OK)
     sig_buf = to_ubyte_buf(signature)
     rec_len = CK_ULONG(0)
     rv = raw.C_VerifyRecover(session, sig_buf, len(signature), None, byref(rec_len))
@@ -2666,7 +2717,8 @@ def read_attributes(
             buffers.append(None)
             filled_flags.append(False)
             continue
-        buf = _alloc_module_output(size, what="C_GetAttributeValue")
+        # Zeros, since this may be the array of a template: a pattern there would be pointers.
+        buf = _alloc_module_output(size, what="C_GetAttributeValue", zeros=True)
         # R13-3: take the address, never ctypes.cast: cast() plants a
         # self-cycle in the buffer's _objects keep-alive dict, which pins
         # the allocation until the cyclic GC runs. The plain address keeps
@@ -3898,6 +3950,7 @@ def _multipart_output(
     chunks: list[bytes] | tuple[bytes, ...],
     *,
     cancel_flag: int,
+    final_size_hint: int,
 ) -> bytes:
     """Shared Init -> Update(chunks) -> Final for encrypt/decrypt.
 
@@ -3910,6 +3963,9 @@ def _multipart_output(
     ``*Init`` succeeded -- mirroring the single-shot cancel-on-error fix
     (commit c509013) so a reused session is not left with an active op that
     would mis-attribute a spurious ``CKR_OPERATION_ACTIVE`` to a later call.
+
+    ``final_size_hint`` is the buffer for the Final call. With 0 the module is asked for the
+    size first, as most clients do.
     """
     rv = getattr(raw, init_fn)(session, *init_args)
     expect_rv(rv, CKR_OK, context=init_fn)
@@ -3943,7 +3999,7 @@ def _multipart_output(
             expect_rv(rv, CKR_OK, context=update_fn)
             if out_len.value > 0:
                 parts.append(output_bytes(update_fn, out_buf, out_len.value))
-        parts.append(_two_call_output(raw, final_fn, session))
+        parts.append(_two_call_output(raw, final_fn, session, output_size_hint=final_size_hint))
         return b"".join(parts)
     except BaseException:
         # An Update or Final call raised after *Init succeeded: cancel the
@@ -3961,6 +4017,7 @@ def encrypt_multipart(
     chunks: list[bytes] | tuple[bytes, ...],
     *,
     mech_param: PackedMechanism | None = None,
+    final_size_hint: int = 0,
 ) -> bytes:
     """Encrypt data in multiple parts. Returns ciphertext."""
     mech = _resolve_mech(mechanism, mech_param)
@@ -3973,6 +4030,7 @@ def encrypt_multipart(
         (mech.byref(), key),
         chunks,
         cancel_flag=int(CKF_ENCRYPT),
+        final_size_hint=final_size_hint,
     )
 
 
@@ -3985,6 +4043,7 @@ def decrypt_multipart(
     chunks: list[bytes] | tuple[bytes, ...],
     *,
     mech_param: PackedMechanism | None = None,
+    final_size_hint: int = 0,
 ) -> bytes:
     """Decrypt data in multiple parts. Returns plaintext."""
     mech = _resolve_mech(mechanism, mech_param)
@@ -3997,6 +4056,7 @@ def decrypt_multipart(
         (mech.byref(), key),
         chunks,
         cancel_flag=int(CKF_DECRYPT),
+        final_size_hint=final_size_hint,
     )
 
 
@@ -4018,7 +4078,7 @@ def sign_multipart(
         lambda: raw.C_SignInit(session, mech.byref(), key),
         operation="C_SignInit",
     )
-    _expect_started(rv, key, operation="C_SignInit")
+    expect_rv(rv, CKR_OK, operation="C_SignInit")
     key_login.log_in(raw, session, key)
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
@@ -4057,7 +4117,7 @@ def verify_multipart(
         lambda: raw.C_VerifyInit(session, mech.byref(), key),
         operation="C_VerifyInit",
     )
-    _expect_started(rv, key)
+    expect_rv(rv, CKR_OK)
     for chunk in chunks:
         in_buf = to_ubyte_buf(chunk)
         rv = raw.C_VerifyUpdate(session, in_buf, len(chunk))
@@ -4575,6 +4635,7 @@ def encapsulate_key(
     # H-6: route the module-reported size through the capped allocator -- a raw
     # ctypes alloc here let a garbage ct_len OOM the runner with no diagnosis.
     ct_buf = _alloc_module_output(ct_len.value, what="C_EncapsulateKey")
+    made_by_the_question = first_call_handle if rv == CKR_OK else 0
     rv = raw.C_EncapsulateKey(
         session,
         mech.byref(),
@@ -4584,6 +4645,8 @@ def encapsulate_key(
         byref(ct_len),
         byref(key_handle),
     )
+    if made_by_the_question and (rv != CKR_OK or key_handle.value != made_by_the_question):
+        destroy_quietly(raw, session, made_by_the_question)  # the caller learns of one key only
     expect_rv(rv, CKR_OK, context="C_EncapsulateKey")
     # Use the handle returned by whichever call actually created the key.
     final_handle = key_handle.value if key_handle.value else first_call_handle

@@ -22,9 +22,17 @@ from cryptography.hazmat.primitives.asymmetric import ec, mldsa, padding, rsa, u
 from pkcs11_check import compliance
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.pack import PackedMechanism
+from pkcs11_check.raw.parameter_sets import PUBLIC_KEY_BYTES
 from pkcs11_check.raw.recipes import read_attributes, verify_single
 from pkcs11_check.raw.rv import CkrAssertionError, is_refusal
-from pkcs11_check.raw.types_std import CKA_VALUE, CKM, CKP_ML_DSA_44, CKP_ML_DSA_65, CKP_ML_DSA_87
+from pkcs11_check.raw.types_std import (
+    CKA_VALUE,
+    CKK_ML_DSA,
+    CKM,
+    CKP_ML_DSA_44,
+    CKP_ML_DSA_65,
+    CKP_ML_DSA_87,
+)
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._capability_claims import _enclosing_test_qualname
 from pkcs11_check.testcases._ec_export import MalformedSignature as MalformedSignature  # re-export
@@ -237,11 +245,6 @@ _ML_DSA_PUBLIC_KEYS: dict[int, type[_MLDSAPublicKey]] = {
 }
 
 #: Lengths in bytes, FIPS 204 table 2.
-_ML_DSA_PUBLIC_KEY_LENGTHS: dict[int, int] = {
-    int(CKP_ML_DSA_44): 1312,
-    int(CKP_ML_DSA_65): 1952,
-    int(CKP_ML_DSA_87): 2592,
-}
 _ML_DSA_SIGNATURE_LENGTHS: dict[int, int] = {
     int(CKP_ML_DSA_44): 2420,
     int(CKP_ML_DSA_65): 3309,
@@ -307,7 +310,7 @@ def hash_ml_dsa_mu(public_key: bytes, hash_name: str, message: bytes) -> bytes:
 
 def ml_dsa_public_key_length(parameter_set: int) -> int:
     """Length of a public key in bytes, FIPS 204 table 2."""
-    return _ML_DSA_PUBLIC_KEY_LENGTHS[int(parameter_set)]
+    return PUBLIC_KEY_BYTES[int(CKK_ML_DSA), int(parameter_set)]
 
 
 def read_value_if_given(rs: Any, handle: int, *, label: str, secret: bool = False) -> bytes | None:

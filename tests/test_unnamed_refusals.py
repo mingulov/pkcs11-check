@@ -171,6 +171,66 @@ def test_a_chain_that_breaks_after_accepted_calls(function: str, code: int, want
         assert outcome(chain) == "pass", "one report is enough"
 
 
+class _Buffering:
+    """A stream cipher in the shape of a block cipher: ``held`` bytes wait for a later call."""
+
+    def __init__(self, held: int, at_the_end: int) -> None:
+        self.held, self.at_the_end = held, at_the_end
+
+    def C_EncryptInit(self, *_args: Any) -> int:  # noqa: N802
+        return 0
+
+    def C_SessionCancel(self, *_args: Any) -> int:  # noqa: N802
+        return 0
+
+    def C_EncryptUpdate(self, *args: Any) -> int:  # noqa: N802
+        args[-1]._obj.value = args[2] - self.held
+        self.held = 0
+        return 0
+
+    def C_EncryptFinal(self, *args: Any) -> int:  # noqa: N802
+        args[-1]._obj.value = self.at_the_end
+        return 0
+
+
+@pytest.mark.parametrize(
+    ("held", "at_the_end", "wanted"),
+    [
+        (0, 0, "pass"),
+        (16, 16, "xfail"),  # every byte comes, but later than the table for this mode says
+        (1, 1, "xfail"),
+        (1, 0, "fail"),  # one byte never comes
+        (16, 0, "fail"),
+        (0, 16, "fail"),  # more bytes than the data have
+    ],
+)
+def test_a_chain_that_gives_other_lengths(held: int, at_the_end: int, wanted: str) -> None:
+    """Single calls can be right while a stream in several parts loses bytes."""
+
+    def chain() -> None:
+        session = SimpleNamespace(raw=_Buffering(held, at_the_end), sh=1)
+        output = mct._run_mct_multipart_stream(
+            session,
+            5,
+            ck.CKM_AES_OFB,
+            bytes(16),
+            bytes(16),
+            init_fn="C_EncryptInit",
+            update_fn="C_EncryptUpdate",
+            final_fn="C_EncryptFinal",
+            cancel_flag=int(ck.CKF_ENCRYPT),
+            next_input_func=mct._mct_enc_next_input,
+        )
+        assert (output is None) is (wanted != "pass"), "single calls take over"
+        mct._raise_multipart_faults()
+
+    assert outcome(chain) == wanted
+    if wanted != "pass":
+        record = C.get_records()[-1]
+        assert "bytes" in str(record.expected_ckr) and "bytes" in str(record.actual_ckr)
+    assert outcome(chain) == "pass" or wanted == "fail"
+
+
 # --- One step of a probe with two tokens ----------------------------------------------------
 
 

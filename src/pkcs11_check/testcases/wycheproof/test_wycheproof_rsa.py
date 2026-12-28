@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._announced_sizes import classify_refused_before
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._signature_policy import (
     judge_refused_genuine,
@@ -50,7 +51,7 @@ from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa
 
 # The kinds of keys that the module refused: size in bits and public exponent. The next vectors with
 # such a key do not ask again. A size alone is not enough: a module may refuse the exponent 3.
-_REFUSED_RSA_KEYS: set[tuple[int, int]] = set()
+_REFUSED_RSA_KEYS: dict[tuple[int, int], CkrAssertionError] = {}
 
 _RSA_PUBLIC_IMPORT_UNSUPPORTED_CKRS = (
     CKR_KEY_SIZE_RANGE,
@@ -218,13 +219,10 @@ def test_rsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, Any
 
     kind_of_key = (key_bits, int.from_bytes(exponent, "big"))
     key_text = f"RSA {key_bits}-bit key with the exponent {kind_of_key[1]}"
-    if kind_of_key in _REFUSED_RSA_KEYS:
-        classify(
-            "not_operational",
-            summary=not_operational_reason(
-                f"{mech_display}:key-import",
-                f"{key_text} refused (cached)",
-            ),
+    if (refused := _REFUSED_RSA_KEYS.get(kind_of_key)) is not None:
+        classify_refused_before(
+            refused,
+            not_operational_reason(f"{mech_display}:key-import", f"{key_text} refused (cached)"),
         )
 
     try:
@@ -237,7 +235,7 @@ def test_rsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, Any
     except CkrAssertionError as exc:
         # Only remember a refusal of the key, not a transient error.
         if is_known_error(exc, _RSA_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
-            _REFUSED_RSA_KEYS.add(kind_of_key)
+            _REFUSED_RSA_KEYS[kind_of_key] = exc
             classify(
                 "not_operational",
                 summary=not_operational_reason(

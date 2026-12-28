@@ -249,7 +249,7 @@ from pkcs11_check.testcases._local_verify import (
     ecdsa_local_prehashed,
     rsa_pkcs15_local,
 )
-from pkcs11_check.testcases._usable_sizes import gen_aes_key, ml_kem_ciphertext_len
+from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key, ml_kem_ciphertext_len
 from pkcs11_check.testcases._x931 import x931_sign_input
 from pkcs11_check.testcases.conftest import (
     import_rsa_private_key_negotiated,
@@ -6257,7 +6257,7 @@ def _generate_templates(
 
 
 def _genkey_templates(
-    family_type: int, label: str, malformation: str
+    family_type: int, label: str, malformation: str, value_len: int = 16
 ) -> tuple[dict[Any, Any], tuple[int, int]]:
     """Secret-class/asymmetric-type C_GenerateKey attempt + requested identity."""
     if malformation != "swap_secret_class_asym_type":
@@ -6266,7 +6266,7 @@ def _genkey_templates(
         {
             CKA_CLASS: int(CKO_SECRET_KEY),
             CKA_KEY_TYPE: family_type,
-            CKA_VALUE_LEN: 16,
+            CKA_VALUE_LEN: value_len,
             CKA_ENCRYPT: True,
             CKA_DECRYPT: True,
             CKA_EXTRACTABLE: True,
@@ -6377,7 +6377,6 @@ def _run_genkey_malformed_cell(rs: Any, family: str, malformation: str) -> None:
         assert pqc is not None
     attempt_label = malformed_label("genkey", family, malformation)
     ctrl_label = control_label("genkey", family, malformation)
-    attempt_attrs, requested = _genkey_templates(family_type, attempt_label, malformation)
     try:
         ctrl_before = _find_all(rs)
     except CkrAssertionError as exc:
@@ -6391,6 +6390,9 @@ def _run_genkey_malformed_cell(rs: Any, family: str, malformation: str) -> None:
         )
     except CkrAssertionError as exc:
         void_qc4_setup_exc(exc, (), label=f"{label} legal control", operation="C_GenerateKey")
+    attempt_attrs, requested = _genkey_templates(
+        family_type, attempt_label, malformation, aes_len(control)
+    )
     _vet_control_handles(
         [control],
         before=ctrl_before,

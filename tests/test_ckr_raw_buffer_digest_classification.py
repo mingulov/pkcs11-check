@@ -16,6 +16,7 @@ import inspect
 import sys
 from collections.abc import Iterator
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -333,6 +334,47 @@ def test_no_sha256_marker_skips_for_eligible_digest_probe() -> None:
             probe="digest_buffer_too_small",
         )
     assert get_records() == []
+
+
+def test_a_list_with_one_entry_shows_no_fault_of_the_module() -> None:
+    """A buffer for one entry is large enough then, so there is nothing to test."""
+    with pytest.raises(pytest.skip.Exception, match="the module has only 1 slot"):
+        raw_buffer._check_buffer_probe(
+            0,
+            "SKIP:too_few:1 slot\n",
+            "",
+            context="C_GetSlotList undersized list buffer guard",
+        )
+    assert get_records() == []
+
+
+def test_a_crash_after_the_list_was_read_is_not_skipped() -> None:
+    with _skip_is_failure(), pytest.raises(pytest.fail.Exception):
+        raw_buffer._check_buffer_probe(
+            -11,
+            "SKIP:too_few:1 slot\n",
+            "",
+            context="C_GetSlotList undersized list buffer guard",
+        )
+
+
+@pytest.mark.parametrize("probe", ["slot", "mechanism", "interface"])
+def test_the_probe_says_that_the_list_has_one_entry(
+    capsys: pytest.CaptureFixture[str], probe: str
+) -> None:
+    def one(*args: Any) -> int:
+        args[-1]._obj.value = 1
+        return 0
+
+    raw = SimpleNamespace(
+        C_GetSlotList=one,
+        C_GetMechanismList=one,
+        C_GetInterfaceList=one,
+        available_function_names=lambda: {"C_GetInterfaceList"},
+    )
+    run = getattr(raw_probe, f"_get_{probe}_list_guard")
+    run(SimpleNamespace(raw=raw, slot_id=0))
+    assert capsys.readouterr().out.splitlines() == [f"SKIP:too_few:1 {probe}"]
 
 
 def test_no_sha256_marker_does_not_skip_unrelated_probe() -> None:

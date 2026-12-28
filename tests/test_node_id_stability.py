@@ -1483,11 +1483,11 @@ def test_ci_broad_pytest_runs_clear_addopts() -> None:
     """
     import yaml
 
-    ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-    ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+    folder = REPO_ROOT / ".github" / "workflows"
     runs = [
         str(step.get("run", ""))
-        for job in ci["jobs"].values()
+        for name in ("ci.yml", "macos.yml")
+        for job in yaml.safe_load((folder / name).read_text(encoding="utf-8"))["jobs"].values()
         for step in job.get("steps", [])
         if isinstance(step, dict)
     ]

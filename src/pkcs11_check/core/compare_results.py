@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from io import StringIO
 from pathlib import Path
@@ -44,11 +44,17 @@ from pkcs11_check.core._run_units import UNIT_STATUS_PRIORITY
 from pkcs11_check.core.moved_tests import MovedTests, shipped_moved_tests
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import (
+    has_outcome,
     iter_report_log_records,
     map_report_record_outcome,
     marker_attempt_scope,
 )
-from pkcs11_check.core.run_metrics import run_is_incomplete, unit_has_no_test
+from pkcs11_check.core.run_metrics import (
+    RESULT_OUTCOME_KEYS,
+    compute_child_subprocess_counts,
+    run_is_incomplete,
+    unit_has_no_test,
+)
 from pkcs11_check.provenance import RESULTS_CONTRACT_VERSION
 
 StatusClass = Literal["failure", "skipped", "pass", "unknown"]
@@ -218,6 +224,8 @@ def project_results(data: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, 
         target_map[target] = status
     raw_summary: dict[str, Any] = data.get("summary", {})
     summary: dict[str, int] = {k: int(v) for k, v in raw_summary.items()}
+    # Counted again, so that both sides follow the same rule when they are of two versions.
+    summary["child_crash"], summary["child_timeout"] = compute_child_subprocess_counts(units)
     return target_map, summary
 
 
@@ -243,6 +251,8 @@ class ResultsSideInfo:
     tool_version: str | None
     #: What an incomplete run says about the tests that it has no result for.
     missing: tuple[str, ...] = ()
+    #: Tests in the summary that no entry of ``units`` has.
+    without_file: int = 0
 
 
 def _extract_tool_version(data: Mapping[str, Any]) -> str | None:
@@ -277,7 +287,17 @@ def project_side_info(data: Mapping[str, Any]) -> ResultsSideInfo:
         incomplete=run_is_incomplete(raw_summary, units),
         tool_version=_extract_tool_version(data),
         missing=missing_results(data),
+        without_file=_tests_without_a_file(data),
     )
+
+
+def _tests_without_a_file(data: Mapping[str, Any]) -> int:
+    """How many tests the summary has more than the files; 0 if a file has no counts."""
+    units = [unit for unit in data.get("units", []) if not unit_has_no_test(unit)]
+    if any(not isinstance(unit.get("counts"), Mapping) for unit in units):
+        return 0
+    listed = sum(unit["counts"].get(key) or 0 for unit in units for key in RESULT_OUTCOME_KEYS)
+    return max(0, int((data.get("summary") or {}).get("total") or 0) - listed)
 
 
 def missing_results(data: Mapping[str, Any]) -> tuple[str, ...]:
@@ -351,7 +371,8 @@ class ResultsComparison:
 
     # Summary counters: metric → (base_value, curr_value)
     summary: dict[str, tuple[int, int]]
-    """Keys: ``total``, ``passed``, ``failed``, ``crash``, ``skipped``, ``xfailed``, ``xpassed``."""
+    """Keys: ``total``, ``passed``, ``failed``, ``crash``, ``skipped``, ``xfailed``, ``xpassed``,
+    ``child_crash``."""
 
     # Verdict
     has_regressions: bool
@@ -381,7 +402,23 @@ type _LoadedResults = tuple[Path, Mapping[str, Any], dict[str, str], dict[str, i
 _FAILING_OUTCOMES = ("failed", "error", "crashed", "timeout")
 
 
-def _failing_tests(data: Mapping[str, Any]) -> dict[str, tuple[set[str], bool]]:
+def _names_after_the_move(
+    moved: MovedTests | None, renamed: Collection[str]
+) -> Callable[[str], str]:
+    """Key a target as :func:`normalize_target`, those in the ``renamed`` files by the new name."""
+
+    def normalize(name: str) -> str:
+        path = f"testcases/{(name := normalize_target(name))}"
+        if moved is None or path.partition("::")[0] not in renamed:
+            return name
+        return (moved.new_nodeid(path) or path).removeprefix("testcases/")
+
+    return normalize
+
+
+def _failing_tests(
+    data: Mapping[str, Any], normalize: Callable[[str], str]
+) -> dict[str, tuple[set[str], bool]]:
     """Per file: the names of its failing tests, and whether every failure has a name."""
     names: dict[str, set[str]] = {}
     unnamed: Counter[str] = Counter()
@@ -389,9 +426,9 @@ def _failing_tests(data: Mapping[str, Any]) -> dict[str, tuple[set[str], bool]]:
         counts = unit.get("counts")
         if not isinstance(counts, Mapping):
             continue  # nothing says how many names there should be
-        file = normalize_target(str(unit.get("target", ""))).partition("::")[0]
+        file = normalize(str(unit.get("target", ""))).partition("::")[0]
         failing = [
-            normalize_target(str(test.get("nodeid", "")))
+            normalize(str(test.get("nodeid", "")))
             for test in unit.get("tests") or ()
             if test.get("outcome") in _FAILING_OUTCOMES
         ]
@@ -402,14 +439,17 @@ def _failing_tests(data: Mapping[str, Any]) -> dict[str, tuple[set[str], bool]]:
 
 
 def _with_new_failing_tests(
-    comparison: ResultsComparison, base: Mapping[str, Any], curr: Mapping[str, Any]
+    comparison: ResultsComparison,
+    base: Mapping[str, Any],
+    curr: Mapping[str, Any],
+    normalize: Callable[[str], str] = normalize_target,
 ) -> ResultsComparison:
     """Add the tests that began to fail: a file that stays red hides them otherwise."""
-    before = _failing_tests(base)
+    before = _failing_tests(base, normalize)
     new = tuple(
         sorted(
             name
-            for file, (names, _complete) in _failing_tests(curr).items()
+            for file, (names, _complete) in _failing_tests(curr, normalize).items()
             # A failure without a name may be the one that has a name now.
             if file in before and before[file][1]
             for name in names - before[file][0]
@@ -433,13 +473,7 @@ def _with_case_changes(
     lost cases of these are in ``moved_files``.
     """
     renamed = renamed or {}
-
-    def normalize(name: str) -> str:
-        path = f"testcases/{(name := normalize_target(name))}"
-        if moved is None or path.partition("::")[0] not in renamed:
-            return name
-        return (moved.new_nodeid(path) or path).removeprefix("testcases/")
-
+    normalize = _names_after_the_move(moved, renamed)
     base, curr = (CaseSide(side[1], side[0], normalize) for side in (baseline, current))
     # The cases of a moved file are compared by both logs.
     base.log_used = curr.log_used = bool(renamed)
@@ -565,6 +599,11 @@ def compare_results(
     curr_fail = sum(curr_summary.get(k, 0) for k in ("failed", "error", "crashed", "timeout"))
     base_crash = base_summary.get("crashed", 0) + base_summary.get("timeout", 0)
     curr_crash = curr_summary.get("crashed", 0) + curr_summary.get("timeout", 0)
+    # A failed test whose own child process crashed or hung: not a test more, but a crash more.
+    base_child, curr_child = (
+        side.get("child_crash", 0) + side.get("child_timeout", 0)
+        for side in (base_summary, curr_summary)
+    )
     base_skip = base_summary.get("skipped", 0)
     curr_skip = curr_summary.get("skipped", 0)
 
@@ -576,6 +615,7 @@ def compare_results(
         "skipped": (base_skip, curr_skip),
         "xfailed": (base_summary.get("xfailed", 0), curr_summary.get("xfailed", 0)),
         "xpassed": (base_summary.get("xpassed", 0), curr_summary.get("xpassed", 0)),
+        "child_crash": (base_child, curr_child),
     }
 
     has_regressions = (
@@ -583,6 +623,7 @@ def compare_results(
         or bool(lost_coverage)
         or (curr_fail > base_fail)
         or (curr_crash > base_crash)
+        or (curr_crash + curr_child > base_crash + base_child)
         or bool(unknown_statuses)
     )
 
@@ -651,6 +692,8 @@ def _case_records(
             occurrences = found.get(nodeid.partition("::")[0])
             if occurrences is None:
                 continue
+            if not has_outcome(record):
+                log_problems.append("has a test without an outcome")
             key = (moved.new_nodeid(nodeid) or nodeid, str(record.get("when", "call")))
             outcome = map_report_record_outcome(record)
             occurrences.setdefault(key, Counter())[(attempt, outcome)] += 1
@@ -759,6 +802,7 @@ def follow_moved_files(
         ),
         baseline[1],
         current[1],
+        _names_after_the_move(moved, rename),
     )
     mapped = _with_case_changes(mapped, baseline, current, moved, rename)
     comparison = replace(
@@ -805,6 +849,8 @@ def render_text(
 
     fail_increase = all_failures_increase and curr_fail > base_fail
     crash_increase = curr_crash > base_crash
+    base_child, curr_child = cmp.summary["child_crash"]
+    child_increase = curr_crash + curr_child > base_crash + base_child and curr_child > base_child
 
     def p(line: str = "") -> None:
         buf.write(line + "\n")
@@ -818,6 +864,9 @@ def render_text(
     p(f"  Passed:      {base_pass} -> {curr_pass} ({curr_pass - base_pass:+d})")
     p(f"  Failed:      {base_fail} -> {curr_fail} ({curr_fail - base_fail:+d})")
     p(f"  Crashed+TO:  {base_crash} -> {curr_crash} ({curr_crash - base_crash:+d})")
+    if base_child or curr_child:
+        change = f"{base_child} -> {curr_child} ({curr_child - base_child:+d})"
+        p(f"  In probes:   {change} crashed or hung child processes of failed tests")
     p(f"  Skipped:     {base_skip} -> {curr_skip} ({curr_skip - base_skip:+d})")
     base_xfail, curr_xfail = cmp.summary["xfailed"]
     p(f"  Xfailed:     {base_xfail} -> {curr_xfail} ({curr_xfail - base_xfail:+d})")
@@ -913,6 +962,12 @@ def render_text(
             f"({curr_crash - base_crash:+d})"
         )
 
+    if child_increase:
+        p(
+            f"\nCRASHES/TIMEOUTS IN PROBES INCREASED: {base_child} -> {curr_child} "
+            f"({curr_child - base_child:+d})"
+        )
+
     if cmp.new_passes:
         p(f"\nNEW PASSES ({len(cmp.new_passes)}):")
         for t in cmp.new_passes:
@@ -977,6 +1032,8 @@ def render_text(
             reasons.append(f"failures +{curr_fail - base_fail}")
         if crash_increase:
             reasons.append(f"crashes/timeouts +{curr_crash - base_crash}")
+        if child_increase:
+            reasons.append(f"crashes/timeouts in probes +{curr_child - base_child}")
         if cmp.unknown_statuses:
             reasons.append(f"{len(cmp.unknown_statuses)} unknown status(es)")
         if lost_cases := sum(len(moved.lost or ()) for moved in cmp.moved_files):

@@ -233,3 +233,36 @@ def test_canonical_probe_undefined_ckr_never_masks(
     result = runner._canonical_aead_probe(_AeadSession(), mech_name, direction)
     assert result.status is Operability.WRONG_OUTPUT
     assert "undefined" in result.detail
+
+
+@pytest.mark.parametrize(
+    ("rv", "wanted"),
+    [
+        (int(CKR_AEAD_DECRYPT_FAILED), "pass"),
+        (int(CKR_ENCRYPTED_DATA_INVALID), "pass"),
+        (int(CKR_DEVICE_ERROR), "xfail"),
+        (int(CKR_GENERAL_ERROR), "xfail"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("run", "vec"),
+    [
+        (runner.run_gcm_decrypt_test, _gcm_valid_vec()),
+        (runner.run_ccm_decrypt_test, _ccm_valid_vec()),
+    ],
+    ids=["gcm", "ccm"],
+)
+def test_a_wrong_tag_is_no_error_of_the_device(
+    monkeypatch: pytest.MonkeyPatch, run: Any, vec: dict[str, Any], rv: int, wanted: str
+) -> None:
+    """The refusal is right, but the code sends the user to the hardware. GCM and CCM agree."""
+    monkeypatch.setattr(runner, "import_secret_key_negotiated", lambda *a, **k: 7)
+    monkeypatch.setattr(runner, "destroy_quietly", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "decrypt_single", _raise_ckr(rv))
+    monkeypatch.setattr(runner, "_aead_operability", _operational_probe)
+    wrong = {**vec, "test_passed": False}
+    if wanted == "pass":
+        run(_AeadSession(), "tc-wrong", wrong)
+        return
+    with pytest.raises(pytest.xfail.Exception):
+        run(_AeadSession(), "tc-wrong", wrong)

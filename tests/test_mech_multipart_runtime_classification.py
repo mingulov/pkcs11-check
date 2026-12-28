@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKK_AES,
@@ -19,10 +21,12 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases import test_mech_multipart as mech_multipart
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import KeygenRecipe, MechConfig, ParamRecipe
+from tests.test_unnamed_refusals import outcome
 
 
 def _encrypt_entry(*, deterministic: bool = True, auth_tag_included: bool = False) -> MechEntry:
@@ -88,7 +92,7 @@ def test_multipart_encrypt_runtime_reject_is_xfail(
         )
 
     monkeypatch.setattr(mech_multipart, "generate_key_for_encrypt", lambda *_args: (1, None))
-    monkeypatch.setattr(mech_multipart, "get_test_plaintext_bytes", lambda: b"0" * 32)
+    monkeypatch.setattr(mech_multipart, "_PLAINTEXT", b"0" * 32)
     monkeypatch.setattr(mech_multipart, "make_mech_param", lambda _entry: None)
     monkeypatch.setattr(mech_multipart, "encrypt_single", lambda *_args, **_kwargs: b"1" * 32)
     monkeypatch.setattr(mech_multipart, "encrypt_multipart", _encrypt_multipart_reject)
@@ -113,7 +117,7 @@ def test_multipart_decrypt_runtime_reject_is_xfail(
         )
 
     monkeypatch.setattr(mech_multipart, "generate_key_for_encrypt", lambda *_args: (1, None))
-    monkeypatch.setattr(mech_multipart, "get_test_plaintext_bytes", lambda: b"0" * 32)
+    monkeypatch.setattr(mech_multipart, "_PLAINTEXT", b"0" * 32)
     monkeypatch.setattr(mech_multipart, "make_mech_param", lambda _entry: b"iv" * 8)
     monkeypatch.setattr(mech_multipart, "encrypt_single", lambda *_args, **_kwargs: b"1" * 32)
     monkeypatch.setattr(mech_multipart, "decrypt_multipart", _decrypt_multipart_reject)
@@ -138,7 +142,7 @@ def test_multipart_encrypt_aead_reference_retries_buffer_too_small(
         return b"1" * 48
 
     monkeypatch.setattr(mech_multipart, "generate_key_for_encrypt", lambda *_args: (1, None))
-    monkeypatch.setattr(mech_multipart, "get_test_plaintext_bytes", lambda: b"0" * 32)
+    monkeypatch.setattr(mech_multipart, "_PLAINTEXT", b"0" * 32)
     monkeypatch.setattr(mech_multipart, "make_mech_param", lambda _entry: b"gcm")
     monkeypatch.setattr(mech_multipart, "encrypt_single", _encrypt_single)
     monkeypatch.setattr(mech_multipart, "decrypt_multipart", lambda *_args, **_kwargs: b"0" * 32)
@@ -230,7 +234,7 @@ def _run_ciphertext_check(
         raise _refused(bad)
 
     monkeypatch.setattr(mech_multipart, "generate_key_for_encrypt", lambda *_: (1, None))
-    monkeypatch.setattr(mech_multipart, "get_test_plaintext_bytes", lambda: _TEXT)
+    monkeypatch.setattr(mech_multipart, "_PLAINTEXT", _TEXT)
     monkeypatch.setattr(mech_multipart, "encrypt_multipart", lambda *_a, **_k: multi)
     monkeypatch.setattr(mech_multipart, "encrypt_single", lambda *_a, **_k: b"one-shot")
     monkeypatch.setattr(mech_multipart, "decrypt_single", decrypt)
@@ -266,3 +270,137 @@ def test_a_mechanism_that_never_decrypts_is_an_expected_failure(
         _run_ciphertext_check(
             monkeypatch, multi=b"wrong", bad=CKR_DEVICE_ERROR, one_shot_works=False
         )
+
+
+def _check_verification(
+    monkeypatch: pytest.MonkeyPatch, verify: Callable[[list[bytes], bytes], bool]
+) -> str:
+    """The test for wrong signatures, with a module that signs with the bytes ``0000``."""
+    monkeypatch.setattr(mech_multipart, "generate_key_for_sign", lambda *_args: (1, None))
+    monkeypatch.setattr(mech_multipart, "make_mech_param_or_skip", lambda _entry: None)
+    monkeypatch.setattr(mech_multipart, "sign_multipart", lambda *_args, **_kwargs: b"0000")
+    monkeypatch.setattr(mech_multipart, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(
+        mech_multipart, "verify_multipart", lambda *args, **_kwargs: verify(args[4], args[5])
+    )
+    test = mech_multipart.TestMultipartSign().test_wrong_multipart_signature_is_refused
+    return outcome(lambda: test(_session(), _sign_entry()))
+
+
+def test_a_module_that_compares_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    signed: list[bytes] = []
+
+    def verify(parts: list[bytes], signature: bytes) -> bool:
+        signed[:] = signed or [b"".join(parts)]
+        return signature == b"0000" and b"".join(parts) == signed[0]
+
+    assert _check_verification(monkeypatch, verify) == "pass"
+
+
+@pytest.mark.parametrize("looks_at", ["nothing", "the length", "the data", "the signature"])
+def test_a_module_that_does_not_compare_all_fails(
+    monkeypatch: pytest.MonkeyPatch, looks_at: str
+) -> None:
+    """Such a module calls each genuine signature valid, so only a wrong one shows the fault."""
+    signed: list[list[bytes]] = []
+
+    def verify(parts: list[bytes], signature: bytes) -> bool:
+        signed.append(parts)
+        if looks_at == "the data":
+            return parts == signed[0]
+        return signature == b"0000" if looks_at == "the signature" else len(signature) == 4
+
+    assert _check_verification(monkeypatch, verify) == "fail"
+    (record,) = classification.get_records()
+    assert (record.reason, record.kind) == ("accepted_invalid", "crypto")
+    assert (record.operation, record.mechanism) == ("C_VerifyFinal", "CKM_AES_CMAC")
+
+
+def test_only_the_third_part_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    signed: list[list[bytes]] = []
+
+    def verify(parts: list[bytes], signature: bytes) -> bool:
+        signed.append(parts)
+        return signature == b"0000" and parts[:2] == signed[0][:2] and parts[3:] == signed[0][3:]
+
+    assert _check_verification(monkeypatch, verify) == "fail"
+
+
+def test_a_poor_code_for_a_wrong_signature_is_an_expected_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def verify(_parts: list[bytes], signature: bytes) -> bool:
+        if signature == b"0000":
+            return True
+        raise CkrAssertionError("refused", int(CKR_GENERAL_ERROR), "C_VerifyFinal")
+
+    assert _check_verification(monkeypatch, verify) == "xfail"
+
+
+@pytest.mark.parametrize("roundtrip", [False, True])
+@pytest.mark.parametrize(
+    ("rv", "ends"), [(CKR_SIGNATURE_LEN_RANGE, "fail"), (CKR_GENERAL_ERROR, "xfail")]
+)
+def test_the_length_of_its_own_signature_is_not_wrong(
+    monkeypatch: pytest.MonkeyPatch, rv: int, ends: str, roundtrip: bool
+) -> None:
+    def verify(_parts: list[bytes], _signature: bytes) -> bool:
+        raise CkrAssertionError("refused", int(rv), "C_VerifyFinal")
+
+    if roundtrip:
+        monkeypatch.setattr(
+            mech_multipart.TestMultipartSign,
+            "test_wrong_multipart_signature_is_refused",
+            mech_multipart.TestMultipartSign.test_multipart_sign_verify,
+        )
+    assert _check_verification(monkeypatch, verify) == ends
+
+
+def test_the_text_names_the_function_that_signed(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _check_verification(monkeypatch, lambda _parts, _signature: False) == "fail"
+    (record,) = classification.get_records()
+    assert "from C_SignFinal of this module" in str(record.summary)
+
+
+@pytest.mark.parametrize("wrong_from", [3, 4, None])
+@pytest.mark.parametrize("direction", ["encrypt", "decrypt", "encrypt, then decrypt"])
+def test_a_cipher_that_is_wrong_from_the_third_part_on_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    direction: str,
+    wrong_from: int | None,
+) -> None:
+    """The fake cipher adds 1 to each byte. In parts of whole blocks, two parts are right."""
+
+    def shifted(data: bytes, by: int) -> bytes:
+        return bytes((byte + by) % 256 for byte in data)
+
+    def in_parts(parts: list[bytes], by: int) -> bytes:
+        assert all(len(part) % 16 == 0 for part in parts)
+        right = len(parts) if wrong_from is None else wrong_from - 1
+        return shifted(b"".join(parts[:right]), by) + bytes(len(b"".join(parts[right:])))
+
+    def patch(name: str, function: Callable[..., Any]) -> None:
+        monkeypatch.setattr(mech_multipart, name, function)
+
+    patch("generate_key_for_encrypt", lambda *_: (1, None))
+    patch("make_mech_param", lambda _entry: None if direction == "encrypt" else b"iv")
+    patch("encrypt_single", lambda *args, **_: shifted(args[4], 1))
+    patch("decrypt_single", lambda *args, **_: shifted(args[4], -1))
+    patch("encrypt_multipart", lambda *args, **_: in_parts(args[4], 1))
+    patch("decrypt_multipart", lambda *args, **_: in_parts(args[4], -1))
+    patch("destroy_quietly", lambda *_: None)
+    tests = mech_multipart.TestMultipartEncrypt()
+    entry = _encrypt_entry(deterministic=direction == "encrypt")
+
+    def run() -> None:
+        if direction == "encrypt, then decrypt":
+            tests.test_multipart_ciphertext_decrypts(_session(), entry)
+        else:
+            tests.test_streaming_equals_single(_session(), entry, request)
+
+    if wrong_from is None:
+        run()
+    else:
+        with pytest.raises(AssertionError, match="multipart"):
+            run()

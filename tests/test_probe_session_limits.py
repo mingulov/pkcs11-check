@@ -132,6 +132,8 @@ def _parent(monkeypatch: pytest.MonkeyPatch, name: str, output: str, token: _Tok
     module: Any = security if name == "cross_session" else state_machine
     monkeypatch.setattr(module, "run_probe", lambda *_a, **_k: ProbeResult(0, output, ""))
     if name == "cross_session":
+        # It reads the token info too, and these tests count how often the limits are read.
+        monkeypatch.setattr(security, "skip_if_token_write_protected", lambda *_args: None)
         case = security.TestCrossSessionOperationStateUAF()
         run = case.test_cross_session_sign_after_destroy_does_not_crash
     else:

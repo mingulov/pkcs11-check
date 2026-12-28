@@ -181,6 +181,7 @@ from pkcs11_check.core.second_token import (
     OTHER_SLOT_ENV,
     OTHER_SO_PIN_ENV,
     SECOND_TOKEN_ENV,
+    identity_in,
 )
 from pkcs11_check.provenance import known_run_ids, versions_used
 
@@ -208,7 +209,10 @@ _REDACTED_ENV_KEYS = {
 }
 
 #: Ends of names whose values are secrets, also of variables that another tool reads.
-_SECRET_NAME_ENDS = ("PIN", "PASSWORD", "PASSPHRASE", "SECRET", "KEY_VALUE")
+_SECRET_NAME_ENDS = (
+    *("PIN", "PASSWORD", "PASSPHRASE", "SECRET", "KEY_VALUE"),
+    *("_PASS", "_PASSWD", "_PWD", "_PSK", "_API_KEY"),
+)
 
 # The --isolation flag value rides os.environ from test_cmd to the runner (fw#73):
 # it matches the PKCS11_ fingerprint prefix but is a plumbing detail, not run
@@ -888,6 +892,9 @@ def build_state_fingerprint(
     }
     if shard_identity is not None:
         payload_obj["shard"] = dict(shard_identity)
+    # A digest. The place of the token may change, for example when a reader is plugged in.
+    if (second := identity_in((env or os.environ).get(SECOND_TOKEN_ENV))) is not None:
+        payload_obj["second_token"] = second
     payload = json.dumps(
         payload_obj,
         sort_keys=True,

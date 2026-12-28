@@ -88,3 +88,21 @@ def test_a_failure_does_not_hide_the_result_of_the_job_that_follows() -> None:
     for job, body in waiting.items():
         began = f"needs.{body['needs']}.result != 'skipped'"
         assert body.get("if") == f"${{{{ !cancelled() && {began} }}}}", job
+
+
+def test_macos_starts_only_by_hand_and_for_a_branch() -> None:
+    """A free macOS machine can take hours, so neither a merge nor a release waits for one."""
+    text = (_WORKFLOWS / "macos.yml").read_text(encoding="utf-8")
+    workflow = _workflow(_WORKFLOWS / "macos.yml")
+    assert workflow["on"] == {"workflow_dispatch": ""}
+    assert workflow["permissions"] == {"contents": "read"}
+    # It tests what was chosen. With an input for a pull request, code from a fork would run in a
+    # run for main, whose cache the release uses.
+    assert "inputs." not in text and "refs/pull" not in text
+    (job,) = workflow["jobs"].values()
+    options = {step.get("uses", "").partition("@")[0]: step.get("with") for step in job["steps"]}
+    assert options["astral-sh/setup-uv"] == {"enable-cache": "false"}
+    assert options["actions/checkout"] == {"persist-credentials": "false", "fetch-depth": "0"}
+    for name in _AUTOMATIC:
+        runners = [job.get("runs-on", "") for job in _workflow(_WORKFLOWS / name)["jobs"].values()]
+        assert not [runner for runner in runners if "macos" in runner], name

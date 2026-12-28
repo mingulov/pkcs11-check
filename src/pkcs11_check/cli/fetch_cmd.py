@@ -113,6 +113,23 @@ def _source_status(
     return _SourceStatus(pinned, commit, "stale" if mismatches else "current", mismatches)
 
 
+def missing_data_note(data_dir: Path) -> str | None:
+    """One line about the sets of vectors that are not there, else None."""
+    missing = []
+    for name in _load_manifest():
+        try:
+            if not (data_dir / name).is_dir() or not any((data_dir / name).iterdir()):
+                missing.append(name)
+        except OSError:
+            continue  # an unreadable folder must not stop the run
+    if not missing:
+        return None
+    return (
+        f"No vectors of {', '.join(missing)} in {data_dir}: their tests are skipped. "
+        "Run `pkcs11-check fetch-data all` to get them."
+    )
+
+
 def outdated_data_warning(data_dir: Path) -> str | None:
     """One warning about fetched data of another commit than the pinned one, else None."""
     fetched = _read_fetched_versions(data_dir)

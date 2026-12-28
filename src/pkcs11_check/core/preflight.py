@@ -64,10 +64,13 @@ from pkcs11_check.core.counters_schema import (
     merge_by_mechanism,
 )
 from pkcs11_check.core.crash_codes import (
+    AT_THE_END,
     crash_detail_name,
     ctypes_access_violation_code,
     death_text,
     is_crash_returncode,
+    is_external_kill,
+    text_of_end,
 )
 from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
 from pkcs11_check.core.process_log import note_end_of
@@ -75,7 +78,7 @@ from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     build_process_observation,
 )
-from pkcs11_check.core.second_token import PIN_ENVIRONMENT
+from pkcs11_check.core.second_token import OTHER_PIN_ENV, OTHER_SO_PIN_ENV, PIN_ENVIRONMENT
 from pkcs11_check.core.target_binding import read_token, select_by_uri
 from pkcs11_check.core.time_factor import slow_module_advice, stretched
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, resolve_slot_id
@@ -119,6 +122,10 @@ _SCRUBBED_CHILD_ENV_KEYS = frozenset(
         TARGET_IDENTIFY_ENV,
         TOKEN_FLAGS_ENV,
         TARGET_BINDING_ENV,  # A caller that wants a selection confirmed passes it.
+        # Secrets for the tests alone. The module could read them in this process.
+        OTHER_PIN_ENV,
+        OTHER_SO_PIN_ENV,
+        "P11TEST_WRAP_KEY_VALUE",
         PROBE_SEQ_ENV,
         PROBE_SIDECAR_ENV,
         PROBE_PARENT_ENV,
@@ -667,6 +674,9 @@ class CapabilityManifest:
     # The flags of the token info, asked for only when no user PIN is configured: they tell
     # whether the token needs one. None if not asked for or not answered.
     token_flags: int | None = None
+    # What the module did when the process of the preflight ended, if that was a crash or an exit
+    # of its own. All answers were there by then. Only for the parent, never written to disk.
+    died_at_end: str | None = None
 
 
 def _mechanism_name(value: object) -> str:
@@ -835,6 +845,7 @@ def save_manifest(path: Path, manifest: CapabilityManifest) -> None:
         del data["target_identity"]
     if manifest.token_flags is None:
         del data["token_flags"]
+    del data["died_at_end"]
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -1221,7 +1232,12 @@ def run_preflight_subprocess(
                 slot_count=None,
                 mechanisms=[],
                 reason=timeout_reason,
-                error=f"preflight timed out after {timeout}s; {slow_module_advice()}",
+                error=(
+                    f"preflight timed out after {timeout}s; {slow_module_advice()}"
+                    if _complete_manifest(output_path) is None
+                    else f"the preflight process did not end within {timeout}s, after the module "
+                    f"had answered everything; {slow_module_advice()}"
+                ),
                 process_observation=build_process_observation(
                     str(module), "preflight", 0, returncode, timed_out=True
                 ),
@@ -1241,6 +1257,14 @@ def run_preflight_subprocess(
                 pass
         _retain("aborted", None, returncode=None, timed_out=False)
         raise
+
+    complete = _complete_manifest(output_path)
+    if complete is not None and returncode and not is_external_kill(returncode):
+        # PKCS#11 was asked for nothing after the last answer. What is left is the module that
+        # leaves the memory, and that the tests can judge.
+        save_manifest(output_path, replace(complete, target_identity=None))
+        _retain(complete.status, complete.reason, returncode=returncode, timed_out=False)
+        return replace(complete, died_at_end=text_of_end(returncode, AT_THE_END))
 
     if not is_crash_returncode(returncode) and _module_ended_process(output_path, returncode):
         manifest = CapabilityManifest(
@@ -1302,11 +1326,20 @@ def run_preflight_subprocess(
     return manifest
 
 
+def _complete_manifest(output_path: Path) -> CapabilityManifest | None:
+    """The manifest of a child that had asked everything, however it ended after that."""
+    try:
+        manifest = load_manifest(output_path)
+    except (OSError, ValueError, TypeError):
+        return None
+    return manifest if manifest.status == "ok" else None
+
+
 def _module_ended_process(output_path: Path, returncode: int | None) -> bool:
     """Whether the module, not the preflight itself, ended the child.
 
     ``main`` marks the manifest unfinished before any module code runs and removes
-    it on a fault of its own. A mark that is still there, or a complete manifest
+    it on a fault of its own. A mark that is still there, or a manifest with an error
     followed by a non-zero exit code, is the module ending the process.
     """
     try:

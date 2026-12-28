@@ -9,8 +9,8 @@ which error code a vector run happened to return.
 - canonical clean CKR error      -> NOT_OPERATIONAL: advertised but not
   operational, vector clean errors xfail regardless of CKR (bouncyhsm CCM
   GENERAL_ERROR == kryoptic PARAM_INVALID; no provider identity, no allowlist)
-- canonical OK + wrong output    -> WRONG_OUTPUT: crypto break; never masks a
-  vector failure
+- canonical OK + wrong output    -> WRONG_OUTPUT: crypto break; a refused vector
+  fails with it
 - canonical setup failed         -> INCONCLUSIVE: no mechanism evidence (e.g.
   the key import path is broken, see triage H6) -> legacy param-shape rules
 """
@@ -156,11 +156,12 @@ def test_operational_clean_reject_is_recorded_deviation() -> None:
 
 
 def test_wrong_output_never_masks_vector_failures() -> None:
-    """Canonical produced WRONG ciphertext: a crypto break. Vector errors must
-    stay findings; nothing gets xfailed."""
+    """Canonical produced WRONG ciphertext: a crypto break. A refused vector fails
+    with it; the refusal alone would end as an xfail."""
     exc = _ckr(CKR_MECHANISM_PARAM_INVALID)
-    with pytest.raises(CkrAssertionError):
+    with pytest.raises(pytest.fail.Exception, match="canonical ct mismatch"):
         classify_kat_clean_error(exc, result=WRONG_OUTPUT, label="AES_GCM encrypt")
+    assert [record.reason for record in get_records()] == ["wrong_result"]
 
 
 def test_inconclusive_keeps_legacy_param_shape_rules() -> None:

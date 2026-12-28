@@ -205,7 +205,8 @@ def _outcome(
         return SimpleNamespace(returncode=0, stdout=out.getvalue(), stderr="")
 
     monkeypatch.setattr(uaf, "run_probe", run_probe)
-    rs = SimpleNamespace(has_mechanism=lambda _name: True)
+    monkeypatch.setattr(uaf, "skip_if_token_write_protected", lambda *_args: None)
+    rs = SimpleNamespace(raw=module, slot_id=0, has_mechanism=lambda _name: True)
     config = SimpleNamespace(module="/module.so", slot=0)
     test, extra = _TESTS[name]
     C.clear()

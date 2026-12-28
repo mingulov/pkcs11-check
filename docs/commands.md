@@ -184,6 +184,8 @@ serializing commands does not isolate objects on a shared token.
   `destructive`: they change PINs or spend PIN attempts, try to
   initialize a token, work as the security officer, or test stored
   objects. See [What `--destructive` changes on a token](#what---destructive-changes-on-a-token).
+  It switches the tests of this package. A test of your own with this marker runs without the
+  option too, so select it with `--marker` yourself.
   Leaving it off **does not make other tests read-only**.
   For example, the access-level visibility matrix creates both session
   and persistent objects. The token-copy test requests a persistent
@@ -762,6 +764,10 @@ a nonempty public `note` and exactly one of these reasons: `not_operational`,
 fields: `kind`, `mechanism`, `operation`, `actual_ckr`, `source`, `vector_id`
 (strings), `params` (string table), `expected_ckr` (ordered string array).
 Omitting a field matches absence or null, not any value. There are no globs.
+A test of a race, such as one with several processes, can fail in another way
+from run to run. Add one `[[case.or]]` table for each further way, right after
+its case, with the reason and all signature fields of that failure. It takes
+nothing from the case above it, and only these ways count as expected.
 Path prefixes before the suite's `testcases/` root are layout-dependent;
 parameter spelling remains exact. Never include secrets. Policy entries,
 including notes, go into the JSON result.

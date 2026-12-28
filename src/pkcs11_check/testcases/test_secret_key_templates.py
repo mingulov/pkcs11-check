@@ -22,6 +22,7 @@ from pkcs11_check.raw.recipes import destroy_quietly, import_call, pack_attrs, r
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ObjectCall,
+    SizeAsked,
     ckr_name,
     gives_no_reason,
     is_standard_ckr,
@@ -48,8 +49,10 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._announced_sizes import skip_if_never_offered
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._unjudged_refusal import missing_call, skip_missing
+from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.conftest import is_refusal_without_a_reason, skip_refused
 
 _KEY_TYPES = {"generic_secret": CKK_GENERIC_SECRET, "aes": CKK_AES}
@@ -222,6 +225,9 @@ def test_create_without_value_len(p11_raw_session: Any, name: str) -> None:
     rv, handle = _create(rs, key_type, None)
     if rv != CKR_OK:
         other = _answer(rs, key_type, len(_VALUE))
+        if other != CKR_OK and refuses_the_request(other):
+            asked = SizeAsked("C_CreateObject", None, key_type, 8 * len(_VALUE))
+            skip_if_never_offered(rs, rv, asked)
         text = "accepted" if other == CKR_OK else f"refused too ({ckr_name(other)})"
         xfail_as(
             "not_operational",

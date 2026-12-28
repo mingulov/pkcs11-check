@@ -696,3 +696,19 @@ def test_private_attribute_plain_read_exception_propagates_after_cleanup(
         test_case().test_private_key_attributes(_session())
     assert C.get_records() == []
     assert destroyed == [1, 2]
+
+
+@pytest.mark.parametrize("more", [0, 1, -1])
+@pytest.mark.parametrize(
+    ("name", "mechanism", "length"), [("XMSS", "CKM_XMSS", 2500), ("XMSSMT", "CKM_XMSSMT", 4963)]
+)
+def test_a_signature_has_the_length_of_its_parameter_set(
+    name: str, mechanism: str, length: int, more: int
+) -> None:
+    """The lengths are those of the published signatures. A module may verify a longer one."""
+    signature = bytes(length + more)
+    if not more:
+        assert tss._require_signature(signature, name=name, mechanism=mechanism) == signature
+        return
+    with pytest.raises(Failed, match=f"signature of {length + more} bytes"):
+        tss._require_signature(signature, name=name, mechanism=mechanism)

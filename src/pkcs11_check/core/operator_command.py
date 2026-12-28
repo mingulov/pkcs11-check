@@ -19,16 +19,15 @@ def limit_seconds() -> int:
     return stretched(30)
 
 
-def without_secrets(env: Mapping[str, str], *, keep: str = "") -> dict[str, str]:
+def without_secrets(env: Mapping[str, str]) -> dict[str, str]:
     """The environment without PINs and keys, and without the variables of a probe process.
 
-    ``keep`` is the one secret that a command needs. The settings accept each name in lower
-    case too.
+    The settings accept each name in lower case too.
     """
 
     def goes_on(name: str) -> bool:
         secret = name.startswith("P11TEST_") and name.endswith(("PIN", "KEY_VALUE"))
-        return name == keep or not (secret or name.startswith("_P11CHECK_"))
+        return not (secret or name.startswith("_P11CHECK_"))
 
     return {name: value for name, value in env.items() if goes_on(name.upper())}
 

@@ -13,8 +13,14 @@ import pytest
 from _pytest.outcomes import XFailed
 
 from pkcs11_check import classification
-from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED, CKR_MECHANISM_PARAM_INVALID
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.types_std import (
+    CKR_ARGUMENTS_BAD,
+    CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_SIGNATURE_INVALID,
+)
 from pkcs11_check.testcases import test_pqc_sign as tps
 
 
@@ -92,16 +98,32 @@ def test_a_token_that_ignores_the_wanted_variant_fails(
 
 
 @pytest.mark.parametrize("tests", [_ML, _SLH], ids=["ML-DSA", "SLH-DSA"])
-def test_a_token_may_refuse_a_variant(monkeypatch: pytest.MonkeyPatch, tests: Any) -> None:
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [
+        (CKR_MECHANISM_PARAM_INVALID, pytest.skip.Exception),
+        # The standard names no code for this refusal, but these do not say what is wrong.
+        (CKR_FUNCTION_FAILED, pytest.xfail.Exception),
+        (CKR_ARGUMENTS_BAD, pytest.xfail.Exception),
+        (CKR_FUNCTION_NOT_SUPPORTED, pytest.xfail.Exception),
+        (CKR_SIGNATURE_INVALID, CkrAssertionError),
+    ],
+)
+def test_a_token_may_refuse_a_variant(
+    monkeypatch: pytest.MonkeyPatch, tests: Any, code: int, wanted: type[BaseException]
+) -> None:
     _token(monkeypatch, _RANDOM)
 
     def refuse(*_args: Any, **_kwargs: Any) -> bytes:
-        raise CkrAssertionError("refused", int(CKR_MECHANISM_PARAM_INVALID), "C_SignInit")
+        raise CkrAssertionError("refused", int(code), "C_SignInit")
 
     monkeypatch.setattr(tps, "sign_single", refuse)
     for name in ("test_hedge_required", "test_deterministic_required"):
-        with pytest.raises(pytest.skip.Exception, match="CKR_MECHANISM_PARAM_INVALID"):
+        with pytest.raises(wanted) as caught:
             getattr(tests(), name)(_RawSession())
+        assert type(caught.value) is wanted
+        if wanted is not CkrAssertionError:
+            assert ckr_name(code) in str(caught.value)
 
 
 @pytest.mark.parametrize("kind", [_RANDOM, _FIXED])

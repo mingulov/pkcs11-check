@@ -290,7 +290,7 @@ sha256-abc-multipart: C_DigestFinal CKM_SHA256, rfc6234-sha256-abc
 | --- | --- |
 | satisfied | A completed attempt recorded a match with a check that you accept, and nothing contradicts it. |
 | observed mismatch, observed refusal | The report has this answer. It stays visible if the attempt was not completed. |
-| conflicting observations | Attempts disagree, or one matched and another failed or ended early. |
+| conflicting observations | Attempts disagree, or one matched and another failed, also after its own match, or ended early. |
 | insufficient evidence | Everything else, with the reason: not selected, skipped, not completed, a merged report without attempt boundaries, an unknown or not accepted check, or another input. For another input the differences are listed. |
 
 - An advertised mechanism, a passed test and a missing row prove nothing here.

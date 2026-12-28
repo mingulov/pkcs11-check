@@ -2,7 +2,8 @@
 
 A module that ignores CKA_PARAMETER_SET or CKA_VALUE_LEN makes a working but weaker key: it
 signs, verifies, encrypts and decrypts, so no roundtrip notices it. `KeyStrength` watches
-every key that the recipes make for a test, and every signature made with such a key.
+every key that the recipes make for a test, and every signature made with such a key or with an
+imported one.
 
 The attribute is read back once per process, mechanism and value, because the module may be a
 remote one. Only a right answer is remembered, so each test that got a wrong key says so. The
@@ -26,6 +27,8 @@ from pkcs11_check.raw.types_std import (
     CKA_PARAMETER_SET,
     CKA_VALUE,
     CKA_VALUE_LEN,
+    CKK_ML_DSA,
+    CKK_SLH_DSA,
     CKM_ML_DSA_KEY_PAIR_GEN,
     CKM_ML_KEM_KEY_PAIR_GEN,
     CKM_SLH_DSA_KEY_PAIR_GEN,
@@ -92,6 +95,13 @@ _LENGTHS: dict[tuple[int, int], tuple[int, int | None]] = {
 }
 
 
+#: An imported key has its type where a generated one has the mechanism that made it.
+_MAKER = {
+    int(CKK_ML_DSA): int(CKM_ML_DSA_KEY_PAIR_GEN),
+    int(CKK_SLH_DSA): int(CKM_SLH_DSA_KEY_PAIR_GEN),
+}
+
+
 def _number(value: object) -> int | None:
     """A CK_ULONG from a template or from the module, or None if it is something else."""
     if isinstance(value, bytes) and len(value) == ctypes.sizeof(ctypes.c_ulong):
@@ -153,10 +163,14 @@ class KeyStrength:
         mechanism, parameter_set = (_number(facts[0]), _number(facts[2])) if facts else (None, None)
         if mechanism is None or parameter_set is None:
             return
-        _, length = _LENGTHS.get((mechanism, parameter_set), (0, None))
+        maker = _MAKER.get(mechanism, mechanism)
+        _, length = _LENGTHS.get((maker, parameter_set), (0, None))
         if length is None or len(signature) == length:
             return
-        about = ckm_name(mechanism)
+        about = ckm_name(maker)
+        key_from = f"an imported {about.removesuffix('_KEY_PAIR_GEN').removeprefix('CKM_')} key"
+        if maker == mechanism:
+            key_from = f"a key from {about}"
         record_as(
             "wrong_result",
             kind="crypto",
@@ -164,6 +178,6 @@ class KeyStrength:
             operation="C_Sign",
             expected=f"{length} bytes",
             actual=f"{len(signature)} bytes",
-            summary=f"the signature of a key from {about} with parameter set {parameter_set} "
+            summary=f"the signature of {key_from} with parameter set {parameter_set} "
             f"has {len(signature)} bytes instead of {length}",
         )

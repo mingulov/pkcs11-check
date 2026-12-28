@@ -15,9 +15,6 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
-    ckr_name,
-    is_standard_ckr,
-    is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
@@ -31,7 +28,6 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CCM,
     CKM_AES_GCM,
     CKR_AEAD_DECRYPT_FAILED,
-    CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
@@ -40,6 +36,7 @@ from pkcs11_check.testcases._operability import (
     OperabilityResult,
     classify_kat_clean_error,
     probe_operability,
+    refused_control,
     xfail_vacuous_reject,
 )
 from pkcs11_check.testcases.conftest import (
@@ -56,14 +53,11 @@ CKM_AES_GCM_SIV = CKM(0x80000100, "CKM_AES_GCM_SIV")
 # Clean codes a module may use to reject AEAD ciphertext whose tag does not
 # authenticate -- the expected PASS for invalid-tag vectors. On a VALID-tag
 # vector they are only a tag-auth finding if canonical decrypt works.
-_GCM_DATA_REJECTS = (
+_AEAD_DATA_REJECTS = (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_AEAD_DECRYPT_FAILED,
 )
-# Some modules report tag-auth failure as CKR_DEVICE_ERROR (an OpenSSL-failure
-# fallback) -- accepted as an invalid-tag rejection for CCM, as before.
-_CCM_DATA_REJECTS = _GCM_DATA_REJECTS + (CKR_DEVICE_ERROR,)
 
 # --- Canonical operability probe (triage H2) ---------------------------------
 # One canonical known-answer operation per (mechanism, direction) per process
@@ -123,19 +117,7 @@ def _canonical_aead_probe(rs: Any, mech_name: str, direction: str) -> Operabilit
                 got = decrypt_single(rs.raw, rs.sh, key, mech, expected_ct, mech_param=param)
                 want = PROBE_PT
         except CkrAssertionError as exc:
-            if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
-                # An undefined CK_RV is a contract violation, not evidence the
-                # mechanism is merely unusable: WRONG_OUTPUT never masks
-                # vector findings.
-                return OperabilityResult(
-                    Operability.WRONG_OUTPUT,
-                    f"canonical {mech_name} {direction} returned undefined "
-                    f"CK_RV {ckr_name(exc.rv)}: {exc}",
-                )
-            return OperabilityResult(
-                Operability.NOT_OPERATIONAL,
-                f"canonical {mech_name} {direction} rejected: {exc}",
-            )
+            return refused_control(exc, f"canonical {mech_name} {direction}")
         if got != want:
             return OperabilityResult(
                 Operability.WRONG_OUTPUT,
@@ -315,7 +297,7 @@ def run_gcm_decrypt_test(
                 mech_param=gcm_param,
             )
         except CkrAssertionError as exc:
-            if not test_passed and is_known_error(exc, _GCM_DATA_REJECTS):
+            if not test_passed and is_known_error(exc, _AEAD_DATA_REJECTS):
                 xfail_vacuous_reject(
                     _aead_operability(rs, "AES_GCM", "decrypt"),
                     label=f"{vec_id}: AES_GCM decrypt invalid-tag reject",
@@ -493,7 +475,7 @@ def run_ccm_decrypt_test(
                 mech_param=ccm_param,
             )
         except CkrAssertionError as exc:
-            if not test_passed and is_known_error(exc, _CCM_DATA_REJECTS):
+            if not test_passed and is_known_error(exc, _AEAD_DATA_REJECTS):
                 xfail_vacuous_reject(
                     _aead_operability(rs, "AES_CCM", "decrypt"),
                     label=f"{vec_id}: AES_CCM decrypt invalid-tag reject",

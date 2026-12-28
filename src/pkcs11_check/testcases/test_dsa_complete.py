@@ -122,6 +122,7 @@ from pkcs11_check.testcases._copy_mutability import (
     run_copy_compare_leg,
     validate_qc3_shape,
 )
+from pkcs11_check.testcases._domain_parameters import check_generated_parameters
 from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
 from pkcs11_check.testcases._ec_export import parse_raw_dss_or_classify
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
@@ -1410,6 +1411,23 @@ class TestDSAParameterGen:
 
         try:
             assert dp != 0
+            attrs = read_attributes(rs.raw, rs.sh, dp, [CKA_PRIME, CKA_BASE, CKA_SUBPRIME])
+            prime, base, subprime = (
+                attr_or_record(
+                    attrs,
+                    attribute,
+                    label=f"DSA parameter gen: {name} readback",
+                    reason="not_operational",
+                    inherit_mechanism=False,
+                    strict_delivery=True,
+                )
+                for name, attribute in (
+                    ("CKA_PRIME", CKA_PRIME),
+                    ("CKA_BASE", CKA_BASE),
+                    ("CKA_SUBPRIME", CKA_SUBPRIME),
+                )
+            )
+            check_generated_parameters("CKM_DSA_PARAMETER_GEN", prime, base, subprime)
         finally:
             destroy_quietly(rs.raw, rs.sh, dp)
 
@@ -1429,7 +1447,11 @@ class TestDSAParameterGen:
             _skip_or_xfail_dsa_param_gen_reject(e)
 
         try:
-            _assert_generated_dsa_pq_attrs(rs.raw, rs.sh, dp)
+            pq = _assert_generated_dsa_pq_attrs(rs.raw, rs.sh, dp)
+            if pq is not None:
+                check_generated_parameters(
+                    "CKM_DSA_PROBABILISTIC_PARAMETER_GEN", prime=pq[0], subprime=pq[1]
+                )
             assert len(_dsa_returned_seed(mech)) > 0
         finally:
             destroy_quietly(rs.raw, rs.sh, dp)
@@ -1450,7 +1472,11 @@ class TestDSAParameterGen:
             _skip_or_xfail_dsa_param_gen_reject(e)
 
         try:
-            _assert_generated_dsa_pq_attrs(rs.raw, rs.sh, dp)
+            pq = _assert_generated_dsa_pq_attrs(rs.raw, rs.sh, dp)
+            if pq is not None:
+                check_generated_parameters(
+                    "CKM_DSA_SHAWE_TAYLOR_PARAMETER_GEN", prime=pq[0], subprime=pq[1]
+                )
             assert len(_dsa_returned_seed(mech)) > 0
         finally:
             destroy_quietly(rs.raw, rs.sh, dp)
@@ -1502,6 +1528,9 @@ class TestDSAParameterGen:
                 if base is not MISSING_ATTRIBUTE:
                     assert isinstance(base, bytes)
                     assert len(base) > 0
+                    check_generated_parameters(
+                        "CKM_DSA_FIPS_G_GEN", prime=prime, base=base, subprime=subprime
+                    )
             finally:
                 destroy_quietly(rs.raw, rs.sh, base_dp)
         finally:

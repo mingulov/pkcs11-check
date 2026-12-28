@@ -21,17 +21,20 @@ from pkcs11_check.raw.recipes import (
     _alloc_module_output,
     _two_call_output,
 )
-from pkcs11_check.raw.types_std import CKR_BUFFER_TOO_SMALL, CKR_OK
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKR_BUFFER_TOO_SMALL,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_OK,
+)
 
 # N-003: resolved lazily so the red phase fails as test failures (missing
 # typed observation) rather than a collection error.
 OutputLengthOverrunError: Any = getattr(raw_recipes, "OutputLengthOverrunError", None)
 
 
-def test_alloc_module_output_normal_size_returns_zeroed_buffer() -> None:
-    buf = _alloc_module_output(64, what="C_Sign")
-    assert len(buf) == 64
-    assert bytes(buf) == b"\x00" * 64
+def test_alloc_module_output_normal_size_returns_a_buffer_of_it() -> None:
+    assert len(_alloc_module_output(64, what="C_Sign")) == 64
 
 
 def test_alloc_module_output_implausible_size_raises_clear_value_error() -> None:
@@ -206,14 +209,33 @@ def test_overrun_error_is_implausible_subclass() -> None:
 def test_two_call_output_shorter_output_stays_accepted() -> None:
     """N-003 regression pin: a valid shorter output is still accepted."""
     raw = _scripted_output([(int(CKR_OK), 8), (int(CKR_OK), 3)])
-    assert _two_call_output(raw, "C_Encrypt", 1, b"hi", 2) == b"\x00\x00\x00"
+    assert len(_two_call_output(raw, "C_Encrypt", 1, b"hi", 2)) == 3
+
+
+@pytest.mark.parametrize("hint", [0, 8])
+def test_output_that_the_module_did_not_write_is_not_zero(hint: int) -> None:
+    """Else a module that writes nothing gives the right answer to every vector of zeros."""
+    raw = _scripted_output([(int(CKR_OK), 8)] * (1 if hint else 2))
+    assert _two_call_output(raw, "C_Encrypt", 1, b"hi", 2, output_size_hint=hint) != bytes(8)
+
+
+@pytest.mark.parametrize("written", [b"", b"\x01\x02"])
+def test_what_a_refused_decryption_left_has_zeros_for_the_rest(written: bytes) -> None:
+    def refuse(*args: Any) -> int:
+        args[-2][: len(written)] = written
+        return int(CKR_ENCRYPTED_DATA_INVALID)
+
+    raw: Any = SimpleNamespace(C_Decrypt=refuse)
+    with pytest.raises(CkrAssertionError) as refused:
+        _two_call_output(raw, "C_Decrypt", 1, b"hi", 2, output_size_hint=8)
+    assert raw_recipes.output_left_by(refused.value) == written.ljust(8, b"\0")
 
 
 def test_two_call_output_buffer_too_small_retry_preserved() -> None:
     """N-003 regression pin: the documented retry still recovers and returns."""
     raw = _scripted_output([(int(CKR_OK), 2), (int(CKR_BUFFER_TOO_SMALL), 4), (int(CKR_OK), 4)])
     out = _two_call_output(raw, "C_Encrypt", 1, b"hi", 2, retry_on_buffer_too_small=True)
-    assert out == b"\x00\x00\x00\x00"
+    assert len(out) == 4
 
 
 def _fake_message_module(claimed: int) -> tuple[SimpleNamespace, list[str]]:
@@ -265,7 +287,7 @@ def test_message_output_longer_than_the_buffer_is_an_error(
 def test_message_output_that_fits_is_returned(claimed: int) -> None:
     raw, called = _fake_message_module(claimed=claimed)
     out = raw_recipes.message_encrypt(raw, 7, 2, 0x1087, b"0123456789abcdef")  # type: ignore[arg-type]
-    assert out == bytes(claimed)
+    assert len(out) == claimed
     assert called[-1] == "C_MessageEncryptFinal"
 
 
@@ -301,5 +323,31 @@ def test_encapsulated_ciphertext_longer_than_the_buffer_is_an_error() -> None:
 @pytest.mark.parametrize("claimed", [31, 32])
 def test_encapsulated_ciphertext_that_fits_is_returned(claimed: int) -> None:
     raw, destroyed = _fake_kem_module(claimed=claimed)
-    assert raw_recipes.encapsulate_key(raw, 7, 2, 0x17) == (5, bytes(claimed))  # type: ignore[arg-type]
+    key, ciphertext = raw_recipes.encapsulate_key(raw, 7, 2, 0x17)  # type: ignore[arg-type]
+    assert (key, len(ciphertext)) == (5, claimed)
     assert destroyed == []
+
+
+@pytest.mark.parametrize("second", [int(CKR_OK), int(CKR_ENCRYPTED_DATA_INVALID)])
+def test_a_key_that_the_question_for_the_length_made_does_not_stay(second: int) -> None:
+    """The caller learns of one key, so the other one must not stay in the session."""
+    handles, destroyed = iter((11, 12)), list[int]()
+
+    def encapsulate(*args: Any) -> int:
+        args[-2]._obj.value = 32
+        if args[-3] is not None and second != CKR_OK:
+            return second
+        args[-1]._obj.value = next(handles)
+        return int(CKR_OK)
+
+    def destroy(_session: int, handle: int) -> int:
+        destroyed.append(int(handle))
+        return int(CKR_OK)
+
+    raw: Any = SimpleNamespace(C_EncapsulateKey=encapsulate, C_DestroyObject=destroy)
+    if second == CKR_OK:
+        assert raw_recipes.encapsulate_key(raw, 7, 2, 0x17)[0] == 12
+    else:
+        with pytest.raises(CkrAssertionError):
+            raw_recipes.encapsulate_key(raw, 7, 2, 0x17)
+    assert destroyed == [11]

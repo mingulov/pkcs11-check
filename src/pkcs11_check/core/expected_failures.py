@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.classification import derive_verdict
+from pkcs11_check.core._secrets import FREE_TEXTS
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker,
@@ -58,16 +59,8 @@ def _same_name(nodeid: str) -> str:
     return testcases_tail(nodeid).removeprefix("testcases/")
 
 
-def _entry(row: Any, number: int) -> str:
-    label = f"expected failures: case {number}"
-    if not isinstance(row, dict) or set(row) - {"nodeid", "note", *_FIELDS}:
-        raise ValueError(f"{label}: expected a case table with known keys")
-    if not _text(row.get("nodeid")) or not _text(row.get("note")):
-        raise ValueError(f"{label}: provide a full nodeid and a nonempty note")
-    node = _same_name(row["nodeid"])
-    head, _, name = node.partition("::")
-    if not head.endswith(".py") or not name.strip() or node.strip() != node:
-        raise ValueError(f"{label}: expected a full .py::test nodeid")
+def _signature(row: dict[str, Any], label: str) -> None:
+    """Refuse a description of one failure that no record could match."""
     reason = row.get("reason")
     if not isinstance(reason, str) or reason not in _REASONS:
         raise ValueError(f"{label}: expected a reviewable classification reason")
@@ -78,6 +71,37 @@ def _entry(row: Any, number: int) -> str:
         raise ValueError(f"{label}: expected_ckr must be an array of names")
     if not isinstance(params, dict) or not all(_text(k) and _text(v) for k, v in params.items()):
         raise ValueError(f"{label}: params must map names to strings")
+
+
+def _ways(case: dict[str, Any]) -> list[dict[str, Any]]:
+    """The failures of an entry. A test of a race can fail in another way from run to run."""
+    return [{key: case[key] for key in _FIELDS if key in case}, *case.get("or", [])]
+
+
+def _entry(row: Any, number: int) -> str:
+    label = f"expected failures: case {number}"
+    if not isinstance(row, dict) or set(row) - {"nodeid", "note", "or", *_FIELDS}:
+        raise ValueError(f"{label}: expected a case table with known keys")
+    if not _text(row.get("nodeid")) or not _text(row.get("note")):
+        raise ValueError(f"{label}: provide a full nodeid and a nonempty note")
+    node = _same_name(row["nodeid"])
+    head, _, name = node.partition("::")
+    if not head.endswith(".py") or not name.strip() or node.strip() != node:
+        raise ValueError(f"{label}: expected a full .py::test nodeid")
+    _signature(row, label)
+    if "or" in row:
+        others = row["or"]
+        if (
+            not isinstance(others, list)
+            or not others
+            or not all(isinstance(other, dict) and set(other) <= set(_FIELDS) for other in others)
+        ):
+            raise ValueError(f"{label}: expected [[case.or]] tables with the fields of a failure")
+        for other in others:
+            _signature(other, f"{label}, or")
+        ways = _ways(row)
+        if any(way in ways[:at] for at, way in enumerate(ways)):
+            raise ValueError(f"{label}: the same failure is there twice")
     return node
 
 
@@ -139,6 +163,29 @@ def _positive_evidence(report: dict[str, Any]) -> bool:
     )
 
 
+def _same(recorded: Any, expected: Any) -> bool:
+    """Compare a recorded field. A PIN can be a usual number and is hidden in the report."""
+    if isinstance(recorded, str) and isinstance(expected, str):
+        first, *between = recorded.split("<redacted>")
+        if not between:
+            return recorded == expected
+        last = between.pop()
+        if not expected.startswith(first):
+            return False
+        end = len(first)
+        for part in between:
+            # A marker stands for at least one character.
+            if (start := expected.find(part, end + 1)) < 0:
+                return False
+            end = start + len(part)
+        return end < len(expected) - len(last) and expected.endswith(last)
+    if isinstance(recorded, dict) and isinstance(expected, dict):
+        return recorded.keys() == expected.keys() and all(
+            _same(value, expected[key]) for key, value in recorded.items()
+        )
+    return bool(recorded == expected)
+
+
 def _matches(row: Any, case: dict[str, Any], observed: str) -> bool:
     verdict, severity = derive_verdict(case["reason"], case.get("kind"))
     return (
@@ -148,7 +195,12 @@ def _matches(row: Any, case: dict[str, Any], observed: str) -> bool:
         and row.get("outcome") == verdict
         and row.get("severity") == severity
         and observed == ("failed" if verdict == "fail" else "xfailed")
-        and all(row.get(key) == case.get(key) for key in _FIELDS)
+        and all(
+            _same(row.get(key), case.get(key))
+            if key in FREE_TEXTS
+            else row.get(key) == case.get(key)
+            for key in _FIELDS
+        )
     )
 
 
@@ -197,7 +249,7 @@ class _Case:
             self.decision = "skipped"
         elif mapped == "passed" and not classes:
             self.decision = "now_passing" if _positive_evidence(row) else "ambiguous"
-        elif len(classes) == 1 and _matches(classes[0], case, mapped):
+        elif len(classes) == 1 and any(_matches(classes[0], way, mapped) for way in _ways(case)):
             self.decision = "expected"
         else:
             self.decision = "changed"

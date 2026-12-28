@@ -9,8 +9,10 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKM_AES_CFB1,
     CKM_AES_CFB8,
     CKM_AES_CFB128,
     CKM_AES_OFB,
@@ -21,6 +23,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.acvp.aes import base_cts, base_runner_simple
 from pkcs11_check.testcases.data import ACVP_DIR
+from tests.test_unnamed_refusals import outcome
 
 _ACVP_AES_ROOT = Path("src/pkcs11_check/testcases/acvp/aes")
 
@@ -45,7 +48,7 @@ class _AesSession:
     sh = 1
 
     def has_mechanism(self, name: str) -> bool:
-        return name in {"AES_CFB128", "AES_CFB8", "AES_OFB"}
+        return name in {"AES_CFB128", "AES_CFB8", "AES_CFB1", "AES_OFB"}
 
 
 def _session_with_raw(raw: object) -> _AesSession:
@@ -470,3 +473,27 @@ def test_advertised_aes_cts_device_error_is_xfail() -> None:
 
     with pytest.raises(pytest.xfail.Exception, match="CKM_AES_CTS advertised"):
         base_cts._handle_cts_error(_AesSession(), exc, "CBC-CS1-AES-enc-tc285", "encrypt")
+
+
+@pytest.mark.parametrize(
+    ("answer", "right"), [(b"\x00", True), (b"\x7f", True), (b"\x80", False), (b"", False)]
+)
+@pytest.mark.parametrize("function", ["encrypt", "decrypt"])
+def test_an_answer_of_one_bit_is_there(
+    monkeypatch: pytest.MonkeyPatch, function: str, answer: bytes, right: bool
+) -> None:
+    """The vector has one bit, a 0. The other seven do not count, but the byte has to come."""
+    monkeypatch.setattr(base_runner_simple, "_import_aes_key", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(base_runner_simple, f"{function}_single", lambda *_args, **_kw: answer)
+    monkeypatch.setattr(base_runner_simple, "destroy_quietly", lambda *_args: None)
+    vec = {"key": bytes(16), "iv": bytes(16), "pt": b"\x80", "ct": b"\x80", "payload_len_bits": 1}
+    vec |= {"ct_expected": b"\x00", "pt_expected": b"\x00"}
+    run = getattr(base_runner_simple, f"run_simple_{function}_test")
+
+    def call() -> None:
+        run(_AesSession(), "cfb1", vec, "AES_CFB1", CKM_AES_CFB1)
+
+    assert outcome(call) == ("pass" if right else "fail")
+    assert [record.reason for record in classification.get_records()] == (
+        [] if right else ["wrong_result"]
+    )

@@ -13,6 +13,7 @@ import itertools
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
+from .ec import curve_bits
 from .types_std import (
     CKA_ALWAYS_AUTHENTICATE,
     CKA_APPLICATION,
@@ -226,6 +227,16 @@ def is_known_key(facts: object) -> bool:
     )
 
 
+def size_in_bits(facts: object) -> int | None:
+    """The size of a key of which `key_facts` has ``facts``, or that of its curve."""
+    if not isinstance(facts, tuple) or not is_known_key(facts):
+        return None
+    if isinstance(facts[1], bytes):
+        return curve_bits(facts[1])
+    size = facts[3] if len(facts) > 3 else None
+    return size if isinstance(size, int) else None
+
+
 def key_for(function: str, handle: int, place: int = 0) -> tuple[object, ...] | None:
     """The kind of the key that a call gets as its key number ``place``."""
     facts, rules = key_facts.get(handle), key_rules.get(handle)
@@ -323,6 +334,18 @@ def facts_of(session: int, handle: int) -> ObjectFacts | None:
     return object_facts.get(handle)
 
 
+def must_be_there(session: int, handle: int) -> bool:
+    """Whether ``session`` has to know the object of ``handle``, which a recipe made.
+
+    A logout ends the private session objects and hides the private token objects. Whether the
+    module made an object private is not known if the recipe did not ask for it.
+    """
+    facts = facts_of(session, handle)
+    if facts is None or not made_here(handle):
+        return False
+    return facts.private == 0 or _slot(session) in logins
+
+
 def _slot(session: int | None) -> int | None:
     return sessions[session][0] if session in sessions else None
 
@@ -405,11 +428,14 @@ def all_sessions_closed(slot: int | None) -> None:
         session_closed(session)
     _changed()
     kept = (key_facts, key_rules, object_facts, _key_sessions, wants_login, not_destroyable)
-    for facts in kept:
-        facts.clear()
     if slot is None:
-        logins.clear()
-        _found_objects.clear()
+        for facts in (*kept, logins, _found_objects):
+            facts.clear()
+        return
+    # Another slot keeps its objects. One without a known slot may be of this one.
+    for handle in {handle for facts in kept for handle in list(facts)}:
+        if _home(handle) is None and _found_objects.get(handle) in (slot, None):
+            _forget_handle(handle)
 
 
 def logged_in(session: int, user: int | None) -> None:

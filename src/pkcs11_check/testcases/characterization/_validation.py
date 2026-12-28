@@ -83,13 +83,10 @@ def _pointed(argument: Any) -> Any:
 
 def _read_object(raw: RawPKCS11, session: int, handle: int) -> dict[str, Any] | None:
     """Read one validation object; None for an object that says it has another class."""
-    empty = dict.fromkeys(_FIELDS)
-    try:
-        values = read_attributes(
-            raw, session, handle, [CKA_CLASS, *_FIELDS.values()], verify_delivery=True
-        )
-    except CkrAssertionError:
-        return empty
+    empty: dict[str, Any] = dict.fromkeys(_FIELDS)
+    values = read_attributes(
+        raw, session, handle, [CKA_CLASS, *_FIELDS.values()], verify_delivery=True
+    )
     found: dict[int, Any] = {}
     for attribute in (CKA_CLASS, *_FIELDS.values()):
         # An attribute that is not told stays null here: this record judges nothing.
@@ -113,21 +110,33 @@ def _read_object(raw: RawPKCS11, session: int, handle: int) -> dict[str, Any] | 
     return empty
 
 
-def read_validations(raw: RawPKCS11, session: int) -> dict[str, Any]:
-    """Read the validation objects that the module shows in this session."""
+def read_validations(raw: RawPKCS11, session: int) -> tuple[dict[str, Any], tuple[str, int] | None]:
+    """Read the validation objects that the module shows in this session.
+
+    The second value is the first call that failed, with its return code. An object that cannot be
+    read stays in the list and tells nothing.
+    """
     try:
         found = find_objects_exhaustive(
             raw, session, template(attr_ulong(CKA_CLASS, CKO_VALIDATION))
         )
     except CkrAssertionError as exc:
-        return {"ckr": int(exc.rv), "objects": []}
+        failure = exc.operation or "C_FindObjects", int(exc.rv)
+        return {"ckr": int(exc.rv), "objects": []}, failure
     objects: list[dict[str, Any]] = []
+    failed = None
     for handle in found:
         if len(objects) == MAX_OBJECTS:
             break
-        if (item := _read_object(raw, session, handle)) is not None:
+        item: dict[str, Any] | None
+        try:
+            item = _read_object(raw, session, handle)
+        except CkrAssertionError as exc:
+            item = dict.fromkeys(_FIELDS)
+            failed = failed or ("C_GetAttributeValue", int(exc.rv))
+        if item is not None:
             objects.append(item)
-    return {"ckr": int(CKR_OK), "objects": objects}
+    return {"ckr": int(CKR_OK), "objects": objects}, failed
 
 
 def _indicator(source: str, rv: int | None, value: int | None) -> dict[str, Any]:
@@ -161,18 +170,18 @@ class ValidationIndicators:
         session.raw = cast(RawPKCS11, _WatchedRaw(self._session.raw, self))
         return session
 
-    def record_validations(self) -> dict[str, Any]:
-        """Record the validation objects alone, without an operation."""
-        self._validations = read_validations(self._raw, self._session.sh)
+    def record_validations(self) -> tuple[str, int] | None:
+        """Record the validation objects alone. Returns the call that failed, and its answer."""
+        self._validations, failed = read_validations(self._raw, self._session.sh)
         self._emit(None, None, None, [])
-        return self._validations
+        return failed
 
     def after(self, name: str, mechanism: int | None, rv: int, handle: int | None) -> None:
         found = [] if rv != CKR_OK else self._read(handle)
         if self._validations is None and any(
             item["written"] and item["source"].endswith("_flags") for item in found
         ):
-            self._validations = read_validations(self._raw, self._session.sh)
+            self._validations, _ = read_validations(self._raw, self._session.sh)
         self._emit(name, mechanism, rv, found)
 
     def _emit(

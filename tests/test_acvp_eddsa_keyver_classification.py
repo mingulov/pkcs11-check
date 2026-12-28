@@ -11,6 +11,8 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_DOMAIN_PARAMS_INVALID,
+    CKR_PUBLIC_KEY_INVALID,
+    CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases.acvp import test_acvp_eddsa
@@ -172,9 +174,11 @@ def test_eddsa_siggen_sign_runtime_reject_is_xfail(monkeypatch: pytest.MonkeyPat
         )
 
 
-def test_eddsa_keyver_invalid_key_import_is_report_only(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("answer", [None, CKR_SIGNATURE_INVALID, CKR_PUBLIC_KEY_INVALID])
+def test_eddsa_keyver_invalid_key_that_is_imported(
+    monkeypatch: pytest.MonkeyPatch, answer: int | None
 ) -> None:
+    """Only a word about the key is a check of the key. The signature of zeros is wrong anyway."""
     vec = {
         "ec_params": b"params",
         "ec_point": b"point",
@@ -186,27 +190,22 @@ def test_eddsa_keyver_invalid_key_import_is_report_only(
         "import_eddsa_public_key_with_supported_encoding",
         lambda *_args, **_kwargs: 1,
     )
-    notes: list[str] = []
-    monkeypatch.setattr(
-        test_acvp_eddsa,
-        "verify_eddsa_signature_with_supported_params",
-        lambda *_args, **_kwargs: False,
-    )
-    monkeypatch.setattr(
-        test_acvp_eddsa,
-        "note",
-        lambda description, *_args, **_kwargs: notes.append(description),
-    )
+
+    def verify(*_args: Any, **_kwargs: Any) -> bool:
+        if answer is not None:
+            raise CkrAssertionError("refused", int(answer))
+        return False
+
+    monkeypatch.setattr(test_acvp_eddsa, "verify_eddsa_signature_with_supported_params", verify)
     monkeypatch.setattr(test_acvp_eddsa, "destroy_quietly", lambda *_args: None)
 
-    test_acvp_eddsa.TestEdDsaKeyVer().test_eddsa_keyver(
-        _session(),
-        SimpleNamespace(),
-        "EDDSA-KeyVer-invalid",
-        vec,
-    )
-
-    assert notes and "does not expose ACVP KeyVer" in notes[0]
+    test = test_acvp_eddsa.TestEdDsaKeyVer().test_eddsa_keyver
+    name = "EDDSA-KeyVer-invalid"
+    if answer == CKR_PUBLIC_KEY_INVALID:
+        test(_session(), SimpleNamespace(), name, vec)
+        return
+    with pytest.raises(pytest.xfail.Exception, match="took a public key that is not valid"):
+        test(_session(), SimpleNamespace(), name, vec)
 
 
 def test_eddsa_keyver_dummy_signature_acceptance_stays_hard(
@@ -228,7 +227,6 @@ def test_eddsa_keyver_dummy_signature_acceptance_stays_hard(
         "verify_eddsa_signature_with_supported_params",
         lambda *_args, **_kwargs: True,
     )
-    monkeypatch.setattr(test_acvp_eddsa, "note", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(test_acvp_eddsa, "destroy_quietly", lambda *_args: None)
 
     with pytest.raises(pytest.fail.Exception, match="invalid EdDSA signature"):

@@ -10,6 +10,7 @@ hangs.
 from __future__ import annotations
 
 import faulthandler
+import hashlib
 import json
 import os
 import queue
@@ -27,6 +28,7 @@ from pkcs11_check.raw.bootstrap import get_slot_ids, open_session, resolve_slot_
 from pkcs11_check.raw.recipes import OutputLengthOverrunError, set_pin, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_BYTE,
     CK_C_INITIALIZE_ARGS,
     CK_SESSION_INFO,
     CK_TOKEN_INFO,
@@ -112,6 +114,12 @@ class Worker:
         info = CK_SESSION_INFO()
         call(self._raw, "C_GetSessionInfo", self._session, byref(info))
         return int(info.state)
+
+    def do_random(self) -> str:
+        """Draw 32 random bytes, and tell only their hash."""
+        drawn = (CK_BYTE * 32)()
+        call(self._raw, "C_GenerateRandom", self._session, drawn, 32)
+        return hashlib.sha256(bytes(drawn)).hexdigest()
 
     def _repeat(self, rounds: int, seconds: float, action: Callable[[], None]) -> None:
         end = time.monotonic() + seconds

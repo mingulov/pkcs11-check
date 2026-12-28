@@ -60,9 +60,9 @@ def test_fixed_metadata_32_explicit_nodes_expand_once(
 
     assert units == selected
     assert Counter(units) == {node: 1 for node in selected}
-    # One canonicalization per indexed item also bounds nonempty-metadata
+    # One canonicalization per target and one per indexed item also bound nonempty-metadata
     # expansion; a final-output-only dedup would still do 32 x 32 work.
-    assert canonicalized == selected
+    assert canonicalized == selected * 2
 
 
 @pytest.mark.parametrize("promotion", ["marker", "policy"])
@@ -115,7 +115,7 @@ def test_native_32_explicit_nodes_preserve_selection(
         assert all("subprocess_per_test" not in item.markers for item in collected)
     assert units == selected
     assert Counter(units) == {node: 1 for node in selected}
-    assert canonicalized == selected
+    assert canonicalized == selected * 2
     assert all("::" in unit for unit in units)
 
 
@@ -238,12 +238,14 @@ def test_bare_file_class_function_and_explicit_overlap_includes_sibling(tmp_path
     assert Counter(units) == {node: 1 for node in units}
 
 
+@pytest.mark.parametrize("whole_file", [False, True])
 def test_unpromoted_file_mode_keeps_original_selectors(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, whole_file: bool
 ) -> None:
+    """Only a test of a file that is a target too is left out: it would run twice."""
     source = tmp_path / "test_file_mode.py"
     source.write_text("def test_one(): pass\ndef test_two(): pass\n", encoding="utf-8")
-    targets = [f"{source}::test_one", str(source), f"{source}::test_two"]
+    targets = [f"{source}::test_one", f"{source}::test_two"]
     metadata = [
         CollectedPytestItem(f"{source}::test_one", str(source), []),
         CollectedPytestItem(f"{source}::test_two", str(source), []),
@@ -252,7 +254,10 @@ def test_unpromoted_file_mode_keeps_original_selectors(
         discovery, "collect_pytest_items_with_skips", lambda *args, **kwargs: (metadata, [])
     )
 
-    assert discovery.discover_auto_isolation_units(targets, tmp_path, pytest_args=[]) == targets
+    if whole_file:
+        targets.insert(1, str(source))
+    units = discovery.discover_auto_isolation_units(targets, tmp_path, pytest_args=[])
+    assert units == ([str(source)] if whole_file else targets)
 
 
 def test_nonempty_metadata_skips_requested_file_missing_from_collection(

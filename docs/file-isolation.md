@@ -103,6 +103,10 @@ Only targets missing from saved results run. Failed, crashed, timed-out, unverif
 `--resume` when those targets must be revalidated. An escalated parent remains in the saved
 results while any missing expanded child still runs.
 
+A target that Ctrl-C cut off has no saved result, so `--resume` runs it again from its first test.
+The results that its tests already had stay in the reports: a test that failed before the
+interruption and passes now still counts as failed.
+
 Without test files on the command line, `--resume` continues the saved run, whatever files that
 run had. With other test files, another `--isolation` or another choice of tests (`--match`,
 `--category`, `--marker`, `--skip-slow`, `--only-slow`) than the saved run, the command ends with
@@ -244,9 +248,11 @@ uv run pkcs11-check test \
 Test processes that something else killed (SIGKILL or SIGTERM, for example because memory ran out)
 do not count as crashes. They have a limit of the same size of their own.
 
-Class, function and test targets of one file share its limit, also after `--resume`. The report
-names every test that the limit leaves out as `crash_limited`. A test that already has a result
-as a target of its own keeps that result.
+A confirmed timeout counts like a crash. Class, function and test targets of one file share its
+limit, also after `--resume`. The report names every test that the limit leaves out as
+`crash_limited`.
+
+A test that two targets name, as in `test_a.py test_a.py::TestOne`, runs once, with the larger target.
 
 You can override it:
 
@@ -393,6 +399,12 @@ other test processes of the run then do not unload the module, so the same fault
 every file. Processes that run at the same moment do not know that yet, so a run with several workers
 can report it more than once, and each planned shard reports it once. A run that goes on with `--resume`
 can report it once more.
+
+The two looks at the module before the tests end in the same way. If the module answers everything
+there and then crashes in `C_Finalize`, or when the process ends, its answers count: a note names the
+step, and the tests run. Only if `C_Finalize` does not return at all, the run ends before the first
+test, because each test process would wait there until its time limit. `pkcs11-check doctor` shows
+such an end as a failed check.
 
 - A module may keep itself in memory, and the musl C library (Alpine Linux) never takes one out. Then
   this step does nothing.

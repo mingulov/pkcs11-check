@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections import Counter
 from functools import partial
 from pathlib import Path
@@ -21,6 +22,7 @@ from pkcs11_check.cli.info_cmd import (
 )
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.config_layers import load_config
+from pkcs11_check.core._secrets import secret_values
 from pkcs11_check.core.leftovers import (
     LABEL_PREFIX,
     Leftover,
@@ -119,6 +121,7 @@ def cleanup_command(
             how,
             timeout=timeout,
             observe=show,
+            secrets=secret_values(os.environ, {"pin": secret and secret.decode()}),
         )
     except WrongSlotError as exc:
         raise _fail(str(exc), 2) from None

@@ -218,7 +218,7 @@ class TestRSACrossVerify:
         """RSA-4096 PKCS#1 v1.5 cross-verification."""
         rs = p11_raw_session
         _require_mechanisms(rs, "RSA_PKCS_KEY_PAIR_GEN", "SHA256_RSA_PKCS")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 4096, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 4096, KeyUse.SIGN, exact=True)
         try:
             data = b"RSA-4096 cross-verify"
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)

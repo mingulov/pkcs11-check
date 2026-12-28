@@ -13,8 +13,15 @@ from typing import Any
 import pytest
 from _pytest.outcomes import XFailed
 
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED
+from pkcs11_check.raw.types_std import (
+    CKP_SLH_DSA_SHA2_128F,
+    CKP_SLH_DSA_SHA2_128S,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
+)
+from pkcs11_check.testcases import _usable_sizes
 from pkcs11_check.testcases import test_hash_slh_dsa as ths
 
 
@@ -73,3 +80,21 @@ def test_keygen_capability_is_checked_by_actual_name(monkeypatch: pytest.MonkeyP
     ths.TestHashSLHDSAGeneric().test_sign_verify_roundtrip(rs)
     assert len(seen) == 1
     assert len(seen[0]) == 32
+
+
+@pytest.mark.parametrize("has", [CKP_SLH_DSA_SHA2_128S, CKP_SLH_DSA_SHA2_128F])
+def test_another_parameter_set_is_taken(monkeypatch: pytest.MonkeyPatch, has: int) -> None:
+    """The tests are about the hash. A token may have only some of the sets (PKCS#11, 6.69.2)."""
+
+    def generate(*_args: Any, **given: Any) -> tuple[int, int]:
+        (parameter_set,) = given["pub_base"]
+        if parameter_set.storage.value != has:
+            code = int(CKR_PARAMETER_SET_NOT_SUPPORTED)
+            raise CkrAssertionError("refused", code, "C_GenerateKeyPair")
+        return 1, 2
+
+    monkeypatch.setattr(recipes, "gen_keypair", generate)
+    monkeypatch.setattr(ths, "gen_keypair", generate, raising=False)
+    _usable_sizes.reset_usable_sizes()
+    assert ths._generate_slh_dsa_keypair(_RawSession()) == (1, 2)
+    _usable_sizes.reset_usable_sizes()

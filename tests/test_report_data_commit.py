@@ -58,6 +58,7 @@ def _fetched(data_dir: Path, *names: str, commit: str | None = None) -> None:
     receipts = {}
     for name in names:
         (data_dir / name).mkdir(parents=True)
+        (data_dir / name / "LICENSE").write_text("", encoding="utf-8")
         receipts[name] = {
             "repo": _SOURCES[name]["repo"],
             "commit": commit or _SOURCES[name]["commit"],
@@ -105,6 +106,20 @@ def test_unreadable_data_folder_gives_no_warning(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(Path, "is_dir", refuse)
     assert outdated_data_warning(Path("data")) is None
+
+
+def test_a_run_says_which_vectors_are_missing(tmp_path: Path) -> None:
+    """A wrong path in PKCS11_CHECK_DATA_DIR looks like a short green run otherwise."""
+    nowhere, some, every = tmp_path / "typo", tmp_path / "some", tmp_path / "every"
+    _fetched(some, "acvp")
+    (some / "cctv").mkdir()  # an empty folder has no vectors, either
+    _fetched(every, *_SOURCES)
+    names = ", ".join(_SOURCES)
+    assert f"No vectors of {names} in {nowhere}" in _run_test_command(tmp_path, nowhere)
+    output = _run_test_command(tmp_path, some)
+    assert f"No vectors of {', '.join(n for n in _SOURCES if n != 'acvp')} in {some}" in output
+    assert output.count("No vectors of") == 1 and "pkcs11-check fetch-data" in output
+    assert "No vectors of" not in _run_test_command(tmp_path, every)
 
 
 def test_receipt_without_a_fetch_time_still_names_the_commit(tmp_path: Path) -> None:

@@ -29,7 +29,6 @@ from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     RSAUsage,
     destroy_quietly,
-    gen_aes_key,
     gen_ec_keypair,
     gen_rsa_keypair,
     to_ubyte_buf,
@@ -47,6 +46,7 @@ from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes._emit import emit_setup_refused
 from pkcs11_check.testcases._probes.ckr_raw_buffer import labelled_object
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 LARGE = 64 << 20
 _SMALL = 1024

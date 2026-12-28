@@ -22,7 +22,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from . import known_state, metadata_std, operations, red_zones, types_std, without_login
 from ._platform import close_library, is_library_loaded
 from ._platform import windows_dll_directory as _windows_dll_directory
-from .pack import has_data
+from .pack import has_data, may_name_an_object
 from .rv import (
     ABOUT_OBJECTS,
     Asked,
@@ -262,6 +262,17 @@ _KEY_ARGS: dict[str, tuple[int, ...]] = {
 }
 
 
+#: What a call answers that does not know one of its keys.
+_UNKNOWN_HANDLE = frozenset(
+    {
+        int(CKR_KEY_HANDLE_INVALID),
+        int(CKR_OBJECT_HANDLE_INVALID),
+        int(CKR_UNWRAPPING_KEY_HANDLE_INVALID),
+        int(CKR_WRAPPING_KEY_HANDLE_INVALID),
+    }
+)
+
+
 #: Where the calls that make an object return its handle.
 _NEW_HANDLE_ARGS: dict[str, tuple[int, ...]] = {
     "C_CopyObject": (4,),
@@ -331,6 +342,17 @@ def _asks_for_a_length(name: str, args: tuple[Any, ...]) -> bool:
     """Whether the call only asks how long its output is: an answer proves no more."""
     place = _OUTPUT_ARGS.get(name)
     return place is not None and place < len(args) and not args[place]
+
+
+def _must_have_the_keys(name: str, args: tuple[Any, ...]) -> bool:
+    """Whether every key of the call was made here and has to exist still."""
+    places = _KEY_ARGS.get(name, ())
+    if not places or places[-1] >= len(args):
+        return False
+    if name in _MECHANISM_ARG_FUNCS and may_name_an_object(getattr(args[1], "_obj", None)):
+        return False
+    session = _handle(args[0])
+    return all(known_state.must_be_there(session, _handle(args[each])) for each in places)
 
 
 def _handle(value: Any) -> int:
@@ -411,6 +433,14 @@ def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
     # The list of a key is about the mechanisms it is used with, not about being wrapped.
     forbidden = known_state.forbids(handles[0], mechanism) if handles else False
     return Asked(name, mechanism, keys, params, whole, forbidden, data)
+
+
+def _maker_of_the_key(name: str, args: tuple[Any, ...]) -> str | None:
+    """The function that made the first key that this call uses, if that is known."""
+    places = _KEY_ARGS.get(name, ())
+    if not places or places[0] >= len(args):
+        return None
+    return known_state.made_by(_handle(args[places[0]]))
 
 
 _MECHANISM_ARG_FUNCS = frozenset(
@@ -1191,6 +1221,7 @@ class RawPKCS11:
         # Before the call: C_DestroyObject ends what is known about its key.
         observed = self._is_evidence
         asked = _asked(name, args, counter_mech_id) if observed else None
+        made_by = _maker_of_the_key(name, args) if observed else None
         work = operations.work_of(name, args) if observed and name in operations.DOES else None
         result = red_zones.call(name, func, args, mech_id)
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
@@ -1213,6 +1244,9 @@ class RawPKCS11:
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
         last_call.seen, last_call.work = None if asked is None else (asked, result), work
+        last_call.key_made_by = made_by
+        lost = result in _UNKNOWN_HANDLE and _must_have_the_keys(name, args)
+        last_call.lost_a_key = last_call.seen if lost else None
         ckr = _to_ckr(result)
         out_len = _read_out_len(name, args, result) if tracing else None
         if journal_i is not None and self._journal is not None:

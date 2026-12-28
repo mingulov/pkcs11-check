@@ -52,6 +52,7 @@ from pkcs11_check.testcases._generated_iv import (
     wrong_wrap_iv,
 )
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
+from pkcs11_check.testcases._wrap_keys import open_with_ccm_length
 from pkcs11_check.testcases.conftest import (
     is_known_error,
     skip_if_mech_param_unsupported,
@@ -251,9 +252,35 @@ class _WrapCase:
     buffer: str
     parameter: str
     #: Parameters for C_WrapKey with a generator, and for C_UnwrapKey with a given IV. The
-    #: second argument is the length of the key to wrap.
+    #: second argument is the length of the key to wrap, or for CCM what it wants there.
     generate: Callable[[CKG, int], PackedMechanism]
     given: Callable[[bytes, int], PackedMechanism]
+
+
+def _unwrap(
+    rs: Any, p11_config: Any, case: _WrapCase, wrap_h: int, made: Wrapped, length: int
+) -> int:
+    def with_length(size: int) -> int:
+        return unwrap_key_for_mechanism_roundtrip(
+            rs,
+            p11_config,
+            unwrapping_key=wrap_h,
+            wrapped_key=made.output,
+            mechanism=case.mechanism,
+            attrs={
+                CKA_CLASS: CKO_SECRET_KEY,
+                CKA_KEY_TYPE: CKK_AES,
+                CKA_EXTRACTABLE: True,
+                CKA_SENSITIVE: False,
+            },
+            mech_param=case.given(made.iv, size),
+            purpose=f"{case.name} generated-IV wrap roundtrip",
+            holds_valid_key=False,  # the caller judges: maybe the reported IV is the wrong one
+        )
+
+    if case.mechanism == CKM_AES_CCM:
+        return open_with_ccm_length(length, with_length)
+    return with_length(length)
 
 
 def _target_records(
@@ -317,22 +344,7 @@ def _check_wrap(
         label = f"{case.name}:unwrapped CKA_VALUE readback"
         unwrapped = 0
         try:
-            unwrapped = unwrap_key_for_mechanism_roundtrip(
-                rs,
-                p11_config,
-                unwrapping_key=wrap_h,
-                wrapped_key=made.output,
-                mechanism=case.mechanism,
-                attrs={
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_KEY_TYPE: CKK_AES,
-                    CKA_EXTRACTABLE: True,
-                    CKA_SENSITIVE: False,
-                },
-                mech_param=case.given(made.iv, length),
-                purpose=f"{case.name} generated-IV wrap roundtrip",
-                holds_valid_key=False,  # below: maybe the reported IV is the wrong one
-            )
+            unwrapped = _unwrap(rs, p11_config, case, wrap_h, made, length)
             if readable:
                 value = _read_attribute(
                     read_attributes(rs.raw, rs.sh, unwrapped, [CKA_VALUE]),

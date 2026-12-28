@@ -517,7 +517,9 @@ class Refusal:
         """The error for a test that needs the object."""
         if self.sent:
             return self.exc
-        return RefusedImportError(self.rv, f"import of {self.kind}", remembered=True)
+        again = RefusedImportError(self.rv, f"import of {self.kind}", remembered=True)
+        again.key_size = self.exc.key_size
+        return again
 
 
 #: Some mechanisms of each key type: a token that lists none of them has no use for such keys.
@@ -2396,12 +2398,15 @@ def external_provision(
             problems.append(f"is no command line ({type(exc).__name__})")
             return None
 
+        # It has to log in. The PIN can come from another place than this variable.
+        secret = getattr(cfg, "pin", None)
+        pin = {} if secret is None else {"P11TEST_PIN": secret.get_secret_value()}
         try:
             proc = subprocess.run(
                 args,
                 capture_output=True,
                 timeout=_EXTERNAL_CMD_TIMEOUT,
-                env=without_secrets(os.environ, keep="P11TEST_PIN"),  # it has to log in
+                env=without_secrets(os.environ) | pin,
             )
         except subprocess.TimeoutExpired:
             problems.append(f"did not end within {_EXTERNAL_CMD_TIMEOUT} s")
@@ -2565,7 +2570,7 @@ def _stop_without(
         refused = profile.refusals(obj_class)
         answers = dict.fromkeys([str(refusal), *map(str, refused)])
         several = len({each.kind.key_type for each in refused}) > 1
-        what = "Module prohibits plaintext key import via" if several else "Key refused by"
+        what = "Keys of several types refused by" if several else "Key refused by"
         way = "" if why == _NO_CREATE else f"{why}; "
         reason = f"{way}{what} C_CreateObject [{', '.join(answers)}; create_prohibited]"
     reason += more

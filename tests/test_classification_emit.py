@@ -122,3 +122,14 @@ def test_classify_resolves_int_ckr_codes_to_names():
     rec = C.get_records()[-1]
     assert rec.expected_ckr == ["CKR_SIGNATURE_INVALID"]
     assert rec.actual_ckr == "CKR_OK"
+
+
+@pytest.mark.parametrize("kind", [bytes, bytearray, memoryview])
+def test_a_value_of_bytes_is_no_list_of_return_codes(kind: type) -> None:
+    """Each byte would be read as a return value: 0x30 as CKR_DEVICE_ERROR."""
+    C.clear()
+    for expected, actual in ((b"\x30\x31", b"\x00\x05"), (b"", b"")):
+        C.record_as("honest_deviation", expected=kind(expected), actual=kind(actual))
+    shown = [(record.expected_ckr, record.actual_ckr) for record in C.get_records()]
+    assert shown == [(["3031"], "0005"), (["no bytes"], "no bytes")]
+    C.clear()

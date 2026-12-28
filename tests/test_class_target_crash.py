@@ -219,22 +219,14 @@ def test_the_crash_limit_names_every_test_that_did_not_run(tmp_path: Path) -> No
     }
 
 
-@pytest.mark.parametrize("ending", ["crashed", "passed"])
-@pytest.mark.parametrize(("selector", "limit"), [("", 1), ("::TestOne", 2)])
-def test_the_crash_limit_keeps_the_result_of_another_target(
-    tmp_path: Path, selector: str, limit: int, ending: str
-) -> None:
-    path = _product(tmp_path, "a", *(["x"] if ending == "crashed" else []))
-    if ending == "passed":
-        limit = 1
-    targets = [f"{path}::TestOne::test_x", path + selector]
-    assert _run(tmp_path, *targets, max_crashes_per_file=limit) == 1
-    assert _ran(tmp_path) == ["x", "a", "a"]
+@pytest.mark.parametrize("selector", ["", "::TestOne"])
+def test_a_test_that_two_targets_name_runs_and_counts_once(tmp_path: Path, selector: str) -> None:
+    path = _product(tmp_path, "a")
+    assert _run(tmp_path, f"{path}::TestOne::test_x", path + selector) == 1
+    assert _ran(tmp_path).count("x") == 1
     summary = _summary(tmp_path)
-    tests = len(ONE) if selector else len([*ONE, *MORE, "third"])
-    assert summary["total"] == tests and summary["crash_limited"] == tests - 2
-    assert summary["crashed"] == (2 if ending == "crashed" else 1)
-    assert "TestOne::test_x" not in _named(tmp_path, "crash_limited")
+    assert summary["total"] == (len(ONE) if selector else len([*ONE, *MORE, "third"]))
+    assert (summary["crashed"], summary["passed"]) == (1, summary["total"] - 1)
 
 
 @pytest.mark.parametrize("selector", ["", "::TestOne"])
@@ -260,6 +252,17 @@ def test_a_crash_after_a_timeout_can_reach_the_limit(tmp_path: Path, selector: s
     assert (_summary(tmp_path)["crashed"], _summary(tmp_path)["timeout"]) == (1, 1)
 
 
+@pytest.mark.parametrize("selector", ["", "::TestOne"])
+def test_a_second_timeout_can_reach_the_limit(tmp_path: Path, selector: str) -> None:
+    path = _product(tmp_path, hang=("b", "x"))
+    assert _run(tmp_path, path + selector, timeout=3, max_crashes_per_file=2) == 1
+    assert _ran(tmp_path) == ["a", "b", "b", "c::d", "x", "x"]
+    limited = _named(tmp_path, "crash_limited")
+    assert limited[0] == "TestOne::TestInner::test_deep"
+    assert len(limited) == (1 if selector else 4)
+    assert (_summary(tmp_path).get("crashed", 0), _summary(tmp_path)["timeout"]) == (0, 2)
+
+
 def test_the_targets_of_one_file_share_its_crash_limit(tmp_path: Path) -> None:
     path = _product(tmp_path, "b", "x", "other")
     targets = [f"{path}::{name}" for name in ("TestOne", "TestOneMore", "TestThird")]
@@ -274,8 +277,9 @@ def test_every_timeout_in_a_target_counts_for_the_limit(tmp_path: Path) -> None:
     path = _product(tmp_path, hang=("b", "x"))
     targets = [f"{path}::TestOne", f"{path}::TestOneMore"]
     assert _run(tmp_path, *targets, timeout=3, max_crashes_per_file=2) == 1
-    assert _ran(tmp_path)[-1] == "deep"
+    assert _ran(tmp_path)[-1] == "x"
     assert _named(tmp_path, "crash_limited") == [
+        "TestOne::TestInner::test_deep",
         "TestOneMore::test_other",
         "TestOneMore::test_last",
     ]
@@ -386,6 +390,45 @@ def test_isolation_file_names_the_tests_that_did_not_run(
     before = _summary(tmp_path)
     assert _run(tmp_path, path + selector, resume=True, **options) == 1
     assert _not_run(tmp_path) == names and _summary(tmp_path) == before
+
+
+@pytest.mark.parametrize("ending", ["crashed", "timeout"])
+@pytest.mark.parametrize("selector", ["::TestOne", "::TestOne::test_x"])
+def test_isolation_file_names_the_test_of_a_target_that_died(
+    tmp_path: Path, selector: str, ending: str
+) -> None:
+    path = _product(tmp_path, "x") if ending == "crashed" else _product(tmp_path, hang="x")
+    assert _run(tmp_path, path + selector, granularity="file", timeout=3) == 1
+    assert _named(tmp_path, ending) == ["TestOne::test_x"]
+    summary = _summary(tmp_path)
+    assert summary[ending] == 1
+    assert summary["total"] == (4 if selector == "::TestOne" else 1)
+
+
+@pytest.mark.parametrize("granularity", ["file", "mixed"])
+def test_a_crash_in_the_teardown_replaces_the_result_of_its_test(
+    tmp_path: Path, granularity: str
+) -> None:
+    path = tmp_path / "test_product.py"
+    path.write_text(
+        f"""
+import pytest
+
+@pytest.fixture
+def end():
+    yield
+    {CRASH}
+
+class TestOne:
+    def test_a(self): pass
+    def test_b(self, end): pass
+""",
+        encoding="utf-8",
+    )
+    assert _run(tmp_path, f"{path}::TestOne", granularity=granularity) == 1
+    assert _named(tmp_path, "crashed") == ["TestOne::test_b"]
+    summary = _summary(tmp_path)
+    assert (summary["passed"], summary["crashed"], summary["total"]) == (1, 1, 2)
 
 
 def test_isolation_file_without_a_missing_test_is_complete(tmp_path: Path) -> None:
@@ -621,16 +664,17 @@ def test_the_crash_limit_replaces_a_waiting_target_by_its_tests(tmp_path: Path) 
     assert _ran(tmp_path) == before and _not_run(tmp_path) == []
 
 
-def test_a_test_that_waits_as_a_target_of_its_own_counts_once(tmp_path: Path) -> None:
+def test_a_waiting_test_that_two_targets_name_counts_once(tmp_path: Path) -> None:
     path = _product(tmp_path, "b")
     targets = [f"{path}::TestOne", f"{path}::TestOne::test_x"]
     assert _run(tmp_path, *targets, granularity="file", stop_on_failure=True) == 1
     results = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
     assert [name.partition("::")[2] for name in results["unfinished_tests"]] == [
         "TestOne::test_many[c::d]",
+        "TestOne::test_x",
         "TestOne::TestInner::test_deep",
     ]
-    assert results["unfinished_units"] == 3  # these two and the target that did not run
+    assert results["unfinished_units"] == 3
 
 
 def test_the_crashes_of_a_file_are_counted_in_one_pass() -> None:

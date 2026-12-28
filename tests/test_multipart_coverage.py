@@ -112,11 +112,10 @@ def test_only_the_compared_direction_is_recorded(
 
     direction = "Decrypt" if iv else "Encrypt"
     init = "16" if iv else "0"
-    setup = [f"EncryptInit:{init}", "Encrypt:size:32", "Encrypt:fill:32"]
+    setup = [f"EncryptInit:{init}", "Encrypt:size:64", "Encrypt:fill:64"]
     assert raw.calls == setup * (2 if iv else 1) + [
         f"{direction}Init:{init}",
-        f"{direction}Update:16",
-        f"{direction}Update:16",
+        *[f"{direction}Update:16"] * 4,
         f"{direction}Final:size",
         f"{direction}Final:fill",
         "destroy",

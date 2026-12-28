@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import ctypes
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 
 from pkcs11_check.raw import types_std
+from pkcs11_check.raw.pack import mech_bytes
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_AES_CTR_PARAMS,
     CK_CCM_WRAP_PARAMS,
@@ -18,6 +24,10 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CTR,
     CKM_AES_GCM,
     CKO_SECRET_KEY,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_FAILED,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_WRAPPED_KEY_INVALID,
 )
 from pkcs11_check.testcases import test_mech_wrap
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -182,3 +192,83 @@ def test_a_mechanism_whose_parameter_is_not_built_is_not_called(name: str) -> No
 
     with pytest.raises(pytest.skip.Exception, match="does not call this mechanism"):
         test_mech_wrap._make_wrap_mech_param(entry)
+
+
+@pytest.mark.parametrize(
+    ("name", "encrypted", "outcome"),
+    [
+        ("DES3_CBC", b"wrapped", None),
+        ("DES3_CBC", b"another", pytest.fail.Exception),
+        ("CAMELLIA_CBC_PAD", b"another", pytest.fail.Exception),
+        ("ARIA_ECB", b"another", pytest.fail.Exception),
+        ("DES3_CBC", CKR_FUNCTION_FAILED, None),  # the encryption tests judge that
+        ("DES3_CBC", CKR_DEVICE_ERROR, CkrAssertionError),  # no refusal
+        ("DES3_CBC", 0x7FFFFFFF, CkrAssertionError),
+        ("AES_CBC", b"another", None),  # compared with the host, in a file of its own
+        ("CAMELLIA_CTR", b"another", None),  # not deterministic for every module
+    ],
+)
+def test_a_wrapped_key_is_its_encrypted_value(
+    monkeypatch: pytest.MonkeyPatch, name: str, encrypted: Any, outcome: Any
+) -> None:
+    """The round trip alone also passes with a module that wraps in a way of its own."""
+    calls = []
+
+    def encrypt(_raw: Any, _sh: int, key: int, mechanism: int, data: bytes, **given: Any) -> bytes:
+        calls.append((key, mechanism, data, given["mech_param"]))
+        if isinstance(encrypted, bytes):
+            return encrypted
+        raise CkrAssertionError("C_EncryptInit refused", int(encrypted), "C_EncryptInit")
+
+    monkeypatch.setattr(test_mech_wrap, "encrypt_single", encrypt)
+    mech_id = int(getattr(types_std, f"CKM_{name}"))
+    entry = MechEntry(mech_id, name, 0, 0, 0, MECHANISM_REGISTRY[mech_id])
+    param = mech_bytes(mech_id, bytes(16))
+
+    def check(value: bytes | None) -> None:
+        rs = SimpleNamespace(raw=None, sh=1)
+        test_mech_wrap._check_with_encryption(rs, entry, 7, b"wrapped", value, param)
+
+    if outcome is None:
+        check(b"v" * 16)
+    else:
+        with pytest.raises(outcome, match="C_Encrypt"):
+            check(b"v" * 16)
+    compared = "AES" not in name and "CTR" not in name
+    assert calls == ([(7, mech_id, b"v" * 16, param)] if compared else [])
+    check(None)
+    assert len(calls) == compared
+
+
+@pytest.mark.parametrize("takes", ["zero", "length", "nothing"])
+def test_a_ccm_key_is_opened_without_its_length_first(takes: str) -> None:
+    """v3.2, section 6.13.5: "Set the message/data length ulDataLen to Zero"."""
+    entry = MechEntry(int(CKM_AES_CCM), "AES_CCM", 0, 0, 0, MECHANISM_REGISTRY[int(CKM_AES_CCM)])
+    wrapped_with = test_mech_wrap._make_wrap_mech_param(entry)
+    nonce = ctypes.string_at(wrapped_with.params.pNonce, wrapped_with.params.ulNonceLen)
+    tried: list[int] = []
+    refusals = [int(CKR_MECHANISM_PARAM_INVALID), int(CKR_WRAPPED_KEY_INVALID)]
+
+    def unwrap(param: Any) -> int:
+        params = param.params
+        assert ctypes.string_at(params.pNonce, params.ulNonceLen) == nonce
+        assert params.ulMACLen == wrapped_with.params.ulMACLen
+        tried.append(int(params.ulDataLen))
+        if takes == "nothing" or (takes == "zero") != (params.ulDataLen == 0):
+            raise CkrAssertionError("refused", refusals[len(tried) - 1], "C_UnwrapKey")
+        return 7
+
+    if takes == "nothing":
+        with pytest.raises(CkrAssertionError) as refused:
+            test_mech_wrap._open_with(entry, wrapped_with, unwrap)
+        assert refused.value.rv == CKR_MECHANISM_PARAM_INVALID
+    else:
+        assert test_mech_wrap._open_with(entry, wrapped_with, unwrap) == 7
+    assert tried == ([0] if takes == "zero" else [0, 16])
+
+
+def test_another_parameter_opens_with_what_it_wrapped() -> None:
+    entry = MechEntry(int(CKM_AES_GCM), "AES_GCM", 0, 0, 0, MECHANISM_REGISTRY[int(CKM_AES_GCM)])
+    param, seen = object(), list[Any]()
+    test_mech_wrap._open_with(entry, param, lambda each: seen.append(each) or 7)
+    assert seen == [param]

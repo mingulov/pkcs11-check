@@ -232,7 +232,7 @@ def test_a_token_that_takes_no_plain_key_is_a_skip_that_names_what_was_asked(cod
     assert kind == "skipped"
     assert f"{name} for RSA private key (2048 bits)" in text and "create_prohibited" in text
     both = f"{name} for EC private key (secp256r1)" in text
-    assert both is ("Module prohibits plaintext key import" in text)
+    assert both is ("Keys of several types refused by C_CreateObject" in text)
     assert both is (code != ck.CKR_USER_TYPE_INVALID)  # that is about the user, not the key
 
 
@@ -241,7 +241,7 @@ def test_a_token_with_one_type_of_keys_says_which() -> None:
     rs.has_mechanism = lambda name: name.startswith("RSA")
     kind, text = _end(lambda: _rsa(rs))
     assert kind == "skipped" and "RSA private key (2048 bits)" in text
-    assert "Module prohibits" not in text and "EC private key" not in text
+    assert "several types" not in text and "EC private key" not in text
 
 
 def test_a_vendor_code_is_no_reason_for_a_skip() -> None:

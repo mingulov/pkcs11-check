@@ -31,6 +31,7 @@ from pkcs11_check.testcases._operability import (
     OperabilityResult,
     classify_kat_clean_error,
     probe_operability,
+    refused_control,
 )
 from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_acvp_vectors
 from pkcs11_check.testcases.conftest import assert_correct, import_secret_key_negotiated
@@ -86,10 +87,7 @@ def _canonical_xts_probe(rs: Any, direction: str) -> OperabilityResult:
                 got = decrypt_single(rs.raw, rs.sh, key, CKM_AES_XTS, expected_ct, mech_param=mech)
                 want = PROBE_XTS_PT
         except CkrAssertionError as exc:
-            return OperabilityResult(
-                Operability.NOT_OPERATIONAL,
-                f"canonical AES_XTS {direction} rejected: {exc}",
-            )
+            return refused_control(exc, f"canonical AES_XTS {direction}")
         if got != want:
             return OperabilityResult(
                 Operability.WRONG_OUTPUT,

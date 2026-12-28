@@ -13,12 +13,11 @@ Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
 from pkcs11_check.classification import classify, fail_as, set_mechanism, set_params, xfail_as
-from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import attr_bytes
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -44,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
     CKR_PUBLIC_KEY_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -253,6 +253,26 @@ class TestEdDsaKeyGen:
             destroy_quietly(rs.raw, rs.sh, priv_key)
 
 
+def _report_bad_key_taken(vec_id: str, vec: dict[str, Any]) -> NoReturn:
+    """The module took a public key that is not valid, and did not say so at C_Verify either.
+
+    "Signature invalid" says nothing about the key: the signature of zeros is wrong with any key.
+    CKR_PUBLIC_KEY_INVALID "may be returned", so this is a deviation and no failure, as in
+    test_curve_oid_confusion.py.
+    """
+    xfail_as(
+        "honest_deviation",
+        kind="crypto",
+        label=f"{vec_id}: invalid public key accepted at import",
+        operation="C_CreateObject",
+        actual=CKR_OK,
+        summary=f"{vec_id}: C_CreateObject took a public key that is not valid, and C_Verify "
+        "only called the signature invalid",
+        source=vec.get("_source"),
+        vector_id=vec.get("_vector_id"),
+    )
+
+
 class TestEdDsaKeyVer:
     """EdDSA key verification tests using ACVP vectors."""
 
@@ -291,14 +311,6 @@ class TestEdDsaKeyVer:
                     )
                 raise
 
-            if not vec["expected_pass"]:
-                note(
-                    f"{vec_id}: module imported an ACVP-invalid EdDSA public key; PKCS#11 "
-                    "does not expose ACVP KeyVer, so import acceptance alone is inconclusive",
-                    ComplianceLevel.EXTENDED,
-                    reference="NIST ACVP EDDSA-KeyVer; PKCS#11 C_CreateObject/C_Verify",
-                )
-
             try:
                 sig_len = 64 if "25519" in vec["curve"] else 114
                 verified = verify_eddsa_signature_with_supported_params(
@@ -311,6 +323,8 @@ class TestEdDsaKeyVer:
                 )
             except AssertionError as exc:
                 if is_known_error(exc, SIGNATURE_REJECT_RVS):
+                    if not vec["expected_pass"]:
+                        _report_bad_key_taken(vec_id, vec)
                     return
                 if not vec["expected_pass"] and is_known_error(exc, (CKR_PUBLIC_KEY_INVALID,)):
                     return  # some modules look at the key only when it is used
@@ -352,6 +366,8 @@ class TestEdDsaKeyVer:
                     source=vec.get("_source"),
                     vector_id=vec.get("_vector_id"),
                 )
+            if not vec["expected_pass"]:
+                _report_bad_key_taken(vec_id, vec)
         finally:
             if pub_key:
                 destroy_quietly(rs.raw, rs.sh, pub_key)

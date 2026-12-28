@@ -40,7 +40,7 @@ def reset_capability_cache() -> None:
     _INFO_CACHE.clear()
 
 
-def _cached_info(rs: Any, mechanism: int) -> dict[str, int]:
+def cached_info(rs: Any, mechanism: int) -> dict[str, int]:
     key = (discovery_epoch_for(rs.raw, int(rs.slot_id)), int(mechanism))
     if key not in _INFO_CACHE:
         _INFO_CACHE[key] = get_mechanism_info(rs.raw, rs.slot_id, mechanism)
@@ -66,7 +66,7 @@ def capability_for(
     """
     if not rs.has_mechanism(ckm_name(int(mechanism))):
         return Capability.NOT_ADVERTISED
-    info = _cached_info(rs, int(mechanism))
+    info = cached_info(rs, int(mechanism))
     if operation is not None and (int(info["flags"]) & int(operation)) == 0:
         return Capability.FLAG_UNSET
     if key_size is not None:

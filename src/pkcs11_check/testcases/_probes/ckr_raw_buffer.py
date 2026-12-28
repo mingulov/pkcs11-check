@@ -58,9 +58,11 @@ Output protocol (consumed structurally by the parent classifier):
                               -- structured op + refusal CKR (issue #28), parsed by the
                               -- parent into a setup-attributed not_operational record
                               -- with target_reached=false. Kept distinct from
-                              -- short rosters and unsaveable state, which stay
+                              -- unsaveable state, which stays
                               -- free-text ``SETUP_XFAIL`` (different cases, QF5).
   ``SKIP:not_implemented:<function>`` -- the module does not implement this optional function
+  ``SKIP:too_few:<number> <what>`` -- the list is so short that no buffer for one entry is too
+                              -- small, so there is nothing to test
   ``OK``                   -- probe reached its expected point
 
 The uppercase legacy locals (``GUARD`` / ``BUF_SIZE`` / ``DECLARED`` / ``GUARD_SIZE``) are
@@ -182,7 +184,13 @@ from pkcs11_check.testcases._probes.session import (
     mechanism_advertised,
     probe_main,
 )
-from pkcs11_check.testcases._usable_sizes import aes_len, ask_for_aes_key, gen_aes_key
+from pkcs11_check.testcases._usable_sizes import (
+    RSA,
+    aes_len,
+    ask_for_aes_key,
+    ask_with_usable_size,
+    gen_aes_key,
+)
 
 _P256 = encode_named_curve_parameters("secp256r1")
 #: More than this is no length of a label, a modulus or a point.
@@ -432,31 +440,31 @@ def _encrypt_buffer_too_small(ctx: ProbeContext) -> None:
 
 
 def _sign_buffer_too_small(ctx: ProbeContext) -> None:
-    """C_Sign with 1-byte output -> CKR_BUFFER_TOO_SMALL, then a 256-byte retry."""
+    """C_Sign with 1-byte output -> CKR_BUFFER_TOO_SMALL, then a retry with enough room."""
     raw = ctx.raw
     sh = ctx.sh
-    # Generate RSA keypair for sign
-    mech_rsa = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
-    pub_tmpl = template(
-        attr_ulong(CKA_MODULUS_BITS, 2048),
-        attr_bool(CKA_TOKEN, False),
-    )
-    priv_tmpl = template(
-        attr_bool(CKA_SIGN, True),
-        attr_bool(CKA_TOKEN, False),
-    )
-    pub = CK_OBJECT_HANDLE(0)
+    needed = 256
     priv = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKeyPair(
-        sh,
-        mech_rsa.byref(),
-        _template_ptr(pub_tmpl),
-        pub_tmpl.count,
-        _template_ptr(priv_tmpl),
-        priv_tmpl.count,
-        byref(pub),
-        byref(priv),
-    )
+
+    def ask(bits: int) -> tuple[int, None]:
+        nonlocal needed
+        needed = bits // 8
+        mech_rsa = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
+        pub_tmpl = template(attr_ulong(CKA_MODULUS_BITS, bits), attr_bool(CKA_TOKEN, False))
+        priv_tmpl = template(attr_bool(CKA_SIGN, True), attr_bool(CKA_TOKEN, False))
+        rv = raw.C_GenerateKeyPair(
+            sh,
+            mech_rsa.byref(),
+            _template_ptr(pub_tmpl),
+            pub_tmpl.count,
+            _template_ptr(priv_tmpl),
+            priv_tmpl.count,
+            byref(CK_OBJECT_HANDLE(0)),
+            byref(priv),
+        )
+        return int(rv), None
+
+    rv, _ = ask_with_usable_size(RSA, 2048, ask, asked="signing key pair of the session")
     if rv != CKR_OK:
         print(f"SETUP_REFUSED:C_GenerateKeyPair:0x{rv:08x}")
     else:
@@ -492,17 +500,17 @@ def _sign_buffer_too_small(ctx: ProbeContext) -> None:
                     print(f"SETUP_REFUSED:C_Sign:0x{rv:08x}")
                     return
             print(f"CKR:0x{rv:08x}")
-            print("INITIAL_COUNT:256")
+            print(f"INITIAL_COUNT:{needed}")
             print(f"RETURNED_COUNT:{out_len.value}")
             overwritten = sum(1 for byte in probe.guard if byte != 0xB2)
             print(f"GUARD_OVERWRITTEN:{overwritten}")
-            retry_len = CK_ULONG(256)
+            retry_len = CK_ULONG(needed)
             retry_buf = (ctypes.c_ubyte * retry_len.value)()
             retry_rv = raw.C_Sign(sh, data, 32, retry_buf, ctypes.byref(retry_len))
             print(f"RETRY_CKR:0x{retry_rv:08x}")
             print(f"RETRY_LEN:{retry_len.value}")
             print(f"RETRY_LENGTH:{retry_len.value}")
-            print(f"RETRY_OUTPUT_CORRECT:{int(retry_rv == CKR_OK and retry_len.value == 256)}")
+            print(f"RETRY_OUTPUT_CORRECT:{int(retry_rv == CKR_OK and retry_len.value == needed)}")
             print("OK")
 
 
@@ -514,7 +522,7 @@ def _get_slot_list_guard(ctx: ProbeContext) -> None:
     if rv != CKR_OK:
         print(f"SETUP_REFUSED:C_GetSlotList:0x{rv:08x}")
     elif needed.value <= 1:
-        print(f"SETUP_XFAIL:C_GetSlotList returned only {needed.value} slot(s)")
+        print(f"SKIP:too_few:{needed.value} slot")
     else:
         guard = 0xE1
         guard_size = 32
@@ -562,7 +570,7 @@ def _get_mechanism_list_guard(ctx: ProbeContext) -> None:
     if rv != CKR_OK:
         print(f"SETUP_REFUSED:C_GetMechanismList:0x{rv:08x}")
     elif needed.value <= 1:
-        print(f"SETUP_XFAIL:C_GetMechanismList returned only {needed.value} mechanism(s)")
+        print(f"SKIP:too_few:{needed.value} mechanism")
     else:
         guard = 0xA5
         guard_size = 32
@@ -614,7 +622,7 @@ def _get_interface_list_guard(ctx: ProbeContext) -> None:
         elif rv != CKR_OK:
             print(f"SETUP_REFUSED:C_GetInterfaceList:0x{rv:08x}")
         elif needed.value <= 1:
-            print(f"SETUP_XFAIL:C_GetInterfaceList returned only {needed.value} interface(s)")
+            print(f"SKIP:too_few:{needed.value} interface")
         else:
             guard = 0x5A
             guard_size = 32

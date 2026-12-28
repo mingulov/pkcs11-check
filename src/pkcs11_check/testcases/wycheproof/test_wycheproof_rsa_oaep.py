@@ -7,6 +7,7 @@ compares against expected plaintext.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, NoReturn
 
 import pytest
@@ -49,12 +50,17 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._announced_sizes import classify_refused_before
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,
+    fail_if_control_is_wrong,
     not_operational_reason,
     probe_operability,
+    refused_control,
+    xfail_if_start_refused,
+    xfail_vacuous_reject,
 )
 from pkcs11_check.testcases._provisioning import provision_rsa_private_key
 from pkcs11_check.testcases.conftest import (
@@ -72,7 +78,7 @@ from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa
 
 # The kinds of keys that the module refused: size in bits, public exponent, and whether the key has
 # more than two primes. The next vectors with such a key do not ask again.
-_REFUSED_RSA_KEYS: set[tuple[int, int, bool]] = set()
+_REFUSED_RSA_KEYS: dict[tuple[int, int, bool], CkrAssertionError] = {}
 
 _RSA_PRIVATE_IMPORT_UNSUPPORTED_CKRS = (
     CKR_KEY_SIZE_RANGE,
@@ -327,10 +333,7 @@ def _oaep_combo_probe(
             rs.raw, rs.sh, priv_key, CKM_RSA_PKCS_OAEP, canonical_ct, mech_param=param
         )
     except CkrAssertionError as exc:
-        return OperabilityResult(
-            Operability.NOT_OPERATIONAL,
-            f"canonical OAEP {sha}/{mgf_sha} decrypt rejected: {exc}",
-        )
+        return refused_control(exc, f"canonical OAEP {sha}/{mgf_sha} decrypt")
     if got != _PROBE_OAEP_MSG:
         return OperabilityResult(
             Operability.WRONG_OUTPUT,
@@ -370,7 +373,7 @@ def _skip_or_xfail_rsa_oaep_private_import_reject(
     if not isinstance(exc, CkrAssertionError):
         raise exc
     if is_known_error(exc, _RSA_PRIVATE_IMPORT_UNSUPPORTED_CKRS):
-        _REFUSED_RSA_KEYS.add((key_bits, exponent, is_multiprime))
+        _REFUSED_RSA_KEYS[key_bits, exponent, is_multiprime] = exc
         classify(
             "not_operational",
             summary=not_operational_reason(
@@ -451,12 +454,12 @@ def test_rsa_oaep(
         pkcs8_kwargs["pkcs8"] = bytes.fromhex(pkcs8_hex)
 
     exponent = int.from_bytes(pub_exponent, "big")
-    if (key_bits, exponent, is_multiprime) in _REFUSED_RSA_KEYS:
+    if (refused := _REFUSED_RSA_KEYS.get((key_bits, exponent, is_multiprime))) is not None:
         # Cached broad import-reject: same advertised-but-not-operational signal
         # the first failure recorded (import-skip audit A11) -> xfail, not skip.
-        classify(
-            "not_operational",
-            summary=not_operational_reason(
+        classify_refused_before(
+            refused,
+            not_operational_reason(
                 "RSA_PKCS_OAEP:key-import",
                 f"{key_bits}-bit private key import not operational (cached)",
             ),
@@ -494,6 +497,19 @@ def test_rsa_oaep(
             mech_param=oaep_param,
         )
     except AssertionError as exc:
+        # The control is one valid decryption with the same key and hashes.
+        control = partial(
+            _oaep_combo_probe,
+            rs,
+            priv_key,
+            modulus=modulus,
+            pub_exponent=pub_exponent,
+            sha=sha,
+            mgf_sha=mgf_sha,
+            hash_mech=hash_mech,
+            mgf=mgf,
+        )
+        control_key = f"RSA_OAEP:{key_bits}:{sha}:{mgf_sha}:decrypt"
         if result == "valid":
             fail_if_called_invalid(
                 exc,
@@ -501,19 +517,14 @@ def test_rsa_oaep(
                 source=vec.get("_source"),
                 vector_id=vec.get("_vector_id"),
             )
-            combo = probe_operability(
-                f"RSA_OAEP:{sha}:{mgf_sha}:decrypt",
-                lambda: _oaep_combo_probe(
-                    rs,
-                    priv_key,
-                    modulus=modulus,
-                    pub_exponent=pub_exponent,
-                    sha=sha,
-                    mgf_sha=mgf_sha,
-                    hash_mech=hash_mech,
-                    mgf=mgf,
-                ),
-            )
+            combo = probe_operability(control_key, control)
+            if isinstance(exc, CkrAssertionError):
+                fail_if_control_is_wrong(
+                    combo,
+                    label=f"RSA-OAEP {vec_id}",
+                    source=vec.get("_source"),
+                    vector_id=vec.get("_vector_id"),
+                )
             if combo.status is Operability.NOT_OPERATIONAL:
                 classify(
                     "not_operational",
@@ -528,11 +539,20 @@ def test_rsa_oaep(
             _xfail_if_rsa_oaep_runtime_reject(exc, vec_id)
         if not isinstance(exc, CkrAssertionError):
             raise
+        xfail_if_start_refused(
+            exc,
+            label=f"RSA-OAEP:{vec_id}",
+            source=vec.get("_source"),
+            vector_id=vec.get("_vector_id"),
+        )
         reject_or_classify(
             exc,
             _RSA_OAEP_NEGATIVE_REJECT_CKRS,
             label=f"RSA-OAEP:{vec_id}",
             kind="crypto",
+        )
+        xfail_vacuous_reject(
+            probe_operability(control_key, control), label=f"RSA-OAEP decrypt {vec_id}"
         )
         return
     finally:

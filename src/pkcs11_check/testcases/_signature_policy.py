@@ -131,6 +131,16 @@ def _fail_signature_before_delivery(exc: CkrAssertionError, label: str, operatio
     )
 
 
+def _refusal_text(exc: CkrAssertionError, signature: str) -> str:
+    """Who refused what. A call that gets no signature did not refuse one: C_VerifyInit only gets
+    the mechanism with its parameters and the key, and C_VerifyUpdate the data."""
+    function = exc.called or exc.operation or "C_Verify"
+    if function in GETS_A_SIGNATURE:
+        article = "a" if signature[0] not in "aeiou" else "an"
+        return f"{function} refused {article} {signature} with {refusal_name(exc.rv)}"
+    return f"{function} refused with {refusal_name(exc.rv)} before it got the {signature}"
+
+
 #: The refusals of a genuine signature that are an expected failure, unless a file has a list.
 _GENUINE_REFUSALS = frozenset(MODULE_VERIFY_UNUSABLE_RVS + NON_CLEAN_SIGNATURE_REJECT_RVS)
 
@@ -168,8 +178,8 @@ def judge_refused_genuine(
             label=label,
             operation=function,
             actual=exc.rv,
-            summary=f"{label}: {function} refused a genuine signature with "
-            f"{refusal_name(exc.rv)}: advertised but not operational",
+            summary=f"{label}: {_refusal_text(exc, 'genuine signature')}: "
+            "advertised but not operational",
             **fields,
         )
     classify_rv_validity_or_none(
@@ -235,12 +245,14 @@ def signature_rejected_or_xfail(
             may_be_refused(exc)
             if exc.rv == CKR_PUBLIC_KEY_INVALID:
                 return False
-    if is_known_error(exc, MODULE_VERIFY_UNUSABLE_RVS):
+    if isinstance(exc, CkrAssertionError) and is_known_error(exc, MODULE_VERIFY_UNUSABLE_RVS):
         xfail_as(
             "not_operational",
             kind="lifecycle",
             label=label,
-            summary=f"{label}: module C_Verify not operational: {exc}",
+            operation=exc.called or exc.operation or "C_Verify",
+            actual=exc.rv,
+            summary=f"{label}: {_refusal_text(exc, 'signature')}: advertised but not operational",
         )
     if isinstance(exc, CkrAssertionError) and exc.rv in SIGNATURE_REJECT_RVS:
         stage = exc.operation
@@ -256,11 +268,15 @@ def signature_rejected_or_xfail(
         classify_rv_validity_or_none(
             exc.rv, label=label, operation=exc.operation or "C_Verify", kind="crypto"
         )
-    xfail_if_known_ckr(
-        exc,
-        NON_CLEAN_SIGNATURE_REJECT_RVS,
-        f"{label}: signature verification rejected with non-clean CKR",
-    )
+        if lists_refusal(exc.rv, set(NON_CLEAN_SIGNATURE_REJECT_RVS)):
+            xfail_as(
+                "not_operational",
+                label=label,
+                operation=exc.called or exc.operation or "C_Verify",
+                actual=exc.rv,
+                summary=f"{label}: {_refusal_text(exc, 'signature')}, so nothing shows "
+                "whether the module finds it wrong",
+            )
     raise exc
 
 

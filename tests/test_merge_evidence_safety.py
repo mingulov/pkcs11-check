@@ -368,6 +368,15 @@ def test_merge_shards_cli_warns_on_unknown_dir(tmp_path: Path) -> None:
     assert "typo-dir" in (res.stdout + (res.stderr or ""))
 
 
+def test_merge_shards_cli_prints_a_folder_with_square_brackets(tmp_path: Path) -> None:
+    shard = tmp_path / "a"
+    _write_shard(shard, [], {"passed": 1}, ["test_a.py::test_a"])
+    out = tmp_path / "[red]out"
+    res = runner.invoke(app, ["merge-shards", str(shard), "-o", str(out)])
+    assert res.exit_code == 0, res.output
+    assert "[red]out" in "".join(res.output.split())
+
+
 def test_merge_shards_cli_rejects_all_unknown_dirs(tmp_path: Path) -> None:
     """F-014: nothing mergeable at all stays a hard error (exit 2)."""
     bad = tmp_path / "typo-dir"
@@ -440,6 +449,50 @@ def test_merge_refuses_aliased_spelling_across_batches(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="overlapping execution coverage"):
         merge_shard_dirs([a, b], tmp_path / "out")
+
+
+_SHIPPED = "pkcs11_check/testcases/sub/test_a.py"
+
+
+def _two_checkouts(tmp_path: Path, file: str, names: tuple[str, str]) -> list[Path]:
+    """Two finished runs of one file from two folders, each with the test names that it logs."""
+    shards = [tmp_path / "a", tmp_path / "b"]
+    for shard, name in zip(shards, names, strict=True):
+        units = [{"target": f"/{shard.name}/{file}", "status": "passed", "returncode": 0}]
+        _write_shard(shard, units, {"passed": 1}, [name])
+    return shards
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        (f"a/{_SHIPPED}::t[x/y]", f"src/{_SHIPPED}::t[x/y]"),
+        (f"a/{_SHIPPED}::t[x/y]", "test_a.py::t[x/y]"),
+        ("sub/test_a.py::t[x/y]", f"b/{_SHIPPED}::t[x/y]"),
+    ],
+    ids=["other-folder", "short-second", "short-first"],
+)
+def test_merge_refuses_the_same_shipped_test_from_two_checkouts(
+    tmp_path: Path, names: tuple[str, str]
+) -> None:
+    shards = _two_checkouts(tmp_path, _SHIPPED, names)
+    with pytest.raises(ValueError, match="overlapping execution coverage"):
+        merge_shard_dirs(shards, tmp_path / "out")
+
+
+@pytest.mark.parametrize(
+    ("file", "names"),
+    [
+        (_SHIPPED, (f"a/{_SHIPPED}::t1", f"b/{_SHIPPED}::t2")),
+        ("own/test_a.py", ("a/own/test_a.py::t", "b/own/test_a.py::t")),
+    ],
+    ids=["other-tests-of-the-file", "own-tests-in-two-folders"],
+)
+def test_merge_allows_different_tests_from_two_checkouts(
+    tmp_path: Path, file: str, names: tuple[str, str]
+) -> None:
+    merged = merge_shard_dirs(_two_checkouts(tmp_path, file, names), tmp_path / "out")
+    assert merged["summary"]["passed"] == 2
 
 
 def test_merge_ignores_file_level_synthetic_records_in_fallback(tmp_path: Path) -> None:

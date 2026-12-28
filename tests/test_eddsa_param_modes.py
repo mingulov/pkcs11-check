@@ -499,3 +499,43 @@ def test_a_rejection_counts_only_after_the_signature_verified(
                 test(SimpleNamespace(raw=object(), sh=1), (7, 8))
     finally:
         classification.clear()
+
+
+@pytest.mark.parametrize("honest", [True, False])
+@pytest.mark.parametrize(
+    ("node", "size"),
+    [
+        ("test_edwards25519_ctx_roundtrip", 64),
+        ("test_edwards25519_ph_roundtrip", 64),
+        ("test_edwards448_ctx_roundtrip", 114),
+        ("test_edwards448_ph_roundtrip", 114),
+    ],
+)
+def test_a_module_that_ignores_the_context_is_found(
+    monkeypatch: pytest.MonkeyPatch, node: str, size: int, honest: bool
+) -> None:
+    """Its signature verifies with the same context, so a round trip alone cannot see it."""
+    from types import SimpleNamespace
+
+    from pkcs11_check import classification
+    from pkcs11_check.testcases import test_eddsa as eddsa
+
+    def _make(data: bytes, mech: Any) -> bytes:
+        context = _decode_eddsa_wire(mech)[3] if honest else None
+        return repr((data[:9], bool(mech.params.phFlag), context)).encode().ljust(size, b".")
+
+    monkeypatch.setattr(eddsa, "sign_single", lambda *a, mech_param: _make(a[4], mech_param))
+    monkeypatch.setattr(
+        eddsa, "verify_single", lambda *a, mech_param: a[5] == _make(a[4], mech_param)
+    )
+    monkeypatch.setattr(eddsa, "len", lambda _value: size, raising=False)
+    test = getattr(eddsa.TestEdDSAParametrizedModes(), node)
+    classification.clear()
+    try:
+        if honest:
+            test(SimpleNamespace(raw=object(), sh=1), (7, 8))
+        else:
+            with pytest.raises(pytest.fail.Exception, match="ignores the context"):
+                test(SimpleNamespace(raw=object(), sh=1), (7, 8))
+    finally:
+        classification.clear()

@@ -390,8 +390,8 @@ def test_ccm_vector_reject_with_wrong_output_canonical_stays_finding(
 ) -> None:
     """Non-strict applies only with an OPERATIONAL canonical (F3 boundary).
 
-    A canonical WRONG_OUTPUT is an independent finding: the vector rejection
-    must surface (re-raised), never be masked as an xfail.
+    A canonical WRONG_OUTPUT is an independent finding: the refused vector fails
+    with it, and is never masked as an xfail.
     """
     monkeypatch.setattr(runner, "import_secret_key_negotiated", lambda *a, **k: 7)
     monkeypatch.setattr(runner, "destroy_quietly", lambda *a, **k: None)
@@ -404,5 +404,6 @@ def test_ccm_vector_reject_with_wrong_output_canonical_stays_finding(
         )
 
     monkeypatch.setattr(runner, "encrypt_single", _encrypt)
-    with pytest.raises(CkrAssertionError, match="CKR_MECHANISM_PARAM_INVALID"):
+    with pytest.raises(pytest.fail.Exception, match="output mismatch"):
         runner.run_ccm_encrypt_test(_AeadSession(), "tc16b", _ckm_ccm_vec(nonce_len=16))
+    assert [record.reason for record in classification.get_records()] == ["wrong_result"]

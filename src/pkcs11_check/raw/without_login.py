@@ -413,13 +413,11 @@ def _worked_before() -> bool:
 
 def _read_flags(raw: RawPKCS11, slot: int) -> None:
     info = CK_TOKEN_INFO()
-    before = last_call.seen
     try:
-        rv = raw.C_GetTokenInfo(slot, ctypes.byref(info))
+        with last_call.kept():
+            rv = raw.C_GetTokenInfo(slot, ctypes.byref(info))
     except AttributeError:
         return  # this module has no such function, so nothing says that it needs a login
-    finally:
-        last_call.seen = before  # the test goes on with the answer to its own call
     if rv == CKR_OK:
         _state.flags[slot] = int(info.flags)
         _state.fresh.add(slot)

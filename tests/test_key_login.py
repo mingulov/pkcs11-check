@@ -96,6 +96,8 @@ class _Token:
                 return ck.CKR_OPERATION_NOT_INITIALIZED
             if "refuses the login" in self.faults or given != self.pin:
                 return ck.CKR_PIN_INCORRECT
+            if "breaks at the login" in self.faults:
+                return ck.CKR_DEVICE_ERROR
             self.confirmed = True
             return ck.CKR_OK
         if given != self.pin:
@@ -295,6 +297,21 @@ def test_a_refused_login_is_never_repeated() -> None:
     login_user(token.raw, token.sh, ck.CKU_USER, _PIN)
     _refused(token, _key(token))
     assert token.logins.count(_AGAIN) == 1
+
+
+@pytest.mark.parametrize(
+    ("fault", "code"),
+    [("refuses the login", "CKR_PIN_INCORRECT"), ("breaks at the login", "CKR_DEVICE_ERROR")],
+)
+def test_the_refused_use_tells_what_the_login_returned(fault: str, code: str) -> None:
+    """CKR_USER_NOT_LOGGED_IN alone would hide that the login broke."""
+    token = _logged_in("default", fault)
+    for _ in range(2):
+        with pytest.raises(CkrAssertionError) as refusal:
+            _sign(token, _key(token))
+        assert refusal.value.rv == ck.CKR_USER_NOT_LOGGED_IN
+        notes = [text for text in refusal.value.__notes__ if "CKU_CONTEXT_SPECIFIC" in text]
+        assert len(notes) == 1 and code in notes[0]
 
 
 def test_a_login_without_an_operation_says_nothing_about_the_pin() -> None:

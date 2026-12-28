@@ -1465,6 +1465,7 @@ def test_resume_hydrates_incomplete_process_history_before_outer_run(
         encoding="utf-8",
     )
 
+    _write_unit_report_record_cache(state_file, "old.py", [_SESSION_ENDED])
     observed_complete: list[bool] = []
 
     def fake_run(
@@ -1542,6 +1543,8 @@ def test_resume_marks_incomplete_process_state_complete_without_prior_jsonl(
         encoding="utf-8",
     )
     observed: list[list[int]] = []
+
+    _write_unit_report_record_cache(state_file, "old.py", [_SESSION_ENDED])
 
     def fake_run(
         cmd: list[str], *, env: dict[str, str] | None = None, timeout: int = 0
@@ -1801,6 +1804,14 @@ def test_units_remaining_for_resume_skips_every_attempted_status(
     )
 
     assert units_remaining_for_resume(units, state) == ["test_b.py"]
+
+
+#: How the saved records of a finished file end. Without this line they count as cut.
+_SESSION_ENDED = {"$report_type": "SessionFinish", "exitstatus": 0}
+
+
+def _unit_marker(unit: str) -> str:
+    return json.dumps(report_records_mod._isolated_unit_report(unit, 0))
 
 
 def _write_session_report(
@@ -3590,6 +3601,7 @@ def test_run_isolated_pytest_units_resume_skips_passed(monkeypatch: object, tmp_
             results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
         ),
     )
+    _write_unit_report_record_cache(state_file, "test_a.py", [_SESSION_ENDED])
     console = Console(file=StringIO(), force_terminal=False)
 
     exit_code = run_isolated_pytest_units(
@@ -3931,6 +3943,7 @@ def test_run_isolated_pytest_units_resume_json_rebuilds_artifacts_when_complete(
     report_jsonl_path.write_text(
         "\n".join(
             [
+                _unit_marker("test_a.py"),
                 _jsonl_line(nodeid="test_a.py::test_case", when="call", outcome="passed"),
                 json.dumps(
                     {
@@ -3967,6 +3980,7 @@ def test_run_isolated_pytest_units_resume_json_rebuilds_artifacts_when_complete(
                         },
                     }
                 ),
+                json.dumps(_SESSION_ENDED),
             ]
         )
         + "\n",
@@ -4594,7 +4608,7 @@ def test_explicit_file_resume_without_collection_metadata_requires_complete_cach
     )
     report_path.write_text(json.dumps(report_record) + "\n", encoding="utf-8")
     if complete_cache:
-        _write_unit_report_record_cache(state_file, unit, [report_record])
+        _write_unit_report_record_cache(state_file, unit, [report_record, _SESSION_ENDED])
     original = report_path.read_bytes()
 
     def resume() -> int:
@@ -4625,6 +4639,7 @@ def test_explicit_file_resume_without_collection_metadata_requires_complete_cach
         ] == [
             {"$report_type": "IsolatedUnitReport", "target": unit, "attempt": 0},
             report_record,
+            _SESSION_ENDED,
             _expected_parent_provenance(),
         ]
     else:
@@ -4792,6 +4807,7 @@ def test_run_isolated_pytest_units_resume_json_streams_complete_cache(
                     "invoked_detail_counts": {"encrypt_roundtrip": 1},
                 },
             },
+            _SESSION_ENDED,
         ],
     )
 
@@ -4864,6 +4880,7 @@ def test_run_isolated_pytest_units_resume_json_streams_complete_existing_report(
     report_jsonl_path.write_text(
         "\n".join(
             [
+                _unit_marker("test_a.py"),
                 _jsonl_line(nodeid="test_a.py::test_case", when="call", outcome="passed"),
                 json.dumps(
                     {
@@ -4900,6 +4917,7 @@ def test_run_isolated_pytest_units_resume_json_streams_complete_existing_report(
                         },
                     }
                 ),
+                json.dumps(_SESSION_ENDED),
             ]
         )
         + "\n",
@@ -5032,6 +5050,7 @@ def test_run_isolated_pytest_units_resume_json_streams_partial_existing_report(
     report_jsonl_path.write_text(
         "\n".join(
             [
+                _unit_marker("test_a.py"),
                 json.dumps({"$report_type": "SessionStart"}),
                 _jsonl_line(nodeid="test_a.py::test_old", when="call", outcome="passed"),
                 json.dumps(
@@ -5069,6 +5088,9 @@ def test_run_isolated_pytest_units_resume_json_streams_partial_existing_report(
                         },
                     }
                 ),
+                json.dumps(_SESSION_ENDED),
+                _unit_marker("test_b.py"),
+                json.dumps({"$report_type": "SessionStart"}),
                 _jsonl_line(nodeid="test_b.py::test_stale", when="call", outcome="failed"),
                 json.dumps(
                     {
@@ -5261,6 +5283,7 @@ def test_run_isolated_pytest_units_resume_json_uses_state_records_without_covera
                     }
                 },
             },
+            _SESSION_ENDED,
         ],
     )
 
@@ -5880,9 +5903,14 @@ def test_run_isolated_pytest_units_resume_json_rebuilds_multi_unit_log_without_c
     report_jsonl_path.write_text(
         "\n".join(
             [
+                _unit_marker("test_a.py"),
                 json.dumps({"$report_type": "SessionStart"}),
                 _jsonl_line(nodeid="test_a.py::test_case", when="call", outcome="passed"),
+                json.dumps(_SESSION_ENDED),
+                _unit_marker("test_b.py"),
+                json.dumps({"$report_type": "SessionStart"}),
                 _jsonl_line(nodeid="test_b.py::test_case", when="call", outcome="passed"),
+                json.dumps(_SESSION_ENDED),
             ]
         )
         + "\n",
@@ -12998,6 +13026,8 @@ def test_runner_resume_rejects_changed_selection_same_count_accepts_unchanged(
         state_file,
         FileRunState(units=units, fingerprint=fp_a, results=[result_completed]),
     )
+
+    _write_unit_report_record_cache(state_file, target, [_SESSION_ENDED])
 
     monkeypatch.setattr(
         file_runner_mod,

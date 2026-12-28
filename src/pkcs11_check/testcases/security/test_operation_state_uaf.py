@@ -52,7 +52,6 @@ from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check import classification as C  # noqa: N812 - classification alias convention
 from pkcs11_check.classification import fail_as, xfail_as
@@ -71,7 +70,11 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
 )
-from pkcs11_check.testcases._ec_export import MalformedSignature, parse_provider_ec_point
+from pkcs11_check.testcases._ec_export import (
+    MalformedSignature,
+    nist_curve,
+    parse_provider_ec_point,
+)
 from pkcs11_check.testcases._further_session import check_probe_refusal
 from pkcs11_check.testcases._local_verify import ecdsa_local_prehashed
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -80,7 +83,10 @@ from pkcs11_check.testcases._subprocess_result import (
     PROCESS_DISPOSITION_REASONS,
     assert_subprocess_completed,
 )
-from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases.conftest import (
+    classify_negative_rv,
+    skip_if_token_write_protected,
+)
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
     judge_refused_setup,
@@ -169,9 +175,10 @@ def _check_ecdsa_signature(out: str) -> None:
     if signature is None or point is None:
         return
     label = "ECDSA C_Sign"
+    curve = nist_curve(_parse_line(out, "EC_CURVE:") or "secp256r1")
     try:
         public_key = parse_provider_ec_point(
-            bytes.fromhex(point), ec.SECP256R1(), label=label
+            bytes.fromhex(point), curve.host, label=label
         ).public_key
     except ValueError:
         xfail_as(
@@ -186,7 +193,7 @@ def _check_ecdsa_signature(out: str) -> None:
         )
     try:
         valid = ecdsa_local_prehashed(
-            public_key, bytes(range(32)), bytes.fromhex(signature), hashes.SHA256(), 32
+            public_key, bytes(range(32)), bytes.fromhex(signature), hashes.SHA256(), curve.size
         )
     except MalformedSignature:
         valid = False
@@ -1261,6 +1268,7 @@ class TestCrossSessionOperationStateUAF:
         rs = p11_raw_session
         if not rs.has_mechanism("SHA256_HMAC"):
             pytest.skip("CKM_SHA256_HMAC not supported")
+        skip_if_token_write_protected(rs.raw, rs.slot_id)
 
         result = run_probe(
             "operation_state_uaf",

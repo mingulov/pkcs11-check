@@ -39,7 +39,7 @@ from pkcs11_check.cli._choices import (
 )
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._first_failure import NoteTests, StopAtFirstFailure, stopped_text
-from pkcs11_check.cli._resume import choice_of_run, why_not_the_saved_run
+from pkcs11_check.cli._resume import as_saved, choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli._second_token import SecondToken
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
@@ -153,6 +153,7 @@ from pkcs11_check.core.crash_codes import (
     death_text,
     is_crash_returncode,
     is_external_kill,
+    note_on_end,
 )
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV
 from pkcs11_check.core.disabled_baseline import (
@@ -473,6 +474,12 @@ def _so_pin_check_of_worker(first: Mapping[str, Any]) -> dict[str, Any]:
     return {name: own for name in first}
 
 
+def _say_how_it_ended(died: str | None) -> None:
+    """Tell of a module that died when a process of ours closed it, before the tests run."""
+    if died is not None:
+        console.print(f"[yellow]Note:[/yellow] {escape(note_on_end(died))}.", soft_wrap=True)
+
+
 def _login_refusal(probe: LoginProbe, slot: int) -> str | None:
     """Why no test could log in, so that none of them has to try the PIN again."""
     of_so = probe.status.startswith("so_")
@@ -672,7 +679,7 @@ def _unusable_state_reason(state_file: Path) -> str | None:
     if not state_file.exists():
         return None
     try:
-        load_run_state(state_file)
+        load_run_state(state_file, look_only=True)  # another run may be using it
         raw = json.loads(state_file.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
         return f"cannot be read ({exc.__class__.__name__})"
@@ -3073,9 +3080,9 @@ def _finish_cut_off_run(
                     detail = one_result_per_test(
                         _merge_special_entries_into_detail(detail, [death])
                     )
-                payload = {"summary": detail["counts"], "units": [detail]}
+                counts = detail["counts"]
+                payload = {"summary": counts, "units": [detail]}
                 if output == "junit":
-                    counts = detail["counts"]
                     path = Path(output_file or "pkcs11-check-results.xml")
                     _write_incomplete_none_junit(path, detail, code, not_run)
             written = True
@@ -3917,6 +3924,7 @@ def _run_planned_shard(
                 != plan.observed_flags
             ):
                 return _pre_dispatch_terminal("capability_drift", 2, "harness_or_config")
+            _say_how_it_ended(manifest.died_at_end)
             uninitialized = _announce_missing_pin(manifest.token_flags)
             suite = get_testcases_root()
             so_check = _so_pin_check(
@@ -3941,6 +3949,8 @@ def _run_planned_shard(
                 if refusal is not None:
                     console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
                     return _pre_dispatch_terminal(login_probe.status, 2, "harness_or_config")
+                if manifest.died_at_end is None:
+                    _say_how_it_ended(login_probe.died_at_end)
                 if pin and login_probe.status == "ok":
                     os.environ[changed_pins.ACCEPTED_ENV] = "1"
             if worker_set is not None and worker_set.parallel:
@@ -3980,6 +3990,7 @@ def _run_planned_shard(
                             census_counters, attempt=len(worker_set.targets) + position
                         ),
                         expected_slot_id=ready.manifest.selected_slot_id,
+                        expected_identity=ready.manifest.target_identity,
                         **_so_pin_check_of_worker(so_check),
                     )
                     accepted.append(bool(own_pin) and result.status == "ok")
@@ -6223,10 +6234,12 @@ def test_command(
         ):
             typer.echo("Error: --expected-failures and run artifacts must be separate", err=True)
             raise typer.Exit(2)
-    from pkcs11_check.cli.fetch_cmd import outdated_data_warning
+    from pkcs11_check.cli.fetch_cmd import missing_data_note, outdated_data_warning
 
     if outdated_data := outdated_data_warning(resolve_data_dir()):
         console.print(f"[yellow]Warning:[/yellow] {escape(outdated_data)}")
+    if missing_data := missing_data_note(resolve_data_dir()):
+        console.print(f"[dim]{escape(missing_data)}[/dim]", soft_wrap=True)
     if _shard_requested:
         from contextlib import closing, nullcontext
 
@@ -6489,7 +6502,7 @@ def test_command(
         skip_slow=skip_slow,
         only_slow=only_slow,
     )
-    saved_run = load_run_state(state_file) if resume else None
+    saved_run = load_run_state(state_file, look_only=True) if resume else None
     if saved_run is not None and saved_run.units:
         if other := why_not_the_saved_run(saved_run, choice, tests=Path(_TESTCASES_DIR)):
             console.print(
@@ -7378,6 +7391,7 @@ def test_command(
                     module, interface, slot, manifest.selected_slot_id, timeout, **bound
                 )
             raise typer.Exit(code=preflight_exit_code)
+        _say_how_it_ended(manifest.died_at_end)
 
         # U1: fail fast on a wrong PIN (one login probe, one message) instead
         # of per-test login tracebacks. Only when a PIN was actually supplied
@@ -7390,17 +7404,17 @@ def test_command(
             _files_to_run(targets, state_file, resume=resume and destructive),
             destructive=destructive,
         )
+        # Workers have a second token each, and all of those have an SO PIN or none has.
+        seconds = [second] if second is not None else []
+        if worker_set is not None:
+            seconds = list(worker_set.seconds.values())
         so_check_of_second = _so_pin_check(
-            None if second is None else second.so_pin,
+            next((each.so_pin for each in seconds if each.so_pin), None),
             _files_to_run(targets, state_file, resume=resume and destructive),
             destructive=destructive,
         )
         try_tested = effective_pin or so_check or (uninitialized and not profile_user)
-        try_second = (
-            bool(second.pin or so_check_of_second)
-            if second is not None
-            else worker_set is not None and any(each.pin for each in worker_set.seconds.values())
-        )
+        try_second = bool(so_check_of_second) or any(each.pin for each in seconds)
         if try_tested or try_second:
             # Attempt 1 of the preflight unit: the same counters dir/run as
             # the manifest preflight (attempt 0), same evidence file, so the
@@ -7415,6 +7429,8 @@ def test_command(
             selected: dict[str, Any] = dict(bound)
             if manifest.selected_slot_id is not None:
                 selected["expected_slot_id"] = manifest.selected_slot_id
+            if manifest.target_identity is not None and not profile_user:
+                selected["expected_identity"] = manifest.target_identity
             selected.update(so_check)
             login_slot = slot
             try:
@@ -7447,11 +7463,14 @@ def test_command(
                             timeout=_login_timeout_seconds(timeout),
                             counters=_dataclass_replace(probe_counters, attempt=2 * position + 1),
                             expected_slot_id=ready.manifest.selected_slot_id,
+                            expected_identity=ready.manifest.target_identity,
                             target_binding=ready.binding,
-                            **_so_pin_check_of_worker(so_check),
+                            **_so_pin_check_of_worker(so_check or so_check_of_second),
                         )
 
-                    refused = worker_set.check_logins(login, login_probe, so_pin=bool(so_check))
+                    refused = worker_set.check_logins(
+                        login, login_probe, so_pin=bool(so_check or so_check_of_second)
+                    )
                     if refused is not None and worker_set.failed is not None:
                         login_probe = refused
                         login_slot = worker_set.slot_of(worker_set.failed)
@@ -7468,6 +7487,7 @@ def test_command(
                         timeout=_login_timeout_seconds(timeout),
                         counters=_dataclass_replace(probe_counters, attempt=3),
                         expected_slot_id=second.manifest.selected_slot_id,
+                        expected_identity=second.manifest.target_identity,
                         **so_check_of_second,
                     )
                     if of_second_token.status in LOGIN_REFUSALS:
@@ -7480,6 +7500,8 @@ def test_command(
                 # B6: same incomplete-run contract as the preflight arm above.
                 console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
+            if manifest.died_at_end is None:
+                _say_how_it_ended(login_probe.died_at_end)
             if login_probe.write_protected:
                 console.print(
                     f"[yellow]Note:[/yellow] {escape(login_probe.detail)}. The tests run in "
@@ -7805,6 +7827,8 @@ def test_command(
                             collected_out=explicit_collected,
                             skips_out=explicit_skips,
                         )
+                    if saved_run is not None:
+                        units = as_saved(units, saved_run.units)
                     if explicit_collected is not None:
                         collected_items = explicit_collected
                         collection_skips = explicit_skips
@@ -8089,11 +8113,8 @@ def test_command(
                 # completed units (reset at start, saved per unit), on resume
                 # it folds prior findings too -- either way a provider finding
                 # upgrades 2 to 1, matching the non-isolated path's
-                # report-evidence precedence. Residual (R1-F5, B1-owned): the
-                # in-flight unit's own partial report dies with its temp
-                # JSONL, so only completed-unit findings upgrade; preserving
-                # in-flight evidence on abort paths is B1's failure-path
-                # preservation work, not this arm.
+                # report-evidence precedence. The records that the cut-off child had
+                # written count too (with_interrupted_units).
                 goes_on = " The same command with --resume goes on with it." if resumable else ""
                 console.print(
                     f"[yellow]Interrupted[/yellow] -- run incomplete.{goes_on}", soft_wrap=True

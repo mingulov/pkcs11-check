@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._announced_sizes import NOT_ANNOUNCED, outside
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._operability import not_operational_reason
@@ -771,6 +772,9 @@ class TestMechSignKAT:
                 missing = missing_call_behind(unavailable)
                 break
             except AssertionError as exc:
+                if outside(rs, exc, entry.mech_name) is not None:
+                    mac_rows[i] = vector_id, NOT_ANNOUNCED
+                    continue
                 try:
                     _xfail_kat_import_not_operational(exc, entry, "secret key")
                 except pytest.xfail.Exception as refusal:
@@ -801,6 +805,9 @@ class TestMechSignKAT:
                 except CkrAssertionError as exc:
                     if not signs:
                         exc.may_be_wrong = False  # it is a published MAC
+                    if exc.operation == starts and outside(rs, exc) is not None:
+                        mac_rows[i] = vector_id, NOT_ANNOUNCED
+                        continue
                     label = f"{entry.mech_name}:kat-{'sign' if signs else 'verify'}"
                     if exc.rv == CKR_OPERATION_NOT_VALIDATED:
                         claim_refusal_passes(

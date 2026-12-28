@@ -147,10 +147,10 @@ def test_feedback_case_observes_one_terminal_decision(
         phases.append("update")
         return None if scenario == "fallback" else value()
 
-    def finish(_rs: Any, name: str) -> bool:
+    def finish(_rs: Any, name: str) -> int:
         assert name == prefix + "Final"
         phases.append("final")
-        return True
+        return 0
 
     def scalar(*_args: Any, **_kwargs: Any) -> bytes:
         phases.append("scalar")

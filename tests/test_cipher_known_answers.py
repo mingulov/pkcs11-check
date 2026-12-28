@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
@@ -10,16 +13,27 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 from cryptography.hazmat.primitives.cmac import CMAC
 from cryptography.hazmat.primitives.keywrap import aes_key_unwrap
+from cryptography.hazmat.primitives.padding import PKCS7
 
+from pkcs11_check import classification
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKR_DATA_LEN_RANGE,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_GENERAL_ERROR,
+)
+from pkcs11_check.testcases import test_cipher_known_answers as known
 from pkcs11_check.testcases.test_cipher_known_answers import (
     AEAD,
     CHACHA20,
     CMAC_OF_40_BYTES,
+    IN_PARTS,
     OTHERS,
     PUBLISHED,
     CipherCase,
     ctr_reference,
 )
+from tests.test_unnamed_refusals import outcome
 
 
 def _cases(names: str) -> dict[str, CipherCase]:
@@ -140,3 +154,108 @@ def test_long_nonce_wrap_padding_and_cmac() -> None:
     mac = CMAC(algorithms.AES(_cases("AES")["AES-ECB"].key))
     mac.update(_cases("AES")["AES-ECB"].plaintext[:40])
     assert mac.finalize() == CMAC_OF_40_BYTES
+
+
+def test_the_padded_example() -> None:
+    (case,) = [case for case in IN_PARTS if case.name == "AES-CBC-PAD"]
+    cipher = Cipher(algorithms.AES(case.key), modes.CBC(bytes(range(16)))).encryptor()
+    padder = PKCS7(128).padder()
+    text = padder.update(case.plaintext) + padder.finalize()
+    assert len(case.plaintext) % 16
+    assert cipher.update(text) == case.ciphertext
+
+
+def _sealed(case: CipherCase, wrong: Callable[[list[bytes]], bool]) -> Callable[..., bytes]:
+    """A module that is right, except that the parts in ``wrong`` change one bit."""
+
+    def call(*args: Any, final_size_hint: int, **_kwargs: Any) -> bytes:
+        # Without a buffer the last call asks for a size, and some modules then end the operation.
+        # A module may keep all of the text until then, and a block of padding or a tag more.
+        parts = args[4]
+        data = b"".join(parts)
+        assert final_size_hint >= len(data) + 16
+        assert data in (case.plaintext, case.ciphertext)
+        right = case.ciphertext if data == case.plaintext else case.plaintext
+        return bytes([right[0] ^ wrong(parts)]) + right[1:]
+
+    return call
+
+
+@pytest.mark.parametrize("function", ["encrypt_multipart", "decrypt_multipart"])
+@pytest.mark.parametrize("case", IN_PARTS, ids=lambda case: case.name)
+def test_a_wrong_part_is_found(
+    monkeypatch: pytest.MonkeyPatch, case: CipherCase, function: str
+) -> None:
+    """Many modules are right for two parts of whole blocks, and wrong for others."""
+    monkeypatch.setattr(known, "import_secret_key_negotiated", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(known, "destroy_quietly", lambda *_args: None)
+    rs = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+
+    def results(wrong: Callable[[list[bytes]], bool]) -> set[str]:
+        for name in ("encrypt_multipart", "decrypt_multipart"):
+            fault = wrong if name == function else lambda _parts: False
+            monkeypatch.setattr(known, name, _sealed(case, fault))
+        return {
+            outcome(lambda size=size: known.test_cipher_in_parts(rs, case, size))
+            for size in known.PART_SIZES
+        }
+
+    assert results(lambda _parts: False) == {"pass"}
+    assert "fail" in results(lambda parts: any(len(part) % 16 for part in parts[:-1]))
+    assert "fail" in results(lambda parts: len(parts) > 2)
+
+
+def test_a_module_may_want_whole_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> bytes:
+        raise CkrAssertionError("refused", int(CKR_DATA_LEN_RANGE), "C_EncryptUpdate")
+
+    monkeypatch.setattr(known, "import_secret_key_negotiated", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(known, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(known, "encrypt_multipart", refuse)
+    rs = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    assert outcome(lambda: known.test_cipher_in_parts(rs, IN_PARTS[0], 15)) == "xfail"
+    assert classification.get_records()
+
+
+def test_the_changed_messages_are_wrong() -> None:
+    changed = {(case.name, what): message for case, what, message in known.CHANGED}
+    assert len(changed) == 2 * len(AEAD) + 1
+    for case in AEAD:
+        for what, at in (("a changed tag", -1), ("changed text", 0)):
+            message = changed[case.name, what]
+            other = [a != b for a, b in zip(message, case.ciphertext, strict=True)]
+            assert other.count(True) == 1 and other[at]
+    (padded,) = [case for case in IN_PARTS if case.name == "AES-CBC-PAD"]
+    cipher = Cipher(algorithms.AES(padded.key), modes.CBC(bytes(range(16)))).decryptor()
+    # PKCS #7 has no padding of zero bytes, so no module can take this one for right.
+    assert cipher.update(changed["AES-CBC-PAD", "padding of 0 bytes"])[-1] == 0
+
+
+@pytest.mark.parametrize("answer", ["refuses", "accepts", "gives no reason"])
+@pytest.mark.parametrize(("case", "what", "message"), known.CHANGED)
+def test_an_accepted_change_is_found(
+    monkeypatch: pytest.MonkeyPatch, case: CipherCase, what: str, message: bytes, answer: str
+) -> None:
+    def decrypt(*args: Any, final_size_hint: int, **_kwargs: Any) -> bytes:
+        parts = args[4]
+        assert len(parts) > 2
+        # A module may hold all of the text back until it has checked the tag.
+        assert final_size_hint >= len(message)
+        if b"".join(parts) == case.ciphertext:
+            return case.plaintext
+        assert b"".join(parts) == message
+        if answer == "accepts":
+            return case.plaintext
+        code = CKR_ENCRYPTED_DATA_INVALID if answer == "refuses" else CKR_GENERAL_ERROR
+        raise CkrAssertionError("refused", int(code), "C_DecryptFinal")
+
+    monkeypatch.setattr(known, "import_secret_key_negotiated", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(known, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(known, "decrypt_multipart", decrypt)
+    rs = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    ends = outcome(lambda: known.test_changed_message_in_parts_is_refused(rs, case, what, message))
+    assert ends == {"refuses": "pass", "accepts": "fail", "gives no reason": "xfail"}[answer]
+    if ends == "fail":
+        (record,) = classification.get_records()
+        assert (record.reason, record.operation) == ("accepted_invalid", "C_DecryptFinal")
+        assert what in str(record.summary)

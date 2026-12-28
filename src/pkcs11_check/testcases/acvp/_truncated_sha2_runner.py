@@ -9,10 +9,11 @@ import pytest
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.recipes import digest_single
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED, CKR_MECHANISM_INVALID, CKR_OK
+from pkcs11_check.raw.types_std import CKR_OK
+from pkcs11_check.testcases._error_tuples import DIGEST_RUNTIME_REJECT_RVS
 from pkcs11_check.testcases.acvp._digest_cases import digest_cases
 from pkcs11_check.testcases.acvp.acvp_loader import has_acvp_inputs
-from pkcs11_check.testcases.conftest import assert_correct
+from pkcs11_check.testcases.conftest import assert_correct, is_known_refusal
 
 
 def project_truncated_sha2_cases(
@@ -40,10 +41,7 @@ def run_truncated_digest(
         # The simple recipe's output calls carry C_Digest explicitly; an
         # unlabelled return-value assertion is the C_DigestInit check.
         operation = exc.operation or "C_DigestInit"
-        clean_refusal = operation == "C_DigestInit" and exc.rv in (
-            CKR_FUNCTION_NOT_SUPPORTED,
-            CKR_MECHANISM_INVALID,
-        )
+        clean_refusal = is_known_refusal(exc, DIGEST_RUNTIME_REJECT_RVS)
         classify(
             "not_operational" if clean_refusal else "oracle",
             kind="crypto",

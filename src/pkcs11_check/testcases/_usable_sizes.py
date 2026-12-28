@@ -460,7 +460,8 @@ def normal_size(rs: Any, kind: str, usual: Any = None) -> Any:
     keygen, bits = _GENERATORS[kind]
     try:
         info = recipes.get_mechanism_info(rs.raw, rs.slot_id, keygen)
-    except CkrAssertionError:  # audit-ok: only chooses a size; the key generation is judged
+    # audit-ok: only chooses a size; the key generation is judged
+    except (AttributeError, CkrAssertionError, NotImplementedError):
         return usual
     sizes = dict.fromkeys((usual, *SIZES[kind], *((1024,) if kind == RSA else ())))
     for unit in (1, 8):

@@ -390,6 +390,49 @@ def test_an_interrupt_before_the_first_test_is_an_incomplete_run(
     assert code == expected
 
 
+@pytest.mark.parametrize("output", ["rich", "json", "junit"])
+@pytest.mark.parametrize(("outcome", "expected"), [("failed", 1), ("passed", 2)])
+def test_an_interrupted_run_keeps_the_code_of_a_failure_in_every_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str, outcome: str, expected: int
+) -> None:
+    from pkcs11_check.cli import test_cmd
+
+    monkeypatch.chdir(tmp_path)
+    log = tmp_path / "log.jsonl"
+    record = {
+        "$report_type": "TestReport",
+        "nodeid": "test_demo.py::test_first",
+        "location": ["test_demo.py", 0, "test_first"],
+        "keywords": {},
+        "outcome": outcome,
+        "longrepr": "assert False" if outcome == "failed" else None,
+        "when": "call",
+        "user_properties": [],
+        "sections": [],
+        "duration": 0.1,
+        "start": 0.0,
+        "stop": 0.1,
+    }
+    lines = [{"$report_type": "SessionStart"}, record]
+    log.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    clock = dict.fromkeys(("started_at", "mode", "isolation"), "x")
+    facts = {
+        "report_log": str(log),
+        "provenance": {},
+        "clock": {**clock, "mono_start": 0.0, "selection": {}},
+        "earlier": test_cmd._EarlierReports.set_aside(None, None, {}).pairs,
+    }
+    code = test_cmd._finish_cut_off_run(
+        facts,
+        None,
+        module=tmp_path / "dummy.so",
+        output=output,
+        output_file=None if output == "rich" else str(tmp_path / f"results.{output}"),
+        junit_file=None,
+    )
+    assert code == expected
+
+
 def _full_disk_at(folder: Path, writer: str) -> None:
     """Let the function ``writer`` of the command find the disk full."""
     (folder / "conftest.py").write_text(

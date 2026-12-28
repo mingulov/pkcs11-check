@@ -128,6 +128,22 @@ def _protocol_records(stdout: str, context: str) -> tuple[list[Classification], 
     return records, malformed
 
 
+def _saves_no_state(marker: str, rv: int) -> bool:
+    """The token says that it cannot save a state, or that the function does nothing.
+
+    CKR_STATE_UNSAVEABLE: "possibly the token is simply unable to save the current state".
+    """
+    function = _STATE_FUNCTION_MARKERS.get(marker)
+    if rv == CKR_STATE_UNSAVEABLE:
+        return function == "C_GetOperationState"
+    return rv == CKR_FUNCTION_NOT_SUPPORTED and function is not None
+
+
+def _called(marker: str) -> str:
+    """The function of PKCS#11 behind ``marker``: a reader does not know the names of a probe."""
+    return _STATE_FUNCTION_MARKERS.get(marker) or f"advertised operation {marker}"
+
+
 def _ckr_measurements(stdout: str, context: str) -> tuple[list[Classification], bool, bool]:
     """Parse complete CKR markers, returning records, malformed status, and any marker."""
     records: list[Classification] = []
@@ -152,7 +168,7 @@ def _ckr_measurements(stdout: str, context: str) -> tuple[list[Classification], 
             continue
         if rv == CKR_OK:
             continue
-        if rv == CKR_FUNCTION_NOT_SUPPORTED and parts[1].strip() in _STATE_FUNCTION_MARKERS:
+        if _saves_no_state(parts[1].strip(), rv):
             # A callable operation-state function explicitly refusing support is a
             # capability skip, not a provider xfail.  Keep ``found`` true so the
             # caller can decide after process-disposition inspection.
@@ -172,9 +188,9 @@ def _ckr_measurements(stdout: str, context: str) -> tuple[list[Classification], 
                 severity=severity,
                 kind=kind,
                 label=context,
-                operation=parts[1].strip(),
+                operation=_STATE_FUNCTION_MARKERS.get(parts[1].strip(), parts[1].strip()),
                 actual_ckr=ckr_name(rv),
-                summary=f"{context}: advertised operation {parts[1].strip()} {what}",
+                summary=f"{context}: {_called(parts[1].strip())} {what}",
                 detail={"protocol_marker": "CKR", "operation": parts[1].strip()},
             )
         )
@@ -787,8 +803,8 @@ def _raise_provider_disposition(
         raise_for_record(semantic[0])
 
 
-def _state_function_not_supported(stdout: str) -> str | None:
-    """Return the operation-state function named by a valid FNS CKR marker."""
+def _why_no_state(stdout: str) -> str | None:
+    """Say which function saves or restores no state in this module, if one says so."""
     for line in stdout.splitlines():
         if not line.startswith("CKR:"):
             continue
@@ -803,8 +819,10 @@ def _state_function_not_supported(stdout: str) -> str | None:
             rv = int(parts[2].strip(), 0)
         except ValueError:
             continue
-        if rv == CKR_FUNCTION_NOT_SUPPORTED:
-            return function_name
+        if _saves_no_state(operation, rv):
+            if rv == CKR_STATE_UNSAVEABLE:
+                return f"{function_name} cannot save this state: {ckr_name(rv)}"
+            return f"{function_name} is not supported"
     return None
 
 
@@ -1001,9 +1019,8 @@ class TestDigestStateRoundTrip:
             _raise_provider_disposition(semantic, measurements)
         if semantic:
             _raise_provider_disposition(semantic, measurements)
-        state_function = _state_function_not_supported(stdout)
-        if state_function is not None:
-            pytest.skip(f"{state_function} is not supported")
+        if no_state := _why_no_state(stdout):
+            pytest.skip(no_state)
         if "SKIP" in lines_map:
             pytest.skip(f"Module skipped state test: {lines_map['SKIP']}")
         if same_protocol.singleshot is not None:
@@ -1108,9 +1125,8 @@ class TestDigestStateRoundTrip:
         # reaches that marker at all, so without this the FNS fell through to the
         # missing-result branch below and was reported as a HIGH failure. Function-level
         # capability absence is a skip -- the same guard the same-session tests use.
-        state_function = _state_function_not_supported(stdout)
-        if state_function is not None:
-            pytest.skip(f"{state_function} is not supported")
+        if no_state := _why_no_state(stdout):
+            pytest.skip(no_state)
         if "SKIP" in lines_map:
             pytest.skip(f"Module skipped cross-session test: {lines_map['SKIP']}")
         if cross_protocol is None:
@@ -1211,9 +1227,8 @@ class TestEncryptStateRoundTrip:
             _raise_provider_disposition(semantic, measurements)
         if semantic:
             _raise_provider_disposition(semantic, measurements)
-        state_function = _state_function_not_supported(stdout)
-        if state_function is not None:
-            pytest.skip(f"{state_function} is not supported")
+        if no_state := _why_no_state(stdout):
+            pytest.skip(no_state)
         if "SKIP" in lines_map:
             pytest.skip(f"Module skipped encrypt state test: {lines_map['SKIP']}")
         _require_complete(

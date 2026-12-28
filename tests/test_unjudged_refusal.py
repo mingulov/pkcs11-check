@@ -545,7 +545,7 @@ def _refused_use(
     origin: str | None = "C_GenerateKey",
 ) -> CkrAssertionError:
     exc = _error(_NOT_PERMITTED, function, mechanism)
-    setattr(exc, "key_made_by", origin)
+    exc.key_made_by = origin
     return exc
 
 
@@ -587,10 +587,17 @@ class _Token:
 
         self.raw._funcs.update(C_EncryptInit=init, C_DigestInit=digest_init, C_Encrypt=output)
 
-    def outcome(self, key: int) -> str:
-        """What becomes of a test that encrypts with ``key`` and destroys it afterwards."""
+    def outcome(self, key: int, *, direct: bool = False) -> str:
+        """What becomes of a test that encrypts with ``key`` and destroys it afterwards.
+
+        ``direct``: it calls the module itself, without the helper for a whole encryption.
+        """
         try:
-            recipes.encrypt_single(self.raw, 1, key, ECB, bytes(16))
+            if direct:
+                mechanism = ck.CK_MECHANISM(ECB, None, 0)
+                expect_rv(self.raw.C_EncryptInit(1, ctypes.byref(mechanism), key), ck.CKR_OK)
+            else:
+                recipes.encrypt_single(self.raw, 1, key, ECB, bytes(16))
         except CkrAssertionError as exc:
             known_state.forget_key(key)
             return str(_judge(exc, _session(ECB)).outcome)
@@ -607,11 +614,12 @@ class _Token:
         ({1, 2, 3}, (1, 2, 3), ["skipped", "failed", "failed"]),
     ],
 )
+@pytest.mark.parametrize("direct", [False, True])
 def test_the_origin_of_the_key_decides(
-    refused: set[int], order: tuple[int, ...], outcomes: list[str]
+    refused: set[int], order: tuple[int, ...], outcomes: list[str], direct: bool
 ) -> None:
     token = _Token(refused)
-    assert [token.outcome(key) for key in order] == outcomes
+    assert [token.outcome(key, direct=direct) for key in order] == outcomes
 
 
 def test_a_module_that_refuses_every_digest_fails() -> None:
@@ -639,7 +647,7 @@ def test_a_use_of_keys_that_worked_before_stays_a_failure() -> None:
     assert _call(raw, 0, key=2) == 0
     with pytest.raises(CkrAssertionError) as caught:
         expect_rv(_call(raw, _NOT_PERMITTED, key=3), ck.CKR_OK)
-    setattr(caught.value, "key_made_by", "C_GenerateKey")
+    caught.value.key_made_by = "C_GenerateKey"
     assert _judge(caught.value, _session(ECB)).outcome == "failed"
 
 

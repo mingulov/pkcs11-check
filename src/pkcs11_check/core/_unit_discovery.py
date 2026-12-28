@@ -595,32 +595,31 @@ def discover_pytest_units(
         ]
 
     units: list[str] = []
-    seen: set[str] = set()
-
     for target in requested:
-        if "::" in target:
-            if target not in seen:
-                units.append(target)
-                seen.add(target)
-            continue
-
         path = Path(target)
-        if path.is_dir():
-            for file_path in sorted(path.rglob("test_*.py")):
-                unit = str(file_path)
-                if unit not in seen:
-                    units.append(unit)
-                    seen.add(unit)
-            continue
+        if "::" in target:
+            units.append(target)
+        elif path.is_dir():
+            units += [str(file_path) for file_path in sorted(path.rglob("test_*.py"))]
+        elif path.is_file():
+            units.append(str(path))
+    return _without_repeats(units)
 
-        if path.is_file():
-            unit = str(path)
-            if unit not in seen:
-                units.append(unit)
-                seen.add(unit)
-            continue
 
-    return units
+def _without_repeats(units: list[str]) -> list[str]:
+    """Leave out a unit that is there before, or whose file, class or function is there."""
+    names = [_absolute_nodeid(normalize_policy_file_key(u.partition("::")[0]), u) for u in units]
+    asked = set(names)
+    seen: set[str] = set()
+    kept = []
+    for unit, name in zip(units, names, strict=True):
+        file, _, test = name.partition("::")
+        parts = [file, *test.partition("[")[0].split("::")]
+        around = {"::".join(parts[: n + 1]) for n in range(len(parts))} - {name}
+        if name not in seen and not around & asked:
+            kept.append(unit)
+        seen.add(name)
+    return kept
 
 
 def file_isolation_mode(

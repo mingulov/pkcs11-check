@@ -109,13 +109,18 @@ def test_nss_slot_0_runs_existing_files_and_counts_what_passed() -> None:
         for name in names.split(",")
     ] + ["security/test_operation_state_uaf.py"]
     assert len(files) == 11 and all((folder / file).is_file() for file in files)
-    # The left-out tests are the EdDSA ones, like those that the other slot leaves out, and one
-    # that no other job of this kind selects.
+    # The left-out tests are the EdDSA ones, like those that the other slot leaves out, and three
+    # with a wrong answer to a question for the length.
     listing = (_ROOT / ".github/nss-smoke/slot0-deselected.txt").read_text(encoding="utf-8")
     nodes = [line for line in listing.splitlines() if not line.startswith("#")]
-    query = "TestMechEncryptLengthQuery::test_query_names_enough[AES_GCM]"
+    wrong_lengths = [
+        "TestMechEncryptLengthQuery::test_query_names_enough[AES_GCM]",
+        "TestMechSignRoundtrip::test_roundtrip[TLS_MAC]",
+        "TestMechSignRoundtrip::test_tampered_data_fails_verify[TLS_MAC]",
+    ]
     others = [node for node in nodes if not node.endswith("[EDDSA]")]
-    assert len(nodes) == 4 and [node.partition("::")[2] for node in others] == [query]
+    assert len(nodes) == 6
+    assert [node.partition("::")[2] for node in others] == wrong_lengths
 
 
 def test_linux_32bit_checks_the_word_size_the_findings_and_the_counts() -> None:

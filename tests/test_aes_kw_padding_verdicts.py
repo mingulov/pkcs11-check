@@ -5,12 +5,15 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.keywrap import aes_key_wrap
 
 from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
+    CKA_MODULUS,
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKK_AES,
@@ -24,8 +27,10 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases import _known_keys as known
+from pkcs11_check.testcases import _wrap_keys
 from pkcs11_check.testcases import test_aes_kw_padding as kw
 from tests._scripted_objects import Attributes, ObjectStore, session, ulong
+from tests.test_unnamed_refusals import outcome
 
 
 class _Session:
@@ -239,19 +244,32 @@ def test_the_error_of_the_import_stays_if_nothing_replaces_it(
     assert not module.generated
 
 
-def test_unwrap_of_a_padded_private_key(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("signs", [True, False], ids=["signature", "modulus"])
+@pytest.mark.parametrize("other_key", [False, True])
+def test_unwrap_of_a_padded_private_key(
+    monkeypatch: pytest.MonkeyPatch, signs: bool, other_key: bool
+) -> None:
+    """The unwrapped key signs like the one that was wrapped, or has at least its modulus."""
     seen: list[bytes] = []
 
     def _unwrap(*_a: Any, **kwargs: Any) -> int:
         seen.append(kwargs["wrapped_key"])
         return 9
 
-    modulus = [kw.RSA_NUMBERS.public_numbers.n.to_bytes(256, "big")]
+    key = kw._load_rsa(kw.RSA_PKCS8)
+    right = {
+        "sign_single": key.sign(b"unwrapped private key", padding.PKCS1v15(), hashes.SHA256()),
+        "read_attributes": key.public_key().public_numbers().n.to_bytes(256, "big"),
+    }
+    answer = {name: bytes(256) if other_key else value for name, value in right.items()}
     monkeypatch.setattr(kw, "unwrap_key_for_mechanism_roundtrip", _unwrap)
-    monkeypatch.setattr(kw, "read_attributes", lambda *_a: {kw.CKA_MODULUS: modulus[0]})
+    monkeypatch.setattr(_wrap_keys, "sign_single", lambda *_a, **_k: answer["sign_single"])
+    monkeypatch.setattr(
+        _wrap_keys, "read_attributes", lambda *_a: {CKA_MODULUS: answer["read_attributes"]}
+    )
+    monkeypatch.setattr(
+        _Session, "has_mechanism", staticmethod(lambda name: signs or name != "SHA256_RSA_PKCS")
+    )
     test = kw.TestAesKeyWrapPadding().test_unwrap_padded_private_key
-    test(_Session(), None)
+    assert outcome(lambda: test(_Session(), None)) == ("fail" if other_key else "pass")
     assert seen == [aes_key_wrap(known.KEK_VALUE, _pad(kw.RSA_PKCS8))]
-    modulus[0] = bytes(256)
-    with pytest.raises(pytest.fail.Exception):
-        test(_Session(), None)

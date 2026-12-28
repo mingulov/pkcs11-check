@@ -21,6 +21,7 @@ type GapReason = Literal[
     "no_tests",
     "missing_files",
     "missing_tests",
+    "tests_without_file",
     "other_run",
     "run_not_proven",
     "names_unknown",
@@ -58,6 +59,9 @@ def evidence_gaps(
         if side.incomplete or side.missing:
             what = ", ".join(side.missing) or "the number of missing tests is not known"
             gaps.append(EvidenceGap(name, "incomplete_run", f"the run is incomplete: {what}"))
+        if number := side.without_file:
+            what = f"the summary has {number} test(s) that no file of the results has"
+            gaps.append(EvidenceGap(name, "tests_without_file", what))
     if not cmp.summary["total"][0]:
         gaps.append(EvidenceGap("baseline", "no_tests", "the run has no test results"))
     if files := cmp.cases.missing_files:

@@ -133,12 +133,8 @@ def never_invoked_advertised(mechanism_findings: list[dict[str, Any]] | None) ->
     for mf in mechanism_findings or []:
         if not isinstance(mf, dict):
             continue
-        # Modern spelling: advertised + not invoked. Legacy spelling:
-        # available:true corroborated by an explicit invoked:false
-        # (a missing invoked field proves nothing either way).
-        modern = bool(mf.get("advertised")) and not mf.get("invoked")
-        legacy = bool(mf.get("available")) and mf.get("invoked") is False
-        if modern or legacy:
+        # "available" is the older spelling. A missing invoked field proves nothing.
+        if (mf.get("advertised") or mf.get("available")) and mf.get("invoked") is False:
             name = mf.get("mechanism")
             if name:
                 out.add(str(name))
@@ -211,8 +207,7 @@ def render_capability_gaps(
         ("advertised, the call crashed", gaps["crashed"]),
         ("advertised, the call did not return in time", gaps["timeout"]),
     ]
-    never = set(never_invoked_advertised(mechanism_findings))
-    explicit_never = set(gaps["limbo_explicit_never"])
+    never = set(never_invoked_advertised(mechanism_findings)) | set(gaps["limbo_explicit_never"])
     invoked_claimed = {
         str(mf.get("mechanism"))
         for mf in (mechanism_findings or [])
@@ -227,18 +222,13 @@ def render_capability_gaps(
         for name in ((mechanism_coverage or {}).get("invoked_names") or [])
         if isinstance(name, str) and name
     }
-    # Explicit non-invocation is preserved, never relabeled "invoked"; where
-    # the findings claim invocation anyway the evidence disagrees and the
-    # row reads uncertain instead (tier-2 R1 F7).
-    conflict = sorted(explicit_never & invoked_claimed)
-    never |= explicit_never - invoked_claimed
-    if never or conflict:
-        # A conflicted name reads uncertain exactly once: the coverage
-        # record's own disagreement beats a never-claim from any source,
-        # including the quality sidecar (tier-2 R3).
-        limbo_never = [m for m in gaps["limbo"] if m in never and m not in conflict]
-        limbo_conflict = [m for m in gaps["limbo"] if m in conflict]
-        limbo_other = [m for m in gaps["limbo"] if m not in never and m not in conflict]
+    # Where one record says "called" and another one says "not called", the row reads
+    # uncertain, whichever record it is (tier-2 R1 F7, R3).
+    if never:
+        limbo_never = [m for m in gaps["limbo"] if m in never - invoked_claimed]
+        limbo_conflict = [m for m in gaps["limbo"] if m in never & invoked_claimed]
+        limbo_other = [m for m in gaps["limbo"] if m in invoked_claimed - never]
+        limbo_unknown = [m for m in gaps["limbo"] if m not in never | invoked_claimed]
         label = "advertised, but no test of this run called it (not a fault of the module)"
         if coverage_gap:
             label = f"advertised, not known whether invoked: {coverage_gap}"
@@ -249,6 +239,7 @@ def render_capability_gaps(
         rows.append(
             ("advertised and called, but neither accepted nor cleanly refused", limbo_other)
         )
+        rows.append(("advertised, but neither accepted nor cleanly refused", limbo_unknown))
     else:
         rows.append(("advertised, but neither accepted nor cleanly refused", gaps["limbo"]))
     any_row = False

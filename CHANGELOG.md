@@ -3,6 +3,20 @@
 Each entry covers the changes since the previous release on PyPI. Dates are
 publication dates. Follow the links for compatibility notes and technical details.
 
+## [0.5.0] - 2026-12-29
+
+- **Use disposable tokens for `--destructive`, also as the second token.** Such a run can change PINs, use up PIN attempts and erase a token.
+- **Start a new run and review it before you replace a baseline.** Many tests are new or stricter, so the same module can give other totals and verdicts. Some exit codes changed too.
+- A list of known failures (`--expected-failures`) keeps CI green for them, and only for them. `compare-results` shows what changed between two runs, also tests without a result.
+- `--workers` shares a run across several tokens, and planned shards share it across CI jobs.
+- `scenario` replays sequences of calls, and profiles record what a module offers.
+- New tests find wrong results in several parts, in the same buffer, in wrapped and copied keys, and between processes. Reports name the function, the key and the request.
+- A module that crashes in `C_Finalize` or while it is unloaded is tested, and the report names that step.
+- PINs are hidden in reports and in the output of the module.
+- `psutil` is no longer needed.
+
+[Release notes](docs/releases/0.5.0.md)
+
 ## [0.3.5] - 2026-12-05
 
 - Fixed a crash when reading nested attribute templates.

@@ -77,7 +77,9 @@ def test_advertised_hmac_runtime_general_error_is_xfail(
     monkeypatch.setattr(hmac, "sign_single", _sign_general_error)
     monkeypatch.setattr(hmac, "destroy_quietly", lambda *_args: None)
 
-    with pytest.raises(pytest.xfail.Exception, match="C_Sign refused"):
+    with pytest.raises(
+        pytest.xfail.Exception, match="C_Sign for .* returned CKR_GENERAL_ERROR: a CKK_.* key of"
+    ):
         hmac._sign_hmac_with_key_fallback(_HmacSession(), _hmac_vec())
 
     (record,) = C.get_records()

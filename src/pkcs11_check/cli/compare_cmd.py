@@ -36,7 +36,10 @@ def compare_coverage_command(
     """Compare provider-local mechanism coverage states between two artifacts."""
     baseline_path, baseline_payload = _load_coverage_payload(baseline)
     candidate_path, candidate_payload = _load_coverage_payload(candidate)
-    comparison = compare_mechanism_coverage_states(baseline_payload, candidate_payload)
+    try:
+        comparison = compare_mechanism_coverage_states(baseline_payload, candidate_payload)
+    except ValueError as exc:
+        _input_error(f"cannot compare {baseline_path} with {candidate_path}: {exc}")
     comparison["baseline"] = str(baseline_path)
     comparison["candidate"] = str(candidate_path)
 
@@ -45,7 +48,7 @@ def compare_coverage_command(
     elif output == "summary":
         _print_summary(comparison)
     else:
-        console.print(f"[red]Error:[/red] Unknown output format: {output!r}")
+        console.print(f"[red]Error:[/red] Unknown output format: {escape(repr(output))}")
         raise typer.Exit(code=2)
 
     if fail_on_loss and comparison["has_loss"]:
@@ -100,7 +103,7 @@ def compare_results_command(
     from pkcs11_check.core.moved_tests import MovedTestsError
 
     if output not in ("text", "json"):
-        console.print(f"[red]Error:[/red] Unknown output format: {output!r}")
+        console.print(f"[red]Error:[/red] Unknown output format: {escape(repr(output))}")
         raise typer.Exit(code=2)
 
     if require_complete and no_fail:

@@ -626,7 +626,8 @@ object-valued `run` blocks verbatim in `shards.runs`. In these merges:
 `pkcs11-check compare-coverage BASELINE CANDIDATE` compares mechanism coverage
 state buckets from artifact directories or coverage/results JSON files. Add
 `--fail-on-loss` for CI-style gates that should exit 1 when the candidate loses
-a baseline state for the same provider.
+a baseline state for the same provider. A state that is there but is no list of
+names is an input error (exit 2); a state that an older file does not have is left out.
 
 ### Results comparison
 
@@ -656,7 +657,7 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code
   new-failures -- including skip->fail and newly-appearing failures -- lost
   previously-passing coverage, failure-count increase, crash/timeout-count
-  increase, unknown statuses, new failing tests, tests no longer passing), else
+  increase, more crashes or timeouts in the probes of failed tests, unknown statuses, new failing tests, tests no longer passing), else
   `no-regressions`. `no-regressions` does not mean that every test of the baseline still
   has a result: see `missing_tests` and `lost`.
 - `new_failing_tests`: present only when not empty. Tests that fail or crash now
@@ -693,8 +694,9 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   status fact).
 - `added`: EVERY baseline-absent/current-present target, whatever its status.
 - `counts`: `{metric: {baseline, current, delta}}` for `total | passed | failed
-  | crash | skipped | xfailed | xpassed` (failures fold `failed+error+crashed+timeout`; `crash` is
-  `crashed+timeout`; a missing `total` falls back to the target count).
+  | crash | skipped | xfailed | xpassed | child_crash` (failures fold `failed+error+crashed+timeout`; `crash` is
+  `crashed+timeout`; `child_crash` is the number of failed tests with a child process that
+  crashed or hung, a part of `failed`, counted by the same rule for both files; a missing `total` falls back to the target count).
 - `incomplete`: whether EITHER side was incomplete (timeout, crash limit,
   unverified completion, summary flags), re-derived per side via the same
   helper the writers use; `incomplete_by_side` carries the per-side booleans.
@@ -735,7 +737,8 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   It does not change `verdict` or any other key. `gaps` is
   `[{side, reason, detail, targets}]`; `side` is `baseline` or `current`, `detail` is text for
   people, `targets` can be empty. `reason` is `incomplete_run`, `no_tests` (the baseline has no
-  test), `missing_files` or `missing_tests` (in the baseline, without a result now) or
+  test), `missing_files` or `missing_tests` (in the baseline, without a result now),
+  `tests_without_file` (the summary counts more tests than the entries of `units`) or
   `names_unknown` (tests in a file of both runs have no known name, so a replaced one would not
   be noticed), `other_run` (the run IDs show that `report.jsonl` is not of the run of
   `results.json`) or `run_not_proven` (names come from a `report.jsonl`, but one of the two files

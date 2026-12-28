@@ -48,7 +48,7 @@ class SessionCompletionTracker:
                 or not isinstance(record.get("nodeid"), str)
                 or not record["nodeid"]
                 or record.get("when") not in ("setup", "call", "teardown")
-                or record.get("outcome") not in ("passed", "failed", "skipped")
+                or not has_outcome(record)
             ):
                 self._invalid = True
             return
@@ -56,7 +56,7 @@ class SessionCompletionTracker:
             if (
                 not self._active
                 or not isinstance(record.get("nodeid"), str)
-                or record.get("outcome") not in ("passed", "failed", "skipped")
+                or not has_outcome(record)
             ):
                 self._invalid = True
             return
@@ -192,6 +192,11 @@ def records_of_types(
                 yield line, str(kind), record
                 continue
         yield line, "", None
+
+
+def has_outcome(record: Mapping[str, Any]) -> bool:
+    """Whether a report record says how it ended; without that it proves no passed test."""
+    return record.get("outcome") in ("passed", "failed", "skipped")
 
 
 def map_report_outcome(raw_outcome: str, wasxfail: object) -> str:

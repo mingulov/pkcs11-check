@@ -48,6 +48,7 @@ from pkcs11_check.core.subprocess_trace import (
 )
 from pkcs11_check.fixtures import MODULE_SESSION_CALL_FAILED_ATTR
 from pkcs11_check.raw.bootstrap import TargetNotConfirmedError, set_target_error_type
+from pkcs11_check.raw.rv import CkrAssertionError
 
 _RV_TRACE_RAW_SOURCES = (
     "p11_raw_session",
@@ -145,20 +146,23 @@ def _statement_up_to_the_line(original: Callable[..., Any]) -> Callable[..., Any
 def _expected_failure_traceback_without_parsing(
     item: pytest.Item, call: pytest.CallInfo[Any]
 ) -> Iterator[None]:
-    """Write an expected failure's ``--tb=short`` traceback without parsing.
+    """Write the ``--tb=short`` traceback of an expected failure or refusal without parsing.
 
     For every frame pytest parses the whole source file to find where the
     statement ends, which costs far more than most tests that end in an expected
     failure.  The short form shows only the line itself, so the answer is never
     used and the traceback comes out the same.  Other traceback forms do use it
-    and are left alone, as are real failures, errors and other projects.
+    and are left alone, as are other failures, errors and other projects.  A return
+    code that a test did not expect is among them because most of these are clean
+    refusals: `_judge_unjudged_refusal` makes them an expected failure or a skip
+    afterwards, and a module may refuse thousands of vectors.
     """
     original = getattr(pytest_code, "getstatementrange_ast", None)
     excinfo = getattr(call, "excinfo", None)
     if not (
         original is not None
         and excinfo is not None
-        and excinfo.errisinstance(pytest.xfail.Exception)
+        and excinfo.errisinstance((pytest.xfail.Exception, CkrAssertionError))
         and item.config.getoption("tbstyle", "auto") == "short"
         and not item.config.getoption("fulltrace", False)
         and _is_testcase_item(item)
@@ -682,18 +686,31 @@ def _token_has_flag(item: pytest.Item, mechanism: int, flag: int) -> bool | None
     """
     from pkcs11_check.testcases._mechanism_requirements import flag_is_set
 
+    session = _session_of(item)
+    return None if session is None else flag_is_set(session, mechanism, flag)
+
+
+def _session_of(item: pytest.Item) -> Any:
+    """A session that can tell about the mechanisms of the token, or None."""
     funcargs = getattr(item, "funcargs", None) or {}
     for name in _RV_TRACE_RAW_SOURCES:
         if hasattr(funcargs.get(name), "has_mechanism_flag"):
-            return flag_is_set(funcargs[name], mechanism, flag)
+            return funcargs[name]
     request = getattr(item, "_request", None)
     if request is None:
         return None
     try:
-        session = request.getfixturevalue("p11_raw_session")
+        return request.getfixturevalue("p11_raw_session")
     except (Exception, pytest.skip.Exception, pytest.fail.Exception):
         return None  # the verdict of the test stays, and the tests of sessions judge this
-    return flag_is_set(session, mechanism, flag)
+
+
+def _size_never_offered(item: pytest.Item, asked: Any, named: str | None) -> str | None:
+    """Why the token of ``item`` never offered a key of the size ``asked``, or None."""
+    from pkcs11_check.testcases._announced_sizes import never_offered
+
+    session = _session_of(item)
+    return None if session is None else never_offered(session, asked, named)
 
 
 def _skip_refused_write(report: Any, call: pytest.CallInfo[Any]) -> None:
@@ -889,6 +906,7 @@ def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInf
         excinfo.value,
         lambda mechanism: _token_offers(item, mechanism),
         lambda mechanism, flag: _token_has_flag(item, mechanism, flag),
+        lambda asked, named: _size_never_offered(item, asked, named),
     )
     if verdict is None:
         record_called_invalid(excinfo.value)
@@ -924,6 +942,32 @@ def _skip_use_without_its_flag(item: pytest.Item, report: Any, call: pytest.Call
     # A probe that goes on after a refusal gives one record for each.
     others = [rec for rec in classification.get_records() if rec is not own]
     classification.drop_records([rec for rec in others if refused_without_flag(rec, has_flag)])
+    _skip_instead(report, ended_by, text)
+
+
+def _skip_size_never_offered(item: pytest.Item, report: Any, call: pytest.CallInfo[Any]) -> None:
+    """Skip a test that called the refusal of a key size an expected failure itself.
+
+    "Advertised but not operational" is not true of a size outside the range that the token
+    announces. Anything else that the test recorded still decides its outcome.
+    """
+    if getattr(report, "when", None) not in ("setup", "call") or not hasattr(report, "wasxfail"):
+        return
+    from pkcs11_check import classification
+    from pkcs11_check.testcases._unjudged_refusal import refused_size_never_offered
+
+    def never_offered(asked: Any, named: str | None) -> str | None:
+        return _size_never_offered(item, asked, named)
+
+    ended_by = getattr(getattr(call, "excinfo", None), "value", None)
+    own = getattr(ended_by, "_pkcs11_check_classification", None)
+    text = refused_size_never_offered(own, never_offered)
+    if text is None:
+        return
+    others = [rec for rec in classification.get_records() if rec is not own]
+    classification.drop_records(
+        [rec for rec in others if refused_size_never_offered(rec, never_offered)]
+    )
     _skip_instead(report, ended_by, text)
 
 

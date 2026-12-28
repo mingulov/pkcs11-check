@@ -47,6 +47,12 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHA2_128F,
     CKP_SLH_DSA_SHA2_128S,
     CKP_SLH_DSA_SHA2_256F,
+    CKR_ARGUMENTS_BAD,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
+    CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -357,6 +363,17 @@ class TestMLDSASignVerify:
             destroy_quietly(rs.raw, rs.sh, priv)
 
 
+#: Refusals of a variant that do not name the parameter as the reason.
+_VARIANT_REFUSED_RVS = (
+    CKR_ARGUMENTS_BAD,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
+    CKR_MECHANISM_INVALID,
+)
+
+
 def _check_the_variant(rs: Any, keys: tuple[int, int], mechanism: int, hedge: int) -> None:
     """Sign twice: "must produce a hedged signature or fail", or a deterministic one.
 
@@ -375,6 +392,8 @@ def _check_the_variant(rs: Any, keys: tuple[int, int], mechanism: int, hedge: in
     except CkrAssertionError as exc:
         if not made and is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID,)):
             pytest.skip(f"the token refuses {name}, as it may: {ckr_name(exc.rv)}")
+        if not made:  # it may, but this code does not say so
+            xfail_if_known_ckr(exc, _VARIANT_REFUSED_RVS, f"{ckm_name(mechanism)} with {name}")
         raise
     for signature in made:
         result = verify_single(

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ctypes
+import os
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,8 @@ import pytest
 
 from pkcs11_check.cli import cleanup_cmd
 from pkcs11_check.cli.app import app
+from pkcs11_check.cli.info_cmd import InfoQueryError, _run_isolated
+from pkcs11_check.core._secrets import secret_values
 from pkcs11_check.core.leftovers import (
     LABEL_PREFIX,
     Leftover,
@@ -121,6 +125,17 @@ def test_a_search_that_returns_everything_removes_only_ours() -> None:
 def test_a_handle_that_names_another_object_now_is_left_alone(label: bytes) -> None:
     token = _Token({1: _OURS}, later={(1, 2): label})
     assert _states(token, remove=True) == [State.CHANGED] and not token.destroyed
+
+
+@pytest.mark.parametrize("keeps", [False, True])
+@pytest.mark.parametrize("code", [ck.CKR_ATTRIBUTE_TYPE_INVALID, ck.CKR_DEVICE_ERROR])
+def test_an_unreadable_label_does_not_show_that_the_object_is_gone(code: int, keeps: bool) -> None:
+    # The questions before are the label twice, the class twice, and the label twice again.
+    token = _Token({1: _OURS}, keeps=keeps, broken_reads=(7, int(code)))
+    (each,) = look(token, 5, remove=True).found
+    assert token.destroyed == [1]
+    assert each.state is (State.STILL_THERE if keeps else State.REMOVED)
+    assert token.searches == 2
 
 
 def test_the_module_is_not_believed() -> None:
@@ -259,3 +274,35 @@ def test_the_exit_code_tells_what_is_left(command: Any) -> None:
     foreign = _Token({1: _OURS})
     assert command(foreign, "--label-prefix", "pay", "--remove").exit_code == 2
     assert not foreign.searches
+
+
+def _module_that_prints(pin: str, ending: str) -> str:
+    os.write(1, f"module: C_Login({pin})\n".encode())
+    os.write(2, f"error: {pin}\n".encode())
+    if ending == "exit":
+        os._exit(3)
+    return ending
+
+
+@pytest.mark.parametrize("ending", ["done", "exit"])
+def test_a_pin_that_the_module_prints_is_not_shown(
+    capfd: pytest.CaptureFixture[str], ending: str
+) -> None:
+    secrets = secret_values({"P11TEST_PIN": "8642-x"})
+    call = partial(_run_isolated, _module_that_prints, "8642-x", ending, secrets=secrets)
+    if ending == "exit":
+        with pytest.raises(InfoQueryError):
+            call()
+    else:
+        assert call() == ending
+    shown = [text.replace("\r\n", "\n") for text in capfd.readouterr()]  # Windows adds the \r
+    assert shown == ["module: C_Login(<redacted>)\n", "error: <redacted>\n"]
+
+
+def test_the_command_hides_its_pin(command: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    command(_Token({}), "--pin", "8642")
+    monkeypatch.setattr(cleanup_cmd, "_run_isolated", lambda *_a, **more: seen.update(more) or "no")
+    module = Path("module.so").resolve()
+    PlainCliRunner().invoke(app, ["cleanup", "--module", str(module), "--pin", "8642"])
+    assert [secret.text for secret in seen["secrets"]] == ["8642"]
