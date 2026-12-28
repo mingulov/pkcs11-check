@@ -876,7 +876,9 @@ no `results.json` ends with exit 2.
 A test that has no result now, in a file that both runs have, is listed under a heading of its
 own, and so is a failing or crashed file that is gone. Test sets change between versions, so
 this alone keeps exit 0, but the last line then says how many results are missing instead of
-`NO REGRESSIONS`. A test that gets better is no regression.
+`NO REGRESSIONS`. A test that gets better is no regression. It is listed too, by name, and so
+is a test that is xfailed now and was skipped or absent before, for example because a new
+version of the module has a new mechanism but refuses to use it.
 
 `results.json` has no names for tests that passed. They come from the `report.jsonl` in the
 same directory, so keep both files together. A log of another run is not used. Without a log that fits, the output has a `NOTE`,

@@ -671,6 +671,13 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   says how many tests at least, and `current` is `xfailed or skipped`. From the numbers alone,
   a passed test that was replaced by a new skipped one looks the same. A test that fails now
   is in `new_failing_tests`.
+- `no_longer_failing`: present only when not empty. `[{target, number, baseline, current}]`:
+  tests that failed, crashed or were `xfailed` in the baseline and have a better result or are
+  `skipped` now. A test that passes now is in it only if the report log of the current run is
+  usable. It does not change the verdict.
+- `newly_xfailed`: present only when not empty. `[{target, number, baseline}]`: tests that are
+  `xfailed` now and were `skipped` or absent in the baseline; `baseline` is `skipped` or null.
+  It does not change the verdict.
 - `missing_tests`: present only when not empty. `[{target, number, baseline}]`: tests without
   a result now, in a file that both runs have: renamed, removed or not run. They do not fire
   the verdict. `baseline` is the earlier outcome, or null when `target` is a file. The key
