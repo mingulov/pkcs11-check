@@ -15,11 +15,13 @@ from pkcs11_check.core.characterization.coverage import (
     coverage_summary,
     mechanism_matrix,
 )
+from pkcs11_check.core.characterization.differences import module_versions
 from pkcs11_check.core.characterization.fields import describe_fields
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.core.characterization.validation import mechanism_text
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.report.profile_differences import module_line
 
 
 def _groups(entries: dict[str, str]) -> Iterator[str]:
@@ -164,6 +166,9 @@ def overview(
             f"{label}  {counts}  {data['observed_ids']} IDs measured, "
             f"{data['matched_ids']} with a match, {data['recorded_ids']} including partial receipts"
         )
+        versions = module_versions(view)
+        if any(value is not None for value in versions.values()):
+            yield f"  Module: {module_line(versions)}"
         pairs = data["operation_pairs"]
         if follow_ups := data["workflow_follow_up_receipts"]:
             yield (
