@@ -53,6 +53,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_ec_private_key
+from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     is_known_error,
@@ -71,9 +72,9 @@ REQUIRED_MECHANISMS = ["ECDH1_DERIVE"]
 
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa: E402
 
-# Module-level cache of curve OIDs that failed C_CreateObject with a domain/curve error.
-# Keyed by OID bytes; avoids redundant probe calls for unsupported Montgomery curves.
-_UNSUPPORTED_CURVE_OIDS: set[bytes] = set()
+# The OIDs of the curves of which the module refused a private key in a way that says it does not
+# have the curve, and why. The other vectors of the curve are not tried then.
+_UNSUPPORTED_CURVE_OIDS: dict[bytes, str] = {}
 
 # Curves of which the module took a private key.
 _IMPORTED_CURVE_OIDS: set[bytes] = set()
@@ -269,7 +270,7 @@ def test_xdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[st
     shared_expected = bytes.fromhex(vec["shared"])
 
     if oid in _UNSUPPORTED_CURVE_OIDS:
-        pytest.skip(f"Montgomery curve OID {oid.hex()} not supported (cached)")
+        pytest.skip(f"{_UNSUPPORTED_CURVE_OIDS[oid]} (the first key of the curve)")
 
     # Import Montgomery private key
     try:
@@ -284,20 +285,22 @@ def test_xdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[st
         )
     except AssertionError as exc:
         if is_known_error(exc, _CURVE_UNSUPPORTED_CKRS):
-            _UNSUPPORTED_CURVE_OIDS.add(oid)
-            pytest.skip(f"Cannot import Montgomery private key: {exc}")
+            _UNSUPPORTED_CURVE_OIDS[oid] = f"Cannot import Montgomery private key: {exc}"
+            pytest.skip(_UNSUPPORTED_CURVE_OIDS[oid])
         if isinstance(exc, CkrAssertionError) and is_known_refusal(
             exc, _MONTGOMERY_PRIVATE_IMPORT_UNSUPPORTED_CKRS
         ):
-            if not rs.has_mechanism("EC_MONTGOMERY_KEY_PAIR_GEN") and (
-                oid not in _IMPORTED_CURVE_OIDS
+            if (
+                not rs.has_mechanism("EC_MONTGOMERY_KEY_PAIR_GEN")
+                and oid not in _IMPORTED_CURVE_OIDS
+                and refuses_the_request(exc.rv)
             ):
                 # CKM_ECDH1_DERIVE says nothing about these curves, and nothing else does.
-                _UNSUPPORTED_CURVE_OIDS.add(oid)
-                pytest.skip(
+                _UNSUPPORTED_CURVE_OIDS[oid] = (
                     "no mechanism for Montgomery curves is listed, and the key was refused "
                     f"with {ckr_name(exc.rv)}"
                 )
+                pytest.skip(_UNSUPPORTED_CURVE_OIDS[oid])
             # ECDH1_DERIVE is advertised (gate passed above) and modules that
             # hit this branch operationally derive XDH/ECDH -- the canonical
             # private-key import of a VALID vector is the only gap. That is

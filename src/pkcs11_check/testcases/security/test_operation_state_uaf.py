@@ -83,7 +83,10 @@ from pkcs11_check.testcases._subprocess_result import (
     PROCESS_DISPOSITION_REASONS,
     assert_subprocess_completed,
 )
-from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases.conftest import (
+    classify_negative_rv,
+    skip_if_token_write_protected,
+)
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
     judge_refused_setup,
@@ -1265,6 +1268,7 @@ class TestCrossSessionOperationStateUAF:
         rs = p11_raw_session
         if not rs.has_mechanism("SHA256_HMAC"):
             pytest.skip("CKM_SHA256_HMAC not supported")
+        skip_if_token_write_protected(rs.raw, rs.slot_id)
 
         result = run_probe(
             "operation_state_uaf",

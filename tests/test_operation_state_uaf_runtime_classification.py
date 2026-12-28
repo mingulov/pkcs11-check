@@ -8,7 +8,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import nullcontext
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -16,11 +16,14 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import Prehashed, decode_dss_signature
 
 from pkcs11_check import classification as C  # noqa: N812 - classification alias convention
+from pkcs11_check.raw import write_protection
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_EC_POINT,
+    CKF_WRITE_PROTECTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
+    CKR_OK,
 )
 from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._probes import _attribute_facts as facts
@@ -1229,3 +1232,25 @@ def test_the_signature_after_the_destroy_is_checked_on_the_curve_of_the_key(
     out = f"SIGN_OUT:{signature.hex()}\nEC_CURVE:{name}\nEC_POINT:{point.hex()}\n"
     with pytest.raises(pytest.fail.Exception, match="wrong signature") if wrong else nullcontext():
         uaf._check_ecdsa_signature(out)
+
+
+def test_a_write_protected_token_cannot_have_the_key_of_two_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The test needs an object on the token, and such a token refuses it with good reason."""
+
+    def token_info(_slot: int, info: Any) -> int:
+        info._obj.flags = int(CKF_WRITE_PROTECTED)
+        return int(CKR_OK)
+
+    monkeypatch.setattr(uaf, "run_probe", lambda *_args, **_kwargs: pytest.fail("it ran"))
+    write_protection.forget_everything()
+    session = SimpleNamespace(
+        has_mechanism=lambda _name: True, slot_id=0, raw=SimpleNamespace(C_GetTokenInfo=token_info)
+    )
+    assert_skips(
+        uaf.TestCrossSessionOperationStateUAF().test_cross_session_sign_after_destroy_does_not_crash,
+        session,
+        _config(),
+        match="write",
+    )

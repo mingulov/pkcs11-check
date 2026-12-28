@@ -58,9 +58,11 @@ Output protocol (consumed structurally by the parent classifier):
                               -- structured op + refusal CKR (issue #28), parsed by the
                               -- parent into a setup-attributed not_operational record
                               -- with target_reached=false. Kept distinct from
-                              -- short rosters and unsaveable state, which stay
+                              -- unsaveable state, which stays
                               -- free-text ``SETUP_XFAIL`` (different cases, QF5).
   ``SKIP:not_implemented:<function>`` -- the module does not implement this optional function
+  ``SKIP:too_few:<number> <what>`` -- the list is so short that no buffer for one entry is too
+                              -- small, so there is nothing to test
   ``OK``                   -- probe reached its expected point
 
 The uppercase legacy locals (``GUARD`` / ``BUF_SIZE`` / ``DECLARED`` / ``GUARD_SIZE``) are
@@ -520,7 +522,7 @@ def _get_slot_list_guard(ctx: ProbeContext) -> None:
     if rv != CKR_OK:
         print(f"SETUP_REFUSED:C_GetSlotList:0x{rv:08x}")
     elif needed.value <= 1:
-        print(f"SETUP_XFAIL:C_GetSlotList returned only {needed.value} slot(s)")
+        print(f"SKIP:too_few:{needed.value} slot")
     else:
         guard = 0xE1
         guard_size = 32
@@ -568,7 +570,7 @@ def _get_mechanism_list_guard(ctx: ProbeContext) -> None:
     if rv != CKR_OK:
         print(f"SETUP_REFUSED:C_GetMechanismList:0x{rv:08x}")
     elif needed.value <= 1:
-        print(f"SETUP_XFAIL:C_GetMechanismList returned only {needed.value} mechanism(s)")
+        print(f"SKIP:too_few:{needed.value} mechanism")
     else:
         guard = 0xA5
         guard_size = 32
@@ -620,7 +622,7 @@ def _get_interface_list_guard(ctx: ProbeContext) -> None:
         elif rv != CKR_OK:
             print(f"SETUP_REFUSED:C_GetInterfaceList:0x{rv:08x}")
         elif needed.value <= 1:
-            print(f"SETUP_XFAIL:C_GetInterfaceList returned only {needed.value} interface(s)")
+            print(f"SKIP:too_few:{needed.value} interface")
         else:
             guard = 0x5A
             guard_size = 32

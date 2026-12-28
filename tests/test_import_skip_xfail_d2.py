@@ -94,7 +94,7 @@ def _xdh_vec(result: str = "valid") -> dict[str, Any]:
 def _patch_xdh_decoders(monkeypatch: pytest.MonkeyPatch, mod: Any) -> None:
     monkeypatch.setattr(mod, "decode_xdh_private_bytes", lambda *_a, **_kw: b"\x11" * 32)
     monkeypatch.setattr(mod, "decode_xdh_public_bytes", lambda *_a, **_kw: b"\x22" * 32)
-    monkeypatch.setattr(mod, "_UNSUPPORTED_CURVE_OIDS", set())
+    monkeypatch.setattr(mod, "_UNSUPPORTED_CURVE_OIDS", {})
 
 
 def test_d2a_xdh_broad_import_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -451,7 +451,7 @@ def test_pbkdf2_present_but_wrong_value_stays_hard(monkeypatch: pytest.MonkeyPat
 def _patch_xdh(
     monkeypatch: pytest.MonkeyPatch, *, attrs: dict[Any, Any], destroyed: list[int]
 ) -> None:
-    monkeypatch.setattr(xdh_mod, "_UNSUPPORTED_CURVE_OIDS", set())
+    monkeypatch.setattr(xdh_mod, "_UNSUPPORTED_CURVE_OIDS", {})
     monkeypatch.setattr(xdh_mod, "decode_xdh_private_bytes", lambda *_a, **_k: b"\x02" * 32)
     monkeypatch.setattr(xdh_mod, "decode_xdh_public_bytes", lambda *_a, **_k: b"\x03" * 32)
     monkeypatch.setattr(xdh_mod, "provision_ec_private_key", lambda *_a, **_k: 60)
