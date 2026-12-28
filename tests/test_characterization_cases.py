@@ -410,3 +410,26 @@ def test_mechanism_metadata_preserves_raw_key_fields_without_capability_claim(
     assert value["context"]["flags"] == 0x400
     assert value["context"]["min_key_size"] == 128
     assert value["context"]["max_key_size"] == 256
+
+
+def test_the_metadata_of_a_mechanism_need_a_list() -> None:
+    """A module without C_GetMechanismList gives no answer; that is no failed measurement."""
+    from types import SimpleNamespace
+    from typing import cast
+
+    from pkcs11_check.core.loader import P11Module
+    from pkcs11_check.raw.api import RawPKCS11
+    from pkcs11_check.raw.types_std import CKM_SHA256, CKR_FUNCTION_NOT_SUPPORTED
+    from pkcs11_check.testcases.characterization import probe_mechanism_metadata
+    from tests.test_characterization_digest_admission import Step
+    from tests.test_profile_inventory import Module
+
+    raw = Module(Step(rv=int(CKR_FUNCTION_NOT_SUPPORTED)))
+    module = P11Module(Path("synthetic"), cast(RawPKCS11, raw), bound_slot=(0, 17))
+    records = []
+    with pytest.raises(pytest.skip.Exception):
+        probe_mechanism_metadata.test_advertised_digest_metadata(
+            module, SimpleNamespace(slot=0), lambda k, v: records.append((k, v)), CKM_SHA256
+        )
+    [(name, admission)] = records
+    assert name == "pkcs11_admission_v2" and admission["reason"] == "mechanism_inventory_unproven"

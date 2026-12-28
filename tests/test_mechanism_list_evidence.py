@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ctypes import sizeof
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -13,6 +14,7 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
 
@@ -165,3 +167,19 @@ def test_any_other_answer_is_no_delivered_list(fills: Any) -> None:
 def test_a_list_as_announced_is_delivered() -> None:
     assert _read(RawInventory(2, *_SHORTER)).is_delivered
     assert _read(RawInventory(0, (0, (), CKR_OK), (0, (), CKR_OK))).is_delivered
+
+
+@pytest.mark.parametrize(
+    ("answer", "stops"), [(CKR_FUNCTION_NOT_SUPPORTED, False), (CKR_DEVICE_ERROR, True)]
+)
+def test_a_module_without_the_function_lists_nothing(answer: int, stops: bool) -> None:
+    """An error leaves the list unknown and stops the run, a missing function does not."""
+    from pkcs11_check.fixtures import RawSession
+
+    raw: Any = SimpleNamespace(C_GetMechanismList=lambda *_args: int(answer))
+    for read in (RawSlot(4, raw).get_mechanisms, lambda: RawSession(raw, 3, 4).mechanisms):
+        if stops:
+            with pytest.raises(CkrAssertionError):
+                read()
+        else:
+            assert not read()
