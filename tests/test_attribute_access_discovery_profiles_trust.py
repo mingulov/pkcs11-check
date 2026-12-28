@@ -30,6 +30,7 @@ from _pytest.outcomes import Failed
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.compliance import clear_notes, get_notes
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_ID,
     CKA_LABEL,
@@ -39,6 +40,9 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_GEN,
     CKP_BASELINE_PROVIDER,
     CKP_EXTENDED_PROVIDER,
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases import _many_objects
 from pkcs11_check.testcases import test_concurrent_sessions as concurrent
@@ -546,6 +550,28 @@ def test_modify_value_cross_session_missing_readback_does_not_block_cleanup(
     records = C.get_records()
     assert len(records) == 1
     assert records[0].reason == "not_operational"
+
+
+@pytest.mark.parametrize(
+    "code", [CKR_ATTRIBUTE_READ_ONLY, CKR_ATTRIBUTE_TYPE_INVALID, CKR_TEMPLATE_INCONSISTENT]
+)
+def test_a_module_need_not_change_the_value(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise CkrAssertionError("refused", int(code), "C_SetAttributeValue")
+
+    monkeypatch.setattr(visibility, "skip_if_token_write_protected", lambda *_a: None)
+    monkeypatch.setattr(visibility, "get_pin_bytes", lambda *_a: b"1234")
+    monkeypatch.setattr(visibility, "_open_rw_session", lambda *_a: 50)
+    monkeypatch.setattr(visibility, "_create_data_obj", lambda *_a, **_k: 777)
+    monkeypatch.setattr(visibility, "set_attributes", refuse)
+    monkeypatch.setattr(visibility, "close_session_quietly", lambda *_a: None)
+    monkeypatch.setattr(visibility, "_remove_data", lambda *_a: None)
+
+    with pytest.raises(pytest.xfail.Exception, match="refused another CKA_VALUE"):
+        visibility.TestCrossSessionModification().test_modify_value_cross_session(
+            _session(), SimpleNamespace()
+        )
+    assert [record.reason for record in C.get_records()] == ["honest_deviation"]
 
 
 def test_modify_value_cross_session_present_but_wrong_stays_hard_and_still_cleans_up(

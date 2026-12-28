@@ -20,6 +20,7 @@ from _pytest.outcomes import Failed, XFailed
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_SAVED_STATE_INVALID,
@@ -474,10 +475,18 @@ def test_cross_session_function_not_supported_is_capability_skip(
     assert get_records() == []
 
 
-def test_same_session_function_not_supported_is_capability_skip(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("marker", ["GetState_len", "GetState_data"])
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [
+        (CKR_FUNCTION_NOT_SUPPORTED, "C_GetOperationState is not supported"),
+        (CKR_STATE_UNSAVEABLE, "C_GetOperationState cannot save this state"),
+    ],
+)
+def test_a_token_that_saves_no_state_skips(
+    monkeypatch: pytest.MonkeyPatch, marker: str, code: int, text: str
 ) -> None:
-    """A state-save FNS marker skips the dependent round-trip without a record."""
+    """Both codes skip the dependent round-trip without a record."""
     monkeypatch.setattr(
         tos,
         "run_probe",
@@ -486,7 +495,7 @@ def test_same_session_function_not_supported_is_capability_skip(
             stdout=(
                 f"REFERENCE:{_SAME_DIGEST}\n"
                 f"SINGLESHOT_OK:{_SAME_DIGEST}\n"
-                f"CKR:GetState_len:0x{int(CKR_FUNCTION_NOT_SUPPORTED):08x}\n"
+                f"CKR:{marker}:0x{int(code):08x}\n"
             ),
             stderr="",
         ),
@@ -498,12 +507,25 @@ def test_same_session_function_not_supported_is_capability_skip(
         tos.TestDigestStateRoundTrip().test_digest_state_same_session,
         config,
         session,
-        match="C_GetOperationState",
+        match=text,
     )
 
     from pkcs11_check.classification import get_records
 
     assert get_records() == []
+
+
+@pytest.mark.parametrize(
+    ("marker", "function"),
+    [("GetState_len", "C_GetOperationState"), ("SetOperationState", "C_SetOperationState")],
+)
+def test_the_text_names_the_function(marker: str, function: str) -> None:
+    """C_SetOperationState has a state, so that it cannot save one is no reason."""
+    code = CKR_GENERAL_ERROR if marker == "GetState_len" else CKR_STATE_UNSAVEABLE
+    (record,), malformed, _found = tos._ckr_measurements(f"CKR:{marker}:{int(code):#x}\n", "state")
+    assert not malformed and record.reason == "not_operational"
+    assert record.operation == function
+    assert record.summary.startswith(f"state: {function} is not operational")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal semantics")

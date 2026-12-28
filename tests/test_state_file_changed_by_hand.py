@@ -37,7 +37,9 @@ def test_the_first_look_at_a_state_changes_no_file(tmp_path: Path) -> None:
     """The run that owns the file may be going on. Only its own guard allows a change."""
     path = tmp_path / "state.json"
     unit = "tests/test_a.py"
-    path.write_text(json.dumps({"units": [unit], "fingerprint": "f", "results": []}), "utf-8")
+    path.write_text(
+        json.dumps({"units": [unit], "fingerprint": "f", "results": []}), encoding="utf-8"
+    )
     attempt = {
         "target": unit,
         "reason": "daemon-recovery-requeue",
@@ -48,7 +50,9 @@ def test_the_first_look_at_a_state_changes_no_file(tmp_path: Path) -> None:
         "records": [],
     }
     journal = {"$report_type": "RecoveryAttempt", "target": unit, "attempt": attempt}
-    _run_state._recovery_attempts_path(path).write_text(json.dumps(journal) + "\n", "utf-8")
+    _run_state._recovery_attempts_path(path).write_text(
+        json.dumps(journal) + "\n", encoding="utf-8"
+    )
     cache = _run_state._report_record_cache_path(path, unit)
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text("{}\n", encoding="utf-8")
