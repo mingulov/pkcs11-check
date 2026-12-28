@@ -9,6 +9,7 @@ import pytest
 
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.nodeids import testcases_tail as _case_tail
+from tests._child_crash import CRASH
 from tests._plain_cli_runner import PIPED, PlainCliRunner, strip_ansi
 from tests._profile_provider_audit import PROFILE_PROVIDER_AUDIT
 
@@ -315,7 +316,7 @@ def test_a_crash_ends_one_case_and_not_the_rest_of_its_file(tmp_path, monkeypatc
     content = (
         "import os\n\n"
         "def test_a():\n    pass\n\n"
-        "def test_b():\n    os.abort()\n\n"
+        f"def test_b():\n    {CRASH}\n\n"
         "def test_c():\n    pass\n"
     )
     _, inert = _inert_run(tmp_path, monkeypatch, content)
