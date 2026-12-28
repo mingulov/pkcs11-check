@@ -81,6 +81,48 @@ def test_every_test_of_the_baseline_is_there(tmp_path: Path, after: dict[str, st
     assert "EVIDENCE: COMPLETE" in text
 
 
+def _with_own_files(
+    directory: Path, tests: dict[str, dict[str, str]], targets: dict[str, str]
+) -> Path:
+    """A run of ``tests``, whose results have another path for each file than the log has."""
+    path = _run(directory, tests)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for unit in data["units"]:
+        unit["target"] = targets[unit["target"].removeprefix(f"/{directory.name}/")]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [
+        ("tests/test_a.py", "tests/sub/tests/test_a.py"),
+        ("/home/me/tests/test_a.py", "/home/me/tests/sub/tests/test_a.py"),
+        (r"tests\test_a.py", r"tests\sub\tests\test_a.py"),
+    ],
+    ids=["from-the-folder", "absolute", "windows"],
+)
+def test_own_test_files_may_have_another_root_in_the_log(
+    tmp_path: Path, targets: tuple[str, str]
+) -> None:
+    """Pytest can take ``/`` for its root, because the path of the module is an argument too."""
+    names = ("home/me/tests/test_a.py", "home/me/tests/sub/tests/test_a.py")
+    tests = {name: {**_ALL_PASS, "test_f": "failed"} for name in names}
+    paths = dict(zip(names, targets, strict=True))
+    base, curr = (_with_own_files(tmp_path / side, tests, paths) for side in "ab")
+    assert _compare(base, curr)[:2] == (
+        0,
+        {"complete": True, "gaps": [], "compared_by_number": []},
+    )
+
+
+def test_a_name_that_fits_two_own_files_is_not_known(tmp_path: Path) -> None:
+    tests = {"test_a.py": _ALL_PASS, "b/test_b.py": _ALL_PASS}
+    paths = {"test_a.py": "one/test_a.py", "b/test_b.py": "two/test_a.py"}
+    base, curr = (_with_own_files(tmp_path / side, tests, paths) for side in "ab")
+    assert _compare(base, curr)[0] == 4
+
+
 def test_known_failures_on_both_sides_are_accounted_for(tmp_path: Path) -> None:
     tests = {**_ALL_PASS, "test_f": "failed", "test_x": "xfailed", "test_s": "skipped"}
     base, curr = (_run(tmp_path / name, {_FILE: tests}) for name in "ab")
