@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import mech_ecdh, template_from_dict
 from pkcs11_check.raw.recipes import (
     RSAUsage,
@@ -26,6 +27,7 @@ from pkcs11_check.raw.recipes import (
     import_secret_key,
     read_attributes,
     sign_single,
+    told_attribute,
     wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -39,11 +41,13 @@ from pkcs11_check.raw.types_std import (
     CKA_EXPONENT_1,
     CKA_EXPONENT_2,
     CKA_EXTRACTABLE,
+    CKA_ID,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
     CKA_PRIME_1,
     CKA_PRIME_2,
+    CKA_PRIVATE,
     CKA_PRIVATE_EXPONENT,
     CKA_PUBLIC_EXPONENT,
     CKA_SENSITIVE,
@@ -51,6 +55,8 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_UNWRAP,
     CKA_VALUE,
+    CKA_VALUE_LEN,
+    CKA_VERIFY,
     CKA_WRAP,
     CKD_NULL,
     CKF_EC_COMPRESS,
@@ -164,6 +170,27 @@ def _select_ecdh_point_for_target(rs: Any, point: ConventionalECPoint) -> bytes:
         supports_compressed=rs.has_mechanism_flag(CKM_ECDH1_DERIVE, int(CKF_EC_COMPRESS)),
         supports_uncompressed=rs.has_mechanism_flag(CKM_ECDH1_DERIVE, int(CKF_EC_UNCOMPRESS)),
     )
+
+
+#: A copy has these from its original. The history of a key, such as CKA_ALWAYS_SENSITIVE, has
+#: rules of its own.
+_COPIED = (
+    CKA_CLASS,
+    CKA_KEY_TYPE,
+    CKA_LABEL,
+    CKA_ID,
+    CKA_PRIVATE,
+    CKA_SENSITIVE,
+    CKA_EXTRACTABLE,
+    CKA_ENCRYPT,
+    CKA_DECRYPT,
+    CKA_SIGN,
+    CKA_VERIFY,
+    CKA_WRAP,
+    CKA_UNWRAP,
+    CKA_DERIVE,
+    CKA_VALUE_LEN,
+)
 
 
 def _aes_keymgmt_key(rs: Any, *, attrs: dict[Any, Any] | None = None) -> int:
@@ -508,6 +535,47 @@ class TestKeyCopy:
                     first_mismatch = mismatch
             if first_mismatch is not None:
                 C.raise_for_record(first_mismatch)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, original)
+            if copy:
+                destroy_quietly(rs.raw, rs.sh, copy)
+
+    @pytest.mark.parametrize("changed", ["label", "ID", "neither"])
+    def test_copy_keeps_the_other_attributes(self, p11_raw_session: Any, changed: str) -> None:
+        """The template of a copy names what is new, and all other attributes stay the same.
+
+        A certificate or a key pair is found by CKA_ID, so a copy without it is lost to a client.
+        """
+        rs = p11_raw_session
+        template: dict[str, dict[Any, Any]] = {
+            "label": {CKA_LABEL: b"copy"},
+            "ID": {CKA_ID: b"copy"},
+            "neither": {CKA_TOKEN: False},
+        }
+        attrs = {CKA_LABEL: b"original label", CKA_ID: b"original ID", CKA_SENSITIVE: True}
+        original = _aes_keymgmt_key(rs, attrs=attrs)
+        copy = 0
+        try:
+            copy = copy_object(rs.raw, rs.sh, original, template[changed])
+            other = []
+            for attribute in _COPIED:
+                if attribute in template[changed]:
+                    continue
+                before = told_attribute(rs.raw, rs.sh, original, attribute)
+                after = told_attribute(rs.raw, rs.sh, copy, attribute)
+                if before is not None and after != before:
+                    name = ATTR_NAMES[int(attribute)]
+                    other.append(f"{name} is {after!r} and not {before!r}")
+            if other:
+                C.fail_as(
+                    "wrong_result",
+                    kind="metadata",
+                    label="C_CopyObject: attributes that the template does not name",
+                    operation="C_CopyObject",
+                    inherit_mechanism=False,
+                    summary="C_CopyObject returned CKR_OK, but the copy differs from its original "
+                    f"in what the template does not name: {', '.join(other)}",
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, original)
             if copy:
