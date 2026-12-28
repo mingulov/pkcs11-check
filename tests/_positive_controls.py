@@ -116,6 +116,7 @@ CONTROLS = (
         11,
         (12, 11),
         _GOST_PAIR,
+        signature=b"a" * 64,
         refusal="xfailed",
     ),
     Control(
@@ -124,6 +125,7 @@ CONTROLS = (
         11,
         (12, 11),
         _GOST_PAIR,
+        signature=b"a" * 64,
         refusal="xfailed",
     ),
     Control(

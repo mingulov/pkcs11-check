@@ -17,6 +17,9 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKK_AES,
+    CKK_ML_DSA,
+    CKK_ML_KEM,
+    CKK_SLH_DSA,
     CKM_ML_DSA,
     CKM_ML_DSA_KEY_PAIR_GEN,
     CKM_ML_KEM_KEY_PAIR_GEN,
@@ -156,6 +159,35 @@ def test_the_length_of_a_signature_finds_a_module_that_lies(weaker: int | None) 
     assert _reasons() == []
     recipes.sign_single(module, 1, private, CKM_ML_DSA, b"data")  # type: ignore[arg-type]
     assert _reasons() == ([] if weaker is None else ["wrong_result"])
+
+
+@pytest.mark.parametrize("more", [0, 1, -1])
+@pytest.mark.parametrize(
+    ("key_type", "parameter_set", "length"),
+    [
+        (CKK_ML_DSA, CKP_ML_DSA_65, 3309),
+        (CKK_SLH_DSA, CKP_SLH_DSA_SHA2_128S, 7856),
+        (CKK_ML_KEM, CKP_ML_KEM_512, None),
+    ],
+)
+def test_the_signature_of_an_imported_key_has_the_length_of_its_parameter_set(
+    key_type: int, parameter_set: int, length: int | None, more: int
+) -> None:
+    """C_Verify of the same module may ignore a byte too many."""
+    module = _Module()
+    module._key = lambda attributes, _mechanism: attributes  # type: ignore[method-assign]
+    key = recipes.import_pqc_private_key(
+        module,  # type: ignore[arg-type]
+        1,
+        key_type=int(key_type),
+        value=bytes(64),
+        parameter_set=parameter_set,
+    )
+    module.signature_length = (length or 100) + more
+    recipes.sign_single(module, 1, key, CKM_ML_DSA, b"data")  # type: ignore[arg-type]
+    assert _reasons() == (["wrong_result"] if more and length else [])
+    if more and length:
+        assert "an imported" in C.get_records()[0].summary
 
 
 @pytest.mark.parametrize("asked", [CKP_ML_DSA_44, CKP_ML_DSA_65])

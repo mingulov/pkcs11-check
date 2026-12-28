@@ -90,6 +90,14 @@ def test_a_control_that_skips_did_not_run(monkeypatch: pytest.MonkeyPatch) -> No
     assert not [each for each in found if each.startswith(("rsa", "imported"))]
 
 
+@pytest.mark.parametrize("name", ["gost-raw", "gost-hash"])
+def test_a_gost_signature_of_a_wrong_length_is_found(name: str) -> None:
+    """C_Verify of the same module accepts it here."""
+    longer = replace(_BY_NAME[name], signature=b"a" * 65)
+    found = run_control(longer, "match")[0]
+    assert "got ('failed', [('wrong_result', 'C_Sign', 'fail')])" in found
+
+
 def _copy_of_gost(root: Path, addition: str) -> None:
     root.mkdir(parents=True)
     source = (_ROOT / "test_gost.py").read_text(encoding="utf-8")

@@ -28,7 +28,8 @@ def _run_xmss(monkeypatch: pytest.MonkeyPatch, name: str, signatures: list[bytes
 
 
 def _signature(index: int, width: int, tail: int) -> bytes:
-    return index.to_bytes(width, "big") + bytes([tail]) * 100
+    length = {4: 2500, 3: 4963}[width]
+    return index.to_bytes(width, "big") + bytes([tail]) * (length - width)
 
 
 # The index is 4 bytes for XMSS and ceil(20 / 8) = 3 bytes for this XMSS^MT set (RFC 8391).

@@ -586,7 +586,13 @@ class TestGOSTR3410Signature:
                 # GOSTR3410 signs a pre-hashed 32-byte value
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_GOSTR3410, _HASH_SIZE_DATA)
                 assert sig is not None
-                assert len(sig) > 0
+                assert_correct(
+                    actual=len(sig),
+                    expected=64,
+                    label="length of a GOST R 34.10-2001 signature",
+                    operation="C_Sign",
+                    mechanism="CKM_GOSTR3410",
+                )
                 assert_correct(
                     actual=verify_single(rs.raw, rs.sh, pub, CKM_GOSTR3410, _HASH_SIZE_DATA, sig),
                     expected=True,
@@ -621,7 +627,13 @@ class TestGOSTR3410Signature:
                     data,
                 )
                 assert sig is not None
-                assert len(sig) > 0
+                assert_correct(
+                    actual=len(sig),
+                    expected=64,
+                    label="length of a GOST R 34.10-2001 signature",
+                    operation="C_Sign",
+                    mechanism="CKM_GOSTR3410_WITH_GOSTR3411",
+                )
                 assert_correct(
                     actual=verify_single(
                         rs.raw,

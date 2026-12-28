@@ -837,6 +837,7 @@ def test_slhdsa_siggen(
             _xfail_if_slhdsa_runtime_reject(exc, vec_id)
         # Smoke pre-check only: a non-empty signature says nothing about
         # context handling, so the produced signature is verified below.
+        # `_key_strength.py` compares its length with the parameter set.
         assert len(sig) > 0, f"SLH-DSA sign returned empty signature for {vec_id}"
 
         # The produced signature is only meaningful when verified: resolve the

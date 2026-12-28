@@ -560,12 +560,34 @@ def _try_sign(rs: Any, priv: int, mech: int, name: str) -> bytes:
         raise AssertionError("unreachable")
 
 
+#: Length of a signature with the parameter set of the tests here (RFC 8391): the index, a random
+#: value, one 32-byte string for each of the 67 chains of a one-time key, and one for each level.
+_SIGNATURE_BYTES = {
+    "CKM_XMSS": 4 + 32 + (67 + 10) * 32,  # XMSS-SHA2_10_256
+    "CKM_XMSSMT": 3 + 32 + (2 * 67 + 20) * 32,  # XMSSMT-SHA2_20/2_256
+}
+
+
 def _record_signature_shape(
     sig: object, *, name: str, mechanism: str
 ) -> classification.Classification | None:
     """Record a successful sign that returned an unusable signature."""
     if isinstance(sig, bytes) and len(sig) > 0:
-        return None
+        # C_Verify of the same module may ignore what is too much.
+        right = _SIGNATURE_BYTES.get(mechanism, len(sig))
+        if len(sig) == right:
+            return None
+        return classification.record_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"{name}:C_Sign returned a signature of a wrong length",
+            operation="C_Sign",
+            mechanism=mechanism,
+            expected=f"{right} bytes",
+            actual=f"{len(sig)} bytes",
+            summary=f"{name} made a signature of {len(sig)} bytes. With this parameter set "
+            f"it has {right}",
+        )
     return classification.record_as(
         "wrong_result",
         kind="crypto",
@@ -793,6 +815,7 @@ class TestHSSKeyGeneration:
 
 
 _PUBLISHED = load_vectors("stateful_signatures.json")
+_WRONG_LENGTHS = ("signature-with-a-byte-more", "signature-with-a-byte-less")
 
 
 class TestPublishedSignatures:
@@ -803,13 +826,21 @@ class TestPublishedSignatures:
     """
 
     @pytest.mark.parametrize("function", VERIFY_FUNCTIONS)
-    @pytest.mark.parametrize("message", ["genuine", "changed"])
+    @pytest.mark.parametrize("message", ["genuine", "changed", *_WRONG_LENGTHS])
     @pytest.mark.parametrize("vector", _PUBLISHED, ids=[v["id"] for v in _PUBLISHED])
     def test_published_signature(
         self, p11_raw_session: Any, vector: dict[str, Any], message: str, function: str
     ) -> None:
-        """The signature is accepted for its message, and for no other one."""
+        """The signature is accepted for its message, and for no other one.
+
+        With a byte more or less it is no signature: its parameter set says how long it is.
+        """
         signed = bytes.fromhex(vector["message_hex"])
+        signature = bytes.fromhex(vector["signature_hex"])
+        what = f"{message} message"
+        if message in _WRONG_LENGTHS:
+            what = message.replace("-", " ")
+            signature = signature + b"\0" if message == _WRONG_LENGTHS[0] else signature[:-1]
         if message == "changed":
             signed = signed[:-1] + bytes([signed[-1] ^ 1])
         check_published_signature(
@@ -819,9 +850,9 @@ class TestPublishedSignatures:
             parameter_set=vector.get("parameter_set"),
             public_key=bytes.fromhex(vector["public_key_hex"]),
             message=signed,
-            signature=bytes.fromhex(vector["signature_hex"]),
+            signature=signature,
             genuine=message == "genuine",
-            label=f"{vector['id']}, {message} message",
+            label=f"{vector['id']}, {what}",
             source=vector["source"].partition(" (")[0],
             vector_id=vector["id"],
         )
