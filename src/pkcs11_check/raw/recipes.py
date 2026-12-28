@@ -903,13 +903,18 @@ def _attribute_text(attr: int, given: Any) -> str:
     return name
 
 
+def _place(attrs: Mapping[Any, Any]) -> list[str]:
+    """What a template without CKA_TOKEN asks for: some modules keep keys on the token only."""
+    return [] if CKA_TOKEN in attrs else ["no CKA_TOKEN: a session object"]
+
+
 def _expect_made(rv: int, templates: Mapping[str, Mapping[Any, Any] | None], **about: Any) -> None:
     """`expect_rv` for a key generation. The error gets a note with the attributes asked for."""
     try:
         expect_rv(rv, CKR_OK, **about)
     except CkrAssertionError as exc:
         parts = [
-            side + ", ".join(_attribute_text(int(attr), given) for attr, given in attrs.items())
+            side + ", ".join([_attribute_text(int(k), v) for k, v in attrs.items()] + _place(attrs))
             for side, attrs in templates.items()
             if attrs
         ]

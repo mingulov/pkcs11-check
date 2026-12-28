@@ -19,6 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
     CKA_MODULUS_BITS,
     CKA_SIGN,
+    CKA_TOKEN,
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKK_AES,
@@ -92,7 +93,8 @@ def test_a_refused_pair_names_its_attributes() -> None:
     text = asked_for(caught.value)
     assert text.startswith(" (asked for public key: CKA_MODULUS_BITS=2048, ")
     assert "CKA_PUBLIC_EXPONENT=65537" in text
-    assert "; private key: " in text and "CKA_SIGN=TRUE" in text and text.endswith("CKA_ID)")
+    assert "; private key: " in text and "CKA_SIGN=TRUE" in text and "CKA_ID, " in text
+    assert text.count("no CKA_TOKEN: a session object") == 2 and text.endswith("object)")
     assert "secret name" not in text and b"secret name".hex() not in text
 
 
@@ -110,8 +112,17 @@ def test_a_refused_secret_key_names_its_attributes_but_no_value() -> None:
         xfail_if_known_ckr(caught.value, (CKR_ATTRIBUTE_VALUE_INVALID,), "no key")
     assert str(end.value) == (
         "no key: CKR_ATTRIBUTE_VALUE_INVALID (asked for CKA_CLASS=CKO_SECRET_KEY, "
-        "CKA_KEY_TYPE=CKK_AES, CKA_VALUE_LEN=16, CKA_VALUE)"
+        "CKA_KEY_TYPE=CKK_AES, CKA_VALUE_LEN=16, CKA_VALUE, no CKA_TOKEN: a session object)"
     )
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_a_named_place_of_the_key_is_not_named_twice(given: bool) -> None:
+    """A module may have no session objects, and then the place is why it refuses."""
+    raw: Any = _Token()
+    with pytest.raises(CkrAssertionError) as caught:
+        recipes.gen_secret_key(raw, 1, int(CKM_AES_KEY_GEN), {CKA_TOKEN: given})
+    assert asked_for(caught.value) == f" (asked for CKA_TOKEN={str(given).upper()})"
 
 
 @pytest.mark.parametrize("dislikes", [CKA_ALWAYS_AUTHENTICATE, CKA_SIGN])
