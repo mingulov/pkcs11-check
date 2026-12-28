@@ -244,12 +244,14 @@ def test_gcm_siv_invalid_reject_is_not_operational_without_canonical_success(
 
 
 def _gmac_vector() -> tuple[str, Any]:
-    """One that PKCS#11 2.40 can express: an IV of 12 bytes and a MAC of 16."""
-    return next(
-        (vec_id, vec)
-        for vec_id, vec in gcm._GMAC_VECTORS
-        if len(vec["iv"]) == 12 and len(vec["tag_expected"]) == 16
-    )
+    """One that PKCS#11 2.40 can express, too: it has only an IV of 12 bytes."""
+    return next((vec_id, vec) for vec_id, vec in gcm._GMAC_VECTORS if len(vec["iv"]) == 12)
+
+
+def _right_gmac(interface_version: str, vec: Any) -> bytes:
+    """What a correct module gives. With 2.40 it cannot know the length in the vector."""
+    aad = vec.get("aad") or b""
+    return gcm.expected_gmac(interface_version, vec["key"], vec["iv"], aad, vec["tag_expected"])
 
 
 @pytest.mark.mixed_module_vectors
@@ -269,7 +271,7 @@ def test_acvp_gmac_uses_sign_and_sign_capability(
         seen["mechanism"] = mechanism
         seen["data"] = data
         seen["mech_param"] = _kwargs["mech_param"]
-        return bytes(vec["tag_expected"])
+        return _right_gmac(interface_version, vec)
 
     monkeypatch.setattr(gcm, "import_secret_key_negotiated", _import)
     monkeypatch.setattr(gcm, "sign_single", _sign)
@@ -301,7 +303,7 @@ def test_acvp_gmac_uses_sign_and_sign_capability(
 @pytest.mark.mixed_module_vectors
 def test_acvp_gmac_wrong_tag_is_a_hard_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     vec_id, vec = _gmac_vector()
-    wrong_tag = bytearray(vec["tag_expected"])
+    wrong_tag = bytearray(_right_gmac("2.40", vec))
     wrong_tag[-1] ^= 1
     monkeypatch.setattr(gcm, "import_secret_key_negotiated", lambda *_a, **_k: 1)
     monkeypatch.setattr(gcm, "sign_single", lambda *_a, **_k: bytes(wrong_tag))
