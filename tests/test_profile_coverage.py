@@ -475,6 +475,38 @@ def test_the_summary_groups_refusals_and_has_no_raw_rows(tmp_path, capsys):
     assert '"mechanism": "CKM_AES_CMAC"' in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("bytes_wrong", [False, True])
+def test_a_wrong_result_says_when_the_module_called_correct_data_invalid(
+    tmp_path, capsys, bytes_wrong
+):
+    """Kryoptic's FIPS build answers so for each RSA decryption; it returned no wrong bytes."""
+    from pkcs11_check.raw import types_std as ck
+    from pkcs11_check.report.profile import main
+
+    def decrypted(rv):
+        item = _receipt(
+            int(ck.CKM_RSA_PKCS), "CKM_RSA_PKCS", operation="C_Decrypt", kind="mismatch"
+        )
+        if rv:
+            item.update(behavior="rejected", ckr=int(rv))
+            item["oracle"]["comparison"] = "not_applicable"
+        return item
+
+    invalid = ck.CKR_ENCRYPTED_DATA_INVALID
+    log = tmp_path / "saved.jsonl"
+    _profile(log, None, *([decrypted(0)] * bytes_wrong), decrypted(invalid), decrypted(invalid))
+    assert main(["--report", f"A={log}", "--json"]) == 0
+    [bad] = json.loads(capsys.readouterr().out)["coverage"]["A"]["wrong_results"]
+    assert bad["mismatch"] == 2 + bytes_wrong
+    assert bad["called_invalid"] == {str(int(invalid)): 2}
+    assert main(["--report", f"A={log}", "--summary"]) == 0
+    text = capsys.readouterr().out
+    assert (
+        f"  CKM_RSA_PKCS CKF_DECRYPT: {2 + bytes_wrong} wrong, 0 right, "
+        "CKR_ENCRYPTED_DATA_INVALID for correct data ×2\n"
+    ) in text
+
+
 @pytest.mark.parametrize("others", [0, 1])
 def test_a_case_without_a_test_key_is_named_once_in_the_summary(tmp_path, capsys, others):
     """The line "Not attempted" has it. With a second report it can be a difference."""

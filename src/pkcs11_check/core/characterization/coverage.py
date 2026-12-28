@@ -144,6 +144,8 @@ def _operations(
                 op["passed_matches_by_method"][method] += 1
             elif label == "mismatch":
                 op.setdefault("mismatch_cases", []).append(testcases_tail(attempt["node"]))
+                if item["behavior"] == "rejected":
+                    op.setdefault("called_invalid", Counter())[str(item["ckr"])] += 1
         else:
             op["partial"] += 1
 
@@ -471,6 +473,8 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
                 "mismatch": op["passed"]["mismatch"],
                 "match": op["passed"]["match"],
                 "checked_through": sorted(op.get("checked_through", ())),
+                # The answers that call the correct input invalid; the others are wrong bytes.
+                "called_invalid": dict(op.get("called_invalid", {})),
                 "cases": op["mismatch_cases"],
             }
             for mid, cell in cells.items()

@@ -252,7 +252,10 @@ Missing shards and unstarted cases are not provider refusals.
   the module verifies correctly. Otherwise it counts for the verification.
 - `coverage[LABEL].wrong_results` lists each pair with a completed mismatch: the
   mechanism, the operation flag, how many results were wrong and right,
-  `checked_through`, and the `cases` that show it.
+  `checked_through`, and the `cases` that show it. `called_invalid` counts the
+  results in which the module returned no wrong data but called a correct
+  signature, ciphertext or wrapped key invalid, by return code. The mode of a
+  token, such as FIPS, can be the reason.
 - `coverage[LABEL].refusals` lists what the module refused: the function
   (`stage`), the return code, how often, and the mechanisms. A case that was
   skipped because the module refused its test key is not part of it.

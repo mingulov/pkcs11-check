@@ -110,6 +110,10 @@ def _wrong_results(data: dict[str, Any]) -> Iterator[str]:
             f"  {mechanism_text(pair['mechanism_id'])} {pair['flag']}: "
             f"{pair['mismatch']} wrong, {pair['match']} right"
             + (f", checked through {through}" if through else "")
+            + "".join(
+                f", {ckr_name(int(ckr))} for correct data" + (f" ×{number}" if number > 1 else "")
+                for ckr, number in pair["called_invalid"].items()
+            )
         )
         yield from (f"  {line}" for line in _cases(pair["cases"], 3))
 
