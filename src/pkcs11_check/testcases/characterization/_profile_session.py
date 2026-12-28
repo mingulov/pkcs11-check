@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
+
+import pytest
 
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.profile_auth import (
@@ -20,8 +21,8 @@ from pkcs11_check.fixtures import RawSession, _open_raw_session, _record_fixture
 from pkcs11_check.raw.recipes import consume_session_reopen_request
 from pkcs11_check.raw.types_std import CKR_OK
 
-if TYPE_CHECKING:
-    import pytest
+#: A case of this process could not verify its login. No later one may use up another try.
+_LOGIN_FAILED: pytest.StashKey[bool] = pytest.StashKey()
 
 
 @contextmanager
@@ -39,6 +40,10 @@ def profile_ro_session(
     owns_login = False
     yielded = False
     try:
+        if authenticated and request.config.stash.get(_LOGIN_FAILED, False):
+            raise ProfileAuthenticationError(
+                "The login of an earlier case could not be verified, so it was not tried again."
+            )
         opened = _open_raw_session(module, cfg, public_only=True)
         raw, sh, slot_id, logged_in = opened
         if logged_in:
@@ -65,6 +70,7 @@ def profile_ro_session(
             yield RawSession(raw, sh, slot_id, bootstrap_call_counts=bootstrap)
     except Exception as exc:
         if authenticated and not yielded:
+            request.config.stash[_LOGIN_FAILED] = True
             request.node.user_properties.append((PROFILE_USER_SETUP_FAILURE, True))
             if not isinstance(exc, ProfileAuthenticationError):
                 raise ProfileAuthenticationError(

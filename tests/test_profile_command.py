@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from pkcs11_check.cli.app import app
 from pkcs11_check.core.nodeids import testcases_tail as _case_tail
 from tests._plain_cli_runner import PIPED, PlainCliRunner, strip_ansi
@@ -69,6 +71,43 @@ def test_profile_builds_exact_native_invocation_and_preserves_partial_artifacts(
     assert (run / "case-nodeids.txt").read_text(encoding="utf-8").splitlines() == [_SINGLE]
     assert (run / "report.jsonl").read_bytes() == raw
     assert "1 of 1 planned cases have no matching native phase record" in result.output
+
+
+@pytest.mark.parametrize(
+    ("options", "whole"),
+    [
+        ([], True),
+        (["--isolation", "test"], False),
+        (["--budget", "600"], False),
+        (["--ignore", _STREAM], False),
+    ],
+    ids=["usual", "a process for each case", "budget", "a part of the file"],
+)
+def test_the_cases_of_a_whole_file_run_in_one_process(tmp_path: Path, options, whole):
+    """A process start takes longer than most cases, above all in an emulator."""
+    from pkcs11_check.core.characterization.profile_selection import outside_profile_roster
+
+    run = tmp_path / "run"
+
+    def fake_native(args):
+        targets = args[args.index("--") + 1 :]
+        if whole:
+            assert [Path(each).name for each in targets] == ["probe_public_digest.py"]
+        else:
+            assert targets and all("::" in each for each in targets)
+        planned = (run / "case-nodeids.txt").read_text(encoding="utf-8").splitlines()
+        later = f"{planned[0].partition('::')[0]}::test_added_later"
+        assert outside_profile_roster([f"src/pkcs11_check/{planned[0]}", later]) == {later}
+        return 7
+
+    with patch("pkcs11_check.cli.profile_cmd._native", side_effect=fake_native):
+        result = PlainCliRunner().invoke(
+            app,
+            ["profile", "--module", "inert-unused.so", "--run-dir", str(run)]
+            + ["--target", _DIGEST, *options],
+        )
+    assert result.exit_code == 7, (result.output, result.exception)
+    assert outside_profile_roster(["testcases/characterization/probe_x.py::test_x"]) == set()
 
 
 def test_quick_is_a_distinct_fixed_breadth_sample():

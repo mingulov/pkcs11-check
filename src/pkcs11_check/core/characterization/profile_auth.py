@@ -68,9 +68,10 @@ def profile_user_fixture_enabled(config: pytest.Config) -> bool:
 
 
 def profile_user_setup_unverified(path: Path, target: str) -> bool:
-    """Stop when the exact worker setup failed or no valid phase survived."""
-    verified = False
+    """Stop when the setup of a case of this worker failed or no valid phase survived."""
+    verified: set[str] = set()
     expected = testcases_tail(target)
+    whole_file = "::" not in target
     try:
         for row in iter_report_log_records(path):
             nodeid = row.get("nodeid")
@@ -78,13 +79,14 @@ def profile_user_setup_unverified(path: Path, target: str) -> bool:
                 row.get("$report_type") == "TestReport"
                 and row.get("when") == "setup"
                 and isinstance(nodeid, str)
-                and testcases_tail(nodeid) == expected
+                and (case := testcases_tail(nodeid))
+                and expected == (case.partition("::")[0] if whole_file else case)
             ):
                 # A call failure or crash after a valid setup is not itself
                 # an authentication failure. A completed skip is terminal.
-                if verified or row.get("outcome") not in ("passed", "skipped"):
+                if case in verified or row.get("outcome") not in ("passed", "skipped"):
                     return True
-                verified = True
+                verified.add(case)
     except OSError:
         return True
     return not verified

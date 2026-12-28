@@ -27,6 +27,7 @@ from pkcs11_check.core.characterization.profile_selection import (
     bind_selection,
     profile_node,
     profile_pytest_root,
+    profile_roster_scope,
     profile_slot_scope,
 )
 from pkcs11_check.core.characterization.requirements import (
@@ -165,6 +166,7 @@ def _select(
     ignores: list[str],
     match: str | None,
     quick_cases: frozenset[str] | None,
+    alone: bool,
 ) -> tuple[list[_Case], list[str]]:
     if not files:
         raise ValueError("No dedicated profiling files are installed.")
@@ -204,10 +206,13 @@ def _select(
         raise ValueError("No profiling cases match this selection; no provider run started.")
     if not selected:
         cases = _breadth_first(cases)
-    # Even a complete selected file becomes exact node targets. Native
-    # recollection can legitimately differ from provider-free preview; a bare
-    # file could silently execute a late sibling outside the pinned roster.
-    return cases, [case.absolute_nodeid for case in cases]
+    # A process start takes longer than most cases, so a complete file gets one process.
+    # `profile_roster_scope` keeps out what is not in the plan: native recollection can
+    # legitimately differ from this provider-free preview.
+    available, chosen = (Counter(case.file for case in each) for each in (baseline, cases))
+    complete = set() if alone else {file for file in chosen if chosen[file] == available[file]}
+    targets = [str(c.file) if c.file in complete else c.absolute_nodeid for c in cases]
+    return cases, list(dict.fromkeys(targets))
 
 
 def _explain_unseen(report: Path, cases: list[_Case]) -> None:
@@ -354,7 +359,14 @@ def profile_command(
         candidates = set(disposable_probe_files(root)) if disposable else set()
         quick_cases = (_QUICK | _QUICK_DISPOSABLE if disposable else _QUICK) if quick else None
         cases, native = _select(
-            root, sorted({*read_only, *candidates}), target or [], ignore or [], match, quick_cases
+            root,
+            sorted({*read_only, *candidates}),
+            target or [],
+            ignore or [],
+            match,
+            quick_cases,
+            # With a budget the order counts: first one case of each kind, from all files.
+            alone=isolation == "test" or budget is not None,
         )
         if all_slots and not any(
             case.nodeid
@@ -455,6 +467,7 @@ def profile_command(
                 profile_user_credentials(user_pin),
                 profile_pytest_root(root, Path.cwd()),
                 profile_slot_scope(all_slots),
+                profile_roster_scope(out / ROSTER_FILE),
                 profile_discovery_scope(out, (case.nodeid for case in cases)) as early,
             ):
                 if (remaining := seconds_remaining()) is not None and remaining <= 0:

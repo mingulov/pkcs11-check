@@ -3,12 +3,14 @@
 # The Python double deliberately presents the native ABI spellings.
 # ruff: noqa: N802
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from pkcs11_check.config import P11TestConfig
+from pkcs11_check.core.characterization import profile_auth
 from pkcs11_check.core.characterization.profile_auth import ProfileAuthenticationError
 from pkcs11_check.core.doctor_probe import probe_login
 from pkcs11_check.raw import bootstrap
@@ -238,7 +240,9 @@ def test_the_session_of_a_case_follows_the_same_rule(monkeypatch, disposable):
         _profile_session, "_open_raw_session", lambda *_a, **_k: (raw, 11, 44, False)
     )
     monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
-    request = SimpleNamespace(node=SimpleNamespace(user_properties=[]))
+    request = SimpleNamespace(
+        node=SimpleNamespace(user_properties=[]), config=SimpleNamespace(stash=pytest.Stash())
+    )
     session = _profile_session.profile_ro_session(
         None,
         P11TestConfig(module=Path("nonexistent-inert"), pin="fixture"),
@@ -255,3 +259,63 @@ def test_the_session_of_a_case_follows_the_same_rule(monkeypatch, disposable):
         with pytest.raises(ProfileAuthenticationError, match="public RO serial"), session:
             pass
         assert raw.calls == ["info", "close"]
+
+
+def test_no_later_case_of_a_process_repeats_a_login_that_failed(monkeypatch):
+    """Each try can cost one of the tries that the token allows."""
+    raw = _Fake(login=ck.CKR_PIN_INCORRECT)
+    raw.call_log = {}
+    raw.reset_call_log = raw.reset_used_mechanisms = lambda: None
+    opened: list[int] = []
+    monkeypatch.setattr(
+        _profile_session,
+        "_open_raw_session",
+        lambda *_a, **_k: opened.append(11) or (raw, 11, 44, False),
+    )
+    monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
+    config = SimpleNamespace(stash=pytest.Stash())
+    for text in ("login returned 0x000000a0", "not tried again"):
+        request = SimpleNamespace(node=SimpleNamespace(user_properties=[]), config=config)
+        session = _profile_session.profile_ro_session(
+            None,
+            P11TestConfig(module=Path("nonexistent-inert"), pin="fixture"),
+            authenticated=True,
+            disposable=True,
+            fixture_name="fixture",
+            request=request,
+        )
+        with pytest.raises(ProfileAuthenticationError, match=text), session:
+            pass
+        assert request.node.user_properties
+    assert raw.calls.count("login") == 1 and opened == [11]
+
+
+_FILE = "src/pkcs11_check/testcases/characterization/probe_public_digest.py"
+
+
+@pytest.mark.parametrize(
+    ("target", "outcomes", "stops"),
+    [
+        (f"{_FILE}::test_a", {"test_a": ["passed"]}, False),
+        (f"{_FILE}::test_a", {"test_a": ["passed", "passed"]}, True),
+        (f"{_FILE}::test_a", {"test_b": ["passed"]}, True),
+        (_FILE, {"test_a": ["passed"], "test_b": ["skipped"]}, False),
+        (_FILE, {"test_a": ["passed"], "test_b": ["failed"]}, True),
+        (_FILE, {}, True),
+        (_FILE.replace("digest", "hash"), {"test_a": ["passed"]}, True),
+    ],
+)
+def test_every_case_of_a_process_has_to_have_its_login(tmp_path, target, outcomes, stops):
+    report = tmp_path / "report.jsonl"
+    rows = [
+        {
+            "$report_type": "TestReport",
+            "when": "setup",
+            "nodeid": f"{_FILE}::{name}",
+            "outcome": outcome,
+        }
+        for name, each in outcomes.items()
+        for outcome in each
+    ]
+    report.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    assert profile_auth.profile_user_setup_unverified(report, target) is stops
