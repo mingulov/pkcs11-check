@@ -66,6 +66,33 @@ def _maker(item: dict[str, Any]) -> tuple[int, str] | None:
     return None if mid is None or name not in OPERATIONS else (mid, OPERATIONS[name])
 
 
+#: The call that made what the other one takes back.
+_OTHER_WAY = {
+    "CKF_DECRYPT": "CKF_ENCRYPT",
+    "CKF_MESSAGE_DECRYPT": "CKF_MESSAGE_ENCRYPT",
+    "CKF_VERIFY": "CKF_SIGN",
+    "CKF_MESSAGE_VERIFY": "CKF_MESSAGE_SIGN",
+    "CKF_VERIFY_RECOVER": "CKF_SIGN_RECOVER",
+    "CKF_UNWRAP": "CKF_WRAP",
+    "CKF_DECAPSULATE": "CKF_ENCAPSULATE",
+}
+
+
+def _makers(item: dict[str, Any], attempt: dict[str, Any]) -> list[tuple[int, str]]:
+    """The calls that this check is about, apart from the one that did it, the last one first.
+
+    A round trip is also about the call that signed, encrypted, wrapped or encapsulated, if the
+    same case has a record of it.
+    """
+    makers = [maker] if (maker := _maker(item)) is not None else []
+    if item["parameters"].get("check_method") == "same_provider_round_trip":
+        back = makers[0] if makers else _user(item)
+        if back is not None and (flag := _OTHER_WAY.get(back[1])) is not None:
+            there = (back[0], flag)
+            makers += [there] * any(_user(other) == there for other in attempt["observations"])
+    return makers
+
+
 def _user(item: dict[str, Any]) -> tuple[int, str] | None:
     """The mechanism and the flag of the check itself, if it is an operation of a mechanism."""
     mid = item["context"].get("mechanism_id", mechanism_id(item["mechanism"]))
@@ -93,9 +120,9 @@ def _operations(
 ) -> tuple[dict[int, dict[str, Any]], SegmentEvidence, WorkflowReceipts]:
     """Count only literal operation receipts. A refusal is still an observation.
 
-    A check of a produced key or object counts for the call that made it, see `_maker`. If the
-    result is wrong, it does not count for the call that used the key, as long as the report
-    shows that call to be right elsewhere, and never wrong.
+    A check of a produced key or object counts for the call that made it, see `_makers`. If the
+    result is wrong, it counts for one call only: the first one in the way back that the report
+    does not show to be right elsewhere and never wrong.
     """
     operations: dict[int, dict[str, Any]] = defaultdict(dict)
     segments: SegmentEvidence = {}
@@ -131,8 +158,8 @@ def _operations(
                 dual_cipher = dual_cipher_direction(item["operation"], stage)
             flag = OPERATIONS.get(item["operation"])
             if not unexpected and observed_label(item) in ("match", "mismatch"):
-                if (maker := _maker(item)) is not None:
-                    of_products.append((attempt, item, maker))
+                if makers := _makers(item, attempt):
+                    of_products.append((attempt, item, makers))
             if dual_cipher is not None:
                 flag = OPERATIONS[f"C_{dual_cipher}"]
             elif unexpected and "dual_peer_init_ckr" in context and flag is None:
@@ -173,17 +200,30 @@ def _operations(
             if of_products and of_products[-1][1] is item and observed_label(item) == "mismatch":
                 continue  # who gets it depends on the other results
             add_result(attempt, item, mid, flag)
-    for attempt, item, maker in of_products:
+
+    def proved(pair: tuple[int, str]) -> bool:
+        op = operations[pair[0]].get(pair[1])
+        return (
+            op is not None
+            and "mismatch" not in op["recorded"]
+            and bool(op["passed_matches_by_method"].keys() - {"same_provider_round_trip"})
+        )
+
+    for attempt, item, makers in sorted(of_products, key=lambda p: observed_label(p[1])):
         user = _user(item)
-        if user is not None and observed_label(item) == "mismatch":
-            others = _pair(operations, *user)
-            if "mismatch" in others["recorded"] or "match" not in others["passed"]:
-                add_result(attempt, item, *user)
+        if observed_label(item) == "mismatch":
+            chain = [*([] if user is None else [user]), *makers]
+            makers = [next((pair for pair in chain[:-1] if not proved(pair)), chain[-1])]
+            if makers == [user]:
+                add_result(attempt, item, *makers[0])
                 continue
-            follow_ups[user[0]][f"{item['parameters']['input_form']} -> {item['operation']}"] += 1
-        add_result(attempt, item, *maker)
-        checked = _pair(operations, *maker).setdefault("checked_through", Counter())
-        checked[item["operation"]] += 1
+            if user is not None and _maker(item) is not None:
+                made = item["parameters"]["input_form"]
+                follow_ups[user[0]][f"{made} -> {item['operation']}"] += 1
+        for maker in makers:
+            add_result(attempt, item, *maker)
+            checked = _pair(operations, *maker).setdefault("checked_through", Counter())
+            checked[item["operation"]] += 1
     for by_flag in operations.values():
         for op in by_flag.values():
             for key in ("stages", "call_shapes"):

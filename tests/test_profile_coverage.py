@@ -381,6 +381,47 @@ def test_a_wrong_key_is_charged_to_the_function_that_made_it(tmp_path, capsys, e
     assert (said in capsys.readouterr().out) == (ecb == "right")
 
 
+def _together(path, *cases):
+    """Like ``_profile``, with several records for each case."""
+    log = []
+    for facts in cases:
+        log.extend(session(phase("setup"), phase("call", facts=facts), phase("teardown")))
+    return profile_report(capture(path, log))
+
+
+@pytest.mark.parametrize("answer", ["match", "mismatch", "unproved"])
+def test_a_round_trip_checks_both_of_its_calls(tmp_path, answer):
+    """A module that made a wrong signature was said to verify wrongly."""
+    from pkcs11_check.core.characterization.coverage import mechanism_matrix
+    from pkcs11_check.raw.types_std import CKM_ML_DSA
+
+    def of(operation, kind, method=None):
+        item = _receipt(int(CKM_ML_DSA), "CKM_ML_DSA", operation=operation, kind=kind)
+        if method is not None:
+            item["parameters"]["check_method"] = method
+        return item
+
+    kind = "match" if answer == "match" else "mismatch"
+    trip = of("C_Verify", kind, "same_provider_round_trip")
+    known = [] if answer == "unproved" else [[of("C_Verify", "match", "known_answer")]]
+    # The order must not matter, and a verification alone says nothing about a signature.
+    signed = [[of("C_Sign", "not_applicable"), trip], *known]
+    [row] = mechanism_matrix({"A": _together(tmp_path / "log", *signed)})
+    [alone] = mechanism_matrix({"A": _together(tmp_path / "alone", [trip], *known)})
+    sign, verify = (row["profiles"]["A"]["operations"][f] for f in ("CKF_SIGN", "CKF_VERIFY"))
+    assert set(alone["profiles"]["A"]["operations"]) == {"CKF_VERIFY"}
+    assert sign["recorded"] == {"returned": 1} | ({} if answer == "unproved" else {kind: 1})
+    assert (
+        verify["recorded"]
+        == {
+            "match": {"match": 2},
+            "mismatch": {"match": 1},
+            "unproved": {"mismatch": 1},
+        }[answer]
+    )
+    assert sign.get("checked_through") == (None if answer == "unproved" else {"C_Verify": 1})
+
+
 def test_a_run_ends_with_its_result_in_a_few_lines(tmp_path):
     from pkcs11_check.raw import types_std as ck
     from pkcs11_check.report.profile_coverage import short_result

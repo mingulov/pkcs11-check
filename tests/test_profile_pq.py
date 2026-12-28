@@ -15,13 +15,21 @@ from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.core.characterization.observation import valid_observation
+from pkcs11_check.core.characterization.validation import mechanism_text
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import mech_simple, template_from_dict
 from pkcs11_check.raw.recipes import AttrReadResult
+from pkcs11_check.testcases._local_verify import hash_ml_dsa_mu, ml_dsa_local
 from pkcs11_check.testcases.characterization_disposable import probe_pq
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
+from pkcs11_check.testcases.characterization_disposable.probe_pq_vectors import load_positive_vector
 from tests.test_characterization_native_profile import capture, phase, session
+
+
+def _official_hashed_signatures() -> list[str]:
+    path = Path(probe_pq.__file__).with_name("public_mldsa_signatures.json")
+    return list(json.loads(path.read_text(encoding="utf-8"))["vectors"])
 
 
 class PqDouble:
@@ -495,15 +503,61 @@ class PqInteropDouble(PqDouble):
         if mid == ck.CKM_SHA256_HMAC:
             assert key in (13, 14) and self.secret is not None
             answer = hmac.digest(self.secret, bytes(msg[:n]), "sha256")
-        else:
+        elif mid == ck.CKM_ML_DSA:
             assert key == 12 and self.mldsa is not None
             answer = self.mldsa.sign(bytes(msg[:n]), context)
+        else:
+            assert key == 12 and self.mldsa is not None
+            name = mechanism_text(mid).removeprefix("CKM_HASH_ML_DSA").strip("_") or "SHA256"
+            public = self.mldsa.public_key().public_bytes_raw()
+            mu = hash_ml_dsa_mu(public, name, probe_pq.MESSAGE, context=context)
+            answer = self.mldsa.sign_mu(mu)
         if self.mode == "wrong-effect":
             answer = bytes([answer[0] ^ 1]) + answer[1:]
         assert length._obj.value == len(answer)
         out[:] = answer
         self.calls.append("sign")
         return ck.CKR_OK
+
+    def C_Verify(self, s, msg, n, sig, sig_n) -> int:  # noqa: N802
+        self.calls.append("verify")
+        return ck.CKR_SIGNATURE_INVALID if self.mode == "wrong-effect" else ck.CKR_OK
+
+
+@pytest.mark.parametrize("form", ["external-sha256", "named-sha384", "named-shake128"])
+@pytest.mark.parametrize("mode", ["match", "wrong-effect", "bad-delivery"])
+def test_the_host_checks_a_hashed_mldsa_signature(form: str, mode: str) -> None:
+    """Without it, a module that signs and verifies in the same wrong way looks right."""
+    raw = PqInteropDouble(mode)
+    objects = _objects(raw)
+    rows = []
+    try:
+        probe_pq.test_pq_generated_signature(
+            objects, lambda _, row: rows.append(row), "ML-DSA-65", form
+        )
+    finally:
+        objects.close()
+    assert all(valid_observation(row) for row in rows) and not raw.owned
+    made, public, sign, verify = rows
+    assert made["operation"] == "C_GenerateKeyPair" and verify["operation"] == "C_Verify"
+    assert public["parameters"]["input_form"] == "C_GenerateKeyPair.CKM_ML_DSA_KEY_PAIR_GEN"
+    checked = {"match": "match", "wrong-effect": "mismatch", "bad-delivery": "not_applicable"}
+    assert (sign["operation"], sign["oracle"]["comparison"]) == ("C_Sign", checked[mode])
+    assert sign["parameters"].get("check_method") == (
+        None if mode == "bad-delivery" else "independent_implementation"
+    )
+
+
+@pytest.mark.parametrize("vector_id", _official_hashed_signatures())
+def test_the_host_accepts_the_official_hashed_signatures(vector_id: str) -> None:
+    vector = load_positive_vector(int(vector_id), "ml")
+    assert vector.prehash is not None and vector.context is not None
+    name = vector.prehash.replace("SHA2-", "SHA").replace("SHAKE-", "SHAKE").replace("-", "_")
+    mu = hash_ml_dsa_mu(vector.public, name, vector.message, context=vector.context)
+    parameter = probe_pq._SIGNATURES[vector.parameter_set].parameter
+    assert ml_dsa_local(parameter, vector.public, mu, vector.signature, is_mu=True)
+    other = hash_ml_dsa_mu(vector.public, name, vector.message, context=vector.context + b"x")
+    assert not ml_dsa_local(parameter, vector.public, other, vector.signature, is_mu=True)
 
 
 @pytest.mark.parametrize(("param_set", "width"), [("ML-KEM-768", 1088), ("ML-KEM-1024", 1568)])
@@ -533,9 +587,9 @@ def test_mlkem_independent_host_effect_checks_the_actual_output(
     assert observations[-1]["operation"] == "C_Sign"
     assert observations[-1]["parameters"]["check_method"] == "independent_implementation"
     assert observations[-1]["oracle"]["comparison"] == ("match" if mode == "match" else "mismatch")
-    assert observations[-2]["operation"] == (
-        "C_EncapsulateKey" if direction == "encapsulate" else "C_DecapsulateKey"
-    )
+    maker = "C_EncapsulateKey" if direction == "encapsulate" else "C_DecapsulateKey"
+    assert observations[-2]["operation"] == maker
+    assert observations[-1]["parameters"]["input_form"] == f"{maker}.CKM_ML_KEM"
     if direction == "encapsulate":
         assert raw.calls == ["import-public", "encapsulate", "sign-init", "sign"]
     else:

@@ -205,7 +205,7 @@ def _metadata(
         mechanism=None,
         parameters={
             **obs.parameters,
-            "input_form": str(obs.mechanism),
+            "input_form": f"{obs.operation}.{obs.mechanism}",
             "check_method": "public_invariant",
         },
         context={**context, **observed},

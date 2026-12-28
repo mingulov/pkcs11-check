@@ -349,7 +349,8 @@ def test_xeddsa_literal_sign_and_roundtrip_verify_keep_separate_offline_receipts
     assert by_operation["C_Verify"]["ok"]["recorded"] == {"match": 1}
     assert by_operation["C_Verify"]["verify-refused"]["recorded"] == {"mismatch": 1}
     pairs = data["coverage"]["ok"]["operation_pairs"]
-    assert pairs["round_trip_only"] == 1 and pairs["independently_matched"] == 0
+    # The round trip is one check of the signature and of the verification.
+    assert pairs["round_trip_only"] == 2 and pairs["independently_matched"] == 0
     for extra in ([], ["--summary"]):
         assert main([*args, *extra]) == 0
         rendered = capsys.readouterr().out
