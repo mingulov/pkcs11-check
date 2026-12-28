@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKK_AES,
@@ -23,6 +25,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import test_mech_multipart as mech_multipart
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import KeygenRecipe, MechConfig, ParamRecipe
+from tests.test_unnamed_refusals import outcome
 
 
 def _encrypt_entry(*, deterministic: bool = True, auth_tag_included: bool = False) -> MechEntry:
@@ -266,3 +269,74 @@ def test_a_mechanism_that_never_decrypts_is_an_expected_failure(
         _run_ciphertext_check(
             monkeypatch, multi=b"wrong", bad=CKR_DEVICE_ERROR, one_shot_works=False
         )
+
+
+def _check_verification(
+    monkeypatch: pytest.MonkeyPatch, verify: Callable[[list[bytes], bytes], bool]
+) -> str:
+    """The test for wrong signatures, with a module that signs with the bytes ``0000``."""
+    monkeypatch.setattr(mech_multipart, "generate_key_for_sign", lambda *_args: (1, None))
+    monkeypatch.setattr(mech_multipart, "make_mech_param_or_skip", lambda _entry: None)
+    monkeypatch.setattr(mech_multipart, "sign_multipart", lambda *_args, **_kwargs: b"0000")
+    monkeypatch.setattr(mech_multipart, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(
+        mech_multipart, "verify_multipart", lambda *args, **_kwargs: verify(args[4], args[5])
+    )
+    test = mech_multipart.TestMultipartSign().test_wrong_multipart_signature_is_refused
+    return outcome(lambda: test(_session(), _sign_entry()))
+
+
+def test_a_module_that_compares_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    signed: list[bytes] = []
+
+    def verify(parts: list[bytes], signature: bytes) -> bool:
+        signed[:] = signed or [b"".join(parts)]
+        return signature == b"0000" and b"".join(parts) == signed[0]
+
+    assert _check_verification(monkeypatch, verify) == "pass"
+
+
+@pytest.mark.parametrize("looks_at", ["nothing", "the length", "the data", "the signature"])
+def test_a_module_that_does_not_compare_all_fails(
+    monkeypatch: pytest.MonkeyPatch, looks_at: str
+) -> None:
+    """Such a module calls each genuine signature valid, so only a wrong one shows the fault."""
+    signed: list[list[bytes]] = []
+
+    def verify(parts: list[bytes], signature: bytes) -> bool:
+        signed.append(parts)
+        if looks_at == "the data":
+            return parts == signed[0]
+        return signature == b"0000" if looks_at == "the signature" else len(signature) == 4
+
+    assert _check_verification(monkeypatch, verify) == "fail"
+    (record,) = classification.get_records()
+    assert (record.reason, record.kind) == ("accepted_invalid", "crypto")
+    assert (record.operation, record.mechanism) == ("C_VerifyFinal", "CKM_AES_CMAC")
+
+
+def test_only_the_third_part_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    signed: list[list[bytes]] = []
+
+    def verify(parts: list[bytes], signature: bytes) -> bool:
+        signed.append(parts)
+        return signature == b"0000" and parts[:2] == signed[0][:2] and parts[3:] == signed[0][3:]
+
+    assert _check_verification(monkeypatch, verify) == "fail"
+
+
+def test_a_poor_code_for_a_wrong_signature_is_an_expected_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def verify(_parts: list[bytes], signature: bytes) -> bool:
+        if signature == b"0000":
+            return True
+        raise CkrAssertionError("refused", int(CKR_GENERAL_ERROR), "C_VerifyFinal")
+
+    assert _check_verification(monkeypatch, verify) == "xfail"
+
+
+def test_the_text_names_the_function_that_signed(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _check_verification(monkeypatch, lambda _parts, _signature: False) == "fail"
+    (record,) = classification.get_records()
+    assert "from C_SignFinal of this module" in str(record.summary)

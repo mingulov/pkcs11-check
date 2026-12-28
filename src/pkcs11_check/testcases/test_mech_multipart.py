@@ -9,7 +9,7 @@ Test patterns:
 - Other supported modes: multipart decryption recovers the one-shot input, and one-shot
   decryption recovers the multipart input.
 - Sign: C_SignUpdate chunks -> C_SignFinal, result matches C_Sign (deterministic mechs)
-- Verify: C_VerifyUpdate chunks -> C_VerifyFinal, validates multipart sig
+- Verify: C_VerifyUpdate chunks -> C_VerifyFinal, validates multipart sig and refuses a wrong one
 - Digest: C_DigestUpdate chunks -> C_DigestFinal, result matches C_Digest
 
 Selector-backed multipart fixtures cover multi-part capability. Runtime guards
@@ -39,6 +39,7 @@ from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKM
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._signature_policy import require_rejected, signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import assert_correct
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
@@ -394,8 +395,70 @@ class TestMultipartSign:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:multipart-verify"):
                     return
             require_verified(
-                ok, mechanism=mech_id, operation="C_VerifyFinal", detail={"signature": sig.hex()}
+                ok,
+                mechanism=mech_id,
+                operation="C_VerifyFinal",
+                made_by="C_SignFinal of this module",
+                detail={"signature": sig.hex()},
             )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, sign_key)
+            if verify_key is not None:
+                destroy_quietly(rs.raw, rs.sh, verify_key)
+
+    def test_wrong_multipart_signature_is_refused(
+        self, p11_module_session: RawSession, mech_multipart_sign_entry: MechEntry
+    ) -> None:
+        """C_VerifyFinal looks at the signature and at each part of the data.
+
+        The genuine signature is first, so the refusal of the others is not for another reason.
+        """
+        rs, entry = p11_module_session, mech_multipart_sign_entry
+        assert entry.config is not None
+        mech_id, name = CKM(entry.mech_id), entry.mech_name
+        sign_key, verify_key = generate_key_for_sign(rs, entry, entry.config)
+        try:
+            mech_param = make_mech_param_or_skip(entry)
+            parts = [bytes([number]) * 32 for number in range(4)]
+            try:
+                signature = sign_multipart(
+                    rs.raw, rs.sh, sign_key, mech_id, parts, mech_param=mech_param
+                )
+            except AssertionError as exc:
+                if claim_refusal_passes(exc, rs, probe_key=f"{name}:multipart-sign"):
+                    return
+
+            def verify(data: list[bytes], signature: bytes) -> bool:
+                key = sign_key if verify_key is None else verify_key
+                return verify_multipart(
+                    rs.raw, rs.sh, key, mech_id, data, signature, mech_param=mech_param
+                )
+
+            try:
+                genuine = verify(parts, signature)
+            except AssertionError as exc:
+                if claim_refusal_passes(exc, rs, probe_key=f"{name}:multipart-verify"):
+                    return
+            require_verified(
+                genuine,
+                mechanism=mech_id,
+                operation="C_VerifyFinal",
+                made_by="C_SignFinal of this module",
+            )
+            changed = signature[:-1] + bytes([signature[-1] ^ 1])
+            wrong = {"a signature with one other bit": (parts, changed)}
+            for number in range(len(parts)):
+                data = list(parts)
+                data[number] = data[number][:-1] + b"\xff"
+                wrong[f"a signature for data with another part {number + 1}"] = data, signature
+            for what, (data, given) in wrong.items():
+                try:
+                    accepted = verify(data, given)
+                except AssertionError as exc:
+                    accepted = signature_rejected_or_xfail(exc, f"{name}: {what}")
+                require_rejected(
+                    accepted, what=what, mechanism=f"CKM_{name}", operation="C_VerifyFinal"
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, sign_key)
             if verify_key is not None:
