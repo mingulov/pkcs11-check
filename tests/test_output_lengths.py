@@ -354,7 +354,7 @@ def test_the_monte_carlo_loop_does_not_fall_back_without_a_word(claimed: int) ->
 
     rs.raw.claimed = len(_DATA)
     assert monte_carlo._mct_update_part(rs, "C_EncryptUpdate", _DATA) == bytes(len(_DATA))
-    assert not monte_carlo._mct_finish(rs, "C_EncryptFinal")
+    assert monte_carlo._mct_finish(rs, "C_EncryptFinal") == len(_DATA)
     rs.raw.claimed = 0
-    assert monte_carlo._mct_update_part(rs, "C_EncryptUpdate", _DATA) is None
-    assert monte_carlo._mct_finish(rs, "C_EncryptFinal")
+    assert monte_carlo._mct_update_part(rs, "C_EncryptUpdate", _DATA) == b""
+    assert monte_carlo._mct_finish(rs, "C_EncryptFinal") == 0

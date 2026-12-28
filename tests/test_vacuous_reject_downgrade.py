@@ -82,7 +82,7 @@ def _vec_invalid_gcm() -> dict[str, Any]:
 def _wire_not_operational(monkeypatch: pytest.MonkeyPatch) -> None:
     """Both the vector decrypt and the canonical probe refuse -> NOT_OPERATIONAL.
 
-    The reject code must be in ``_GCM_DATA_REJECTS`` so the vector enters the
+    The reject code must be in ``_AEAD_DATA_REJECTS`` so the vector enters the
     invalid-tag reject branch (the path Task 8 downgrades); the same clean
     rejection makes the canonical probe NOT_OPERATIONAL.
     """
@@ -149,14 +149,11 @@ def _vec_invalid_ccm() -> dict[str, Any]:
 
 
 def test_ccm_invalid_reject_on_dead_mech_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """AES-CCM invalid-tag reject on a NOT_OPERATIONAL mech -> vacuous xfail.
-
-    ``CKR_DEVICE_ERROR`` is in ``_CCM_DATA_REJECTS`` but NOT in ``_GCM_DATA_REJECTS``,
-    pinning the guard-set difference between the two sibling sites.
-    """
+    """AES-CCM invalid-tag reject on a NOT_OPERATIONAL mech -> vacuous xfail."""
 
     def refuse(*_a: Any, **_k: Any) -> bytes:
-        raise CkrAssertionError("Unexpected CK_RV CKR_DEVICE_ERROR", int(CKR_DEVICE_ERROR))
+        code = CKR_ENCRYPTED_DATA_INVALID
+        raise CkrAssertionError("Unexpected CK_RV CKR_ENCRYPTED_DATA_INVALID", int(code))
 
     monkeypatch.setattr(aead, "_import_aes_key", lambda *a, **k: 7)
     monkeypatch.setattr(aead, "destroy_quietly", lambda *a, **k: None)

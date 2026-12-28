@@ -17,16 +17,13 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.pack_mechanisms import mech_hash_sign_context
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_keypair,
     sign_single,
     verify_single,
 )
 from pkcs11_check.raw.types_std import (
-    CKA_PARAMETER_SET,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
@@ -55,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
@@ -99,24 +97,15 @@ def _skip_if_no(rs: Any, mech_name: str) -> None:
         pytest.skip(f"CKM_{mech_name} not supported by module")
 
 
-def _generate_slh_dsa_keypair(rs: Any, param_set: int | None = None) -> tuple[int, int]:
-    """Generate an SLH-DSA key pair for HashSLH-DSA sign/verify."""
-    effective_param = param_set if param_set is not None else CKP_SLH_DSA_SHA2_128S
-    return gen_keypair(
+def _generate_slh_dsa_keypair(rs: Any) -> tuple[int, int]:
+    """An SLH-DSA key pair of SHA2-128s, or of another parameter set that the token has."""
+    return gen_pqc_keypair(
         rs.raw,
         rs.sh,
         CKM_SLH_DSA_KEY_PAIR_GEN,
-        pub_base=[attr_ulong(CKA_PARAMETER_SET, effective_param)],
-        priv_base=[],
-        public_attrs={
-            CKA_VERIFY: True,
-            CKA_TOKEN: False,
-        },
-        private_attrs={
-            CKA_SIGN: True,
-            CKA_TOKEN: False,
-        },
-        pub_skip={CKA_PARAMETER_SET},
+        CKP_SLH_DSA_SHA2_128S,
+        {CKA_VERIFY: True, CKA_TOKEN: False},
+        {CKA_SIGN: True, CKA_TOKEN: False},
     )
 
 

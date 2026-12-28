@@ -355,7 +355,7 @@ def _mct_dec_next_input(
     return output_history[j - 2]
 
 
-_reported_multipart_faults: set[tuple[str, int]] = set()
+_reported_multipart_faults: set[tuple[str, int | str]] = set()
 _unraised_multipart_faults: list[Classification] = []
 
 
@@ -387,6 +387,35 @@ def _note_multipart_fault(function: str, rv: int) -> None:
     )
 
 
+def _note_multipart_length(update_fn: str, final_fn: str, given: int, wanted: int) -> None:
+    """Record once that a stream in several parts gives its bytes late, or not all of them.
+
+    For CFB and OFB each call gives as many bytes as it takes, and there is no last part
+    (PKCS#11 v3.2, tables 109 and 110). Bytes that come later are only a deviation.
+    """
+    key = update_fn, "late" if given == wanted else "length"
+    if key in _reported_multipart_faults:
+        return
+    _reported_multipart_faults.add(key)
+    label = f"{update_fn} in a chain of AES calls"
+    if given == wanted:
+        summary = f"{label} held bytes back, and {final_fn} gave them; single calls are used"
+    else:
+        summary = f"{label} and {final_fn} gave {given} bytes for {wanted} bytes of input"
+    _unraised_multipart_faults.append(
+        record_as(
+            "honest_deviation" if given == wanted else "wrong_result",
+            kind="crypto",
+            label=label,
+            operation=update_fn,
+            expected=wanted,
+            actual=given,
+            spec_ref="PKCS#11 v3.2, tables 109 and 110",
+            summary=f"{summary} (reported once)",
+        )
+    )
+
+
 def _raise_multipart_faults() -> None:
     """Raise what was recorded, when the vector itself is checked."""
     faults = list(_unraised_multipart_faults)
@@ -399,7 +428,10 @@ def _mct_update_part(
     update_fn: str,
     chunk: bytes,
 ) -> bytes | None:
-    """Run one multipart Update chunk, returning None for clean fallback CKRs."""
+    """Run one multipart Update chunk, returning None for clean fallback CKRs.
+
+    The output can have another length than the input.
+    """
     try:
         fn = getattr(rs.raw, update_fn)
     except AttributeError:
@@ -413,27 +445,26 @@ def _mct_update_part(
         _note_multipart_fault(update_fn, rv)
         return None
     expect_rv(rv, CKR_OK)
-    output = output_bytes(update_fn, out_buf, out_len.value)
-    return output if len(output) == len(chunk) else None
+    return output_bytes(update_fn, out_buf, out_len.value)
 
 
 def _mct_finish(
     rs: Any,
     final_fn: str,
-) -> bool:
-    """Finish a multipart stream. True means no tail output and no fallback needed."""
+) -> int | None:
+    """Finish a multipart stream: the length of its last part, or None for a clean refusal."""
     try:
         fn = getattr(rs.raw, final_fn)
     except AttributeError:
-        return False
+        return None
     out_buf = (ctypes.c_ubyte * 256)()
     out_len = CK_ULONG(256)
     rv = fn(rs.sh, out_buf, byref(out_len))
     if lists_refusal(rv, _MCT_MULTIPART_FALLBACK_RVS):
         _note_multipart_fault(final_fn, rv)
-        return False
+        return None
     expect_rv(rv, CKR_OK)
-    return not output_bytes(final_fn, out_buf, out_len.value)
+    return len(output_bytes(final_fn, out_buf, out_len.value))
 
 
 def _begin_chain(case: VectorCase | None) -> None:
@@ -470,16 +501,25 @@ def _run_mct_multipart_stream(
     try:
         chunk = first_input
         output_history: list[bytes] = []
+        taken = 0
         for j in range(_MCT_ITERATIONS):
             out = _mct_update_part(rs, update_fn, chunk)
             if out is None:
                 _cancel_operation(rs.raw, rs.sh, cancel_flag)
                 return None
             output_history.append(out)
+            taken += len(chunk)
+            if len(out) != len(chunk):
+                break  # the next input depends on the missing bytes
             if j + 1 < _MCT_ITERATIONS:
                 chunk = next_input_func(mech_constant, j + 1, initial_iv, output_history)
-        if not _mct_finish(rs, final_fn):
+        last_part = _mct_finish(rs, final_fn)
+        if last_part is None:
             _cancel_operation(rs.raw, rs.sh, cancel_flag)
+            return None
+        if last_part or len(output_history[-1]) != len(chunk):
+            given = sum(map(len, output_history)) + last_part
+            _note_multipart_length(update_fn, final_fn, given, taken)
             return None
         return output_history[-1]
     except BaseException:

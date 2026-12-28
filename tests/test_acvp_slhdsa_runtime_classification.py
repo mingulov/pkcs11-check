@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check._vector_effect import VectorCase
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -99,21 +100,30 @@ def _keygen_vec() -> dict[str, Any]:
     }
 
 
-def test_slhdsa_import_broad_reject_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("least", "wanted"), [(32, pytest.xfail), (48, pytest.skip)])
+def test_slhdsa_import_broad_reject_is_xfail(
+    monkeypatch: pytest.MonkeyPatch, least: int, wanted: Any
+) -> None:
     """A broad import-unsupported CKR (CKR_ATTRIBUTE_VALUE_INVALID) on advertised
-    SLH-DSA -> xfail (advertised but not operational), not skip."""
+    SLH-DSA -> xfail (advertised but not operational), not skip. But a token whose
+    C_GetMechanismInfo begins at 48 bytes never offered this key of 32 bytes."""
+    info = {"min_key_size": least, "max_key_size": 64}
+    monkeypatch.setattr(recipes, "get_mechanism_info", lambda *_args: info)
     monkeypatch.setattr(
         test_acvp_slhdsa, "import_pqc_private_key", _ckr(int(CKR_ATTRIBUTE_VALUE_INVALID))
     )
     monkeypatch.setattr(test_acvp_slhdsa, "destroy_quietly", lambda *_args: None)
 
-    try:
-        with pytest.raises(pytest.xfail.Exception, match="advertised but not operational"):
-            test_acvp_slhdsa.test_slhdsa_keygen(
-                _session(), "keyGen-SLH-DSA-SHA2-128f-tc1", _keygen_vec(), VectorCase()
-            )
-    except pytest.skip.Exception as exc:
-        pytest.fail(f"skipped instead of xfailing: {exc}")
+    with pytest.raises((pytest.xfail.Exception, pytest.skip.Exception)) as caught:
+        test_acvp_slhdsa.test_slhdsa_keygen(
+            SimpleNamespace(**vars(_session()), slot_id=0),
+            "keyGen-SLH-DSA-SHA2-128f-tc1",
+            _keygen_vec(),
+            VectorCase(),
+        )
+    assert type(caught.value) is wanted.Exception
+    text = "advertised but not operational" if least == 32 else "not 32 bytes"
+    assert text in str(caught.value)
 
 
 def test_slhdsa_import_function_failed_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:

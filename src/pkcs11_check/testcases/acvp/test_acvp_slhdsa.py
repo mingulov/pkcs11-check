@@ -60,6 +60,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._operability import not_operational_reason
+from pkcs11_check.testcases._parameter_sets import skip_if_never_offered
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
@@ -148,14 +149,18 @@ _SLHDSA_RUNTIME_REJECT_RVS = (
 )
 
 
-def _xfail_if_import_not_operational(exc: AssertionError, label: str) -> None:
+def _xfail_if_import_not_operational(rs: Any, exc: AssertionError, kind: str, name: str) -> None:
     """Advertised SLH-DSA whose canonical key import is refused -> xfail.
 
     A clean import reject (any code in ``_PQC_IMPORT_NOT_OPERATIONAL_RVS``) on an
     advertised mechanism is "advertised but not operational" per the
     classification model -- recorded as xfail, never hidden as skip. A non-CKR
-    AssertionError (harness/ctypes bug) propagates.
+    AssertionError (harness/ctypes bug) propagates. A key that the token never offered, by its
+    own C_GetMechanismInfo, is a missing capability.
     """
+    label = f"{kind} key ({name})"
+    sizes = frozenset(_SLH_DSA_PUBKEY_LEN.values())
+    skip_if_never_offered(rs, int(CKM_SLH_DSA), exc, _SLH_DSA_PUBKEY_LEN[name], sizes)
     if isinstance(exc, CkrAssertionError) and is_known_refusal(
         exc, _PQC_IMPORT_NOT_OPERATIONAL_RVS
     ):
@@ -668,7 +673,7 @@ def test_slhdsa_keygen(
                 attrs={CKA_SIGN: True},
             )
         except AssertionError as exc:
-            _xfail_if_import_not_operational(exc, f"private key ({vec['param_name']})")
+            _xfail_if_import_not_operational(rs, exc, "private", vec["param_name"])
 
         try:
             # Import the expected public key
@@ -681,7 +686,7 @@ def test_slhdsa_keygen(
                 attrs={CKA_VERIFY: True},
             )
         except AssertionError as exc:
-            _xfail_if_import_not_operational(exc, f"public key ({vec['param_name']})")
+            _xfail_if_import_not_operational(rs, exc, "public", vec["param_name"])
 
         try:
             # Test sign/verify roundtrip to verify keypair consistency
@@ -729,7 +734,7 @@ def test_slhdsa_sigver(
                 attrs={CKA_VERIFY: True},
             )
         except AssertionError as exc:
-            _xfail_if_import_not_operational(exc, f"public key ({vec['param_name']})")
+            _xfail_if_import_not_operational(rs, exc, "public", vec["param_name"])
 
         # Verify the signature, passing context when non-empty
         context = vec.get("context", b"")
@@ -815,7 +820,7 @@ def test_slhdsa_siggen(
                 attrs={CKA_SIGN: True},
             )
         except AssertionError as exc:
-            _xfail_if_import_not_operational(exc, f"private key ({vec['param_name']})")
+            _xfail_if_import_not_operational(rs, exc, "private", vec["param_name"])
 
         # Sign with the vector's context, mirroring sigVer: non-empty context
         # selects CK_SIGN_ADDITIONAL_CONTEXT, pure vectors keep NULL params.
@@ -868,7 +873,7 @@ def test_slhdsa_siggen(
                     attrs={CKA_VERIFY: True},
                 )
             except AssertionError as exc:
-                _xfail_if_import_not_operational(exc, f"public key ({vec['param_name']})")
+                _xfail_if_import_not_operational(rs, exc, "public", vec["param_name"])
 
             try:
                 verified = verify_single(

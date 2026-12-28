@@ -31,7 +31,6 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CCM,
     CKM_AES_GCM,
     CKR_AEAD_DECRYPT_FAILED,
-    CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
@@ -56,14 +55,11 @@ CKM_AES_GCM_SIV = CKM(0x80000100, "CKM_AES_GCM_SIV")
 # Clean codes a module may use to reject AEAD ciphertext whose tag does not
 # authenticate -- the expected PASS for invalid-tag vectors. On a VALID-tag
 # vector they are only a tag-auth finding if canonical decrypt works.
-_GCM_DATA_REJECTS = (
+_AEAD_DATA_REJECTS = (
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_AEAD_DECRYPT_FAILED,
 )
-# Some modules report tag-auth failure as CKR_DEVICE_ERROR (an OpenSSL-failure
-# fallback) -- accepted as an invalid-tag rejection for CCM, as before.
-_CCM_DATA_REJECTS = _GCM_DATA_REJECTS + (CKR_DEVICE_ERROR,)
 
 # --- Canonical operability probe (triage H2) ---------------------------------
 # One canonical known-answer operation per (mechanism, direction) per process
@@ -315,7 +311,7 @@ def run_gcm_decrypt_test(
                 mech_param=gcm_param,
             )
         except CkrAssertionError as exc:
-            if not test_passed and is_known_error(exc, _GCM_DATA_REJECTS):
+            if not test_passed and is_known_error(exc, _AEAD_DATA_REJECTS):
                 xfail_vacuous_reject(
                     _aead_operability(rs, "AES_GCM", "decrypt"),
                     label=f"{vec_id}: AES_GCM decrypt invalid-tag reject",
@@ -493,7 +489,7 @@ def run_ccm_decrypt_test(
                 mech_param=ccm_param,
             )
         except CkrAssertionError as exc:
-            if not test_passed and is_known_error(exc, _CCM_DATA_REJECTS):
+            if not test_passed and is_known_error(exc, _AEAD_DATA_REJECTS):
                 xfail_vacuous_reject(
                     _aead_operability(rs, "AES_CCM", "decrypt"),
                     label=f"{vec_id}: AES_CCM decrypt invalid-tag reject",
