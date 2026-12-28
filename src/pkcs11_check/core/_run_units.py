@@ -82,6 +82,10 @@ class RanBy:
     run_ids: list[str]
 
 
+#: In ``FileRunState.interrupted``: a resumed run found fewer records than had been saved.
+RECORDS_LOST = -1
+
+
 @dataclass
 class FileRunState:
     """Persistent state for resumable isolated runs."""
@@ -95,6 +99,8 @@ class FileRunState:
     # What the runner itself knows about a unit's crashes and hangs: the entries of the tests
     # and the counts. The report log of a dead process does not say how the process ended.
     dead_tests: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The size of the saved records of each unit that an interrupt cut off, or RECORDS_LOST.
+    interrupted: dict[str, int] = field(default_factory=dict)
     # Attempts superseded by daemon recovery remain visible here even though their ordinary
     # results are removed before retry.  Keep this as JSON-shaped data for legacy state files and
     # forward-compatible additions to the recovery evidence contract.

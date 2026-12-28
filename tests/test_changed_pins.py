@@ -370,7 +370,9 @@ def test_a_test_that_is_cut_off_ends_the_run(
     with pytest.raises(_Stop):
         _run(monkeypatch, token, "C_SetPIN", SO_PIN)
     assert token.wrong == 0 and changed_pins.why_stopped() is not None
-    assert len(changed_pins.left(tmp_path)) == 1
+    (text,) = changed_pins.left(tmp_path)
+    assert "may be" in text and "it still has the configured one" in text
+    assert "--pin" not in text  # it can be a wrong try
 
 
 # --- calls with a NULL PIN ---

@@ -8,6 +8,7 @@ have to do, and the comparison says that the names are not known.
 
 from __future__ import annotations
 
+import functools
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -138,13 +139,42 @@ def _skipped_without_a_test(unit: Mapping[str, Any]) -> bool:
     )
 
 
+def _with_known_files(
+    normalize: Callable[[str], str], units: Iterable[Mapping[str, Any]]
+) -> Callable[[str], str]:
+    """Give a test the path that the results have for its file.
+
+    Pytest names a test from its own root, which can be ``/`` or a folder in between, while a
+    target has the path that the user gave. So one of the two paths is the end of the other.
+    The files of pkcs11-check itself have one name in both.
+    """
+    targets = {normalize(str(unit.get("target", ""))).partition("::")[0] for unit in units}
+    known = {f"/{name.replace('\\', '/').strip('/')}": name for name in targets if name}
+
+    @functools.cache
+    def file_of(name: str) -> str:
+        path = f"/{name.replace('\\', '/').strip('/')}"
+        if name in targets:
+            return name
+        if ends := [each for each in known if path.endswith(each)]:
+            return known[max(ends, key=len)]
+        longer = [each for each in known if each.endswith(path)]
+        return known[longer[0]] if len(longer) == 1 else name
+
+    def named(nodeid: str) -> str:
+        file, sep, test = normalize(nodeid).partition("::")
+        return file_of(file) + sep + test if file else nodeid
+
+    return named
+
+
 class CaseSide:
     """The tests of one results file, for each test file."""
 
     def __init__(self, data: Mapping[str, Any], results: Path, normalize: Callable[[str], str]):
         self.files: dict[str, _File] = {}
         self.problem = ""
-        self._normalize = normalize
+        self._normalize = _with_known_files(normalize, data.get("units", []))
         self.log = results.with_name("report.jsonl")
         self.same_run = log_is_of_this_run(data, self.log)
         self.log_used = False
@@ -152,7 +182,7 @@ class CaseSide:
         for unit in data.get("units", []):
             if unit_has_no_test(unit):
                 continue
-            name = normalize(str(unit.get("target", ""))).partition("::")[0]
+            name = self._normalize(str(unit.get("target", ""))).partition("::")[0]
             file = self.files.setdefault(name, _File())
             counts = unit.get("counts")
             if isinstance(counts, Mapping):

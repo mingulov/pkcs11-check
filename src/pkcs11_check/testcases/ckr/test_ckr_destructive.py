@@ -342,6 +342,25 @@ def _assess_sacrificial_reset(trace: token_admin.AdminTrace) -> list[Classificat
                     detail=detail,
                 )
             )
+    new_label = dict(trace.labels).get("after_reset_init_token")
+    if new_label is not None and new_label != token_admin.RESET_TOKEN_LABEL:
+        given = token_admin.RESET_TOKEN_LABEL.decode("ascii")
+        shown = new_label.decode("utf-8", "backslashreplace")
+        records.append(
+            record_as(
+                "wrong_result",
+                kind="metadata",
+                label=f"{label}: after_reset_init_token",
+                operation="C_InitToken",
+                mechanism=None,
+                inherit_mechanism=False,
+                expected=given,
+                actual=shown,
+                summary=f"{label}: C_InitToken was given the label {given!r} and returned "
+                f"CKR_OK, but the token has the label {shown!r}",
+                detail=detail,
+            )
+        )
     after_reset = by_flag.get("after_reset_init_token")
     if after_reset is not None and not (after_reset & int(CKF_TOKEN_INITIALIZED)):
         records.append(

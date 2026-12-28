@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SESSION_COUNT,
     CKR_TOKEN_RESOURCE_EXCEEDED,
+    CKR_USER_NOT_LOGGED_IN,
     CKS_RO_PUBLIC_SESSION,
     CKS_RO_USER_FUNCTIONS,
     CKS_RW_PUBLIC_SESSION,
@@ -734,12 +735,21 @@ def _look_at_the_pins(group: Group) -> None:
 
 
 def _random_alone(group: Group, one: Process) -> None:
-    group.found["drawn"] = group.all([one], "random")
+    """A token may want a login first. Then each process logs in."""
+    answers = group.raw_answers([one], "random")
+    if answers[0].get("rv") == CKR_USER_NOT_LOGGED_IN:
+        group.found["random_after_login"] = True
+        group.all([one], "login")
+        answers = group.raw_answers([one], "random")
+    group.found["drawn"] = group.values(answers)
 
 
 def _random_numbers(group: Group, _rounds: int, _seconds: float) -> None:
     """The first numbers of each process, for a generator may begin at the same place in each."""
-    group.found["drawn"] += group.all(group.members[1:], "random")
+    others = group.members[1:]
+    if group.found.get("random_after_login"):
+        group.all(others, "login")
+    group.found["drawn"] += group.all(others, "random")
 
 
 def _one_is_killed(group: Group, rounds: int, seconds: float) -> None:

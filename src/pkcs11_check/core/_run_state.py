@@ -406,6 +406,12 @@ def _reconcile_recovery_attempts(
             _delete_unit_report_record_cache(path, target)
 
 
+def _load_sizes(raw: object) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    return {unit: size for unit, size in raw.items() if type(size) is int}
+
+
 def _load_dead_tests(raw: object) -> dict[str, dict[str, Any]]:
     """Read the remembered crashes and hangs; a damaged part is left out."""
     found: dict[str, dict[str, Any]] = {}
@@ -540,6 +546,7 @@ def load_run_state(path: Path, *, look_only: bool = False) -> FileRunState | Non
             and observations_well_formed
         ),
         dead_tests=_load_dead_tests(raw.get("dead_tests")),
+        interrupted=_load_sizes(raw.get("interrupted")),
         attempt_history=attempt_history,
         recovery_events=recovery_events,
         counters_dir=raw_counters_dir if isinstance(raw_counters_dir, str) else None,
@@ -597,6 +604,8 @@ def save_run_state(path: Path, state: FileRunState) -> None:
     }
     if state.dead_tests:
         payload["dead_tests"] = state.dead_tests
+    if state.interrupted:
+        payload["interrupted"] = state.interrupted
     if state.data_used is not None:
         payload["data_used"] = state.data_used
     if state.run_ids:
