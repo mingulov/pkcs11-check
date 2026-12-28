@@ -161,34 +161,34 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # each with its own operation. No unsafe state.
 # Two calls through a function pointer go through process_log.call, so they are no sites now.
 _PINNED = CensusDigest(
-    total=3401,
-    candidate_total=2738,
-    file_total=412,
+    total=3409,
+    candidate_total=2746,
+    file_total=413,
     statuses=(
         ("explicit_mechanism_grouping", 856),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 663),
         ("safe_mechanism_free_readback", 343),
-        ("unresolved", 1483),
+        ("unresolved", 1491),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6514),
+        ("explicit_mechanism_grouping", 6515),
         ("explicit_mechanism_readback", 385),
         ("non_readback", 2612),
         ("safe_mechanism_free_readback", 4254),
-        ("unresolved", 5535),
+        ("unresolved", 5554),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="e957210f2a076bdb48463da393e85bbf93df2d505fd8d8e89a35909d5bc62cc6",
-    candidate_digest="ea528277997c6635ca3787ba6bcca0b86389afef5f004e2b584a902e9c9e47e0",
+    digest="fcdee5611672aefdb4188cf43a46d274138fa2843666dc1756e81530afd5d54c",
+    candidate_digest="45967d4ca880add98af8d6160660486267e6d962c881b254d71b73a0ff240fb7",
     direct_emitter_census=(
         ("assert_correct", 375),
         ("classify", 620),
-        ("fail_as", 762),
+        ("fail_as", 763),
         ("record_as", 573),
-        ("xfail_as", 525),
+        ("xfail_as", 526),
     ),
 )
 
