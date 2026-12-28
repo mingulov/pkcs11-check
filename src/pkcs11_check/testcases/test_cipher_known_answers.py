@@ -6,7 +6,7 @@ counter carries or ends, and authenticated encryption with the data in parts.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -67,9 +67,11 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._known_answers import without_an_answer
 from pkcs11_check.testcases.conftest import (
+    AEAD_CHANGED_DATA_RVS,
     assert_correct,
     classify_negative_rv,
     import_secret_key_negotiated,
+    reject_or_classify,
 )
 
 pytestmark = pytest.mark.kat
@@ -390,25 +392,40 @@ OTHERS = (
     ),
 )
 
-#: The modes of AES without a tag, and CBC with padding: the same text without its last 4 bytes.
-IN_PARTS = (
-    *(case for case in PUBLISHED if case.key_type == CKK_AES),
-    CipherCase(
-        "AES-CBC-PAD",
-        "NIST SP 800-38A appendix F, with the padding of PKCS #7",
-        CKM_AES_CBC_PAD,
-        CKK_AES,
-        _SP800_38A_KEY,
-        lambda: mech_bytes(CKM_AES_CBC_PAD, _SP800_38A_IV),
-        _SP800_38A_TEXT[:60],
-        _hex(
-            "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2"
-            "73bed6b8e3c1743b7116e69e222295162c509bd396148c7ce205978abae9ee61"
-        ),
+#: The text of SP 800-38A without its last 4 bytes, so that there is something to pad.
+AES_CBC_PAD = CipherCase(
+    "AES-CBC-PAD",
+    "NIST SP 800-38A appendix F, with the padding of PKCS #7",
+    CKM_AES_CBC_PAD,
+    CKK_AES,
+    _SP800_38A_KEY,
+    lambda: mech_bytes(CKM_AES_CBC_PAD, _SP800_38A_IV),
+    _SP800_38A_TEXT[:60],
+    _hex(
+        "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2"
+        "73bed6b8e3c1743b7116e69e222295162c509bd396148c7ce205978abae9ee61"
     ),
 )
+#: The modes of AES without a tag, and CBC with padding.
+IN_PARTS = (*(case for case in PUBLISHED if case.key_type == CKK_AES), AES_CBC_PAD)
 #: Below, at and above the size of a block. A text of 64 bytes always has more than two parts.
 PART_SIZES = (1, 15, 16, 17)
+
+
+def _changed_messages() -> Iterator[tuple[CipherCase, str, bytes]]:
+    """Messages that a module must refuse, with what is wrong with each."""
+    for case in AEAD:
+        sealed = case.ciphertext
+        yield case, "a changed tag", sealed[:-1] + bytes([sealed[-1] ^ 1])
+        yield case, "changed text", bytes([sealed[0] ^ 1]) + sealed[1:]
+    # In CBC mode, a change of the block before the last one changes the same bits of the last.
+    case = AES_CBC_PAD
+    sealed, padding = case.ciphertext, 16 - len(case.plaintext) % 16
+    message = sealed[:-17] + bytes([sealed[-17] ^ padding]) + sealed[-16:]
+    yield case, "padding of 0 bytes", message
+
+
+CHANGED = tuple(_changed_messages())
 
 _Cipher = Callable[[Any, int, PackedMechanism, bytes], bytes]
 
@@ -507,6 +524,53 @@ def test_cipher_in_parts(p11_raw_session: Any, case: CipherCase, size: int) -> N
         CKR_DATA_LEN_RANGE,
         CKR_ENCRYPTED_DATA_LEN_RANGE,
     )
+
+
+@pytest.mark.parametrize(
+    ("case", "what", "message"),
+    CHANGED,
+    ids=[f"{case.name}-{what.replace(' ', '-')}" for case, what, _message in CHANGED],
+)
+def test_changed_message_in_parts_is_refused(
+    p11_raw_session: Any, case: CipherCase, what: str, message: bytes
+) -> None:
+    """The check of the tag or of the padding is the work of C_DecryptFinal.
+
+    A session of its own: a module without this may not end the operation that it began.
+    """
+    rs, name = p11_raw_session, str(case.mechanism)
+    key, label = _import_key(rs, case), f"{case.name}: decryption in parts"
+    # A module may give no text at all before it has checked the tag.
+    decrypt = _in_parts(decrypt_multipart, 16, final_size_hint=len(message) + 16)
+    no_parts = CKR_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_LEN_RANGE, CKR_OPERATION_NOT_INITIALIZED
+    try:
+        with without_an_answer(label, *no_parts):
+            text = decrypt(rs, key, case.parameter(), case.ciphertext)
+        assert_correct(
+            actual=text,
+            expected=case.plaintext,
+            label=label,
+            operation="C_Decrypt",
+            mechanism=name,
+            source=case.source,
+            vector_id=case.name,
+        )
+        refused: AssertionError | None = None
+        try:
+            decrypt(rs, key, case.parameter(), message)
+        except CkrAssertionError as exc:
+            exc.had_wrong_data()
+            refused = exc
+        reject_or_classify(
+            refused,
+            AEAD_CHANGED_DATA_RVS,
+            label=f"{label} of a message with {what}",
+            kind="crypto",
+            operation="C_DecryptFinal",
+            mechanism=name,
+        )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
 
 
 @pytest.mark.parametrize("size", [1, 16, 17])

@@ -17,7 +17,11 @@ from cryptography.hazmat.primitives.padding import PKCS7
 
 from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKR_DATA_LEN_RANGE
+from pkcs11_check.raw.types_std import (
+    CKR_DATA_LEN_RANGE,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_GENERAL_ERROR,
+)
 from pkcs11_check.testcases import test_cipher_known_answers as known
 from pkcs11_check.testcases.test_cipher_known_answers import (
     AEAD,
@@ -210,3 +214,47 @@ def test_a_module_may_want_whole_blocks(monkeypatch: pytest.MonkeyPatch) -> None
     rs = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
     assert outcome(lambda: known.test_cipher_in_parts(rs, IN_PARTS[0], 15)) == "xfail"
     assert classification.get_records()
+
+
+def test_the_changed_messages_are_wrong() -> None:
+    changed = {(case.name, what): message for case, what, message in known.CHANGED}
+    assert len(changed) == 2 * len(AEAD) + 1
+    for case in AEAD:
+        for what, at in (("a changed tag", -1), ("changed text", 0)):
+            message = changed[case.name, what]
+            other = [a != b for a, b in zip(message, case.ciphertext, strict=True)]
+            assert other.count(True) == 1 and other[at]
+    (padded,) = [case for case in IN_PARTS if case.name == "AES-CBC-PAD"]
+    cipher = Cipher(algorithms.AES(padded.key), modes.CBC(bytes(range(16)))).decryptor()
+    # PKCS #7 has no padding of zero bytes, so no module can take this one for right.
+    assert cipher.update(changed["AES-CBC-PAD", "padding of 0 bytes"])[-1] == 0
+
+
+@pytest.mark.parametrize("answer", ["refuses", "accepts", "gives no reason"])
+@pytest.mark.parametrize(("case", "what", "message"), known.CHANGED)
+def test_an_accepted_change_is_found(
+    monkeypatch: pytest.MonkeyPatch, case: CipherCase, what: str, message: bytes, answer: str
+) -> None:
+    def decrypt(*args: Any, final_size_hint: int, **_kwargs: Any) -> bytes:
+        parts = args[4]
+        assert len(parts) > 2
+        # A module may hold all of the text back until it has checked the tag.
+        assert final_size_hint >= len(message)
+        if b"".join(parts) == case.ciphertext:
+            return case.plaintext
+        assert b"".join(parts) == message
+        if answer == "accepts":
+            return case.plaintext
+        code = CKR_ENCRYPTED_DATA_INVALID if answer == "refuses" else CKR_GENERAL_ERROR
+        raise CkrAssertionError("refused", int(code), "C_DecryptFinal")
+
+    monkeypatch.setattr(known, "import_secret_key_negotiated", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(known, "destroy_quietly", lambda *_args: None)
+    monkeypatch.setattr(known, "decrypt_multipart", decrypt)
+    rs = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    ends = outcome(lambda: known.test_changed_message_in_parts_is_refused(rs, case, what, message))
+    assert ends == {"refuses": "pass", "accepts": "fail", "gives no reason": "xfail"}[answer]
+    if ends == "fail":
+        (record,) = classification.get_records()
+        assert (record.reason, record.operation) == ("accepted_invalid", "C_DecryptFinal")
+        assert what in str(record.summary)
