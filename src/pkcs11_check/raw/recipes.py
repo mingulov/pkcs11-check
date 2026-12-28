@@ -880,10 +880,11 @@ def _length_in_bits(attrs: Mapping[int, object]) -> int | None:
             given = int.from_bytes(given, sys.byteorder)
         if isinstance(given, int):
             return given * bits
-    for attr in (CKA_MODULUS, CKA_VALUE):
-        given = attrs.get(attr)
-        if isinstance(given, bytes):
-            return len(given) * 8
+    modulus, value = attrs.get(CKA_MODULUS), attrs.get(CKA_VALUE)
+    if isinstance(modulus, bytes):
+        return len(modulus.lstrip(b"\0")) * 8
+    if isinstance(value, bytes):
+        return len(value) * 8
     return None
 
 

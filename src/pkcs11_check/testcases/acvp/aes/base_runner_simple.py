@@ -92,6 +92,18 @@ def _cfb1_mask(data: bytes, payload_len_bits: int) -> bytes:
     return bytes(result)
 
 
+def _significant(
+    actual: bytes, expected: bytes, payload_len_bits: int | None
+) -> tuple[bytes, bytes]:
+    """Both without the bits that the vector does not use.
+
+    An answer of another length stays as it is. The mask would fill up the bytes that are missing.
+    """
+    if payload_len_bits is None or payload_len_bits % 8 == 0 or len(actual) != len(expected):
+        return actual, expected
+    return _cfb1_mask(actual, payload_len_bits), _cfb1_mask(expected, payload_len_bits)
+
+
 def _import_aes_key(
     rs: Any,
     key_bytes: bytes,
@@ -189,11 +201,8 @@ def run_simple_encrypt_test(
                 )
             raise
 
-        expected = vec["ct_expected"]
         payload_bits = vec.get("payload_len_bits")
-        if payload_bits is not None and payload_bits % 8 != 0:
-            ct = _cfb1_mask(ct, payload_bits)
-            expected = _cfb1_mask(expected, payload_bits)
+        ct, expected = _significant(ct, vec["ct_expected"], payload_bits)
         assert_correct(
             actual=ct,
             expected=expected,
@@ -273,11 +282,8 @@ def run_simple_decrypt_test(
                 )
             raise
 
-        expected = vec["pt_expected"]
         payload_bits = vec.get("payload_len_bits")
-        if payload_bits is not None and payload_bits % 8 != 0:
-            pt = _cfb1_mask(pt, payload_bits)
-            expected = _cfb1_mask(expected, payload_bits)
+        pt, expected = _significant(pt, vec["pt_expected"], payload_bits)
         assert_correct(
             actual=pt,
             expected=expected,

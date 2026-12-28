@@ -20,6 +20,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
 )
 from pkcs11_check.testcases.acvp import test_acvp_ecdh
+from tests.test_unnamed_refusals import outcome
 
 
 def test_generated_ec_point_decode_error_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -335,3 +336,32 @@ def test_generated_valid_point_reaches_derive_with_exact_raw_form(
         (int(CKM_ECDH1_DERIVE), int(CKF_EC_COMPRESS)),
         (int(CKM_ECDH1_DERIVE), int(CKF_EC_UNCOMPRESS)),
     ]
+
+
+@pytest.mark.parametrize(
+    ("answer", "right"),
+    [(b"\x05" * 32, True), (b"\x05" * 33, False), (b"\x05" * 31, False), (b"\x06" * 32, False)],
+)
+def test_a_shared_secret_has_the_length_that_was_asked_for(
+    monkeypatch: pytest.MonkeyPatch, answer: bytes, right: bool
+) -> None:
+    """The template asks for 32 bytes, so a longer value is as wrong as a shorter one."""
+    for name in ("provision_ec_private_key", "import_ec_public_key", "derive_key"):
+        monkeypatch.setattr(test_acvp_ecdh, name, lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(test_acvp_ecdh, "read_attributes", lambda *_args: {CKA_VALUE: answer})
+    monkeypatch.setattr(test_acvp_ecdh, "destroy_quietly", lambda *_args: None)
+    rs: Any = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
+    vec = {
+        "curve": "P-256",
+        "private_key": bytes(32),
+        "ec_point_der": b"\x04\x41\x04" + bytes(64),
+        "expected_shared": b"\x05" * 32,
+    }
+
+    def call() -> None:
+        test_acvp_ecdh.test_acvp_ecdh_shared_secret(rs, None, "tc1", vec)
+
+    assert outcome(call) == ("pass" if right else "fail")
+    assert [record.reason for record in classification.get_records()] == (
+        [] if right else ["wrong_result"]
+    )

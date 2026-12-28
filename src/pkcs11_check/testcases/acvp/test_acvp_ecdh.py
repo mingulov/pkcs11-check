@@ -399,18 +399,10 @@ def test_acvp_ecdh_shared_secret(
             return
         shared_secret = cast(bytes, shared_secret_raw)
 
-        # Compare to expected (may need coordinate extraction for some modules)
-        expected = vec["expected_shared"]
-
-        # Some modules return the full coordinate, others return just X
-        # The shared secret in ECDH is the X coordinate of the resulting point
-        if len(shared_secret) > len(expected):
-            # Extract the X coordinate if we got a full point
-            shared_secret = shared_secret[: len(expected)]
-
+        # The template asked for this length, so a longer value is wrong, too.
         assert_correct(
             actual=shared_secret,
-            expected=expected,
+            expected=vec["expected_shared"],
             label=f"ECDH:C_DeriveKey KAT {vec_id}",
             operation="C_DeriveKey",
             mechanism="CKM_ECDH1_DERIVE",

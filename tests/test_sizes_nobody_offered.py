@@ -583,6 +583,9 @@ PRIVATE, PUBLIC = int(ck.CKO_PRIVATE_KEY), int(ck.CKO_PUBLIC_KEY)
         (PRIVATE, ck.CKK_DH, {ck.CKA_PRIME: PRIME, ck.CKA_VALUE: bytes(32)}, 2048),
         (PRIVATE, ck.CKK_X9_42_DH, {ck.CKA_PRIME: PRIME, ck.CKA_VALUE: bytes(32)}, 2048),
         (PUBLIC, ck.CKK_DH, {ck.CKA_PRIME: PRIME, ck.CKA_VALUE: bytes(255)}, 2048),
+        # A zero byte in front does not make a modulus longer.
+        (PUBLIC, ck.CKK_RSA, {ck.CKA_MODULUS: PRIME}, 2048),
+        (PUBLIC, ck.CKK_RSA, {ck.CKA_MODULUS: b"\x00" + PRIME}, 2048),
         # The public key counts, also for a private key (sections 6.67.5, 6.68.5 and 6.69.5).
         (
             PRIVATE,
