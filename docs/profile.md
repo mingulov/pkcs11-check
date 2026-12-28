@@ -179,6 +179,10 @@ pkcs11-check-report profile --report new-profile-run/report.jsonl --metadata-det
 pkcs11-check-report profile --report new-profile-run/report.jsonl --json
 ```
 
+To see what changed between two versions of a module, use
+[`--differences`](characterization-reporter.md#compare-two-versions-of-a-module)
+with one profile of each.
+
 Per-field evidence is under `profiles[LABEL].attempts[*].field_evidence`.
 Each valid sample has an exact CKR and an allowlisted set of proven or
 cross-confirmed values. Availability and compatibility summaries are not

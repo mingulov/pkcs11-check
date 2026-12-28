@@ -24,6 +24,7 @@ from pkcs11_check.core.characterization.coverage import (
     coverage_summary,
     mechanism_matrix,
 )
+from pkcs11_check.core.characterization.differences import profile_differences
 from pkcs11_check.core.characterization.native_counters import (
     format_call_counters,
     summarize_call_counters,
@@ -43,6 +44,7 @@ from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 from pkcs11_check.provenance import unknown_contract
 from pkcs11_check.report.profile_coverage import mechanism_lines, membership_lines, overview
+from pkcs11_check.report.profile_differences import difference_lines
 from pkcs11_check.report.profile_requirements import requirements_document, requirements_lines
 from pkcs11_check.report.profile_validation import validation_lines
 
@@ -67,6 +69,11 @@ def _paths(values: list[str], flag: str) -> dict[str, Path]:
         require(label not in inputs, f"Repeated label in {flag}.")
         inputs[label] = Path(path)
     return inputs
+
+
+def _report_files(inputs: dict[str, Path]) -> dict[str, Path]:
+    """A run folder stands for the report in it."""
+    return {name: p / "report.jsonl" if p.is_dir() else p for name, p in inputs.items()}
 
 
 def _execution_limit(payload: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any] | None:
@@ -524,16 +531,27 @@ def main(args: list[str]) -> int:
         action="store_true",
         help="Summarize coverage and show different or conflicting outcomes",
     )
+    mode.add_argument(
+        "--differences",
+        action="store_true",
+        help="Show only what differs between two or more reports, the worst first",
+    )
     parsed = parser.parse_args(args)
     try:
-        reports = _paths(parsed.report, "--report")
+        reports = _report_files(_paths(parsed.report, "--report"))
+        require(
+            not parsed.differences or len(reports) > 1,
+            "--differences needs at least two reports.",
+        )
         companions = _paths(parsed.results_json, "--results-json")
         require(companions.keys() <= reports.keys(), "Every results label needs a report.")
         selections = _paths(parsed.selection, "--selection")
         require(selections.keys() <= reports.keys(), "Every selection label needs a report.")
         require(
-            parsed.requirements is None or not (parsed.summary or parsed.metadata_details),
-            "--requirements has its own view; use it without --summary and --metadata-details.",
+            parsed.requirements is None
+            or not (parsed.summary or parsed.metadata_details or parsed.differences),
+            "--requirements has its own view; use it without --summary, --differences and "
+            "--metadata-details.",
         )
     except ProfileError as exc:
         print(f"{_PROGRAM}: {exc}", file=sys.stderr)
@@ -604,6 +622,11 @@ def main(args: list[str]) -> int:
         else:
             print(*requirements_lines(document), sep="\n")
         return 2 if input_errors else 0
+    differences = profile_differences(profiles)
+    if parsed.differences:
+        if differences is not None:
+            print(*difference_lines(differences), sep="\n")
+        return 2 if input_errors else 0
     matrix = compare_profiles(profiles)
     coverage = compare_selections(plans, profiles)
     mechanisms = mechanism_matrix(profiles)
@@ -618,6 +641,7 @@ def main(args: list[str]) -> int:
                 "mechanism_matrix": mechanisms,
                 "coverage": summary,
                 "comparison": comparisons,
+                "differences": differences,
                 "input_errors": input_errors,
                 **({"selection_coverage": coverage} if coverage is not None else {}),
             },

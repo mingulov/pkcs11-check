@@ -10,6 +10,7 @@ from typing import Any
 from pkcs11_check.core.characterization.coverage import Profiles, Records
 from pkcs11_check.core.characterization.fields import describe_fields
 from pkcs11_check.core.nodeids import testcases_tail
+from pkcs11_check.raw.rv import ckr_name
 
 
 def _groups(entries: dict[str, str]) -> Iterator[str]:
@@ -116,6 +117,13 @@ def overview(
                 f"{pairs['partial']} with partial receipts. Categories can overlap."
             )
         reasons = Counter(a["admission"]["reason"] for a in view["attempts"] if a.get("admission"))
+        reasons.update(
+            # The module refused the test key, so the operation itself was never called.
+            f"{item['operation']} {ckr_name(item['ckr'])}"
+            for a in view["attempts"]
+            if a["collection"] == "skipped"
+            for item in a["observations"]
+        )
         if reasons:
             yield "  Not attempted  " + ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()))
         for attempt in view["attempts"]:

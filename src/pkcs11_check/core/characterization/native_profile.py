@@ -208,7 +208,11 @@ class _Attempt:
 
     def as_record(self) -> dict[str, Any]:
         statuses = set(self.phases.values())
-        if statuses.intersection({"failed", "error", "crashed", "timeout"}):
+        # The common rules can turn an error of the module into an expected failure. For a profile
+        # it stays what it is: the measurement stopped there.
+        if self.measurement_error is not None or statuses.intersection(
+            {"failed", "error", "crashed", "timeout"}
+        ):
             state = "failed"
         elif statuses.intersection({"xfailed", "xpassed", "unknown"}):
             state = "inconclusive"
@@ -546,7 +550,7 @@ def profile_report(
                     kept, bad, dupes, echoes = _unique_claim(
                         [v if valid_error(v) else None for v in errors],
                         current.setup_errors,
-                        accept=status == "failed" and row.get("wasxfail") is None and same_setup,
+                        accept=status in {"failed", "xfailed"} and same_setup,
                     )
                     invalid_observations += bad
                     duplicate_observations += dupes

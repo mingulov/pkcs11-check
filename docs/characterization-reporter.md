@@ -84,6 +84,55 @@ unbound call to an operation observation.
   appear, with exit 2. A broken companion summary never drops valid raw call
   observations, but the reporter does not join that input's phases.
 
+## Compare two versions of a module
+
+Make one full profile of each version with the same version of pkcs11-check,
+then ask only for the differences:
+
+```sh
+pkcs11-check-report profile --differences \
+  --report release=release-run --report main=main-run
+```
+
+A run folder stands for the `report.jsonl` in it. The text starts with the
+library, firmware and Cryptoki version, the number of mechanisms and the start
+of the file digest of each module. Then it shows, in this order:
+
+1. wrong results in at least one report
+2. measurements that an error of the module stopped
+3. refused or rejected requests, including a refused test key
+4. different public information, and the same result with different details
+5. operations that one report did not attempt, with the reason
+6. mechanisms that only one module lists, or with other key sizes or flags
+
+```text
+Behavior differences
+release  library 2.7, Cryptoki 3.2, firmware 2.7, 79 mechanisms, module SHA-256 3eee3808a844
+main  library 2.7, Cryptoki 3.2, firmware 2.7, 113 mechanisms, module SHA-256 a11c3f4d5d05
+999 cases in all reports: 669 same, 330 different.
+Checked and right in release, but not in every report: 0
+Checked and right in main, but not in every report: 190
+
+Wrong result in at least one report (1)
+  CKM_AES_CBC C_WrapKey, 1 case
+    release  mismatch  C_WrapKey
+    main  match  C_WrapKey
+      probe_key_transport.py::test_classic_aes_transport[wrap-cbc]
+```
+
+Cases with the same operation and the same answers share one entry. `--json` has
+every case under `differences`. Values that change by themselves, such as the
+number of sessions or free memory, are not compared. Two profiles of the same
+module should show no difference. If they do, the module does not always answer
+the same.
+
+This view compares case by case, so an error in one version and a result in the
+other are a difference. The comparison of exact parameter tuples in `--summary`
+needs a completed measurement in both reports and counts such a case as
+insufficient.
+
+A difference is a fact, no verdict. A module may refuse what another one allows.
+
 ## Compare advertised mechanisms and measured operations
 
 For a compact comparison, run the reporter with `--summary`. Use a separate

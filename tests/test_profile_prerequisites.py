@@ -171,7 +171,9 @@ def test_conflicting_diagnostics_and_errors_without_prior_setup_remain_unbound(t
     for rv in (0x30, 0x80000022):
         assert not _obs(values).refusal_if_measured(rv, "C_Encrypt")
     assert not _report(tmp_path, values, "failed").get("measurement_error")
-    assert not _report(tmp_path, values[:1], "failed", xfail=True).get("measurement_error")
+    # The common rules turn some errors of a module into an expected failure. The error stays.
+    expected = _report(tmp_path, values[:1], "failed", xfail=True)
+    assert expected["measurement_error"] == values[0][1] and expected["collection"] == "failed"
     assert _report(tmp_path, values[:1] * 2, "failed")["measurement_error"] == values[0][1]
     path = capture(
         tmp_path / "call", [phase("call", "failed", node=NODE, user_properties=values[:1])]
