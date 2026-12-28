@@ -124,9 +124,12 @@ def test_the_end_agrees_with_the_results(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="pytest's own file is used there")
 @pytest.mark.parametrize("mode", ["auto", "none"])
+@pytest.mark.parametrize("given", ["option", "worker file"])
 def test_a_crash_report_has_the_last_words_of_the_module(
     folder: Path,  # noqa: F811  # the fixture
+    monkeypatch: pytest.MonkeyPatch,
     mode: str,
+    given: str,
 ) -> None:
     """The C library, a sanitizer or a Rust panic says there what was wrong."""
     text = f"""
@@ -137,7 +140,12 @@ def test_crash():
     {CRASH}
 """
     (folder / "test_c.py").write_text(text, encoding="utf-8")
-    lines = _end(folder, "json", *RUNS[mode], "--pin", "7391845", "test_c.py")
+    pin = ["--pin", "7391845"]
+    if given == "worker file":
+        monkeypatch.setenv("LAB_PIN", "7391845")
+        (folder / "lab.toml").write_text('[[worker]]\nid = "a"\nslot = 0\npin_env = "LAB_PIN"\n')
+        pin = ["--worker-config", "lab.toml"]
+    lines = _end(folder, "json", *RUNS[mode], *pin, "test_c.py")
     results = json.loads((folder / "out" / "results.json").read_text(encoding="utf-8"))
     assert "7391845" not in json.dumps(results) + "".join(lines)
     tests = {

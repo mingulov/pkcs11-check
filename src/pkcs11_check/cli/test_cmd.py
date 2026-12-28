@@ -112,7 +112,7 @@ from pkcs11_check.core._run_units import (
     _reports_line,
     time_limit_lines,
 )
-from pkcs11_check.core._secrets import hide_pins, secret_values
+from pkcs11_check.core._secrets import Secret, hide_pins, secret_values
 from pkcs11_check.core._unit_details import _LOGICAL_TEST_OUTCOMES, one_result_per_test
 from pkcs11_check.core._unit_discovery import files_with_tests
 from pkcs11_check.core._unit_tests import restore_deaths
@@ -255,7 +255,7 @@ from pkcs11_check.core.test_selection import (
 )
 from pkcs11_check.core.time_factor import IN_PLANNED_SHARDS, stretched, use_time_factor
 from pkcs11_check.core.time_factor import MOST as MOST_TIME_FACTOR
-from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
+from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget, read_worker_config
 from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
 from pkcs11_check.raw import forbidden_pages, red_zones
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
@@ -513,18 +513,7 @@ def _merged(option: str | None, setting: SecretStr | None) -> str | None:
 def _warn_unused_settings(worker_set: WorkerSet | None) -> None:
     """Say which settings have no effect, so that nobody relies on them (H-10)."""
     targets = () if worker_set is None else (*worker_set.targets, *worker_set.unused)
-    of_workers = {
-        name
-        for target in targets
-        for name in (
-            *target.env,
-            target.pin_env,
-            target.so_pin_env,
-            target.other_pin_env,
-            target.other_so_pin_env,
-        )
-        if name is not None
-    }
+    of_workers = {name for target in targets for name in (*target.env, *target.pin_variables)}
     for text in (
         *find_ignored_settings(env=os.environ, toml=read_toml_settings()),
         *find_unknown_variables(os.environ, of_workers),
@@ -2952,6 +2941,17 @@ def _none_reports(output: str, output_file: str | None, junit_file: str | None) 
     return [path for path in dict.fromkeys(reports) if path.exists()]
 
 
+def _secrets_of_command(options: Mapping[str, Any], worker_config: Path | None) -> set[Secret]:
+    """The PINs and keys in ``options``, and those in the variables that the file names."""
+    found = secret_values({}, options)
+    if worker_config is not None:
+        with suppress(WorkerConfigError):
+            for target in read_worker_config(worker_config):
+                for name in target.pin_variables:
+                    found |= secret_values({}, {"pin": os.environ.get(name)})
+    return found
+
+
 def _finish_cut_off_run(
     facts: dict[str, Any],
     returncode: int | None,
@@ -2960,12 +2960,12 @@ def _finish_cut_off_run(
     output: str,
     output_file: str | None,
     junit_file: str | None,
-    options: Mapping[str, Any],
+    secrets: set[Secret],
 ) -> int:
     """Report a run without isolation whose process ended early; return the exit code.
 
     ``returncode`` is of that process, or ``None`` if a signal or Ctrl-C stopped the run.
-    ``options`` are those of the command that can have a PIN or a key.
+    ``secrets`` are the PINs and keys of the command line, see `_secrets_of_command`.
     """
     planned = facts.get("planned")
     raised = bool(facts.get("raised"))
@@ -3005,7 +3005,7 @@ def _finish_cut_off_run(
     hung = not raised and returncode == 1 and timeout_exit_was_due(log)
     last_words = take_stderr(progress_file_for(log)).rstrip()
     if last_words:
-        secrets = secret_values(os.environ, read_toml_settings()) | secret_values({}, options)
+        secrets = secrets | secret_values(os.environ, read_toml_settings())
         last_words = hide_pins(f"{last_words}\n", secrets)
         with suppress(OSError, ValueError):  # our own output is closed or full
             sys.stderr.write(last_words)
@@ -6057,7 +6057,7 @@ def test_command(
                 output=output,
                 output_file=output_file,
                 junit_file=junit_file,
-                options=options,
+                secrets=_secrets_of_command(options, worker_config),
             )
             return 2 if changed else code
 

@@ -19,6 +19,7 @@ from pkcs11_check.cli import _supervise
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config_layers import load_config
+from pkcs11_check.core._secrets import secret_values
 from pkcs11_check.core.characterization.discovery import profile_discovery_scope
 from pkcs11_check.core.characterization.disposable_admission import create_disposable_receipt
 from pkcs11_check.core.characterization.profile_auth import profile_user_credentials
@@ -122,7 +123,7 @@ def _cut_off(
         output="json",
         output_file=str(out / "results.json"),
         junit_file=None,
-        options={"pin": pin},
+        secrets=secret_values({}, {"pin": pin}),
     )
     (out / ".profile-disposable-receipt.json").unlink(missing_ok=True)
     if (selection := out / SELECTION_FILE).is_file():

@@ -67,6 +67,12 @@ class WorkerTarget:
     other_pin_env: str | None = None
     other_so_pin_env: str | None = None
 
+    @property
+    def pin_variables(self) -> tuple[str, ...]:
+        """The variables that hold a PIN of this target."""
+        names = (self.pin_env, self.so_pin_env, self.other_pin_env, self.other_so_pin_env)
+        return tuple(name for name in names if name is not None)
+
 
 def _text(value: Any, where: str) -> str:
     if not isinstance(value, str) or not value or "\0" in value:

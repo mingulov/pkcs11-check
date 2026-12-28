@@ -17,13 +17,20 @@ from pkcs11_check.core.characterization.profile_auth import (
     require_profile_ro_state,
 )
 from pkcs11_check.core.loader import P11Module
-from pkcs11_check.fixtures import RawSession, _open_raw_session, _record_fixture_cleanup
+from pkcs11_check.fixtures import (
+    RawSession,
+    _open_or_reinit,
+    _open_raw_session,
+    _record_fixture_cleanup,
+)
 from pkcs11_check.raw.recipes import consume_session_reopen_request
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import CKR_OK
 
 #: A case of this process could not verify its login. No later one may use up another try.
 _LOGIN_FAILED: pytest.StashKey[bool] = pytest.StashKey()
+#: A case of this process had a session, so the module worked at that time.
+_HAD_A_SESSION: pytest.StashKey[bool] = pytest.StashKey()
 
 
 @contextmanager
@@ -36,7 +43,12 @@ def profile_ro_session(
     fixture_name: str,
     request: pytest.FixtureRequest,
 ) -> Iterator[RawSession]:
-    """Fresh RO serial only; never reopen, escalate or borrow USER state."""
+    """Fresh RO serial only; never escalate or borrow USER state.
+
+    On a ``disposable`` target, a module that an earlier case broke is initialized again. The
+    trusted application of OP-TEE, for example, can end in one case, and all calls fail then
+    until the next C_Initialize. No PIN is used up by that: it comes before the login.
+    """
     opened = None
     owns_login = False
     yielded = False
@@ -45,7 +57,14 @@ def profile_ro_session(
             raise ProfileAuthenticationError(
                 "The login of an earlier case could not be verified, so it was not tried again."
             )
-        opened = _open_raw_session(module, cfg, public_only=True)
+        stash = request.config.stash
+        if disposable and stash.get(_HAD_A_SESSION, False):
+            opened = _open_or_reinit(
+                module, cfg, public_only=True, recover_ambiguous_bootstrap_general_error=True
+            )
+        else:
+            opened = _open_raw_session(module, cfg, public_only=True)
+        stash[_HAD_A_SESSION] = True
         raw, sh, slot_id, logged_in = opened
         if logged_in:
             raise ProfileAuthenticationError("Profile cannot borrow an authenticated session.")

@@ -122,6 +122,8 @@ is identified in their observations. SO PIN is never used. A refused login
 preflight starts no cases. A failed or unverified setup in an authenticated
 native worker stops later units without assigning them a behavior result, and
 the later cases of the same worker do not try the login again.
+On a disposable target, a module that worked before and now cannot open a session is
+initialized again before the login of the next case.
 With `--disposable`, a module that reports the session wrongly (as read/write, as
 logged in or not logged in, with a slot that does not exist, or without
 `C_GetSessionInfo`) is measured all the same; only another slot of the module than the
