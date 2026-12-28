@@ -57,6 +57,15 @@ def test_different_answers_of_one_module_are_all_named() -> None:
     assert _choices(*seen)["CKM_AES_CTS"] == "CS1, CS3"
 
 
+def test_a_refused_variant_of_cts_says_so() -> None:
+    refused = _seen("C_Encrypt", ckr=0x70, cts_variant="unknown")
+    assert _choices(refused)["CKM_AES_CTS"] == "refused with CKR_MECHANISM_INVALID"
+    taken = _seen("C_Encrypt", cts_variant="CS1")
+    assert _choices(refused, taken)["CKM_AES_CTS"] == "CS1"
+    unclear = _seen("C_Encrypt", cts_variant="unknown")
+    assert _choices(refused, unclear)["CKM_AES_CTS"] == "refused with CKR_MECHANISM_INVALID"
+
+
 def test_an_input_that_cannot_tell_the_variant_adds_nothing() -> None:
     seen = [_seen("C_Encrypt", cts_variant=name) for name in ("CS1", "unknown")]
     assert _choices(*seen)["CKM_AES_CTS"] == "CS1"
@@ -79,24 +88,8 @@ def test_the_forms_of_keys() -> None:
         parameters = {"curve": "Ed25519", "point_encoding": form}
         return _seen("C_Verify", parameters=parameters)
 
-    def named(operation: str, ckr: int = 0) -> dict[str, Any]:
-        kind = "rfc8032" if operation == "C_GenerateKeyPair" else "edwards-public-point"
-        parameters = {
-            "curve": "Ed448",
-            "key_encoding": f"{kind}-curve-name",
-            "key_usage": "verify",
-        }
-        return _seen(operation, ckr=ckr, parameters=parameters)
-
     assert _choices(verified("der"), verified("raw"))["Edwards public keys"] == "DER, raw"
     assert _choices(verified("raw"))["Edwards public keys"] == "raw"
-    name = "Edwards curve given by its name"
-    both = _choices(named("C_GenerateKeyPair"), named("C_Verify"))
-    assert both[name] == "generates key pairs, imports public keys"
-    mixed = _choices(named("C_GenerateKeyPair"), named("C_CreateObject", 0x13))
-    assert mixed[name] == "generates key pairs, refuses to import public keys"
-    neither = _choices(named("C_GenerateKeyPair", 0x130), named("C_CreateObject", 0x13))
-    assert neither[name] == "refuses to generate key pairs, refuses to import public keys"
     seed = {"parameter_set": "ML-DSA-65", "key_encoding": "mldsa-seed"}
     name = "ML-DSA private key from its seed alone"
     assert _choices(_seen("C_Sign", parameters=seed))[name] == "accepted"
@@ -104,8 +97,46 @@ def test_the_forms_of_keys() -> None:
     assert _choices(refused)[name] == "refused with CKR_TEMPLATE_INCOMPLETE"
 
 
+def _curve(operation: str, form: str, ckr: int = 0, curve: str = "Ed448") -> dict[str, Any]:
+    kind = "rfc8032" if operation == "C_GenerateKeyPair" else "edwards-public-point"
+    parameters = {
+        "curve": curve,
+        "key_encoding": f"{kind}-{form}",
+        "key_usage": "verify",
+        "point_encoding": "raw",
+    }
+    return _seen(operation, ckr=ckr, parameters=parameters)
+
+
+def test_a_curve_that_is_given_by_its_name() -> None:
+    name = "Ed448 given by its name"
+    made, made_by_oid = (_curve("C_GenerateKeyPair", form) for form in ("curve-name", "oid"))
+    not_made = _curve("C_GenerateKeyPair", "curve-name", 0x140)
+    taken, taken_by_oid = (_curve("C_Verify", form, 0xC0) for form in ("curve-name", "oid"))
+    not_taken = _curve("C_CreateObject", "curve-name", 0x140)
+    assert _choices(made, taken)[name] == "generates key pairs, imports public keys"
+    mixed = _choices(made, not_taken, taken_by_oid)
+    assert mixed[name] == "generates key pairs, refuses to import public keys"
+    neither = _choices(not_made, not_taken, made_by_oid, taken_by_oid)
+    assert neither[name] == "refuses to generate key pairs, refuses to import public keys"
+
+
+def test_a_curve_that_is_refused_in_every_form_says_nothing_about_its_name() -> None:
+    refused = [
+        _curve(operation, form, 0x140)
+        for operation in ("C_GenerateKeyPair", "C_CreateObject")
+        for form in ("curve-name", "oid")
+    ]
+    assert not [name for name in _choices(*refused) if "by its name" in name]
+    other = _curve("C_GenerateKeyPair", "oid", curve="Ed25519")
+    assert not [name for name in _choices(*refused, other) if "by its name" in name]
+    known = _curve("C_GenerateKeyPair", "curve-name", curve="Ed25519")
+    named = {name: text for name, text in _choices(*refused, known).items() if "by its" in name}
+    assert named == {"Ed25519 given by its name": "generates key pairs"}
+
+
 def test_a_private_or_generated_key_says_nothing_about_public_keys() -> None:
-    name = "Edwards curve given by its name"
+    name = "Ed448 given by its name"
     parameters = {"curve": "Ed448", "key_encoding": "rfc8032-curve-name", "key_usage": "verify"}
     assert name not in _choices(_seen("C_Verify", parameters=parameters))  # Of a new pair.
     parameters["key_usage"] = "sign"
