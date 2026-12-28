@@ -1232,7 +1232,7 @@ def _run_qc9b_cross_token_node(
     _session_factory: throwaway.SessionFactory = throwaway.admin_session,
     _launch: throwaway.LaunchProbe = throwaway.launch_admin_probe,
 ) -> None:
-    with _session_factory(cap, prefix="pkcs11_check_qc9b_") as minted:
+    with _session_factory(cap, prefix="pkcs11_check_qc9b_", p11_config=p11_config) as minted:
         rc, out, err = _launch(minted, "qc9b_cross_token", {}, p11_config=p11_config)
         trace = token_admin.check_child_output(rc, out, err, label="cross-token logout")
         _judge_cross_token_trace(trace)

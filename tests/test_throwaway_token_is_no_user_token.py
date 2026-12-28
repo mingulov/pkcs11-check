@@ -26,6 +26,7 @@ from pkcs11_check.testcases._probes import shown_tokens
 from tests._skip_assert import assert_skips
 
 CONF = "PKCS11_CHECK_OWN_TEST_CONF"
+CONFIG = SimpleNamespace(interface="2.40")
 CAPABILITY = throwaway.ThrowawayCapability("m.so", "mint", CONF)
 
 
@@ -35,8 +36,8 @@ def _module_shows(
     """The tokens with the configuration of the user, and with the one of the command."""
     monkeypatch.delenv(CONF, raising=False)
 
-    def shown(module_path: str) -> list[str] | None:
-        assert module_path == "m.so"
+    def shown(module_path: str, config: object) -> list[str] | None:
+        assert (module_path, config) == ("m.so", CONFIG)
         return throwaway_conf if CONF in os.environ else usual
 
     monkeypatch.setattr(throwaway, "shown_tokens", shown)
@@ -56,7 +57,7 @@ def test_a_new_token_is_used(
     monkeypatch: pytest.MonkeyPatch, usual: list[str], with_conf: list[str]
 ) -> None:
     _module_shows(monkeypatch, usual=usual, throwaway_conf=with_conf)
-    with throwaway.throwaway_conf_env(CAPABILITY, "conf"):
+    with throwaway.throwaway_conf_env(CAPABILITY, "conf", p11_config=CONFIG):
         assert os.environ[CONF] == "conf"
     assert CONF not in os.environ
 
@@ -81,13 +82,23 @@ def test_nothing_is_sent_to_a_token_that_may_be_the_users(
     _module_shows(monkeypatch, usual=usual, throwaway_conf=with_conf)
 
     def enter() -> None:
-        with throwaway.throwaway_conf_env(CAPABILITY, "conf"):
+        with throwaway.throwaway_conf_env(CAPABILITY, "conf", p11_config=CONFIG):
             pytest.fail("a test got the token")
 
     reason = str(assert_skips(enter))
     assert why in reason
     assert "PKCS11_CHECK_TOKEN_CONF_ENV" in reason
     assert CONF not in os.environ
+
+
+def test_the_module_is_asked_through_the_chosen_interface(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run_probe(name: str, params: dict[str, str], **options: object) -> SimpleNamespace:
+        assert (name, params["module_path"]) == ("shown_tokens", "m.so")
+        assert options["interface"] == "2.40"
+        return SimpleNamespace(returncode=0, stdout="TOKEN:ab\nEND\n", stderr="")
+
+    monkeypatch.setattr(throwaway, "run_probe", run_probe)
+    assert throwaway.shown_tokens("m.so", CONFIG) == ["ab"]
 
 
 class _Raw:

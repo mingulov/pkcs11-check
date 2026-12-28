@@ -181,9 +181,14 @@ def throwaway_token(cap: ThrowawayCapability, *, prefix: str) -> Iterator[Minted
         reset_throwaway_token(minted)
 
 
-def shown_tokens(module_path: str) -> list[str] | None:
+def shown_tokens(module_path: str, p11_config: Any) -> list[str] | None:
     """The tokens that the module shows now, see ``_probes.shown_tokens``."""
-    result = run_probe("shown_tokens", {"module_path": module_path}, coverage="session")
+    result = run_probe(
+        "shown_tokens",
+        {"module_path": module_path},
+        coverage="session",
+        interface=getattr(p11_config, "interface", "auto"),
+    )
     return read_answer(result.returncode, result.stdout)
 
 
@@ -202,7 +207,9 @@ def _skip_if_token_of_the_user(usual: list[str] | None, now: list[str] | None) -
 
 
 @contextlib.contextmanager
-def throwaway_conf_env(cap: ThrowawayCapability, conf_path: str) -> Iterator[None]:
+def throwaway_conf_env(
+    cap: ThrowawayCapability, conf_path: str, *, p11_config: Any
+) -> Iterator[None]:
     """Point the module's config env var at ``conf_path`` (config path only, never a PIN).
 
     Skips if the module may still show a token of the user: the name of the variable can have a
@@ -213,9 +220,9 @@ def throwaway_conf_env(cap: ThrowawayCapability, conf_path: str) -> Iterator[Non
     prev = os.environ.get(var)
     try:
         with without_target_binding():  # This is deliberately another token.
-            usual = shown_tokens(cap.module_path)
+            usual = shown_tokens(cap.module_path, p11_config)
             os.environ[var] = conf_path
-            _skip_if_token_of_the_user(usual, shown_tokens(cap.module_path))
+            _skip_if_token_of_the_user(usual, shown_tokens(cap.module_path, p11_config))
             yield
     finally:
         if had_prev and prev is not None:
@@ -229,10 +236,12 @@ LaunchProbe = Callable[..., ChildOutput]
 
 
 @contextlib.contextmanager
-def admin_session(cap: ThrowawayCapability, *, prefix: str) -> Iterator[MintedToken]:
+def admin_session(
+    cap: ThrowawayCapability, *, prefix: str, p11_config: Any
+) -> Iterator[MintedToken]:
     """Yield one freshly minted sacrificial token with its config env var pointed at it."""
     with throwaway_token(cap, prefix=prefix) as minted:
-        with throwaway_conf_env(cap, minted.conf_path):
+        with throwaway_conf_env(cap, minted.conf_path, p11_config=p11_config):
             yield minted
 
 

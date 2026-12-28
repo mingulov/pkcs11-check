@@ -22,7 +22,7 @@ def _bound(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(TARGET_BINDING_ENV, "bound")
     monkeypatch.setenv("PKCS11_CHECK_TOKEN_CONF_ENV", _CONF_VAR)
 
-    def shown_tokens(_module_path: str) -> list[str]:
+    def shown_tokens(_module_path: str, _config: object) -> list[str]:
         assert TARGET_BINDING_ENV not in os.environ
         return [os.environ.get(_CONF_VAR, "the token of the user")]
 
@@ -31,7 +31,7 @@ def _bound(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_the_sacrificial_config_scope_suspends_the_selection() -> None:
     capability = _throwaway_token.ThrowawayCapability("m", "mint", _CONF_VAR)
-    with _throwaway_token.throwaway_conf_env(capability, "conf"):
+    with _throwaway_token.throwaway_conf_env(capability, "conf", p11_config=None):
         assert TARGET_BINDING_ENV not in os.environ
     assert os.environ[TARGET_BINDING_ENV] == "bound"
 
@@ -55,7 +55,9 @@ def test_a_destructive_probe_runs_on_the_token_that_the_command_made(
         return SimpleNamespace(returncode=0, stdout="OK\n", stderr="")
 
     monkeypatch.setattr(test_ckr_destructive, "run_probe", run_probe)
-    answer = test_ckr_destructive._run_destructive("set_pin_wrong_old", interface="auto")
+    answer = test_ckr_destructive._run_destructive(
+        "set_pin_wrong_old", SimpleNamespace(interface="auto")
+    )
     assert answer == (0, "OK", "")
     assert os.environ[TARGET_BINDING_ENV] == "bound"
     assert not Path(seen[0]).parent.exists()
@@ -71,7 +73,9 @@ def test_a_command_that_makes_no_token_is_named_in_the_skip(
     _made_by(monkeypatch, code)
     monkeypatch.setattr(test_ckr_destructive, "run_probe", lambda *_a, **_k: pytest.fail("ran"))
     with pytest.raises(Skipped, match=why):
-        test_ckr_destructive._run_destructive("set_pin_wrong_old", interface="auto")
+        test_ckr_destructive._run_destructive(
+            "set_pin_wrong_old", SimpleNamespace(interface="auto")
+        )
 
 
 @pytest.mark.parametrize(
@@ -92,7 +96,9 @@ def test_no_throwaway_token_without_a_way_to_tell_the_module(
     monkeypatch.setattr(test_ckr_destructive, "run_probe", lambda *_a, **_k: pytest.fail("ran"))
     config = SimpleNamespace(interface="auto")
     with pytest.raises(Skipped):
-        test_ckr_destructive._run_destructive("init_token_wrong_so_pin", interface="auto")
+        test_ckr_destructive._run_destructive(
+            "init_token_wrong_so_pin", SimpleNamespace(interface="auto")
+        )
     with pytest.raises(Skipped):
         test_ckr_destructive.TestInitPINErrors().test_init_pin_token_not_initialized(config)
     assert not made.exists()
