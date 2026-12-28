@@ -441,7 +441,7 @@ from pkcs11_check.core._unit_details import (
 from pkcs11_check.core._unit_details import (
     _synthetic_file_skip_detail as _synthetic_file_skip_detail,
 )
-from pkcs11_check.core._unit_details import with_interrupted_units
+from pkcs11_check.core._unit_details import mark_cut_records, with_interrupted_units
 from pkcs11_check.core._unit_discovery import (
     _collection_args as _collection_args,
 )
@@ -3238,6 +3238,7 @@ def _exit_code_for_no_pending_units(
             inline_records_by_unit=inline_report_records_by_unit,
         )
         restore_deaths(state, merged_details)
+        _say_cut_records(mark_cut_records(state, state_file, merged_details), console)
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details)
         # 039: snapshot the publication set BEFORE the first write below
         # (JSON arms only -- other formats keep today's raw behavior).
@@ -3374,6 +3375,7 @@ def _exit_code_for_no_pending_units(
             inline_records_by_unit=inline_report_records_by_unit,
         )
         restore_deaths(state, merged_details)
+        _say_cut_records(mark_cut_records(state, state_file, merged_details), console)
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details)
         owner_aliases = _build_report_owner_aliases(
             list(
@@ -3411,6 +3413,17 @@ def _exit_code_for_no_pending_units(
         else:
             console.print("[green]Nothing to do[/green] - all isolated units already completed.")
     return resume_exit_code
+
+
+def _say_cut_records(units: Sequence[str], console: Console) -> None:
+    if units:
+        names = ", ".join(escape(Path(unit.partition("::")[0]).name) for unit in units[:5])
+        more = f" and {len(units) - 5} more" if len(units) > 5 else ""
+        console.print(
+            f"[red]INCOMPLETE[/red] the saved test records of {names}{more} are cut or gone, so "
+            "results are missing. Run without --resume to test again.",
+            soft_wrap=True,
+        )
 
 
 def _print_end_of_run(
@@ -3617,6 +3630,9 @@ def _write_final_reports(
                     per_unit_details,
                 )
             restore_deaths(state, merged_details, executed_units)
+            if resume:
+                cut = mark_cut_records(state, state_file, merged_details, ran_now=executed_units)
+                _say_cut_records(cut, console)
             output_state = with_interrupted_units(output_state, merged_details)
             if report_config.output_format == "json":
                 _record_output_name(state_file, state, report_config.output_path)
@@ -3697,6 +3713,9 @@ def _write_final_reports(
             per_unit_details,
         )
         restore_deaths(state, merged_details, executed_units)
+        if resume:
+            cut = mark_cut_records(state, state_file, merged_details, ran_now=executed_units)
+            _say_cut_records(cut, console)
         owner_aliases = _build_report_owner_aliases(
             list(
                 dict.fromkeys(

@@ -17,6 +17,7 @@ import pytest
 from rich.console import Console
 
 from pkcs11_check.core import file_runner
+from pkcs11_check.core._report_records import _report_record_cache_path
 from pkcs11_check.core._run_state import load_run_state, save_run_state
 from pkcs11_check.core._run_units import FileRunState, IsolatedReportConfig
 from pkcs11_check.core._unit_details import _resume_exit_code
@@ -497,3 +498,51 @@ def test_an_interrupted_run_does_not_show_results_of_the_run_before_it(
     assert _results(tmp_path)["summary"]["total"] == 0
     assert _named(tmp_path, "failed") == []
     assert _resume_exit_code(tmp_path / "state.json", 2) == 2
+
+
+@pytest.mark.parametrize(
+    ("damage", "passed", "incomplete"),
+    [("cut", 0, True), ("no records", 0, True), ("only the cache", 1, False), ("none", 1, False)],
+)
+@pytest.mark.parametrize("rest", [False, True], ids=["nothing-left", "a-file-left"])
+def test_a_resumed_run_with_cut_records_is_incomplete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    damage: str,
+    passed: int,
+    incomplete: bool,
+    rest: bool,
+) -> None:
+    _write(tmp_path, "test_a.py", one="assert False", two="pass")
+    if rest:
+        _write(tmp_path, "test_b.py", three="pass")
+        real, calls = file_runner._run_outer_tee, []
+
+        def interrupted_in_the_second_file(*args: Any, **kwargs: Any) -> Any:
+            if calls:
+                raise KeyboardInterrupt
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(file_runner, "_run_outer_tee", interrupted_in_the_second_file)
+        with pytest.raises(KeyboardInterrupt):
+            _run(tmp_path, "file")
+        monkeypatch.setattr(file_runner, "_run_outer_tee", real)
+    else:
+        _run(tmp_path, "file")
+    state = load_run_state(tmp_path / "state.json")
+    assert state is not None
+    cache = _report_record_cache_path(tmp_path / "state.json", state.units[0])
+    text = cache.read_text(encoding="utf-8")
+    if damage == "cut":
+        cache.write_text(text[: text.index('test_two"') + 30], encoding="utf-8")
+    elif damage != "none":
+        cache.unlink()
+    if damage == "no records":
+        (tmp_path / "report.jsonl").unlink()
+
+    output = _run(tmp_path, "file", resume=True)
+
+    summary = _results(tmp_path)["summary"]
+    assert (summary["passed"], summary["incomplete"]) == (passed + rest, incomplete), output
+    assert ("saved test records" in output and "test_a.py" in output) is incomplete, output
