@@ -225,7 +225,10 @@ def valid_prerequisite(value: object) -> bool:
         if reason == REASON_ENTRY_POINT:
             prerequisite = value["prerequisite"]
             return bool(
-                (operation == "C_GetFunctionStatus" and prerequisite == operation)
+                (
+                    operation in {"C_GetFunctionStatus", "C_GetSessionInfo"}
+                    and prerequisite == operation
+                )
                 or (
                     operation == "C_GenerateRandom"
                     and shape == "single"

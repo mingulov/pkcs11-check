@@ -6,6 +6,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from pkcs11_check import fixtures
+from pkcs11_check.core.characterization.admission import PREREQUISITE_PROPERTY, valid_prerequisite
 from pkcs11_check.core.characterization.fields import FIELD_PROPERTY, valid_fields
 from pkcs11_check.raw import bootstrap
 from pkcs11_check.raw.types_std import CKF_RW_SESSION, CKF_SERIAL_SESSION, CKU_USER
@@ -90,7 +91,9 @@ def test_profile_observes_session_state_without_hiding_mismatch(
         out._obj.ulDeviceError = 0
         return 0
 
-    target = fixtures.RawSession(Mock(C_GetSessionInfo=info), 4, 17)
+    raw = Mock(C_GetSessionInfo=info)
+    raw.available_function_names.return_value = {"C_GetSessionInfo"}
+    target = fixtures.RawSession(raw, 4, 17)
     properties = []
     with profile_user_measurement(authenticated):
         probe_public_session.test_public_session_info(
@@ -112,3 +115,19 @@ def test_profile_observes_session_state_without_hiding_mismatch(
         "id": "pkcs11-ro-session-slot-flags-state-v2",
         "comparison": expected,
     }
+
+
+def test_a_module_without_the_function_gets_a_reason_in_the_report() -> None:
+    from pkcs11_check.testcases.characterization import probe_public_session
+
+    raw = Mock()
+    raw.available_function_names.return_value = {"C_OpenSession"}
+    properties = []
+    with pytest.raises(pytest.skip.Exception):
+        probe_public_session.test_public_session_info(
+            fixtures.RawSession(raw, 4, 17), lambda k, v: properties.append((k, v))
+        )
+    [(name, reason)] = properties
+    assert name == PREREQUISITE_PROPERTY and valid_prerequisite(reason)
+    assert reason["reason"] == "function_entry_point_unavailable"
+    raw.C_GetSessionInfo.assert_not_called()

@@ -189,7 +189,10 @@ def _assert_readonly_session_metadata(match: bool, *, device_error: int | None) 
         return 0
 
     receipts = []
-    raw = cast(RawPKCS11, SimpleNamespace(C_GetSessionInfo=info))
+    names = {"C_GetSessionInfo"}
+    raw = cast(
+        RawPKCS11, SimpleNamespace(C_GetSessionInfo=info, available_function_names=lambda: names)
+    )
     probe_public_session.test_public_session_info(
         RawSession(raw, 3, 17),
         lambda name, value: receipts.append((name, value)),

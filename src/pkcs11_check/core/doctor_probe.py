@@ -146,7 +146,9 @@ def _probe_profile_login(
     except Exception as exc:
         if ctypes_access_violation_code(exc) is not None:
             raise
-        result = LoginProbe("error", "Profile USER preflight could not be verified.")
+        # Only the kind of the error: its text could hold what the module or the call had.
+        kind = type(exc).__name__
+        result = LoginProbe("error", f"Profile USER preflight could not be verified ({kind}).")
     finally:
         try:
             cleanup_profile_session(raw, sess.value, owns_login=owns_login)

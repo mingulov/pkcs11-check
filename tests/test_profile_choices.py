@@ -10,6 +10,7 @@ import pytest
 
 from pkcs11_check.core.characterization.choices import module_choices
 from pkcs11_check.report.__main__ import main
+from tests.test_characterization_native_profile import phase
 from tests.test_profile_differences import SIGN, _case, _report
 
 
@@ -145,3 +146,16 @@ def test_summary_json_and_differences_show_them(
     assert "Different choices" in text
     assert "old: signs as plain Ed25519; new: signs as Ed25519ctx" in text
     assert "Session objects" not in text  # The same in both.
+
+
+def test_the_summary_counts_a_case_that_was_skipped_without_a_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Such a case must not disappear: hundreds of them can mean that nothing was measured."""
+    silent = [
+        phase("setup", "skipped", node=SIGN, longrepr=["file", 1, "Skipped: why"]),
+        phase("teardown", node=SIGN),
+    ]
+    run = _report(tmp_path / "run", silent)
+    assert main(["profile", "--summary", "--report", f"run={run.parent}"]) == 0
+    assert "Not attempted  no recorded reason=1" in capsys.readouterr().out

@@ -26,13 +26,25 @@ class _Fake:
         public_after_login=False,
         cleanup=ck.CKR_OK,
         info=None,
+        missing=(),
+        logout=None,
     ):
+        self.logout = cleanup if logout is None else logout
+        self.missing = set(missing)
         self.info = info
         self.calls = []
         self.initialized = initialized
         self.login = login
         self.public_after_login = public_after_login
         self.cleanup = cleanup
+
+    def available_function_names(self):
+        return {name for name in dir(type(self)) if name.startswith("C_")} - self.missing
+
+    def __getattribute__(self, name):
+        if name.startswith("C_") and name in object.__getattribute__(self, "missing"):
+            raise AttributeError(f"{name} not available in this module")
+        return object.__getattribute__(self, name)
 
     def C_Initialize(self, _reserved):
         self.calls.append("initialize")
@@ -70,7 +82,7 @@ class _Fake:
     def C_Logout(self, sh):
         assert sh == 11
         self.calls.append("logout")
-        return self.cleanup
+        return self.logout
 
     def C_CloseSession(self, sh):
         assert sh == 11
@@ -159,6 +171,53 @@ def test_an_odd_session_state_stops_only_a_profile_of_a_target_that_is_not_dispo
     assert probe.status == ("ok" if measured and disposable else "error")
     assert ("login" in raw.calls) >= (probe.status == "ok")
     assert raw.calls[-2:] == ["close", "finalize"]
+
+
+@pytest.mark.parametrize("disposable", [False, True])
+def test_a_module_without_these_two_functions_is_measured_on_a_disposable_target(
+    monkeypatch, disposable
+):
+    """Closing the last session ends the login too, so nothing is left open without C_Logout."""
+    raw = _Fake(missing=("C_GetSessionInfo", "C_Logout"))
+    monkeypatch.setattr(bootstrap, "get_slot_ids", lambda *_a, **_kw: [44])
+    monkeypatch.setattr(RawPKCS11, "from_lib", lambda *_a, **_kw: raw)
+    probe = probe_login(
+        Path("nonexistent-inert"),
+        "2.40",
+        0,
+        b"fixture",
+        fresh_public_session=True,
+        disposable=disposable,
+    )
+    if disposable:
+        assert probe.status == "ok", probe.detail
+        assert raw.calls == ["initialize", "open", "login", "close", "finalize"]
+    else:
+        assert probe.status == "error"
+        assert "the module has no C_GetSessionInfo" in probe.detail
+        assert "login" not in raw.calls
+
+
+@pytest.mark.parametrize(
+    "module", [{"missing": ("C_Logout",)}, {"logout": ck.CKR_FUNCTION_NOT_SUPPORTED}]
+)
+def test_a_module_without_logout_is_only_closed(monkeypatch, module):
+    raw = _Fake(**module)
+    monkeypatch.setattr(bootstrap, "get_slot_ids", lambda *_a, **_kw: [44])
+    monkeypatch.setattr(RawPKCS11, "from_lib", lambda *_a, **_kw: raw)
+    probe = probe_login(Path("nonexistent-inert"), "2.40", 0, b"fixture", fresh_public_session=True)
+    assert probe.status == "ok", probe.detail
+    assert raw.calls[-2:] == ["close", "finalize"]
+
+
+def test_an_unexpected_error_of_the_check_has_a_name(monkeypatch):
+    raw = _Fake()
+    monkeypatch.setattr(raw, "C_Login", lambda *_a: 1 // 0)
+    monkeypatch.setattr(bootstrap, "get_slot_ids", lambda *_a, **_kw: [44])
+    monkeypatch.setattr(RawPKCS11, "from_lib", lambda *_a, **_kw: raw)
+    probe = probe_login(Path("nonexistent-inert"), "2.40", 0, b"fixture", fresh_public_session=True)
+    assert probe.status == "error"
+    assert "ZeroDivisionError" in probe.detail and "fixture" not in probe.detail
 
 
 def test_a_failed_login_says_what_to_check(monkeypatch):

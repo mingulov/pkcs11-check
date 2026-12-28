@@ -141,9 +141,11 @@ def test_session_receipt_separates_expected_state_from_returned_flags_and_state(
         get_info = Mock(return_value=SimpleNamespace(fields=fields, samples=(fields,), ckrs=(0,)))
     monkeypatch.setattr(probe_public_session, "read_session_samples", get_info)
     properties: list[tuple[str, object]] = []
+    raw = Mock(spec=RawPKCS11)
+    raw.available_function_names.return_value = {"C_GetSessionInfo"}
     with profile_user_measurement(authenticated):
         probe_public_session.test_public_session_info(
-            RawSession(Mock(spec=RawPKCS11), 3, 17), lambda k, v: properties.append((k, v))
+            RawSession(raw, 3, 17), lambda k, v: properties.append((k, v))
         )
     attempt, rendered = _report_attempt(
         tmp_path, capsys, "probe_public_session.py::test_public_session_info", properties
@@ -378,7 +380,12 @@ def test_session_uses_written_fields_only(
                 setattr(out._obj, field, value)
         return 0
 
-    raw = cast(RawPKCS11, SimpleNamespace(C_GetSessionInfo=get_info))
+    raw = cast(
+        RawPKCS11,
+        SimpleNamespace(
+            C_GetSessionInfo=get_info, available_function_names=lambda: {"C_GetSessionInfo"}
+        ),
+    )
     properties = []
     probe_public_session.test_public_session_info(
         RawSession(raw, 3, expected_slot), lambda k, v: properties.append((k, v))
@@ -412,7 +419,12 @@ def test_session_confirmation_retains_first_read_and_classifies_second(tmp_path,
             out._obj.flags = CKF_SERIAL_SESSION
         return result
 
-    raw = cast(RawPKCS11, SimpleNamespace(C_GetSessionInfo=get_info))
+    raw = cast(
+        RawPKCS11,
+        SimpleNamespace(
+            C_GetSessionInfo=get_info, available_function_names=lambda: {"C_GetSessionInfo"}
+        ),
+    )
     properties = []
 
     def observe():

@@ -125,6 +125,12 @@ def overview(
             for a in view["attempts"]
             if a["collection"] == "skipped" and a["observations"]
         )
+        silent = sum(
+            a["collection"] == "skipped" and not a["observations"] and not a.get("admission")
+            for a in view["attempts"]
+        )
+        if silent:
+            reasons["no recorded reason"] = silent
         if reasons:
             yield "  Not attempted  " + ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()))
         if choices := module_choices(view):

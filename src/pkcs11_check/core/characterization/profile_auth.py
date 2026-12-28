@@ -114,6 +114,12 @@ def require_profile_ro_state(
     have no C_GetSessionInfo. The session-state probe records that, and the operations can
     still be measured.
     """
+    if "C_GetSessionInfo" not in raw.available_function_names():
+        if disposable:
+            return
+        raise ProfileAuthenticationError(
+            "Cannot verify profile RO session: the module has no C_GetSessionInfo."
+        )
     try:
         observed = read_session_samples(raw, sh, required=("slot_id", "state", "flags")).fields
     except CkrAssertionError as exc:
@@ -164,7 +170,11 @@ def cleanup_profile_session(
     owns_login: bool,
     record: Callable[[str, int | None], None] | None = None,
 ) -> None:
-    """Always attempt close; only logout after this session's own CKR_OK login."""
+    """Always attempt close; only logout after this session's own CKR_OK login.
+
+    A module without C_Logout keeps nothing open: to close the last session of an application
+    ends its login as well.
+    """
 
     def finish(action: str, operation: Callable[[RawPKCS11, int], int | None]) -> None:
         rv = None
@@ -173,11 +183,11 @@ def cleanup_profile_session(
         finally:
             if record is not None:
                 record(action, rv)
-        if rv != CKR_OK:
+        if rv != CKR_OK and (action, rv) != ("logout", CKR_FUNCTION_NOT_SUPPORTED):
             detail = "no confirmed return" if rv is None else f"return 0x{rv:08x}"
             raise ProfileAuthenticationError(f"Profile session {action}: {detail}.")
 
-    if not owns_login:
+    if not owns_login or "C_Logout" not in raw.available_function_names():
         finish("close_session", close_session_quietly)
         return
     try:
