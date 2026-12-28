@@ -32,6 +32,17 @@ from .rv import NO_REASON_RVS, Asked, Work, last_call, this_test
 from .types_std import (
     CKA_ID,
     CKA_LABEL,
+    CKF_DECRYPT,
+    CKF_DIGEST,
+    CKF_ENCRYPT,
+    CKF_MESSAGE_DECRYPT,
+    CKF_MESSAGE_ENCRYPT,
+    CKF_MESSAGE_SIGN,
+    CKF_MESSAGE_VERIFY,
+    CKF_SIGN,
+    CKF_SIGN_RECOVER,
+    CKF_VERIFY,
+    CKF_VERIFY_RECOVER,
     CKR_BUFFER_TOO_SMALL,
     CKR_OK,
 )
@@ -85,8 +96,7 @@ def _message() -> dict[str, _Does]:
         hides = name in ("Encrypt", "Decrypt")
         lengths, output = ((4, 6), 7) if hides else ((4,), 5 if name == "Sign" else None)
         found[f"C_{name}Message"] = _Does(start, lengths, output, parameter=1)
-        # Only the last part of a signature has an output, and the others give no buffer. So
-        # a call for the length looks like a part: both are of the kind without a buffer.
+        # Only the last part of a signature has an output, see `_asks_for_a_length`.
         found[f"C_{name}MessageBegin"] = _Does(start, (4,) if hides else (), parameter=1)
         part = None if name == "Verify" else 5
         found[f"C_{name}MessageNext"] = _Does(start, (4,), part, adds=True, parameter=1)
@@ -121,7 +131,23 @@ DOES = {
 }
 STARTS = frozenset(start for does in DOES.values() for start in does.starts)
 #: These can end every operation of a session, or replace it.
-_ENDS_ALL = frozenset({"C_CloseSession", "C_SessionCancel", "C_SetOperationState"})
+_ENDS_ALL = frozenset({"C_CloseSession", "C_SetOperationState"})
+#: The flag of C_SessionCancel for the operation of each start (v3.2, section 5.6.5).
+_CANCELED_BY = {
+    "C_DigestInit": int(CKF_DIGEST),
+    "C_DigestXofInit": int(CKF_DIGEST),
+    "C_EncryptInit": int(CKF_ENCRYPT),
+    "C_DecryptInit": int(CKF_DECRYPT),
+    "C_SignInit": int(CKF_SIGN),
+    "C_SignRecoverInit": int(CKF_SIGN_RECOVER),
+    "C_VerifyInit": int(CKF_VERIFY),
+    "C_VerifySignatureInit": int(CKF_VERIFY),
+    "C_VerifyRecoverInit": int(CKF_VERIFY_RECOVER),
+    "C_MessageEncryptInit": int(CKF_MESSAGE_ENCRYPT),
+    "C_MessageDecryptInit": int(CKF_MESSAGE_DECRYPT),
+    "C_MessageSignInit": int(CKF_MESSAGE_SIGN),
+    "C_MessageVerifyInit": int(CKF_MESSAGE_VERIFY),
+}
 
 _CHANGE_A_PIN = frozenset({"C_InitPIN", "C_InitToken", "C_SetPIN"})
 
@@ -130,7 +156,7 @@ CHANGES = (
     STARTS
     | _ENDS_ALL
     | DOES.keys()
-    | {"C_CloseAllSessions", "C_Finalize", "C_GenerateKeyPair", "C_WrapKey"}
+    | {"C_CloseAllSessions", "C_Finalize", "C_GenerateKeyPair", "C_SessionCancel", "C_WrapKey"}
     | _CHANGE_A_PIN
 )
 
@@ -494,6 +520,17 @@ def _note_whole(name: str, args: tuple[Any, ...], rv: int) -> None:
         _remember_good(*sealed, made=name in _MAKES_A_SEALED_KEY)
 
 
+def _asks_for_a_length(name: str, does: _Does, args: tuple[Any, ...]) -> bool | None:
+    """Whether the call gives no buffer for its output, only to learn the length of that.
+
+    None for a part of a message to sign that is not the last one: it has no output at all, and
+    says so without a place for the length (PKCS#11 v3.2, section 5.14.4).
+    """
+    if name == "C_SignMessageNext" and not (len(args) > 6 and args[6]):
+        return None
+    return does.output is not None and not args[does.output]
+
+
 def work_of(name: str, args: tuple[Any, ...]) -> Work | None:
     """What this call is about to do, or None if its operation is not known."""
     does = DOES.get(name)
@@ -515,7 +552,7 @@ def work_of(name: str, args: tuple[Any, ...]) -> Work | None:
     parameter = None if does.parameter is None else args[does.parameter]
     kind = (
         name,
-        does.output is not None and not args[does.output],
+        _asks_for_a_length(name, does, args),
         # Some modules cannot take no data at all: that says nothing about other data.
         size == 0 if does.lengths else total == 0,
         getattr(getattr(parameter, "_obj", None), "_numbers", None),
@@ -548,7 +585,7 @@ def follow(name: str, args: tuple[Any, ...], asked: Asked, work: Work | None, rv
         last_call.may_be_wrong = False
         if work is not None and not (rv == _OK and asks):
             _note_data(name, args, _running[(session, does.starts[0])], rv)
-        if rv == _OK and asks and name != "C_SignMessageNext":
+        if rv == _OK and asks:
             return
         for start in does.starts:
             if rv != _OK or does.ends or work is None:
@@ -559,7 +596,18 @@ def follow(name: str, args: tuple[Any, ...], asked: Asked, work: Work | None, rv
         session = _number(args[0])
         for key in [key for key in list(_running) if key[0] == session]:
             _running.pop(key, None)
-    elif name in ("C_CloseAllSessions", "C_Finalize"):
+    elif rv == _OK and name == "C_SessionCancel" and len(args) > 1:
+        session, flags = _number(args[0]), _number(args[1])
+        for start, flag in _CANCELED_BY.items():
+            if flags & flag:
+                _running.pop((session, start), None)
+    elif name == "C_CloseAllSessions" and args:
+        slot = _number(args[0])
+        for key in list(_running):
+            # A session that nobody saw being opened may be one of this slot.
+            if known_state.sessions.get(key[0], (slot, False))[0] == slot:
+                _running.pop(key, None)
+    elif name == "C_Finalize":
         _running.clear()
     elif name in _CHANGE_A_PIN:
         key_login.pin_changed()

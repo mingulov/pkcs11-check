@@ -416,11 +416,14 @@ def all_sessions_closed(slot: int | None) -> None:
         session_closed(session)
     _changed()
     kept = (key_facts, key_rules, object_facts, _key_sessions, wants_login, not_destroyable)
-    for facts in kept:
-        facts.clear()
     if slot is None:
-        logins.clear()
-        _found_objects.clear()
+        for facts in (*kept, logins, _found_objects):
+            facts.clear()
+        return
+    # Another slot keeps its objects. One without a known slot may be of this one.
+    for handle in {handle for facts in kept for handle in list(facts)}:
+        if _home(handle) is None and _found_objects.get(handle) in (slot, None):
+            _forget_handle(handle)
 
 
 def logged_in(session: int, user: int | None) -> None:

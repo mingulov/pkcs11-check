@@ -7,6 +7,7 @@ that are wrong. A vendor code may mean a limit too, so it stays an expected fail
 
 from __future__ import annotations
 
+import ctypes
 import json
 import textwrap
 from pathlib import Path
@@ -359,14 +360,65 @@ def test_another_kind_of_key_contradicts_nothing(facts: Any) -> None:
     assert _work(raw, "C_Encrypt", 40) == "fail"
 
 
-@pytest.mark.parametrize("name", ["C_CloseSession", "C_SessionCancel", "C_CloseAllSessions"])
-def test_an_operation_that_is_over(name: str) -> None:
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("C_CloseSession", (1,)),
+        ("C_SessionCancel", (1, ck.CKF_SIGN)),
+        ("C_SessionCancel", (1, ck.CKF_SIGN | ck.CKF_DIGEST)),
+        ("C_CloseAllSessions", (0,)),
+    ],
+)
+def test_an_operation_that_is_over(name: str, args: tuple[int, ...]) -> None:
     module = Module()
     raw = _raw(module)
     _start(raw, "C_SignInit", 5)
-    getattr(raw, name)(1, 0)
+    getattr(raw, name)(*args)
     raw.C_Sign(1, None, 9, _BUFFER, None)
     assert not rv.most_data
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        (
+            "C_SessionCancel",
+            (1, 0),
+        ),
+        ("C_SessionCancel", (1, ck.CKF_ENCRYPT | ck.CKF_MESSAGE_SIGN)),
+        ("C_CloseAllSessions", (8,)),
+        ("C_CloseSession", (2,)),
+    ],
+)
+def test_an_operation_that_goes_on(name: str, args: tuple[int, ...]) -> None:
+    """Session 1 is on slot 7, and session 2 on slot 8 (v3.2, sections 5.6.3 and 5.6.5).
+
+    "If no flags are set, the session state will not be modified."
+    """
+    module = Module()
+    raw = _raw(module)
+    known_state.session_opened(1, 7, True)
+    known_state.session_opened(2, 8, True)
+    _start(raw, "C_SignInit", 5)
+    getattr(raw, name)(*args)
+    raw.C_Sign(1, None, 9, _BUFFER, None)
+    assert [size for size, _ in rv.most_data.values()] == [9]
+    assert known_state.key_facts.get(5) == _AES, "the key of the other slot is still there"
+
+
+@pytest.mark.parametrize("asks_first", [False, True])
+def test_a_question_for_the_length_of_a_signature_is_no_data(asks_first: bool) -> None:
+    """The last part of a message has room for the length, and the others have none."""
+    module = Module()
+    raw = _raw(module)
+    length = ctypes.byref(ck.CK_ULONG(64))
+    _start(raw, "C_MessageSignInit", 5, int(ck.CKM_SHA256_HMAC))
+    raw.C_SignMessageBegin(1, None, 0)
+    raw.C_SignMessageNext(1, None, 0, _BUFFER, 3, None, None)
+    if asks_first:
+        raw.C_SignMessageNext(1, None, 0, _BUFFER, 5, None, length)
+    raw.C_SignMessageNext(1, None, 0, _BUFFER, 5, _BUFFER, length)
+    assert max(size for size, _ in rv.most_data.values()) == 8
 
 
 def test_a_code_that_the_test_reads_itself() -> None:
