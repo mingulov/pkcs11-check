@@ -392,6 +392,45 @@ def test_isolation_file_names_the_tests_that_did_not_run(
     assert _not_run(tmp_path) == names and _summary(tmp_path) == before
 
 
+@pytest.mark.parametrize("ending", ["crashed", "timeout"])
+@pytest.mark.parametrize("selector", ["::TestOne", "::TestOne::test_x"])
+def test_isolation_file_names_the_test_of_a_target_that_died(
+    tmp_path: Path, selector: str, ending: str
+) -> None:
+    path = _product(tmp_path, "x") if ending == "crashed" else _product(tmp_path, hang="x")
+    assert _run(tmp_path, path + selector, granularity="file", timeout=3) == 1
+    assert _named(tmp_path, ending) == ["TestOne::test_x"]
+    summary = _summary(tmp_path)
+    assert summary[ending] == 1
+    assert summary["total"] == (4 if selector == "::TestOne" else 1)
+
+
+@pytest.mark.parametrize("granularity", ["file", "mixed"])
+def test_a_crash_in_the_teardown_replaces_the_result_of_its_test(
+    tmp_path: Path, granularity: str
+) -> None:
+    path = tmp_path / "test_product.py"
+    path.write_text(
+        f"""
+import pytest
+
+@pytest.fixture
+def end():
+    yield
+    {CRASH}
+
+class TestOne:
+    def test_a(self): pass
+    def test_b(self, end): pass
+""",
+        encoding="utf-8",
+    )
+    assert _run(tmp_path, f"{path}::TestOne", granularity=granularity) == 1
+    assert _named(tmp_path, "crashed") == ["TestOne::test_b"]
+    summary = _summary(tmp_path)
+    assert (summary["passed"], summary["crashed"], summary["total"]) == (1, 1, 2)
+
+
 def test_isolation_file_without_a_missing_test_is_complete(tmp_path: Path) -> None:
     target = f"{_product(tmp_path, 'last')}::TestOneMore"
     output = io.StringIO()

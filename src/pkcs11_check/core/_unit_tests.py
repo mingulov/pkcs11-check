@@ -399,8 +399,9 @@ def name_dead_test(
     a single test that ran alone keeps its result.
     """
     nodeid = running_test(iter_report_log_records(log)) if log is not None else None
-    if (nodeid is None and not closing) or (nodeid is not None and "::" in unit):
-        return
+    alone = nodeid is not None and name_in_file(nodeid) == name_in_file(unit)
+    if alone or (nodeid is None and not closing):
+        return  # the report names the unit itself
     verb, _, cause = death_words(died, returncode)
     entry = {
         "nodeid": nodeid,
