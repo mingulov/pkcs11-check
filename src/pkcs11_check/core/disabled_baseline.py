@@ -76,10 +76,11 @@ def format_disabled_baseline_banner(
     output, so both counts are printed on the console for every run with a
     non-empty baseline -- including the suspicious all-zeros case of a stale
     baseline that matches nothing. The short fingerprint correlates the line
-    with the ``disabled_baseline`` block in results.json.
+    with the ``disabled_baseline`` block in results.json. It is not in square
+    brackets: the console would take ``[a1b2...]`` for a color and not print it.
     """
     return (
-        f"Disabled baseline [{fingerprint[:12]}]: {nodeid_count} nodeids, "
+        f"Disabled baseline ({fingerprint[:12]}): {nodeid_count} nodeids, "
         f"{excluded_units} unit(s) fully excluded, "
         f"{per_file_deselected} deselected in scheduled units"
     )

@@ -2,8 +2,8 @@
 
 The joint JSON+JUnit path keeps both observations: the unified payload
 counts the error while preserving the call outcome, and the XML sidecar
-emits the two under distinct testcase identities. Merging them into one
-row would erase either what the test decided or that cleanup failed.
+has one testcase, as the summary counts one test: the error, with what the
+test decided in its ``<system-out>``.
 """
 
 from __future__ import annotations
@@ -56,24 +56,21 @@ def test_pass_then_teardown_error_keeps_single_error_case(tmp_path: Path) -> Non
     assert len(root.findall("./testcase/error")) == 1
 
 
-def test_failure_then_teardown_error_keeps_both_buckets(tmp_path: Path) -> None:
-    root = _retained_xml(tmp_path, {"when": "call", "outcome": "failed"})
-    assert len(_identities(root)) == 2
-    assert root.get("tests") == "2"
-    assert root.get("errors") == "1"
-    assert root.get("failures") == "1"
-    assert len(root.findall("./testcase/error")) == 1
-    assert len(root.findall("./testcase/failure")) == 1
+def test_failure_then_teardown_error_keeps_both_in_one_case(tmp_path: Path) -> None:
+    root = _retained_xml(tmp_path, {"when": "call", "outcome": "failed", "longrepr": "wrong"})
+    _assert_one_error_case(root, "also failed: wrong")
 
 
-def test_acknowledged_call_then_teardown_error_keeps_both_buckets(tmp_path: Path) -> None:
+def test_acknowledged_call_then_teardown_error_keeps_both_in_one_case(tmp_path: Path) -> None:
     root = _retained_xml(
         tmp_path,
         {"when": "call", "outcome": "skipped", "wasxfail": "acknowledged deviation"},
     )
-    assert len(_identities(root)) == 2
-    assert root.get("tests") == "2"
-    assert root.get("errors") == "1"
-    assert root.get("skipped") == "1"
+    _assert_one_error_case(root, "also xfailed: acknowledged deviation")
+
+
+def _assert_one_error_case(root: ElementTree.Element, also: str) -> None:
+    assert len(_identities(root)) == 1
+    assert [root.get(key) for key in ("tests", "errors", "failures", "skipped")] == list("1100")
     assert len(root.findall("./testcase/error")) == 1
-    assert len(root.findall("./testcase/skipped")) == 1
+    assert root.findtext("./testcase/system-out") == also

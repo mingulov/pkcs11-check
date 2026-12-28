@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.classification import derive_verdict
+from pkcs11_check.core._secrets import FREE_TEXTS
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker,
@@ -139,6 +140,29 @@ def _positive_evidence(report: dict[str, Any]) -> bool:
     )
 
 
+def _same(recorded: Any, expected: Any) -> bool:
+    """Compare a recorded field. A PIN can be a usual number and is hidden in the report."""
+    if isinstance(recorded, str) and isinstance(expected, str):
+        first, *between = recorded.split("<redacted>")
+        if not between:
+            return recorded == expected
+        last = between.pop()
+        if not expected.startswith(first):
+            return False
+        end = len(first)
+        for part in between:
+            # A marker stands for at least one character.
+            if (start := expected.find(part, end + 1)) < 0:
+                return False
+            end = start + len(part)
+        return end < len(expected) - len(last) and expected.endswith(last)
+    if isinstance(recorded, dict) and isinstance(expected, dict):
+        return recorded.keys() == expected.keys() and all(
+            _same(value, expected[key]) for key, value in recorded.items()
+        )
+    return bool(recorded == expected)
+
+
 def _matches(row: Any, case: dict[str, Any], observed: str) -> bool:
     verdict, severity = derive_verdict(case["reason"], case.get("kind"))
     return (
@@ -148,7 +172,12 @@ def _matches(row: Any, case: dict[str, Any], observed: str) -> bool:
         and row.get("outcome") == verdict
         and row.get("severity") == severity
         and observed == ("failed" if verdict == "fail" else "xfailed")
-        and all(row.get(key) == case.get(key) for key in _FIELDS)
+        and all(
+            _same(row.get(key), case.get(key))
+            if key in FREE_TEXTS
+            else row.get(key) == case.get(key)
+            for key in _FIELDS
+        )
     )
 
 

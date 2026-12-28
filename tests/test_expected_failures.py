@@ -321,3 +321,49 @@ def test_duplicate_json_property_is_not_a_successful_review(tmp_path: Path) -> N
     )
     assert review["status"] == "unverified"
     assert review["remaining"] is None
+
+
+@pytest.mark.parametrize(
+    ("recorded", "decision"),
+    [("<redacted>", "expected"), ("<redacted>-bit", "changed"), ("4096", "changed")],
+)
+def test_a_parameter_that_is_hidden_as_a_pin_still_matches(
+    tmp_path: Path, recorded: str, decision: str
+) -> None:
+    rows = _rows()
+    rows[2]["user_properties"][0][1][0]["params"] = {"bits": recorded}
+    review = _review(tmp_path, rows, text=TEXT + 'params = { bits = "2048" }\n')
+    assert review["cases"][0]["decision"] == decision
+
+
+@pytest.mark.parametrize(
+    ("recorded", "expected", "same"),
+    [
+        ("<redacted>" * 30 + "x", "a" * 100_000, False),
+        ("<redacted>a" * 30 + "x", "a" * 100_000, False),
+        ("<redacted>" * 30 + "x", "a" * 100_000 + "x", True),
+        ("a<redacted>b<redacted>c", "a1b2c", True),
+        ("a<redacted>b<redacted>c", "abbbc", True),
+        ("a<redacted>b<redacted>c", "a1b2cd", False),
+        ("a<redacted>b<redacted>c", "a1bc", False),
+        ("a<redacted>a", "aa", False),
+        ("a<redacted>a", "a", False),
+        ("a.c", "abc", False),
+    ],
+)
+def test_a_text_with_hidden_parts_is_compared_without_trying_every_split(
+    recorded: str, expected: str, same: bool
+) -> None:
+    """A pattern that goes back for each marker would not end with the first texts."""
+    assert gaps._same(recorded, expected) is same
+
+
+@pytest.mark.parametrize(
+    "field", ["reason", "kind", "mechanism", "operation", "source", "vector_id"]
+)
+def test_a_field_that_never_has_a_pin_is_compared_exactly(tmp_path: Path, field: str) -> None:
+    case = {"reason": "not_operational", "operation": "Sum", field: "not_operational"}
+    row = _rows()[2]["user_properties"][0][1][0]
+    row = {**row, **case}
+    assert gaps._matches(row, case, "xfailed")
+    assert not gaps._matches({**row, field: "<redacted>"}, case, "xfailed")

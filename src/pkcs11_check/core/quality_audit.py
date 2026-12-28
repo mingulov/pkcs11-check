@@ -10,6 +10,7 @@ from typing import Any, Literal, cast
 from pkcs11_check import refused_cleanups
 from pkcs11_check.core.counted_tests import CLAIM_STATE
 from pkcs11_check.core.hollow_coverage import assess_hollow_coverage
+from pkcs11_check.core.nodeids import named_by
 from pkcs11_check.core.report_log import (
     F11_CONTRACT_VERSION,
     F11_COUNT_SEMANTICS,
@@ -580,7 +581,8 @@ def compare_mechanism_coverage_states(
 
     Only states present in the baseline are compared. This keeps older
     artifacts usable while still detecting when a newer run silently stops
-    reaching a mechanism state that the baseline reached.
+    reaching a mechanism state that the baseline reached. ValueError if a state is there
+    but is no list of names: it would count as an empty one.
     """
     baseline_mechanisms = _mechanism_coverage_mapping(baseline)
     candidate_mechanisms = _mechanism_coverage_mapping(candidate)
@@ -613,9 +615,15 @@ def compare_mechanism_coverage_states(
 
 def _mechanism_coverage_mapping(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     mechanism_coverage = payload.get("mechanism_coverage")
-    if isinstance(mechanism_coverage, Mapping):
-        return mechanism_coverage
-    return payload
+    if mechanism_coverage is None:
+        mechanism_coverage = payload
+    if not isinstance(mechanism_coverage, Mapping):
+        raise ValueError("'mechanism_coverage' is not an object")
+    for state in _MECHANISM_COMPARISON_STATES:
+        names = mechanism_coverage.get(field := _MECHANISM_STATE_FIELDS[state], [])
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            raise ValueError(f"{field!r} is not a list of names")
+    return mechanism_coverage
 
 
 def _collect_file_skipped_units(results: Mapping[str, Any]) -> list[dict[str, str]]:
@@ -1097,8 +1105,7 @@ def _merge_aggregate_skip_buckets(
     """Merge results-side aggregates, subtracting only proven overlap.
 
     An attributed aggregate nodeid already present on the explicit side is
-    the same skip seen twice (a literal pytest nodeid is proven owner
-    identity); every other aggregate count -- unattributed remainder or
+    the same skip seen twice; every other aggregate count -- unattributed remainder or
     attributed-but-unmatched -- is added in full, never dropped
     (tier-2 R1 F2). The floor guards hand-built files whose map claims
     more nodeids than their count; same-run writer output always has
@@ -1110,10 +1117,11 @@ def _merge_aggregate_skip_buckets(
         if merged is None:
             _merge_skip_bucket(target, bucket)
             continue
-        overlap = set(bucket.get("nodeids", set())) & set(merged.get("nodeids", set()))
+        nodeids = set(bucket.get("nodeids", set()))
+        overlap = named_by(nodeids, merged.get("nodeids", set()))
         add = _coerce_int(bucket.get("count"), default=0) - len(overlap)
         merged["count"] = _coerce_int(merged.get("count"), default=0) + max(0, add)
-        merged["nodeids"].update(bucket.get("nodeids", set()))
+        merged["nodeids"].update(nodeids - overlap)
         merged["sources"].update(bucket.get("sources", set()))
 
 

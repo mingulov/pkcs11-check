@@ -930,3 +930,69 @@ def test_completed_exit1_with_real_ledger_failure_still_publishes(tmp_path: Path
     merged = json.loads((out / "results.json").read_text(encoding="utf-8"))
     assert merged["summary"]["failed"] == 1
     assert merged["summary"]["incomplete"] is False
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        (lambda a, b: [_report("other.py::test_x", "call", "passed")], "not assigned"),
+        (lambda a, b: [_report("other.py::test_x", "setup", "skipped")], "not assigned"),
+        (lambda a, b: [_report("", "call", "failed")], "no test name"),
+        (lambda a, b: [_report(b, "call", "skipped")], "passed in report.jsonl"),
+    ],
+    ids=["foreign-pass", "foreign-skip", "failure-without-a-name", "skipped-in-the-ledger"],
+)
+def test_a_completed_shard_whose_report_says_something_else_is_refused(
+    tmp_path: Path, change: Any, says: str
+) -> None:
+    plan, plan_file = _plan_file(tmp_path)
+    a, b = plan.shards[0].nodeids
+    skips = says.startswith("passed")
+    s0 = _planned_shard(
+        tmp_path,
+        plan,
+        0,
+        outcomes={a: "passed", b: "skipped" if skips else "passed"},
+        report_rows=[_report(n, "call", "passed") for n in (a, b)] + change(a, b),
+        summary_override={"passed": 2 - skips, "skipped": int(skips), "total": 2}
+        | {"incomplete": False},
+    )
+    s1 = _planned_shard(tmp_path, plan, 1)
+    out = tmp_path / "merged"
+    result = _merge_cli(["--plan", str(plan_file), str(s0), str(s1), "--output", str(out)])
+    assert result.exit_code == 2, result.output
+    assert says in " ".join(result.output.split())
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("source", ["ledger", "report", "report-without-a-name", "none"])
+def test_a_failure_that_the_summary_of_an_open_shard_does_not_count_is_not_clean(
+    tmp_path: Path, source: str
+) -> None:
+    """Every test has a result and only the clean-up is open, so the merge could be green."""
+    plan, plan_file = _plan_file(tmp_path)
+    a, b = plan.shards[0].nodeids
+    rows = [_report(n, "call", "passed") for n in (a, b)]
+    if source.startswith("report"):
+        rows.append(_report("" if source.endswith("name") else b, "teardown", "failed"))
+    s0 = _planned_shard(
+        tmp_path,
+        plan,
+        0,
+        outcomes={a: "passed", b: "crashed" if source == "ledger" else "passed"},
+        report_rows=rows,
+        state="incomplete",
+        terminal_reason="cleanup_unknown",
+        public_exit_class="finding_or_incomplete",
+        worker_exit_code=1,
+        completion_evidence="complete",
+        cleanup_evidence="unknown",
+        summary_override={"passed": 2, "total": 2, "incomplete": False},
+    )
+    out = tmp_path / "merged"
+    shards = [str(s0), str(_planned_shard(tmp_path, plan, 1))]
+    result = _merge_cli(["--plan", str(plan_file), *shards, "--output", str(out)])
+    hidden = source != "none"
+    assert result.exit_code == int(hidden), result.output
+    summary = json.loads((out / "results.json").read_text(encoding="utf-8"))["summary"]
+    assert summary["incomplete"] is hidden
