@@ -21,6 +21,7 @@ from pkcs11_check.raw.types_std import (
     CKR_GENERAL_ERROR,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases import test_mech_multipart as mech_multipart
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -334,6 +335,25 @@ def test_a_poor_code_for_a_wrong_signature_is_an_expected_failure(
         raise CkrAssertionError("refused", int(CKR_GENERAL_ERROR), "C_VerifyFinal")
 
     assert _check_verification(monkeypatch, verify) == "xfail"
+
+
+@pytest.mark.parametrize("roundtrip", [False, True])
+@pytest.mark.parametrize(
+    ("rv", "ends"), [(CKR_SIGNATURE_LEN_RANGE, "fail"), (CKR_GENERAL_ERROR, "xfail")]
+)
+def test_the_length_of_its_own_signature_is_not_wrong(
+    monkeypatch: pytest.MonkeyPatch, rv: int, ends: str, roundtrip: bool
+) -> None:
+    def verify(_parts: list[bytes], _signature: bytes) -> bool:
+        raise CkrAssertionError("refused", int(rv), "C_VerifyFinal")
+
+    if roundtrip:
+        monkeypatch.setattr(
+            mech_multipart.TestMultipartSign,
+            "test_wrong_multipart_signature_is_refused",
+            mech_multipart.TestMultipartSign.test_multipart_sign_verify,
+        )
+    assert _check_verification(monkeypatch, verify) == ends
 
 
 def test_the_text_names_the_function_that_signed(monkeypatch: pytest.MonkeyPatch) -> None:

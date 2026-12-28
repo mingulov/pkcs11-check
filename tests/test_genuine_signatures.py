@@ -356,6 +356,9 @@ _ONLY_WRONG_SIGNATURES = frozenset(
         "test_rsa_wrong_data_verify_fails",
         "test_tampered_data_fails",
         "test_tampered_data_fails_verify",
+        # `claim_refusal_passes` judges the genuine one, see
+        # `test_the_length_of_its_own_signature_is_not_wrong`.
+        "test_wrong_multipart_signature_is_refused",
     }
 )
 
