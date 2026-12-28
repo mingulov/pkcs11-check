@@ -64,6 +64,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._ec_export import nist_curve, read_ec_public_key_or_xfail
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._named_length import OWN_SIZE_REFUSED
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._raw_subprocess import parse_output as _parse_output
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -161,6 +162,8 @@ def _ckr_measurements(stdout: str, context: str) -> tuple[list[Classification], 
         if is_undefined_ckr(rv):
             reason, kind = "self_contradiction", "metadata"
             what = f"returned undefined CK_RV {ckr_name(rv)}"
+        elif rv == CKR_BUFFER_TOO_SMALL and parts[1].strip() == "GetState_data":
+            reason, kind, what = "self_contradiction", "metadata", OWN_SIZE_REFUSED
         outcome, severity = derive_verdict(reason, kind)
         records.append(
             Classification(

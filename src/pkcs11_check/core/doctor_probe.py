@@ -197,7 +197,8 @@ def _check_so_pin(raw: RawPKCS11, session: int, slot_id: int, so_pin: bytes) -> 
 
     ``session`` is a read/write one, the only one of this process, and nobody is logged in:
     a token may refuse the login otherwise. Nothing is sent where a PIN reader would ask
-    somebody, or where the token has one try left: the tests do not log in then either.
+    somebody, or where the token has one try left or does not say how many: the tests do not
+    log in then either.
     Any answer that is not about the PIN is left to the tests.
     """
     from pkcs11_check.raw.types_std import (
@@ -210,11 +211,12 @@ def _check_so_pin(raw: RawPKCS11, session: int, slot_id: int, so_pin: bytes) -> 
     )
 
     info = CK_TOKEN_INFO()
-    if raw.C_GetTokenInfo(slot_id, ctypes.byref(info)) == int(CKR_OK):
-        if info.flags & (CKF_PROTECTED_AUTHENTICATION_PATH | CKF_SO_PIN_FINAL_TRY):
-            return None
-        if info.flags & CKF_SO_PIN_LOCKED:
-            return LoginProbe("so_pin_locked", "CKF_SO_PIN_LOCKED")
+    if raw.C_GetTokenInfo(slot_id, ctypes.byref(info)) != int(CKR_OK):
+        return None
+    if info.flags & (CKF_PROTECTED_AUTHENTICATION_PATH | CKF_SO_PIN_FINAL_TRY):
+        return None
+    if info.flags & CKF_SO_PIN_LOCKED:
+        return LoginProbe("so_pin_locked", "CKF_SO_PIN_LOCKED")
     rv = raw.C_Login(session, int(CKU_SO), (ctypes.c_ubyte * len(so_pin))(*so_pin), len(so_pin))
     if rv == int(CKR_OK):
         raw.C_Logout(session)

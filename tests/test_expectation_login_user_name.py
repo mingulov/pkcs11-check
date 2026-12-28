@@ -9,7 +9,6 @@ import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
-    CKR_ARGUMENTS_BAD,
     CKR_DEVICE_ERROR,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
@@ -34,7 +33,7 @@ def _login(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
 
     monkeypatch.setattr(test_v30_session, "login_user_with_name", login_user_with_name)
     raw = SimpleNamespace(
-        C_LoginUser=None, C_Logout=lambda _sh: CKR_OK, C_GetTokenInfo=lambda *_a: CKR_ARGUMENTS_BAD
+        C_LoginUser=None, C_Logout=lambda _sh: CKR_OK, C_GetTokenInfo=lambda *_a: CKR_OK
     )
     monkeypatch.setattr(_login_state, "login_user", lambda *_a: None)
     rs = SimpleNamespace(raw=raw, sh=1, slot_id=0)

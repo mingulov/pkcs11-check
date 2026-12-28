@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKF_SIGN_RECOVER,
     CKF_VERIFY_RECOVER,
     CKM_RSA_X_509,
+    CKR_BUFFER_TOO_SMALL,
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -68,6 +69,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
+from pkcs11_check.testcases._named_length import OWN_SIZE_REFUSED
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._raw_subprocess import parse_output as _parse_output
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -162,6 +164,8 @@ def _ckr_records(stdout: str, context: str) -> tuple[list[Classification], bool,
         if is_undefined_ckr(rv):
             reason, kind = "self_contradiction", "metadata"
             what = f"returned the undefined CK_RV {ckr_name(rv)}"
+        elif rv == CKR_BUFFER_TOO_SMALL and operation in ("SignRecover", "VerifyRecover"):
+            reason, kind, what = "self_contradiction", "metadata", OWN_SIZE_REFUSED
         else:
             reason, kind = "not_operational", "crypto"
             what = f"is not operational ({refusal_name(rv)})"
@@ -609,10 +613,10 @@ class TestSignRecoverRecipes:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_verify_recover_round_trip(self, p11_raw_session: Any) -> None:
-        """C_VerifyRecover should recover the original data from a valid signature.
+        """C_VerifyRecover recovers the signed number, as many bytes as the modulus has.
 
-        Some modules recover wrong/unexpected data on CKM_RSA_X_509 --
-        the recovered bytes do not match the original padded input.
+        PKCS#11 v3.2, Table 45: the output of C_VerifyRecover has the length k. The input here
+        is one byte shorter, so the output has one more leading zero.
         """
         rs = p11_raw_session
         pub, priv = self._gen_recover_key(rs)
@@ -623,25 +627,13 @@ class TestSignRecoverRecipes:
             with skip_if_not_implemented(rs, "C_VerifyRecover", CKM_RSA_X_509, CKF_VERIFY_RECOVER):
                 valid, recovered = verify_recover_single(rs.raw, rs.sh, pub, CKM_RSA_X_509, sig)
             require_verified(valid, mechanism=CKM_RSA_X_509, operation="C_VerifyRecover")
-            # Raw RSA (CKM_RSA_X_509) VerifyRecover returns sig^e mod n, i.e. the signed
-            # value AS AN INTEGER. Compare as integers so a benign leading-zero / length
-            # representation difference is not mis-flagged. A genuine integer mismatch IS a
-            # crypto-correctness break (the module recovered the wrong value) -> wrong_result
-            # (crypto fail), not a tolerable deviation. (Any documented per-module bug is
-            # cross-referenced as KNOWN_ISSUE at the report layer, not hidden here.)
-            recovered_int = int.from_bytes(recovered, "big") if recovered else -1
-            if recovered_int != int.from_bytes(data, "big"):
-                classify(
-                    "wrong_result",
-                    kind="crypto",
-                    label="CKM_RSA_X_509:C_VerifyRecover recovered data",
-                    operation="C_VerifyRecover",
-                    mechanism="CKM_RSA_X_509",
-                    summary=(
-                        "C_VerifyRecover recovered the wrong value for CKM_RSA_X_509 "
-                        "(recovered integer != signed integer) -- crypto-correctness break"
-                    ),
-                )
+            assert_correct(
+                actual=recovered,
+                expected=data.rjust(rsa_len(priv), b"\0"),
+                label="CKM_RSA_X_509:C_VerifyRecover recovered data",
+                operation="C_VerifyRecover",
+                mechanism="CKM_RSA_X_509",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

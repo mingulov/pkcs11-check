@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac as hmac_of_host
 import runpy
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,8 @@ from pkcs11_check._vector_effect import VectorCase
 from pkcs11_check.testcases import data
 from pkcs11_check.testcases.acvp import acvp_loader
 from tests.test_vector_coverage import W, audit, event
+
+_MAC = hmac_of_host.digest(b"k", b"c", "sha256")
 
 
 @pytest.fixture
@@ -36,8 +39,11 @@ def declarations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, A
 @pytest.mark.parametrize(
     ("name", "answers", "outcome"),
     [
-        ("hmac", [b"a"], "passed"),
-        ("hmac", [b"b"], "failed"),
+        ("hmac", [_MAC], "passed"),
+        ("hmac", [b"b" * 32], "failed"),
+        # The vector gives the first byte only, but the mechanism always gives 32.
+        ("hmac", [_MAC[:1]], "failed"),
+        ("hmac", [_MAC[:1] + bytes(31)], "failed"),
         ("hmac", [RuntimeError("no answer")], "interrupted"),
         ("keygen", [True], "passed"),
         ("keygen", [False], "failed"),
@@ -84,9 +90,10 @@ def test_declaration_records_the_terminal_comparison(
     for key, value in operations.items():
         monkeypatch.setitem(run.__globals__, key, value)
     fields = {
-        "mech_display": "TEST",
+        "mech_display": "SHA256_HMAC",
+        "key": b"k",
         "mac_len_bits": 8,
-        "mac_expected": b"a",
+        "mac_expected": _MAC[:1],
         "param_set": 1,
         "sk": b"a",
         "pk": b"b",

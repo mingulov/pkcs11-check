@@ -305,6 +305,8 @@ def _emit_probe_attestation(record: dict[str, Any]) -> None:
             ],
         }
         path = counters_dir / f"{ATTESTATIONS_FILE_PREFIX}{worker}{ATTESTATIONS_FILE_SUFFIX}"
+        # The counters make the folder, but a process that called no function has none.
+        counters_dir.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(payload) + "\n")
     except (OSError, TypeError, ValueError) as exc:

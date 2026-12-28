@@ -112,6 +112,16 @@ def test_missing_detail_does_not_invent_cases(tmp_path: Path) -> None:
     assert "skipped" not in counters and "passed" not in counters
 
 
+def test_a_file_without_a_selected_test_is_not_incomplete(tmp_path: Path) -> None:
+    """pytest ends with code 5 there and writes no result: the file has none, and none is lost."""
+    state = _example()
+    state.units.append("test_other.py")
+    state.results.append(FileRunResult("test_other.py", "empty", 5, 0.1))
+    text, code = _display(state, tmp_path)
+    assert code == 0
+    assert "Report counters: 2 passed, 4 skipped" in text
+
+
 def test_pre_execution_skips_do_not_absorb_runtime_skips_in_the_same_file(tmp_path: Path) -> None:
     a, b = "test_one.py::test_a", "test_one.py::test_b"
     state = FileRunState(

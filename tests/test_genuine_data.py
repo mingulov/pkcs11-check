@@ -297,6 +297,27 @@ def test_a_valid_key_wrap_vector(
 
 
 @pytest.mark.parametrize(
+    ("code", "wanted"),
+    [(_BAD_DATA, "pass"), (_BAD_TAG, "xfail"), (_BAD_PLAINTEXT, "xfail")],
+)
+@pytest.mark.parametrize("name", ["test_acvp_aes_kw_unwrap", "test_acvp_aes_kwp_unwrap"])
+def test_a_wrong_key_wrap_vector_may_be_called_invalid(
+    monkeypatch: pytest.MonkeyPatch, name: str, code: int, wanted: str
+) -> None:
+    """v3.2 has no such code for C_Decrypt, but what it says about the data is true."""
+    replace(
+        monkeypatch,
+        acvp_wrap,
+        _import_aes_key=gives(7),
+        destroy_quietly=gives(None),
+        decrypt_single=refusing(code, "C_Decrypt"),
+        _wrap_operability=gives(OperabilityResult(Operability.OPERATIONAL, "stub")),
+    )
+    vector = {"key": bytes(16), "ct": bytes(24), "pt_expected": b"", "test_passed": False}
+    assert outcome(lambda: getattr(acvp_wrap, name)(_RS, "tc1", vector)) == wanted
+
+
+@pytest.mark.parametrize(
     ("valid", "code", "wanted"),
     [
         (True, _BAD_DATA, "fail"),

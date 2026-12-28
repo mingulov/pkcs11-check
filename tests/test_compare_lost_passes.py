@@ -302,10 +302,14 @@ def test_a_log_of_another_run_is_not_used(tmp_path: Path) -> None:
     other = tmp_path / "a" / "other.json"
     other.write_bytes(curr.read_bytes())
 
-    code, report, _ = _compare(base, other)
+    code, report, text = _compare(base, other)
 
     assert code == 1
     assert "cannot belong to both" in report["passed_names_unknown"]["baseline"]
+    # One note that says what happened and what to do, and not the same words for each side.
+    assert text.count("NOTE: ") == 1 and text.count("report.jsonl cannot belong") == 1
+    assert "of both runs are not known" in text
+    assert "Each run writes its own report.jsonl next to its results: use a folder for each" in text
     code, report, _ = _compare(curr, other)
     assert "does not agree with" in report["passed_names_unknown"]["current"]
 

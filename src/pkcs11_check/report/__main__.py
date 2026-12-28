@@ -179,7 +179,8 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
     def finding(
         name: str, code: int | None, process: dict[str, Any] | None = None, calls: str = ""
     ) -> dict[str, Any]:
-        seen = process or own
+        # With --isolation test the process has the name of its test.
+        seen = process or own or _outer_execution(_only_of(executions, name), status=kind)
         if (
             seen is None
             and kind == "crashed"
@@ -213,6 +214,15 @@ def _unit_deaths(unit: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
             one["summary"] = f"{one['summary']} ({str(process['target']).partition('::')[2]})"
         found.append(one)
     return found + [finding(target, returncode) for _ in range(unnamed)]
+
+
+def _only_of(executions: Any, name: str) -> list[Any]:
+    """The processes that the run started for the test ``name`` and for no other one."""
+    return [
+        each
+        for each in (executions if "::" in name and isinstance(executions, list) else ())
+        if isinstance(each, dict) and each.get("role") == "unit" and each.get("target") == name
+    ]
 
 
 def _died_after_its_test_alone(execution: Any) -> bool:

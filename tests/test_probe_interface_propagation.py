@@ -14,9 +14,7 @@ _RUNNER_PACKAGE = "pkcs11_check.testcases._probes"
 _RAW_EXCEPTIONS = frozenset(
     {"ckr_general", "ckr_null_params", "initialize_args", "mutex_callback_safety"}
 )
-_REVIEWED_WRAPPER_PARAMETERS = {
-    Path("ckr/test_ckr_destructive.py"): {("_run_destructive", "interface")},
-}
+_REVIEWED_WRAPPER_PARAMETERS: dict[Path, set[tuple[str, str]]] = {}
 
 
 def _child_entrypoints(target: str) -> tuple[bool, bool]:

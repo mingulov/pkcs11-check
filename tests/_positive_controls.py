@@ -37,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases._usable_sizes import RSA, sized
+from pkcs11_check.testcases.test_gost import GOSTR3411_HMAC_VALUE
 
 _BUFFERS = "testcases/test_buffers.py::TestSignBufferSizes"
 _GOST_MAC = "testcases/test_gost.py::TestGOST28147MAC"
@@ -85,7 +86,7 @@ class Control:
 
 
 _RSA_PAIR = {"_gen_rsa_sign_buffer_keypair": sized(RSA, 2048, (11, 12))}
-_GOST_PAIR = {"_gost_keypair": (11, 12)}
+_GOST_PAIR = {"gost_keypair": (11, 12)}
 
 CONTROLS = (
     Control("rsa-empty", (f"{_BUFFERS}::test_sign_empty",), 11, (11, 12), _RSA_PAIR),
@@ -96,7 +97,7 @@ CONTROLS = (
         (f"{_GOST_MAC}::test_mac_sign_verify",),
         31,
         (31,),
-        {"_gost_key": 31},
+        {"gost_key": 31},
         refusal="xfailed",
     ),
     Control(
@@ -131,6 +132,8 @@ CONTROLS = (
         32,
         (32,),
         {"import_secret_key": 32},
+        signature=GOSTR3411_HMAC_VALUE,
+        decides=("C_Verify", "C_Sign"),
         refusal="xfailed",
     ),
     Control(

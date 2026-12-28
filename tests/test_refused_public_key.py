@@ -20,13 +20,18 @@ from pkcs11_check.raw.types_std import (
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_PUBLIC_KEY_INVALID,
+    CKR_SIGNATURE_INVALID,
     CKR_VENDOR_DEFINED,
 )
+from pkcs11_check.testcases import _eddsa_public_key as edwards
 from pkcs11_check.testcases import test_cctv_ed25519 as cctv
 from pkcs11_check.testcases import test_dh_key_agreement as dh
 from pkcs11_check.testcases import test_x942_dh as x942
 from pkcs11_check.testcases.acvp import test_acvp_eddsa as eddsa
+from pkcs11_check.testcases.security import test_crypto_weakness as weakness
+from pkcs11_check.testcases.security import test_cve_regression as cve
 from pkcs11_check.testcases.security import test_parameter_validation as parameters
 from pkcs11_check.testcases.wycheproof import test_wycheproof_ecdh as ecdh
 from pkcs11_check.testcases.wycheproof import test_wycheproof_ed25519 as ed25519
@@ -81,10 +86,15 @@ def test_acvp_key_verification(monkeypatch: pytest.MonkeyPatch, step: str) -> No
     assert outcome(lambda: _keyver(monkeypatch, step, good=True)) == "fail"
 
 
-def _cctv(monkeypatch: pytest.MonkeyPatch, step: str, flags: list[str]) -> None:
+def _cctv(
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    flags: list[str],
+    code: int = int(CKR_PUBLIC_KEY_INVALID),
+) -> None:
     monkeypatch.setattr(cctv, "_der_point", {"ed25519": False})
     monkeypatch.setattr(cctv, "destroy_quietly", lambda *_a: None)
-    importer, verifier = refuse("C_CreateObject"), refuse("C_VerifyInit")
+    importer, verifier = refuse("C_CreateObject", code), refuse("C_VerifyInit", code)
     if step == "C_VerifyInit":
         importer = lambda *_a, **_k: 1  # noqa: E731
     monkeypatch.setattr(cctv, "provision_public_key", importer)
@@ -99,6 +109,15 @@ def test_cctv_keys(monkeypatch: pytest.MonkeyPatch, step: str, flag: str) -> Non
     """The validation of X9.62 multiplies the point by the order of the group."""
     assert outcome(lambda: _cctv(monkeypatch, step, [flag])) == "pass"
     assert outcome(lambda: _cctv(monkeypatch, step, [])) == "fail"
+
+
+@pytest.mark.parametrize("flag", ["low_order_A", "non_canonical_A", "low_order_component_A"])
+def test_cctv_keys_with_the_other_code_of_a_refused_key(
+    monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    code = int(CKR_ATTRIBUTE_VALUE_INVALID)
+    assert outcome(lambda: _cctv(monkeypatch, "C_CreateObject", [flag], code)) == "pass"
+    assert outcome(lambda: _cctv(monkeypatch, "C_CreateObject", [], code)) == "xfail"
 
 
 def _derive(monkeypatch: pytest.MonkeyPatch, module: Any, result: str, code: int) -> None:
@@ -221,7 +240,6 @@ def test_an_ml_dsa_key_of_a_wrong_length_may_be_refused(monkeypatch: pytest.Monk
         row
         for row in mldsa._ALL_MLDSA_VECTORS
         if {"IncorrectPublicKeyLength", "ZeroPublicKey"} & set(row[1].get("flags", []))
-        and row[1]["result"] == "invalid"
     ]
     if not mldsa._ALL_MLDSA_VECTORS:
         pytest.skip(_NO_VECTORS)
@@ -231,6 +249,116 @@ def test_an_ml_dsa_key_of_a_wrong_length_may_be_refused(monkeypatch: pytest.Monk
     )
     for vec_id, vec in rows:
         mldsa.test_mldsa_verify(SESSION, vec_id, vec)
+
+
+@pytest.mark.parametrize("length", [255, 256])
+def test_an_ml_dsa_context_that_is_too_long_is_a_wrong_parameter(
+    monkeypatch: pytest.MonkeyPatch, length: int
+) -> None:
+    """FIPS 204 has at most 255 bytes, so C_VerifyInit can refuse the parameter."""
+    refusal = refuse("C_VerifyInit", int(CKR_MECHANISM_PARAM_INVALID))
+    for importer in ("import_pqc_public_key", "create_object"):
+        monkeypatch.setattr(mldsa, importer, lambda *_a, **_k: 7)
+    monkeypatch.setattr(mldsa, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(mldsa, "verify_single", refusal)
+    group = {"publicKey": "00" * 1312}
+    vec = {"_group": group, "msg": "00", "ctx": "00" * length, "sig": "00", "_param_set": 1}
+    vec |= {"result": "invalid", "flags": [], "tcId": 1}
+    got = outcome(lambda: mldsa.test_mldsa_verify(SESSION, "tc1", vec))
+    assert (got == "pass") is (length > 255)
+
+
+def test_such_an_ml_dsa_key_may_also_be_refused_at_the_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """v3.2, 5.1.6 names C_VerifyInit too. Anybody can sign for a key of zeros."""
+    if not mldsa._ALL_MLDSA_VECTORS:
+        pytest.skip(_NO_VECTORS)
+    monkeypatch.setattr(mldsa, "import_pqc_public_key", lambda *_a, **_k: 7)
+    monkeypatch.setattr(mldsa, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(mldsa, "verify_single", refuse("C_VerifyInit", int(CKR_PUBLIC_KEY_INVALID)))
+    seen = set()
+    for vec_id, vec in mldsa._ALL_MLDSA_VECTORS:
+        for flag in {"IncorrectPublicKeyLength", "ZeroPublicKey"} & set(vec.get("flags", [])):
+            seen.add((flag, vec["result"]))
+            mldsa.test_mldsa_verify(SESSION, vec_id, vec)
+    assert seen == {
+        ("IncorrectPublicKeyLength", "invalid"),
+        ("ZeroPublicKey", "invalid"),
+        ("ZeroPublicKey", "valid"),
+    }
+    assert not classification.get_records()
+    # The answer to a good key, and another answer than a refused key, stay a failure.
+    good = next(
+        row
+        for row in mldsa._ALL_MLDSA_VECTORS
+        if not {"IncorrectPublicKeyLength", "ZeroPublicKey"} & set(row[1].get("flags", []))
+        and row[1]["result"] == "invalid"
+    )
+    with pytest.raises((CkrAssertionError, pytest.fail.Exception)):
+        mldsa.test_mldsa_verify(SESSION, *good)
+    zero = next(
+        row
+        for row in mldsa._ALL_MLDSA_VECTORS
+        if row[1]["result"] == "valid" and "ZeroPublicKey" in row[1].get("flags", [])
+    )
+    monkeypatch.setattr(mldsa, "verify_single", refuse("C_Verify", int(CKR_SIGNATURE_INVALID)))
+    with pytest.raises(pytest.fail.Exception):
+        mldsa.test_mldsa_verify(SESSION, *zero)
+
+
+@pytest.mark.parametrize("form", ["raw", "der"])
+def test_a_module_may_call_the_form_of_an_edwards_point_a_bad_key(
+    monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """It reads one form only, so the other one is no public key for it."""
+    points = {"raw": b"Q" * 32, "der": b"\x04\x20" + b"Q" * 32}
+
+    def take(*_args: Any, ec_point: bytes, **_kwargs: Any) -> int:
+        if ec_point != points[form]:
+            refuse("C_CreateObject", int(CKR_PUBLIC_KEY_INVALID))()
+        return 7
+
+    monkeypatch.setattr(edwards, "import_ec_public_key", take)
+    monkeypatch.setattr(edwards, "verify_single", lambda *_a, **_k: True)
+    monkeypatch.setattr(edwards, "destroy_quietly", lambda *_a: None)
+    edwards.clear_eddsa_public_key_encoding_cache()
+    signed = {"public_key": b"Q" * 32, "message": b"m", "signature": b"s" * 64}
+    try:
+        chosen = edwards.select_eddsa_public_key_encoding(
+            object(), 1, ec_params=b"params", **signed
+        )
+    finally:
+        edwards.clear_eddsa_public_key_encoding_cache()
+    assert chosen == form
+
+
+def test_a_module_that_calls_both_forms_a_bad_key_is_wrong(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        edwards, "import_ec_public_key", refuse("C_CreateObject", int(CKR_PUBLIC_KEY_INVALID))
+    )
+    edwards.clear_eddsa_public_key_encoding_cache()
+    signed = {"public_key": b"Q" * 32, "message": b"m", "signature": b"s" * 64}
+    with pytest.raises(CkrAssertionError):
+        edwards.select_eddsa_public_key_encoding(object(), 1, ec_params=b"params", **signed)
+
+
+def test_a_small_rsa_key_may_be_refused_as_a_bad_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        weakness, "import_rsa_public_key", refuse("C_CreateObject", int(CKR_PUBLIC_KEY_INVALID))
+    )
+    weakness.TestSmallRsaPublicKeyImport().test_small_rsa_public_key_import(SESSION)
+    assert not classification.get_records()
+
+
+def test_a_made_up_point_on_an_unknown_curve_may_be_refused_as_a_bad_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cve, "skip_unless_create_object_supported", lambda _rs: None)
+    monkeypatch.setattr(cve, "require_import", lambda *_a: None)
+    monkeypatch.setattr(cve, "create_object", refuse("C_CreateObject", int(CKR_PUBLIC_KEY_INVALID)))
+    cve.TestInvalidECCurve().test_import_ec_key_with_bad_oid(SESSION)
+    assert not classification.get_records()
 
 
 def test_a_good_ml_dsa_key_is_not_invalid(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from pkcs11_check.testcases.acvp.aes.test_xts import (
@@ -13,42 +15,40 @@ from pkcs11_check.testcases.acvp.aes.test_xts import (
 )
 from tests._skip_assert import assert_skips
 
-
-def _vector_by_id(rows: list[tuple[str, dict[str, object]]], vec_id: str) -> dict[str, object]:
-    return dict(rows)[vec_id]
-
-
-@pytest.mark.mixed_module_vectors
-def test_xts_v1_number_mode_uses_little_endian_sequence_number() -> None:
-    vec = _vector_by_id(_XTS_1_0_ENCRYPT_VECTORS, "XTS-1.0-AES-enc-tc51")
-
-    assert vec["sequence_number"] == 255
-    assert vec["tweak"] == (255).to_bytes(16, "little")
+_ROWS = [
+    pytest.param(_XTS_1_0_ENCRYPT_VECTORS, id="1.0"),
+    pytest.param(_XTS_2_0_ENCRYPT_VECTORS, id="2.0"),
+]
 
 
 @pytest.mark.mixed_module_vectors
-def test_xts_v2_number_mode_uses_little_endian_sequence_number() -> None:
-    vec = _vector_by_id(_XTS_2_0_ENCRYPT_VECTORS, "XTS-2.0-AES-enc-tc101")
+@pytest.mark.parametrize("rows", _ROWS)
+def test_number_mode_uses_a_little_endian_sequence_number(
+    rows: list[tuple[str, dict[str, Any]]],
+) -> None:
+    numbered = [vec for _id, vec in rows if vec["sequence_number"] is not None]
 
-    assert vec["sequence_number"] == 245
-    assert vec["tweak"] == (245).to_bytes(16, "little")
+    assert any(vec["sequence_number"] > 1 for vec in numbered)
+    for vec in numbered:
+        assert vec["tweak"] == vec["sequence_number"].to_bytes(16, "little")
 
 
 @pytest.mark.mixed_module_vectors
 def test_xts_v1_group_payload_len_is_preserved() -> None:
-    vec = _vector_by_id(_XTS_1_0_ENCRYPT_VECTORS, "XTS-1.0-AES-enc-tc22")
+    """Version 1.0 has one data unit for each row, and lengths that are no whole bytes."""
+    lengths = {vec["payload_len_bits"] for _id, vec in _XTS_1_0_ENCRYPT_VECTORS}
 
-    assert vec["payload_len_bits"] == 26574
-    assert vec["data_unit_len_bits"] == 26574
+    assert any(length % 8 for length in lengths)
+    for _id, vec in _XTS_1_0_ENCRYPT_VECTORS:
+        assert vec["data_unit_len_bits"] == vec["payload_len_bits"]
+        assert len(vec["pt"]) == (vec["payload_len_bits"] + 7) // 8
 
 
 @pytest.mark.mixed_module_vectors
 def test_xts_non_byte_aligned_vectors_skip_at_runtime() -> None:
-    vec = _vector_by_id(_XTS_1_0_ENCRYPT_VECTORS, "XTS-1.0-AES-enc-tc22")
+    vec_id, vec = next(row for row in _XTS_1_0_ENCRYPT_VECTORS if row[1]["payload_len_bits"] % 8)
 
-    assert_skips(
-        _require_byte_aligned_xts_vector, "XTS-1.0-AES-enc-tc22", vec, match="not byte-aligned"
-    )
+    assert_skips(_require_byte_aligned_xts_vector, vec_id, vec, match="not byte-aligned")
 
 
 def test_xts_data_unit_chunks_increment_tweak_little_endian() -> None:

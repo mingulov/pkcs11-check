@@ -25,6 +25,7 @@ import pytest
 from pkcs11_check.testcases.acvp import acvp_loader
 from pkcs11_check.testcases.acvp._mldsa_helpers import load_mldsa_sigver_vectors
 from pkcs11_check.testcases.data import ACVP_DIR
+from tests._pinned_vectors import skip_unless_pinned
 
 pytestmark = pytest.mark.skipif(not ACVP_DIR.exists(), reason="ACVP vectors not cloned")
 
@@ -112,11 +113,10 @@ def test_sigver_loader_raises_on_unknown_spelling(
 
 def test_sigver_loader_preserves_provenance_on_pinned_data() -> None:
     """Every pinned SigVer vector keeps exact _source/_vector_id (issue #20)."""
+    skip_unless_pinned("acvp")
     vectors = load_mldsa_sigver_vectors()
-    if not vectors:
-        pytest.skip("ML-DSA-sigVer ACVP vectors not present")
 
-    assert len(vectors) == 127
+    assert len(vectors) == 128
     assert sum(bool(vec["is_mu"]) for _, vec in vectors) == 45
     for vec_id, vec in vectors:
         assert vec["_source"] == "acvp:ML-DSA-sigVer-FIPS204", vec_id

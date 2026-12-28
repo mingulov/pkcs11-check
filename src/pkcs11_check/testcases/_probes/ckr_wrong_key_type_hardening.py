@@ -90,7 +90,7 @@ def _run_sign(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
                 print(
                     "DEVIATION_XFAIL:C_SignInit(CKM_ECDSA, RSA private key) accepted "
                     f"(CKR_OK) but C_Sign safely refused with {ckr_name(sign_rv)} -- "
-                    "lenient init, no usable operation (PKCS#11 5.2 prefers "
+                    "lenient init, no usable operation (PKCS#11 v3.2, 5.1.6 has "
                     "CKR_KEY_TYPE_INCONSISTENT at init)",
                     flush=True,
                 )
@@ -130,7 +130,7 @@ def _run_verify(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
                 print(
                     "DEVIATION_XFAIL:C_VerifyInit(CKM_ECDSA, RSA public key) accepted "
                     f"(CKR_OK) but C_Verify safely refused with {ckr_name(verify_rv)} -- "
-                    "lenient init, no usable operation (PKCS#11 5.2 prefers "
+                    "lenient init, no usable operation (PKCS#11 v3.2, 5.1.6 has "
                     "CKR_KEY_TYPE_INCONSISTENT at init)",
                     flush=True,
                 )

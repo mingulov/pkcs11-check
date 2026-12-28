@@ -339,7 +339,7 @@ def test_cross_session_clean_rejection_has_one_classification(
         "run_probe",
         lambda *_a, **_k: ProbeResult(
             returncode=0,
-            stdout=f"REFERENCE:{_CROSS_DIGEST}\nCROSS_SESSION_REJECTED:0x00000054\n",
+            stdout=f"REFERENCE:{_CROSS_DIGEST}\nCROSS_SESSION_REJECTED:0x00000006\n",
             stderr="",
         ),
     )
@@ -1282,7 +1282,7 @@ def test_cross_session_real_rejection_output_is_not_operational(
             returncode=0,
             stdout=(
                 f"REFERENCE:{_CROSS_DIGEST}\n"
-                "CROSS_SESSION_REJECTED:0x00000054\n"
+                "CROSS_SESSION_REJECTED:0x00000006\n"
                 "OK:digest_cross_session\n"
             ),
             stderr="",

@@ -13,7 +13,8 @@ from collections.abc import Callable
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.types_std import CKR_BUFFER_TOO_SMALL, CKR_OK
 
 #: The length "may somewhat exceed the precise number of bytes needed, but should not exceed it
 #: by a large amount". The standard gives no number; this is ours.
@@ -42,6 +43,31 @@ def note_longer_than_exact(
             reference="PKCS#11 section 5.2",
             test_id=operation,
         )
+
+
+def fail_if_own_size_refused(
+    rv: int, named: int, operation: str, *, label: str | None = None, mechanism: str | None = None
+) -> None:
+    """Fail if ``operation`` refused a buffer of ``named`` bytes, its own answer to a query.
+
+    Call this after a query with ``NULL_PTR`` and the call with the same input.
+    """
+    if rv == CKR_BUFFER_TOO_SMALL:
+        fail_as(
+            "self_contradiction",
+            kind="metadata",
+            label=label or operation,
+            operation=operation,
+            mechanism=mechanism,
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"{operation} named {named} bytes for this input, and then refused a buffer "
+            f"of that size with {ckr_name(rv)}",
+        )
+
+
+#: The same for a child process, which prints the code of the second call under this name.
+OWN_SIZE_REFUSED = "refused a buffer of the size that it had just named (CKR_BUFFER_TOO_SMALL)"
 
 
 def judge_named_length(

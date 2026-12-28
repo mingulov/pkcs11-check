@@ -20,7 +20,6 @@ from pkcs11_check.raw.types_std import (
     CKK_ACTI,
     CKK_GENERIC_SECRET,
     CKK_GOSTR3410,
-    CKK_GOSTR3411,
     CKK_HOTP,
     CKK_KEA,
     CKK_RSA,
@@ -274,7 +273,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
     )
 
     registry[CKM_GOSTR3411_HMAC] = MechConfig(
-        key_type=CKK_GOSTR3411,
+        key_type=CKK_GENERIC_SECRET,  # or CKK_GOST28147: PKCS#11 v3.2, table 246
         keygen_mech=None,
         key_sizes=(),
         keygen_recipe=_sym,

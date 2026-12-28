@@ -28,6 +28,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
+from pkcs11_check.config_layers import read_toml_settings
 from pkcs11_check.core import changed_pins, never_called, process_log
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
@@ -394,6 +395,7 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core._run_units import (
     normalize_policy_file_key as normalize_policy_file_key,
 )
+from pkcs11_check.core._secrets import HideInParts, hide_pins, secret_values
 from pkcs11_check.core._unit_details import (
     _augment_mechanism_coverage_from_unit_outcomes as _augment_mechanism_coverage_from_unit_outcomes,  # noqa: E501
 )
@@ -1984,9 +1986,11 @@ def _run_subprocess_tee(
     # platforms and drain concurrently with the child, so output larger than the
     # pipe buffer cannot deadlock the child.
     console_lock = threading.Lock()
+    secrets = secret_values(env, read_toml_settings())
 
     def _pump(stream: IO[bytes], buf: BoundedCapture, is_stdout: bool) -> None:
         display_filter = _QuietDisplayFilter() if quiet_unit_display else None
+        without_pins = HideInParts(secrets)
         display_gone = False
         try:
             while True:
@@ -1998,6 +2002,7 @@ def _run_subprocess_tee(
                     continue
                 target: Any = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
                 shown = chunk if display_filter is None else display_filter.feed(chunk)
+                shown = without_pins.feed(shown)
                 try:
                     with console_lock:
                         if shown:
@@ -2012,17 +2017,17 @@ def _run_subprocess_tee(
             # stream closed underneath us (e.g. proc.kill on the timeout path).
             pass
         finally:
-            if display_filter is not None:
-                tail = display_filter.finish()
-                if tail:
-                    try:
-                        target = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
-                        with console_lock:
-                            target.write(tail)
-                            if lane is None:
-                                target.flush()
-                    except (OSError, ValueError):
-                        pass
+            tail = b"" if display_filter is None else display_filter.finish()
+            tail = without_pins.feed(tail) + without_pins.finish()
+            if tail and not display_gone:
+                try:
+                    target = lane or (sys.stdout.buffer if is_stdout else sys.stderr.buffer)
+                    with console_lock:
+                        target.write(tail)
+                        if lane is None:
+                            target.flush()
+                except (OSError, ValueError):
+                    pass
             try:
                 stream.close()
             except OSError:
@@ -2085,8 +2090,8 @@ def _run_subprocess_tee(
     running = process_log.running_calls(proc.pid)
     process_log.note_end_of(proc)
     process_log.collect()
-    stdout = stdout_buf.getvalue().decode("utf-8", errors="replace")
-    stderr = stderr_buf.getvalue().decode("utf-8", errors="replace")
+    stdout = hide_pins(stdout_buf.getvalue().decode("utf-8", errors="replace"), secrets)
+    stderr = hide_pins(stderr_buf.getvalue().decode("utf-8", errors="replace"), secrets)
     observation = build_process_observation(
         target="",
         role="unit",

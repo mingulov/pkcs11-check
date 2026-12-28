@@ -236,7 +236,7 @@ def _finalize_reserved_non_null(lib: ctypes.CDLL) -> None:
         print(f"SETUP_XFAIL:C_Initialize refused with 0x{rv_init:08x}", flush=True)
         return
 
-    # Call C_Finalize with a non-NULL pReserved (spec §11.4 requires
+    # Call C_Finalize with a non-NULL pReserved (spec §5.4.2 requires
     # CKR_ARGUMENTS_BAD; many modules tolerate it and return CKR_OK).
     c_final = lib.C_Finalize
     c_final.restype = CK_RV

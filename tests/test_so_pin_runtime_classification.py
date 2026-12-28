@@ -207,14 +207,8 @@ def test_access_init_pin_token_policy_reject_is_skip(monkeypatch: pytest.MonkeyP
 
 def _login_session(login_rv: int) -> SimpleNamespace:
     class Raw(_Raw):
-        def C_Login(  # noqa: N802
-            self,
-            _session: int,
-            _user_type: int,
-            _pin: object,
-            _pin_len: int,
-        ) -> int:
-            return int(login_rv)
+        def C_Login(self, _session: int, _user: int, pin: Any, length: int) -> int:  # noqa: N802
+            return int(CKR_OK) if bytes(pin[:length]) == b"5678" else int(login_rv)
 
     return SimpleNamespace(raw=Raw(), slot_id=1, sh=1)
 
@@ -223,7 +217,7 @@ def _run_wrong_pin(monkeypatch: pytest.MonkeyPatch, login_rv: int) -> None:
     monkeypatch.setattr(test_so_pin, "raw_open_session", lambda *_a, **_k: 5)
     monkeypatch.setattr(test_so_pin, "close_session_quietly", lambda *_a, **_k: None)
     test_so_pin.TestSOLogin().test_so_login_wrong_pin(
-        _login_session(login_rv), SimpleNamespace(pin=None, so_pin=None)
+        _login_session(login_rv), SimpleNamespace(pin=None, so_pin="5678")
     )
 
 

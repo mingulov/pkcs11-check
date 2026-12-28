@@ -27,15 +27,16 @@ from pkcs11_check.raw.types_std import (
     CKF_DECRYPT,
     CKF_UNWRAP,
     CKF_WRAP,
+    CKK_RSA,
     CKM_AES_CBC,
     CKM_AES_CBC_PAD,
     CKM_AES_ECB,
     CKM_AES_KEY_WRAP,
     CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_UNEXTRACTABLE,
+    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases.ckr import _object_policy as policy
 from pkcs11_check.testcases.security import test_api_security as tas
@@ -475,9 +476,10 @@ def test_unwrap_cell_with_another_rsa_size_still_judges_the_module(
         lambda *_a: {"min_key_size": 3072, "max_key_size": 4096, "flags": 0},
     )
     fake = _PolicyFake(
-        create_script=[int(CKR_FUNCTION_NOT_SUPPORTED)],  # so a key must be generated
+        # The token takes AES keys but no RSA private key, so that one must be generated.
+        create_refuse_key_type={int(CKK_RSA): int(CKR_TEMPLATE_INCONSISTENT)},
         keypair_script=[int(CKR_ATTRIBUTE_VALUE_INVALID), None],
-        unwrap_script=[None, 0xD1],  # CKR_TEMPLATE_INCONSISTENT
+        unwrap_script=[None, int(CKR_TEMPLATE_INCONSISTENT)],
         leak_labeled=_attempt_label("unwrap", *cell) if violating else None,
     )
     rs = _rs(fake)

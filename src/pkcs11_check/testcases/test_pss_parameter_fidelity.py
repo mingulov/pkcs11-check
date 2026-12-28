@@ -205,8 +205,8 @@ class TestPssParamMismatch:
           struct requested SHA-1; any acceptance is a spec deviation).
         - actual params reported via honest_deviation so the deviation is
           recorded, never silently passed.
-    - Module signs but the signature is invalid under every standard MGF ->
-      wrong_result (crypto break).
+    - Module signs but the signature is invalid with both hashes under every standard
+      MGF -> wrong_result (crypto break).
     """
 
     def test_pss_hash_mismatch(self, p11_raw_session: Any) -> None:
@@ -245,12 +245,13 @@ class TestPssParamMismatch:
                 _xfail_pss_param_refused(exc, label)
             # Module signed despite the mismatch: recover the actual param used.
             pubkey = read_rsa_public_key_or_xfail(rs, pub, label=label)
-            mgf = rsa_pss_local_recover_mgf(pubkey, _MSG, sig, hashes.SHA256())
-            salt = (
-                recover_pss_salt_len(pubkey, _MSG, sig, mgf, hashes.SHA256())
-                if mgf is not None
-                else None
-            )
+            used: hashes.HashAlgorithm
+            of_the_parameter = hashes.SHA1()  # noqa: S303  # nosec B303 - the test asks for it
+            for used in (hashes.SHA256(), of_the_parameter):  # first the one of the mechanism
+                mgf = rsa_pss_local_recover_mgf(pubkey, _MSG, sig, used)
+                if mgf is not None:
+                    break
+            salt = recover_pss_salt_len(pubkey, _MSG, sig, mgf, used) if mgf is not None else None
             valid = mgf is not None and salt is not None
             # conforms=False by construction: the mechanism requires SHA-256 but
             # the param struct requested SHA-1; accepting and signing with any
@@ -264,7 +265,11 @@ class TestPssParamMismatch:
                         "hashAlg": "sha1 (mismatched vs SHA256-PSS mechanism)",
                         "mgf": "sha256",
                     },
-                    actual={"mgf": mgf.name if mgf else None, "salt": salt},
+                    actual={
+                        "hashAlg": used.name if mgf else None,
+                        "mgf": mgf.name if mgf else None,
+                        "salt": salt,
+                    },
                     detail="PSS hash/mechanism mismatch accepted",
                 ),
                 label=label,

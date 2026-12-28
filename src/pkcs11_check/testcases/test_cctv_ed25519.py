@@ -63,6 +63,7 @@ from pkcs11_check.testcases._eddsa_public_key import (
 )
 from pkcs11_check.testcases._provisioning import profile_for, provision_public_key
 from pkcs11_check.testcases._signature_policy import (
+    REFUSED_PUBLIC_KEY_RVS,
     judge_refused_genuine,
     signature_rejected_or_xfail,
 )
@@ -259,10 +260,11 @@ def _has_invalid_public_key_flags(flags: list[str]) -> bool:
 
 def _invalid_public_key_rejected_cleanly(exc: AssertionError, flags: list[str]) -> bool:
     """Return true for expected CCTV invalid-key import rejects."""
-    if is_known_error(exc, (CKR_PUBLIC_KEY_INVALID,)):
-        if _REFUSABLE_PUBLIC_KEY_FLAGS.isdisjoint(flags):
-            raise exc  # the key is good
+    refusable = not _REFUSABLE_PUBLIC_KEY_FLAGS.isdisjoint(flags)
+    if refusable and is_known_error(exc, REFUSED_PUBLIC_KEY_RVS):
         return True
+    if is_known_error(exc, (CKR_PUBLIC_KEY_INVALID,)):
+        raise exc  # the key is good
     if not _has_invalid_public_key_flags(flags):
         # Valid vector: the import should succeed. A clean reject means the module
         # advertises Ed25519 but cannot import an external public key (e.g. a KMS

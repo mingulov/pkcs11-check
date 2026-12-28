@@ -9,28 +9,25 @@ Almost no modules support GOST - tests skip cleanly when unsupported.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from ctypes import byref
+from functools import partial
 from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify
-from pkcs11_check.raw.pack import mech_bytes, mech_simple
+from pkcs11_check.classification import classify, fail_as
+from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     digest_single,
     encrypt_single,
-    gen_secret_key,
     import_secret_key,
     input_random_bytes,
     sign_single,
     verify_single,
     wrap_key,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
@@ -38,18 +35,15 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
-    CKA_VALUE_LEN,
     CKA_VERIFY,
     CKA_WRAP,
+    CKK_GENERIC_SECRET,
     CKK_GOST28147,
-    CKK_GOSTR3411,
     CKM_GOST28147,
     CKM_GOST28147_ECB,
-    CKM_GOST28147_KEY_GEN,
     CKM_GOST28147_KEY_WRAP,
     CKM_GOST28147_MAC,
     CKM_GOSTR3410,
-    CKM_GOSTR3410_KEY_PAIR_GEN,
     CKM_GOSTR3410_WITH_GOSTR3411,
     CKM_GOSTR3411,
     CKM_GOSTR3411_HMAC,
@@ -61,11 +55,17 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
-    CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._gost_keys import (
+    GOST28147_CRYPTOPRO_A,
+    GOST28147_TC26_Z,
+    first_accepted,
+    gost_key,
+    gost_keypair,
+)
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
 
 pytestmark = pytest.mark.full
@@ -89,7 +89,6 @@ _GOST_RUNTIME_REJECT_RVS = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
-_GOST28147_TC26_PARAM_Z_OID_DER = bytes.fromhex("06092a8503070102050101")
 _GOST28147_RFC7836_SEED = bytes.fromhex("af21434145656378")
 _GOST28147_RFC7836_DERIVED_KEK = bytes.fromhex(
     "a1aa5f7de402d7b3d323f2991c8d4534013137010a83754fd0af6d7cd4922ed9"
@@ -111,9 +110,30 @@ _GOST28147_RFC8891_MAGMA_PLAINTEXT = bytes.fromhex("fedcba9876543210")
 _GOST28147_RFC8891_MAGMA_CIPHERTEXT = bytes.fromhex("4ee901e5c2d8ca3d")
 
 
-def _gost_key(raw: Any, sh: int, attrs: Mapping[Any, Any]) -> int:
-    """Generate a 256-bit GOST 28147-89 key via C_GenerateKey."""
-    return gen_secret_key(raw, sh, CKM_GOST28147_KEY_GEN, {CKA_VALUE_LEN: 32, **attrs})
+#: GOST R 34.11-94 with the CryptoPro set, which PKCS#11 v3.2, 6.56.3 and 6.56.4 name for a
+#: mechanism without a parameter. Computed with libgcrypt 1.12.0 (GCRY_MD_GOSTR3411_CP).
+GOSTR3411_DIGESTS = {
+    b"": bytes.fromhex("981e5f3ca30c841487830f84fb433e13ac1101569b9c13584ac483234cd656c0"),
+    b"abc": bytes.fromhex("b285056dbf18d7392d7677369524dd14747459ed8143997e163b2986f92fd42c"),
+    b"GOST digest test data": bytes.fromhex(
+        "5c5e6498a823d1b247706cfd0fc2fc880f3d3824214d9fb1f809c14b0141474e"
+    ),
+    bytes(range(100)): bytes.fromhex(
+        "4a8b71e4e615742415303d70d9d3485e5cade77b3611a136f8fe5832ae44a07d"
+    ),
+}
+_HMAC_DATA = b"GOST HMAC test data"
+#: The HMAC of ``_HMAC_DATA`` with the key 00 01 ... 1f. Its block has 32 bytes, not 64.
+GOSTR3411_HMAC_VALUE = bytes.fromhex(
+    "f21cf0b4d5bffd23e2957e264376fc2242634c60711bfe752b492a24dfc20ba6"
+)
+
+
+# PKCS#11 v3.2, table 246 allows both types.
+_HMAC_KEYS: tuple[tuple[int, dict[Any, Any]], ...] = (
+    (CKK_GENERIC_SECRET, {}),
+    (CKK_GOST28147, {CKA_GOST28147_PARAMS: GOST28147_CRYPTOPRO_A}),
+)
 
 
 def _import_gost28147_key(raw: Any, sh: int, value: bytes, attrs: Mapping[Any, Any]) -> int:
@@ -125,33 +145,27 @@ def _import_gost28147_key(raw: Any, sh: int, value: bytes, attrs: Mapping[Any, A
         value,
         attrs={
             CKA_TOKEN: False,
-            CKA_GOST28147_PARAMS: _GOST28147_TC26_PARAM_Z_OID_DER,
+            CKA_GOST28147_PARAMS: GOST28147_TC26_Z,
             **attrs,
         },
     )
 
 
-def _gost_keypair(raw: Any, sh: int) -> tuple[int, int]:
-    """Generate a GOST R 34.10-2001 keypair."""
-    from pkcs11_check.raw.pack import template as mk_template
-
-    pub_tmpl = mk_template()
-    priv_tmpl = mk_template()
-    mech = mech_simple(CKM_GOSTR3410_KEY_PAIR_GEN)
-    pub_h = CK_OBJECT_HANDLE(0)
-    priv_h = CK_OBJECT_HANDLE(0)
-    rv = raw.C_GenerateKeyPair(
-        sh,
-        mech.byref(),
-        pub_tmpl.ptr,
-        pub_tmpl.count,
-        priv_tmpl.ptr,
-        priv_tmpl.count,
-        byref(pub_h),
-        byref(priv_h),
-    )
-    expect_rv(rv, CKR_OK)
-    return pub_h.value, priv_h.value
+def _compare(actual: bytes, expected: bytes, *, mechanism: str, operation: str) -> None:
+    if actual != expected:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"{mechanism}: known answer",
+            operation=operation,
+            mechanism=mechanism,
+            expected=expected.hex(),
+            actual=actual.hex(),
+            summary=(
+                f"{operation} with {mechanism} gave {actual.hex()}, which is not the value of "
+                f"GOST R 34.11-94 with the CryptoPro parameters: {expected.hex()}"
+            ),
+        )
 
 
 def _try_or_xfail(fn: Any, msg: str) -> Any:
@@ -172,7 +186,7 @@ class TestGOST28147KeyGen:
         if not rs.has_mechanism("GOST28147_KEY_GEN"):
             pytest.skip("CKM_GOST28147_KEY_GEN not supported")
 
-        key = _gost_key(
+        key = gost_key(
             rs.raw,
             rs.sh,
             {
@@ -266,7 +280,7 @@ class TestGOST28147Encryption:
         if not rs.has_mechanism("GOST28147_KEY_GEN"):
             pytest.skip("CKM_GOST28147_KEY_GEN not supported")
 
-        key = _gost_key(
+        key = gost_key(
             rs.raw,
             rs.sh,
             {
@@ -304,8 +318,8 @@ class TestGOST28147Encryption:
             pytest.skip("CKM_GOST28147_KEY_GEN not supported")
 
         tmpl = {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False}
-        key1 = _gost_key(rs.raw, rs.sh, tmpl)
-        key2 = _gost_key(rs.raw, rs.sh, tmpl)
+        key1 = gost_key(rs.raw, rs.sh, tmpl)
+        key2 = gost_key(rs.raw, rs.sh, tmpl)
         try:
 
             def _do() -> None:
@@ -334,7 +348,7 @@ class TestGOST28147Encryption:
         if not rs.has_mechanism("GOST28147_KEY_GEN"):
             pytest.skip("CKM_GOST28147_KEY_GEN not supported")
 
-        key = _gost_key(
+        key = gost_key(
             rs.raw,
             rs.sh,
             {
@@ -446,7 +460,7 @@ class TestGOST28147MAC:
         if not rs.has_mechanism("GOST28147_KEY_GEN"):
             pytest.skip("CKM_GOST28147_KEY_GEN not supported")
 
-        key = _gost_key(
+        key = gost_key(
             rs.raw,
             rs.sh,
             {
@@ -549,7 +563,7 @@ class TestGOSTR3410Signature:
         if not rs.has_mechanism("GOSTR3410_KEY_PAIR_GEN"):
             pytest.skip("CKM_GOSTR3410_KEY_PAIR_GEN not supported")
 
-        pub, priv = _gost_keypair(rs.raw, rs.sh)
+        pub, priv = gost_keypair(rs.raw, rs.sh)
         try:
             assert pub != 0
             assert priv != 0
@@ -565,7 +579,7 @@ class TestGOSTR3410Signature:
         if not rs.has_mechanism("GOSTR3410"):
             pytest.skip("CKM_GOSTR3410 not supported")
 
-        pub, priv = _gost_keypair(rs.raw, rs.sh)
+        pub, priv = gost_keypair(rs.raw, rs.sh)
         try:
 
             def _do() -> None:
@@ -594,7 +608,7 @@ class TestGOSTR3410Signature:
         if not rs.has_mechanism("GOSTR3410_WITH_GOSTR3411"):
             pytest.skip("CKM_GOSTR3410_WITH_GOSTR3411 not supported")
 
-        pub, priv = _gost_keypair(rs.raw, rs.sh)
+        pub, priv = gost_keypair(rs.raw, rs.sh)
         try:
             data = b"GOST signature test data"
 
@@ -633,20 +647,17 @@ class TestGOSTR3411Digest:
     """CKM_GOSTR3411 and CKM_GOSTR3411_HMAC - GOST R 34.11-94 digest and HMAC."""
 
     def test_digest(self, p11_raw_session: Any) -> None:
-        """Compute a GOST R 34.11-94 digest (no key needed)."""
+        """Compare GOST R 34.11-94 digests with known answers (no key needed)."""
         rs = p11_raw_session
         if not rs.has_mechanism("GOSTR3411"):
             pytest.skip("CKM_GOSTR3411 not supported")
 
-        data = b"GOST digest test data"
-
-        def _do() -> bytes:
-            return digest_single(rs.raw, rs.sh, CKM_GOSTR3411, data)
-
-        digest = _try_or_xfail(_do, "CKM_GOSTR3411 digest not operational")
-        assert digest is not None
-        # GOST R 34.11-94 produces a 256-bit (32-byte) hash
-        assert len(digest) == 32, f"Expected 32-byte GOST digest, got {len(digest)}"
+        for data, expected in GOSTR3411_DIGESTS.items():
+            digest = _try_or_xfail(
+                partial(digest_single, rs.raw, rs.sh, CKM_GOSTR3411, data),
+                "CKM_GOSTR3411 digest not operational",
+            )
+            _compare(digest, expected, mechanism="CKM_GOSTR3411", operation="C_Digest")
 
     def test_digest_deterministic(self, p11_raw_session: Any) -> None:
         """Same input must always produce the same GOST R 34.11-94 digest."""
@@ -677,43 +688,41 @@ class TestGOSTR3411Digest:
         if not rs.has_mechanism("GOSTR3411_HMAC"):
             pytest.skip("CKM_GOSTR3411_HMAC not supported")
 
-        # GOSTR3411_HMAC uses the GOSTR3411 key type for HMAC operations
-        key = 0
-        try:
-            try:
-                key = import_secret_key(
-                    rs.raw,
-                    rs.sh,
-                    CKK_GOSTR3411,
-                    bytes(range(32)),
-                    attrs={
-                        CKA_SIGN: True,
-                        CKA_VERIFY: True,
-                        CKA_TOKEN: False,
-                        CKA_SENSITIVE: False,
-                    },
-                )
-            except AssertionError as exc:
-                xfail_if_known_ckr(
-                    exc,
-                    _GOST_RUNTIME_REJECT_RVS,
-                    "CKM_GOSTR3411_HMAC key setup is not operational",
-                )
+        keys: list[int] = []
 
-            data = b"GOST HMAC test data"
+        def _make_and_sign(form: tuple[int, dict[Any, Any]]) -> bytes:
+            key_type, params = form
+            attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
+            value = bytes(range(32))
+            keys.append(
+                import_secret_key(rs.raw, rs.sh, key_type, value, attrs={**params, **attrs})
+            )
+            return sign_single(rs.raw, rs.sh, keys[-1], CKM_GOSTR3411_HMAC, _HMAC_DATA)
+
+        try:
 
             def _do() -> None:
-                mac = sign_single(rs.raw, rs.sh, key, CKM_GOSTR3411_HMAC, data)
-                assert mac is not None
-                assert len(mac) > 0
+                also = (CKR_KEY_TYPE_INCONSISTENT,)
+                mac, _ = first_accepted(_make_and_sign, _HMAC_KEYS, also=also)
                 assert_correct(
-                    actual=verify_single(rs.raw, rs.sh, key, CKM_GOSTR3411_HMAC, data, mac),
+                    actual=verify_single(
+                        rs.raw,
+                        rs.sh,
+                        keys[-1],
+                        CKM_GOSTR3411_HMAC,
+                        _HMAC_DATA,
+                        GOSTR3411_HMAC_VALUE,
+                    ),
                     expected=True,
-                    label="GOST R 34.11 HMAC roundtrip",
+                    label="GOST R 34.11 HMAC: known answer",
                     operation="C_Verify",
                     mechanism="CKM_GOSTR3411_HMAC",
+                )
+                _compare(
+                    mac, GOSTR3411_HMAC_VALUE, mechanism="CKM_GOSTR3411_HMAC", operation="C_Sign"
                 )
 
             _try_or_xfail(_do, "CKM_GOSTR3411_HMAC not operational")
         finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+            for key in keys:
+                destroy_quietly(rs.raw, rs.sh, key)

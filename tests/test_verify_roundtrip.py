@@ -145,16 +145,16 @@ def test_module_false_fails_self_contradiction(monkeypatch: pytest.MonkeyPatch) 
     assert rec.outcome == "fail"
 
 
-# (g) local raises MalformedSignature -> xfail with reason nonspec_reject.
-def test_malformed_signature_xfails_nonspec_reject(monkeypatch: pytest.MonkeyPatch) -> None:
+# (g) local raises MalformedSignature -> fail with reason wrong_result.
+def test_malformed_signature_fails_wrong_result(monkeypatch: pytest.MonkeyPatch) -> None:
     clear()
     _patch_verify_single(monkeypatch, True)
 
     def bad_local() -> bool:
         raise MalformedSignature("bad width")
 
-    with pytest.raises(XFailed):
+    with pytest.raises(Failed):
         _call(bad_local)
     rec = get_records()[-1]
-    assert rec.reason == "nonspec_reject"
-    assert rec.outcome == "xfail"
+    assert rec.reason == "wrong_result"
+    assert rec.outcome == "fail"

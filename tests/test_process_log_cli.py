@@ -173,6 +173,18 @@ def test_each_of_two_crashes_in_a_file_names_its_call(tmp_path: Path) -> None:
     ]
 
 
+def test_each_of_two_hangs_names_its_call_with_a_process_for_each_test(tmp_path: Path) -> None:
+    """Such a test has no text in the results, but the process has its name."""
+    two = _HANG + _HANG.replace("test_two", "test_three").replace("C_Sign", "C_Verify")
+    done, path = _run(tmp_path, two, *_JSON, "--isolation", "test", "--timeout", "5")
+    assert done.returncode == 1, done.stdout + done.stderr
+    calls = [summary.rpartition(" timed out in ")[2] for summary in _found(path)]
+    assert sorted(call.partition(" without ")[0] for call in calls) == [
+        "C_Sign (CKM_RSA_PKCS)",
+        "C_Verify (CKM_RSA_PKCS)",
+    ]
+
+
 def test_other_outputs_have_no_such_file(tmp_path: Path) -> None:
     done, path = _run(tmp_path, "", "--isolation", "file")
     assert done.returncode == 0, done.stdout + done.stderr

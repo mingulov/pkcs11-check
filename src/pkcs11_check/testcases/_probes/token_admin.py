@@ -458,8 +458,10 @@ def _discover_slot(ctx: ProbeContext) -> int | None:
     if int(rv) != int(CKR_OK) or sc.value == 0:
         return None
     sl = (ctypes.c_ulong * sc.value)()
-    ctx.raw.C_GetSlotList(1, sl, ctypes.byref(sc))
-    if sc.value == 0:
+    rv = ctx.raw.C_GetSlotList(1, sl, ctypes.byref(sc))
+    # After a failure the entries are not written: 0 would be a slot that nobody named, and
+    # C_InitToken goes to the slot of this answer.
+    if int(rv) != int(CKR_OK) or sc.value == 0:
         return None
     return int(sl[0])
 

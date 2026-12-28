@@ -60,6 +60,7 @@ from pkcs11_check.raw.types_std import (
     CKP_PKCS5_PBKD2_HMAC_SHA256,
     CKR_OK,
     CKR_PIN_INCORRECT,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_USER_ALREADY_LOGGED_IN,
     CKR_USER_TYPE_INVALID,
     CKU_USER,
@@ -658,7 +659,7 @@ class TestSmallRsaPublicKeyImport:
         try:
             key_h = import_rsa_public_key(rs.raw, rs.sh, n=self._RSA512_N, e=self._RSA512_E)
         except CkrAssertionError as exc:
-            if not is_known_refusal(exc, KEYPAIR_RUNTIME_REJECT_RVS):
+            if not is_known_refusal(exc, (*KEYPAIR_RUNTIME_REJECT_RVS, CKR_PUBLIC_KEY_INVALID)):
                 raise
             return  # audit-ok: hardening probe; rejecting the small key is correct
 

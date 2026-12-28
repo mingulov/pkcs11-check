@@ -46,6 +46,7 @@ from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._message_operation import end_message
+from pkcs11_check.testcases._named_length import fail_if_own_size_refused
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
     SIGNATURE_REJECT_RVS,
@@ -149,9 +150,16 @@ def _require_message_flags(
             pytest.skip(f"{mechanism} does not advertise {name} for {context}")
 
 
-def _handle_message_rv(rv: int, context: str, *, advertised: bool = False) -> None:
-    """Classify a message operation CK_RV without losing provider evidence."""
+def _handle_message_rv(
+    rv: int, context: str, *, advertised: bool = False, named: int | None = None
+) -> None:
+    """Classify a message operation CK_RV without losing provider evidence.
+
+    ``named`` is the size of the buffer, which the module itself gave for the same input.
+    """
     fail_if_last_start_contradicts(rv, label=context)
+    if named is not None:
+        fail_if_own_size_refused(rv, named, context)
     if advertised and rv in (CKR_FUNCTION_NOT_SUPPORTED, CKR_MECHANISM_INVALID):
         classify(
             "self_contradiction",
@@ -228,7 +236,7 @@ def _message_sign(
     sig_buf = (ctypes.c_ubyte * sig_len.value)()
     rv = rs.raw.C_SignMessage(rs.sh, None, 0, in_buf, len(data), sig_buf, byref(sig_len))
     if rv != CKR_OK:
-        _handle_message_rv(rv, "C_SignMessage", advertised=True)
+        _handle_message_rv(rv, "C_SignMessage", advertised=True, named=len(sig_buf))
     rv = rs.raw.C_MessageSignFinal(rs.sh)
     if rv != CKR_OK:
         _handle_message_rv(rv, "C_MessageSignFinal", advertised=True)
@@ -371,7 +379,7 @@ def _message_sign_multipart(
         rs.sh, None, 0, final_buf, len(parts[-1]), sig_buf, byref(sig_len)
     )
     if rv != CKR_OK:
-        _handle_message_rv(rv, "C_SignMessageNext", advertised=True)
+        _handle_message_rv(rv, "C_SignMessageNext", advertised=True, named=len(sig_buf))
 
     rv = rs.raw.C_MessageSignFinal(rs.sh)
     if rv != CKR_OK:
@@ -571,7 +579,7 @@ class TestMessageEncryptDecrypt:
                 CKF_END_OF_MESSAGE,
             )
             if rv != CKR_OK:
-                _handle_message_rv(rv, "C_EncryptMessageNext")
+                _handle_message_rv(rv, "C_EncryptMessageNext", named=len(out_buf))
 
             rv = rs.raw.C_MessageEncryptFinal(rs.sh)
             if rv != CKR_OK:
@@ -662,7 +670,7 @@ class TestMessageEncryptDecrypt:
                 CKF_END_OF_MESSAGE,
             )
             if rv != CKR_OK:
-                _handle_message_rv(rv, "C_DecryptMessageNext")
+                _handle_message_rv(rv, "C_DecryptMessageNext", named=len(out_buf))
 
             rv = rs.raw.C_MessageDecryptFinal(rs.sh)
             if rv != CKR_OK:

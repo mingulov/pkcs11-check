@@ -898,7 +898,7 @@ def _run_qc11b_pin_length_node(
 ) -> None:
     if op not in _QC11B_PIN_LENGTH_OPS:
         raise ValueError(f"unknown op {op!r}")
-    with _session_factory(cap, prefix="pkcs11_check_qc11b_") as minted:
+    with _session_factory(cap, prefix="pkcs11_check_qc11b_", p11_config=p11_config) as minted:
         rc, out, err = _launch(minted, "qc11b_pin_lengths", {"op": op}, p11_config=p11_config)
         trace = token_admin.check_child_output(rc, out, err, label=f"{op}")
         _judge_pin_lengths(trace, op=op)

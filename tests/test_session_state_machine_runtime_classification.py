@@ -47,7 +47,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, login_rv: int) -> None:
     monkeypatch.setattr(_login_state, "login_user", lambda *_a: None)
     monkeypatch.setattr(tsm, "close_session_quietly", lambda *_a, **_k: None)
     tsm.TestROvsRWSessionState().test_so_login_requires_rw_session(
-        _session(login_rv), SimpleNamespace(pin="1234", so_pin=None)
+        _session(login_rv), SimpleNamespace(pin="1234", so_pin="5678")
     )
 
 

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Callable
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.raw import recipes as raw_recipes
 from pkcs11_check.raw.pack import mech_ulong
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -22,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKK_GENERIC_SECRET,
     CKM_BLAKE2B_160_HMAC_GENERAL,
     CKR_ARGUMENTS_BAD,
+    CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_INVALID,
@@ -998,3 +1002,60 @@ def test_only_a_table_with_a_place_for_the_function_breaks_a_promise(tabled: boo
     rs = SimpleNamespace(raw=SimpleNamespace(selected_function_list_names=lambda: names))
     with pytest.raises(pytest.xfail.Exception if tabled else pytest.skip.Exception):
         test_message_crypto._require_message_functions(rs, "C_EncryptMessage")
+
+
+class _RefusesTheSizeItNamed:
+    """Each output call names 32 bytes, and then refuses a buffer of ``taken_up_to`` or less."""
+
+    def __init__(self, taken_up_to: int) -> None:
+        self.taken_up_to = taken_up_to
+
+    def __getattr__(self, name: str) -> Any:
+        if not name.startswith("C_"):
+            raise AttributeError(name)
+        return self._answer
+
+    def _answer(self, *arguments: Any) -> int:
+        length = next((a._obj for a in arguments if hasattr(a, "_obj")), None)
+        place = next((i for i, a in enumerate(arguments) if hasattr(a, "_obj")), 0)
+        if not isinstance(length, CK_ULONG):
+            return int(CKR_OK)
+        if arguments[place - 1] is None:
+            length.value = 32
+            return int(CKR_OK)
+        return int(CKR_BUFFER_TOO_SMALL) if length.value <= self.taken_up_to else int(CKR_OK)
+
+
+def _message_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, Callable[[Any], object]]:
+    tests = test_message_crypto.TestMessageEncryptDecrypt()
+    monkeypatch.setattr(test_message_crypto, "gen_aes_key_or_xfail", lambda *_a, **_k: 7)
+    monkeypatch.setattr(raw_recipes, "message_encrypt", lambda *_a, **_k: b"c" * 32)
+    monkeypatch.setattr(test_message_crypto, "decrypt_single", lambda *_a, **_k: b"A" * 32)
+    return {
+        "C_SignMessage": lambda rs: test_message_crypto._message_sign(rs, 7, 1, b"data"),
+        "C_SignMessageNext": lambda rs: test_message_crypto._message_sign_multipart(
+            rs, 7, 1, [b"da", b"ta"]
+        ),
+        "C_EncryptMessageNext": tests.test_message_encrypt_multipart,
+        "C_DecryptMessageNext": tests.test_message_decrypt_multipart,
+    }
+
+
+@pytest.mark.parametrize(
+    "call", ["C_SignMessage", "C_SignMessageNext", "C_EncryptMessageNext", "C_DecryptMessageNext"]
+)
+def test_a_refusal_of_the_size_that_the_module_named_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    classification.clear()
+    use = _message_calls(monkeypatch)[call]
+    raw = _RefusesTheSizeItNamed(taken_up_to=32)
+    rs = SimpleNamespace(
+        raw=raw, sh=1, has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True
+    )
+
+    with pytest.raises(pytest.fail.Exception, match="named 32 bytes.*CKR_BUFFER_TOO_SMALL"):
+        use(rs)
+
+    (record,) = classification.get_records()
+    assert (record.reason, record.operation) == ("self_contradiction", call)

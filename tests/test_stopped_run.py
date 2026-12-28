@@ -46,6 +46,11 @@ def _wait_for(what: str, condition: object, limit: float = 200) -> None:
         time.sleep(0.1)
 
 
+def _with_the_usual_signals() -> None:
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, signal.SIG_DFL)
+
+
 @pytest.mark.parametrize(
     ("mode", "name"),
     [("auto", "SIGTERM"), ("workers", "SIGHUP"), ("auto", "SIGKILL"), ("workers", "SIGKILL")],
@@ -56,7 +61,15 @@ def test_no_process_stays_behind(folder: Path, mode: str, name: str) -> None:  #
     argv, env = command(folder, *RUNS[mode])
     pids: list[int] = []
     with (folder / "output.txt").open("w", encoding="utf-8") as output:
-        run = subprocess.Popen(argv, cwd=folder, env=env, stdout=output, stderr=output)
+        run = subprocess.Popen(
+            argv,
+            cwd=folder,
+            env=env,
+            stdout=output,
+            stderr=output,
+            # These tests may run under ``nohup``, and the command then rightly ignores SIGHUP.
+            preexec_fn=_with_the_usual_signals,
+        )
     try:
         _wait_for("the test did not start", (folder / "pids").exists)
         pids = [int(pid) for pid in (folder / "pids").read_text(encoding="utf-8").split()]

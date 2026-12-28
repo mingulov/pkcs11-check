@@ -178,7 +178,8 @@ def _item(*offered: int) -> Any:
         location=("testcases/test_x.py", 1, "t"),
         # The report of a run of the checker is made with the short traceback.
         config=SimpleNamespace(
-            getoption=lambda name, default=None: "short" if name == "tbstyle" else default
+            getoption=lambda name, default=None: "short" if name == "tbstyle" else default,
+            stash=pytest.Stash(),
         ),
     )
 

@@ -22,9 +22,12 @@ from pkcs11_check.raw.types_std import (
     CKM_EDDSA,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DATA_INVALID,
+    CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
@@ -54,6 +57,7 @@ _PROFILE_REJECT_RVS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_PUBLIC_KEY_INVALID,  # a module that reads one form of the point takes the other for no key
     CKR_TEMPLATE_INCONSISTENT,
 )
 
@@ -168,11 +172,15 @@ def _judge_vendor_code(refusals: list[AssertionError]) -> None:
 
 
 def _is_poor_refusal(exc: AssertionError) -> bool:
-    """Whether one form of the point, or of the parameter, got CKR_GENERAL_ERROR.
+    """Whether one form of the point, or of the parameter, got a code that says little.
 
-    A module may read only one of the forms. That is no fault as long as another one works.
+    A module may read only one of the forms. That is no fault as long as another one works. If it
+    reads the other form as another key, it can also call the data of ``C_Verify`` wrong.
     """
-    return isinstance(exc, CkrAssertionError) and exc.rv == CKR_GENERAL_ERROR
+    if not isinstance(exc, CkrAssertionError):
+        return False
+    of_the_data = exc.rv in (CKR_DATA_INVALID, CKR_DATA_LEN_RANGE) and exc.operation == "C_Verify"
+    return of_the_data or exc.rv == CKR_GENERAL_ERROR
 
 
 def probe_eddsa_public_key_encodings(

@@ -24,7 +24,7 @@ from pkcs11_check.scenario.interpreter import SO, USER
 from pkcs11_check.scenario.plan import Plan, make_plan
 from pkcs11_check.scenario.reader import MAX_FILE, ScenarioError
 from pkcs11_check.scenario.report import KIND, VERSION
-from pkcs11_check.scenario.values import NOT_SHOWN, shorten
+from pkcs11_check.scenario.values import NOT_SHOWN, readable, shorten
 from pkcs11_check.scenario.worker import PIN_ENV, SO_PIN_ENV
 
 _WORKER = (sys.executable, "-m", "pkcs11_check.scenario.worker")
@@ -288,6 +288,14 @@ def objects_left(lines: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(found.values())
 
 
+def _shows_a_pin(text: str, pins: Sequence[bytes]) -> bool:
+    """Whether a value from `show` has one of ``pins`` in it, as a text or in hexadecimal."""
+    if text.startswith("'"):
+        said = [pin.decode("utf-8", "backslashreplace") for pin in pins]
+        return any(readable(pin, len(pin)) in text for pin in said)
+    return any(pin.hex() in text for pin in pins)
+
+
 def _hide_values(records: Sequence[dict[str, Any]], target: Target) -> bool:
     """Show no value at all if one of them has a PIN in it, and cut long texts after this check.
 
@@ -298,13 +306,10 @@ def _hide_values(records: Sequence[dict[str, Any]], target: Target) -> bool:
     steps = [step for record in records for step in record["steps"]]
     rows = [row for step in steps for row in (*step["differences"], *step["variations"])]
     made = [each for record in records for each in record["objects_left"]]
-    pins = [pin.decode("utf-8", "backslashreplace") for pin in (target.pin, target.so_pin) if pin]
+    pins = [pin for pin in (target.pin, target.so_pin) if pin]
     texts = [row[side] for row in rows for side in ("expected", "observed")]
     texts += [each["label"] for each in made]
-    if not any(
-        text == NOT_SHOWN or (text.startswith("'") and any(pin in text for pin in pins))
-        for text in texts
-    ):
+    if not any(text == NOT_SHOWN or _shows_a_pin(text, pins) for text in texts):
         for row in rows:
             row["expected"], row["observed"] = shorten(row["expected"]), shorten(row["observed"])
         for each in made:

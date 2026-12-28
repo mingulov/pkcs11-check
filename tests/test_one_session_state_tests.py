@@ -19,6 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKA_PRIVATE,
     CKA_TOKEN,
+    CKF_LOGIN_REQUIRED,
     CKF_RW_SESSION,
     CKO_SECRET_KEY,
     CKR_DEVICE_ERROR,
@@ -45,6 +46,10 @@ class Token(LimitedToken):
         self.logged_in = True  # the fixture logged in
         self.objects: dict[int, tuple[dict[int, Any], int]] = {}
         self.next_object = 40
+
+    def C_GetTokenInfo(self, _slot: int, info: Any) -> int:  # noqa: N802
+        info._obj.flags = int(CKF_LOGIN_REQUIRED)
+        return OK
 
     def C_CloseSession(self, session: int) -> int:  # noqa: N802
         if self.fault == "closed-handle" and session not in self.sessions:

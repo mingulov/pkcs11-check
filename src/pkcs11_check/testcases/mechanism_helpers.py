@@ -90,6 +90,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_GEN,
     CKM_EC_KEY_PAIR_GEN,
     CKM_GENERIC_SECRET_KEY_GEN,
+    CKM_GOST28147_KEY_GEN,
     CKM_HOTP,
     CKM_PKCS5_PBKD2,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
@@ -108,6 +109,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
+from pkcs11_check.testcases._gost_keys import KEY_FORMS, OTHER_TEMPLATE_RVS
 from pkcs11_check.testcases._key_pairs import (
     KeyUse,
     gen_pqc_keypair,
@@ -972,18 +974,32 @@ def _generate_key(
 ) -> tuple[int, int]:
     """C_GenerateKey: its answer and the handle.
 
+    A GOST key is asked for with each of its templates until the module takes one.
     An AES key has another size than ``bits`` if the token does not make that one and the
     mechanism takes more than one of ``sizes``.
     """
-    from pkcs11_check.raw.pack import attr_ulong, template
-    from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
+    from pkcs11_check.raw.pack import attr_ulong
 
+    if generator == int(CKM_GOST28147_KEY_GEN):
+        answers = []
+        for form in KEY_FORMS:
+            answers.append(_ask_for_key(rs, mech, pack_attrs({**form, **attrs})))
+            if answers[-1][0] not in OTHER_TEMPLATE_RVS:
+                return answers[-1]
+        return answers[0]
     packed = pack_attrs(attrs, skip=None if bits is None else {CKA_VALUE_LEN})
     if bits in SIZES[AES] and generator == int(CKM_AES_KEY_GEN) and len(sizes) > 1:
         assert bits is not None
         return ask_for_aes_key(rs.raw, rs.sh, bits, *packed)
     if bits is not None:
         packed = [attr_ulong(CKA_VALUE_LEN, bits // 8), *packed]
+    return _ask_for_key(rs, mech, packed)
+
+
+def _ask_for_key(rs: Any, mech: PackedMechanism, packed: list[Any]) -> tuple[int, int]:
+    from pkcs11_check.raw.pack import template
+    from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
+
     tmpl = template(*packed)
     handle = CK_OBJECT_HANDLE(0)
     rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))

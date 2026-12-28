@@ -42,3 +42,37 @@ def test_only_a_marker_that_applies_allows_an_xfail(pytester: pytest.Pytester) -
 
     result.assert_outcomes(failed=3, xfailed=3)
     result.stdout.fnmatch_lines(["*unexpected xfail, catch and compare it*"])
+
+
+_SKIPS = """
+import pytest
+from pkcs11_check.testcases import _block_cipher
+
+class Nothing:
+    def has_mechanism(self, name):
+        return False
+
+    def has_mechanism_flag(self, name, flag):
+        return False
+
+def test_the_code_under_test_skips():
+    _block_cipher.block_cipher_or_skip(Nothing())
+
+def test_the_skip_is_expected():
+    with pytest.raises(pytest.skip.Exception):
+        _block_cipher.block_cipher_or_skip(Nothing())
+
+def test_the_test_itself_skips():
+    pytest.skip("only on Windows")
+"""
+
+
+def test_a_skip_of_the_code_under_test_is_a_failure(pytester: pytest.Pytester) -> None:
+    """The stand-in for the module lacks something, so the test ends before it checks anything."""
+    pytester.makeconftest("from tests.conftest import pytest_runtest_makereport")
+    pytester.makepyfile(_SKIPS)
+
+    result = pytester.runpytest_inprocess("-p", "no:cacheprovider", "-rf")
+
+    result.assert_outcomes(failed=1, passed=1, skipped=1)
+    result.stdout.fnmatch_lines(["*unexpected skip in _block_cipher.py*no AES mode*"])

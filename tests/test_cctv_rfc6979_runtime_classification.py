@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
-from pkcs11_check import classification
+from pkcs11_check import classification, compliance
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import CKR_GENERAL_ERROR
 from pkcs11_check.testcases import test_cctv_rfc6979 as cctv
@@ -86,14 +86,14 @@ def test_rfc6979_expected_signature_passes(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_rfc6979_random_nonce_is_no_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A random nonce is allowed: another signature that verifies is only a deviation."""
+    """PKCS#11 allows a random nonce, so another signature that verifies only gets a note."""
     signature = _raw(_random_der())
     assert signature != cctv._EXPECTED_SIG
-    assert_xfails(
-        _sign_gives, monkeypatch, signature, match="does not use RFC 6979 deterministic k"
-    )
-    (record,) = classification.get_records()
-    assert record.reason == "honest_deviation"
+    compliance.clear_notes()
+    assert_runs(_sign_gives, monkeypatch, signature)
+    assert not classification.get_records()
+    (said,) = compliance.get_notes()
+    assert "random nonce" in said.description
 
 
 def test_rfc6979_der_signature_that_verifies_is_an_encoding_deviation(

@@ -2048,7 +2048,7 @@ def test_ffi_null_init_token_scripts_use_utf8char_pointers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """C_InitToken child probes must dispatch with the correct which keys."""
-    cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", pin=_Pin(), slot=None)
+    cfg = SimpleNamespace(module="/tmp/fake-pkcs11.so", pin=_Pin(), so_pin=_Pin(), slot=None)
     calls: list[tuple[str, dict[str, object]]] = []
 
     def _capture(probe: str, params: dict[str, object], **_kwargs: object) -> ProbeResult:

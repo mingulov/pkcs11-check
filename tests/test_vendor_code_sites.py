@@ -191,6 +191,30 @@ def test_every_refused_form_of_an_eddsa_key_is_looked_at(
     assert named(VENDOR) is names
 
 
+@pytest.mark.parametrize("code", [ck.CKR_DATA_INVALID, ck.CKR_DATA_LEN_RANGE])
+@pytest.mark.parametrize("works", ["raw", "der"])
+def test_a_form_of_an_eddsa_key_that_is_read_as_another_key(
+    monkeypatch: pytest.MonkeyPatch, works: str, code: int
+) -> None:
+    """The other form is our own trial, so the code of its C_Verify is no fault of the module."""
+
+    def verify(*_args: Any, profile: Any, **_kwargs: Any) -> bool:
+        return profile.point_encoding == works or bool(refusing(int(code), "C_Verify")())
+
+    given: dict[str, Any] = dict(ec_params=b"", public_key=b"", message=b"", signature=b"")
+    monkeypatch.setattr(eddsa, "_try_verify_with_profile", verify)
+    monkeypatch.setattr(eddsa, "_PROFILE_CACHE", {})
+    found = eddsa.probe_eddsa_public_key_encodings(None, 1, **given)
+    assert found == {"raw": None, "der": None, works: True}
+    assert eddsa.select_eddsa_public_key_encoding(None, 1, **given) == works
+
+    works = "neither"
+    monkeypatch.setattr(eddsa, "_PROFILE_CACHE", {})
+    for select in (eddsa.probe_eddsa_public_key_encodings, eddsa.select_eddsa_public_key_profile):
+        with pytest.raises(CkrAssertionError):
+            select(None, 1, **given)
+
+
 @pytest.mark.parametrize("code", VENDOR_CODES)
 def test_a_form_of_an_object_that_was_refused_first(notes: list[str], code: int) -> None:
     calls: list[int] = []

@@ -873,7 +873,12 @@ def test_destroy_object_reports_a_refusal() -> None:
 def test_only_private_keys_are_a_finding_without_a_login(
     monkeypatch: pytest.MonkeyPatch, private: bool
 ) -> None:
-    module = _Module()
+    class NeedsLogin(_Module):
+        def C_GetTokenInfo(self, slot: int, info: Any) -> int:  # noqa: N802
+            info._obj.flags = int(ck.CKF_LOGIN_REQUIRED)
+            return int(ck.CKR_OK)
+
+    module = NeedsLogin()
     module.objects[5] = {
         int(ck.CKA_CLASS): ulong(ck.CKO_PRIVATE_KEY),
         int(ck.CKA_PRIVATE): bytes([private]),

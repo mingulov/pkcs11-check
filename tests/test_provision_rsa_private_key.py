@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa as _crypto_rsa
 import pkcs11_check.testcases._provisioning as _prov
 from pkcs11_check.raw.key_encoding import rsa_pkcs8_from_crt
 from pkcs11_check.raw.pack import PackedMechanism
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -486,13 +487,22 @@ def test_two_prime_ignores_optional_pkcs8_and_keeps_crt_encoding(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("failure_rv", [CKR_FUNCTION_FAILED, CKR_USER_TYPE_INVALID])
-def test_create_available_failure_propagates(
-    monkeypatch: pytest.MonkeyPatch, failure_rv: int
+@pytest.mark.parametrize(
+    ("failure_rv", "outcome", "tries_unwrap"),
+    [
+        (CKR_FUNCTION_FAILED, CkrAssertionError, False),
+        # The user who is logged in may not create such keys. That is a policy, so another way
+        # is tried, and there is none here.
+        (CKR_USER_TYPE_INVALID, pytest.skip.Exception, True),
+    ],
+)
+def test_only_a_policy_against_the_import_leads_to_an_unwrap(
+    monkeypatch: pytest.MonkeyPatch,
+    failure_rv: int,
+    outcome: type[BaseException],
+    tries_unwrap: bool,
 ) -> None:
-    """create_available + import_rsa_private_key_negotiated raises -> propagates, no unwrap."""
-    from pkcs11_check.raw.rv import CkrAssertionError
-
+    """A failed import of a class that the module takes is the result, not a reason to unwrap."""
     build_ctx_called: list[Any] = []
 
     def fake_negotiated_raises(
@@ -535,7 +545,7 @@ def test_create_available_failure_propagates(
 
     rs = _make_rs(sh=304)
     cfg = _make_cfg("unwrap")
-    with pytest.raises(CkrAssertionError):
+    with pytest.raises(outcome, match="create import failed|CKR_USER_TYPE_INVALID"):
         provision_rsa_private_key(
             rs,
             cfg,
@@ -551,7 +561,7 @@ def test_create_available_failure_propagates(
             label="t",
         )
 
-    assert not build_ctx_called, "build_wrap_context must NOT be called when create path raises"
+    assert bool(build_ctx_called) is tries_unwrap
 
 
 # ---------------------------------------------------------------------------

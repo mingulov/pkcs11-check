@@ -116,13 +116,13 @@ from tests._skip_assert import assert_skips, assert_xfails
 
 
 def _session_with_mechanisms(*mechanisms: str) -> SimpleNamespace:
-    names = set(mechanisms)
-    return SimpleNamespace(
-        raw=object(),
-        sh=1,
-        has_mechanism=lambda name: name in names,
-        has_mechanism_flag=lambda mech, _flag: mech in names,
-    )
+    """A session that takes names with and without prefix, and numbers, like the real one."""
+    names = {name.removeprefix("CKM_") for name in mechanisms}
+
+    def listed(mechanism: str | int, _flag: int = 0) -> bool:
+        return str(mechanism).removeprefix("CKM_") in names
+
+    return SimpleNamespace(raw=object(), sh=1, has_mechanism=listed, has_mechanism_flag=listed)
 
 
 def _login_raw() -> SimpleNamespace:
@@ -193,7 +193,7 @@ def test_key_usage_policy_xfail_when_advertised_aes_keygen_rejects_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(raw_recipes, "gen_aes_key", _raise_function_not_supported)
-    rs = _session_with_mechanisms("AES_KEY_GEN")
+    rs = _session_with_mechanisms("AES_KEY_GEN", "AES_ECB")
 
     with pytest.raises(pytest.xfail.Exception, match="AES_KEY_GEN advertised"):
         test_key_usage_policy.TestAESKeyUsagePolicy().test_decrypt_only_key_cannot_encrypt(rs)
@@ -707,7 +707,7 @@ def test_ckr_encrypt_xfails_when_advertised_aes_keygen_rejects_runtime(
         _raise_function_not_supported,
         raising=False,
     )
-    rs = _session_with_mechanisms("AES_KEY_GEN")
+    rs = _session_with_mechanisms("AES_KEY_GEN", "AES_ECB")
 
     with pytest.raises(pytest.xfail.Exception, match="AES_KEY_GEN advertised"):
         test_ckr_encrypt.TestEncryptDataErrors().test_ecb_non_aligned(rs, False, 15)
@@ -723,7 +723,7 @@ def test_ckr_decrypt_xfails_when_advertised_aes_keygen_rejects_runtime(
         _raise_function_not_supported,
         raising=False,
     )
-    rs = _session_with_mechanisms("AES_KEY_GEN")
+    rs = _session_with_mechanisms("AES_KEY_GEN", "AES_ECB")
 
     with pytest.raises(pytest.xfail.Exception, match="AES_KEY_GEN advertised"):
         test_ckr_decrypt.TestDecryptDataErrors().test_ecb_ciphertext_not_aligned(
@@ -2392,7 +2392,7 @@ def test_mech_wrap_kwp_uses_output_size_hint(
             param_recipe=ParamRecipe("none"),
         ),
     )
-    rs = _session_with_mechanisms("AES_KEY_WRAP_KWP")
+    rs = _session_with_mechanisms("AES_KEY_WRAP_KWP", "AES_ECB")
     output_hints: list[int] = []
 
     monkeypatch.setattr(test_mech_wrap, "_build_aes_wrap_key", lambda *_args: 10)
@@ -2445,7 +2445,7 @@ def test_mech_wrap_runtime_reject_is_xfail(
             param_recipe=ParamRecipe("none"),
         ),
     )
-    rs = _session_with_mechanisms("1")
+    rs = _session_with_mechanisms("1", "AES_ECB")
 
     monkeypatch.setattr(test_mech_wrap, "ckm_name", lambda _mech_id: "CKM_1")
     monkeypatch.setattr(test_mech_wrap, "_build_aes_wrap_key", lambda *_args: 10)
@@ -2941,7 +2941,7 @@ def test_interface_v30_xfail_when_advertised_aes_keygen_rejects_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(raw_recipes, "gen_aes_key", _raise_function_not_supported)
-    rs = _session_with_mechanisms("CKM_AES_CBC_PAD")
+    rs = _session_with_mechanisms("AES_KEY_GEN", "AES_CBC_PAD")
 
     with pytest.raises(pytest.xfail.Exception, match="AES_KEY_GEN advertised"):
         test_interface.TestInterfaceV30().test_v30_encrypt_decrypt_aes(rs)

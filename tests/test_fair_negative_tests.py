@@ -98,7 +98,8 @@ def test_the_refused_token_info_before_a_wrong_pin_is_judged(code: int, outcome:
 
 
 def test_a_token_without_that_information_is_not_blamed() -> None:
-    _guard(int(ck.CKF_USER_PIN_FINAL_TRY), info=ck.CKR_FUNCTION_NOT_SUPPORTED)
+    with pytest.raises(pytest.skip.Exception, match="tries left are not known"):
+        _guard(0, info=ck.CKR_FUNCTION_NOT_SUPPORTED)
 
 
 def test_without_a_pin_there_is_still_a_wrong_one() -> None:

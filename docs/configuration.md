@@ -48,7 +48,7 @@ key_inject = "unwrap"
 | `other_so_pin` | `P11TEST_OTHER_SO_PIN` | none | env > TOML | SO PIN of the second token, for the destructive test that initializes it. |
 | `interface` | `P11TEST_INTERFACE` | `auto` | CLI only | Interface version to request: `auto`, `2.40`, `3.0`, `3.1`, `3.2`. Only `--interface` applies. |
 
-PINs that you configure are never logged, printed, or passed on a command line that another process could read; they travel to test subprocesses through the environment only. The one PIN that a run can print is one that a destructive test made and could not take back, see [commands.md](commands.md#what---destructive-changes-on-a-token).
+PINs that you configure are never logged, printed, or passed on a command line that another process could read; they travel to test subprocesses through the environment only. If the module itself prints the user PIN, the SO PIN, one of the second token or `wrap_key_value` as text or as hexadecimal bytes, the console output and the reports have `<redacted>` in its place. One with less than four characters stays, because it is a part of nearly every text. The one PIN that a run can print is one that a destructive test made and could not take back, see [commands.md](commands.md#what---destructive-changes-on-a-token).
 
 ## Selecting what runs
 
@@ -248,6 +248,9 @@ placeholders get a value for each object:
 The file has the bytes of a secret key, and a private key as PKCS#8 in DER. A public RSA or EC key is a
 SubjectPublicKeyInfo in DER, and another public key is the value of `CKA_EC_POINT`. A later version may
 also ask for `cert` and `data`. Let your command fail for a class that it does not know.
+
+Your command has to log in, so it finds the user PIN of the run in the environment variable `P11TEST_PIN`.
+The SO PIN, the PINs of a second token and the wrap key are not there.
 
 The tool does not tell your command what the key is for, so give it every use that its type can have:
 encrypt, decrypt, sign, verify, wrap, unwrap and derive. An EC private key without derive, for example, lets

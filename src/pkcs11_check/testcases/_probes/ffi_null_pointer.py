@@ -106,6 +106,7 @@ from pkcs11_check.testcases._probes._good_logins import (
     give_user_pin_back,
     good_logins,
     has_pin_reader,
+    has_tries,
     log_in_officer,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main, replace_session
@@ -416,6 +417,8 @@ def _run_generate_random(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
 def _run_login_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """C_Login(sh, CKU_USER, NULL, 8) -- NULL pin pointer with non-zero length."""
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
+    if not has_tries(ctx, officer=False):
+        return
     rv = ctx.raw.C_Login(ctx.sh, CKU_USER, None, 8)
     print(f"rv={int(rv)}", flush=True)
     tell_pin_path(ctx, rv)
@@ -438,6 +441,8 @@ def _run_init_pin_null(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
+    if not has_tries(ctx, officer=True):
+        return
     sh = ctx.sh
     rv_login = raw.C_Login(sh, CKU_SO, None, 0)
     print(f"so_login_rv={int(rv_login)}")
@@ -461,6 +466,8 @@ def _run_set_pin_null_old_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     """
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
+    if not has_tries(ctx, officer=False):
+        return
     sh = ctx.sh
     pin = configured_pin() or b"1234"
     pin_buf = (ctypes.c_ubyte * len(pin))(*pin)
@@ -485,6 +492,8 @@ def _run_set_pin_null_new_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None
     """
     raw = ctx.raw
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
+    if not has_tries(ctx, officer=False):
+        return
     sh = ctx.sh
     pin = configured_pin()
     assert pin is not None, "the parent needs a configured PIN"
@@ -870,6 +879,8 @@ def _init_token(ctx: ProbeContext, pin: bytes | None, label: bytes | None) -> No
 
 def _run_init_token_null_pin(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """C_InitToken(pin=NULL, pin_len=8, label=valid)."""
+    if not has_tries(ctx, officer=True):
+        return
     _init_token(ctx, None, b"test_label")
 
 
@@ -880,6 +891,8 @@ def _run_init_token_null_label(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
     look at the label, and the call would be a wrong try. A token without a security officer
     counts no tries of that one.
     """
+    if not has_tries(ctx, officer=True):
+        return
     if log_in_officer(ctx) in (CKR_OK, CKR_USER_TYPE_INVALID):
         _init_token(ctx, configured_pin(OWN_SO_PIN_ENV), None)
     else:

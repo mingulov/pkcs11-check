@@ -65,6 +65,8 @@ class CaseChanges:
     """Xfailed or skipped now; the baseline does not tell what they were before."""
     names_unknown: Mapping[str, str] = field(default_factory=dict)
     """Side to the reason why its passed tests have no names."""
+    one_log: bool = False
+    """Both results lie in one folder, so the later run replaced the report of the other one."""
     missing_files: tuple[str, ...] = ()
     """Files with a test in the baseline that the current run does not have."""
     unnamed_files: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -123,6 +125,18 @@ def log_is_of_this_run(data: Mapping[str, Any], log: Path) -> bool | None:
         return None  # The reader of the log says why.
 
 
+def _skipped_without_a_test(unit: Mapping[str, Any]) -> bool:
+    """Whether a file was skipped before it started and had no test: its vectors are not there."""
+    reasons = unit.get("skip_reasons")
+    return (
+        unit.get("file_skip") is True
+        and unit.get("status") == "passed"
+        and isinstance(reasons, Mapping)
+        and bool(reasons)
+        and all(number == 0 for number in reasons.values())
+    )
+
+
 class CaseSide:
     """The tests of one results file, for each test file."""
 
@@ -142,7 +156,7 @@ class CaseSide:
             counts = unit.get("counts")
             if isinstance(counts, Mapping):
                 file.counts.update({k: v for k, v in counts.items() if type(v) is int})
-            elif unit.get("status") != "empty":
+            elif unit.get("status") != "empty" and not _skipped_without_a_test(unit):
                 file.counted = False
             for test in unit.get("tests") or ():
                 self._name(file, test.get("nodeid"), str(test.get("outcome", "")))
@@ -300,7 +314,8 @@ def compare_cases(
     """Compare the tests in the files that both sides have."""
     common = sorted(base.files.keys() & curr.files.keys())
     counted = [name for name in common if base.files[name].counted and curr.files[name].counted]
-    if base.log == curr.log and base.log.is_file() and base_data != curr_data:
+    one_log = base.log == curr.log and base.log.is_file() and base_data != curr_data
+    if one_log:
         base.problem = curr.problem = f"{base.log} cannot belong to both results"
     else:
         for side in (base, curr):
@@ -338,6 +353,7 @@ def compare_cases(
             for label, side in (("baseline", base), ("current", curr))
             if side.problem
         },
+        one_log,
         missing_files=tuple(
             name
             for name in sorted(base.files.keys() - curr.files.keys())

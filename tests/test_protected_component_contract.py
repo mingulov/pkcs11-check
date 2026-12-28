@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import ctypes
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -76,6 +75,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases import test_sensitivity as ts
+from pkcs11_check.testcases.data import resolve_data_dir
 from tests._skip_assert import assert_skips, assert_xfails
 
 _OK = int(CKR_OK)
@@ -94,7 +94,7 @@ _skip_if_32bit_spelling_is_sentinel = pytest.mark.skipif(
     ),
 )
 
-_VEC_DIR = Path(__file__).resolve().parents[1] / "data" / "wycheproof" / "testvectors_v1"
+_VEC_DIR = resolve_data_dir() / "wycheproof" / "testvectors_v1"
 
 # Behavior tags understood by _MatrixFake. Tuple forms carry a payload:
 # ("generated", n) answers n fixed bytes, ("fixed", data) answers data,
@@ -635,18 +635,18 @@ def test_existing_probe_ids_unchanged() -> None:
         assert callable(getattr(ts.TestSensitiveKeyValue, name)), name
 
 
-def test_mldsa44_sk_matches_vendored_vector() -> None:
+def test_mldsa44_sk_is_from_wycheproof() -> None:
     path = _VEC_DIR / "mldsa_44_sign_noseed_test.json"
     if not path.exists():
-        pytest.skip("vendored Wycheproof corpus not present")
+        pytest.skip("no Wycheproof vectors (run `pkcs11-check fetch-data wycheproof`)")
     group = json.loads(path.read_text(encoding="utf-8"))["testGroups"][0]
     assert ts._MATRIX_MLDSA44_SK == bytes.fromhex(group["privateKey"])
 
 
-def test_mlkem512_pair_matches_vendored_vector() -> None:
+def test_mlkem512_pair_is_from_wycheproof() -> None:
     path = _VEC_DIR / "mlkem_512_keygen_seed_test.json"
     if not path.exists():
-        pytest.skip("vendored Wycheproof corpus not present")
+        pytest.skip("no Wycheproof vectors (run `pkcs11-check fetch-data wycheproof`)")
     test = json.loads(path.read_text(encoding="utf-8"))["testGroups"][0]["tests"][0]
     assert ts._MATRIX_MLKEM512_DK == bytes.fromhex(test["dk"])
     assert ts._MATRIX_MLKEM512_SEED == bytes.fromhex(test["seed"])

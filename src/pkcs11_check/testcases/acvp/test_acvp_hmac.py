@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
+from cryptography.hazmat.primitives import hashes, hmac
 
 if TYPE_CHECKING:
     from pkcs11_check._vector_effect import VectorCase
@@ -115,6 +116,32 @@ _ALG_MAP: dict[str, tuple[int, int, str]] = {
         "SHA3_512_HMAC",
     ),
 }
+
+_HOST_HASH: dict[str, hashes.HashAlgorithm] = {
+    "SHA224_HMAC": hashes.SHA224(),
+    "SHA256_HMAC": hashes.SHA256(),
+    "SHA384_HMAC": hashes.SHA384(),
+    "SHA512_HMAC": hashes.SHA512(),
+    "SHA512_224_HMAC": hashes.SHA512_224(),
+    "SHA512_256_HMAC": hashes.SHA512_256(),
+    "SHA3_224_HMAC": hashes.SHA3_224(),
+    "SHA3_256_HMAC": hashes.SHA3_256(),
+    "SHA3_384_HMAC": hashes.SHA3_384(),
+    "SHA3_512_HMAC": hashes.SHA3_512(),
+}
+
+
+def _whole_mac(vec: dict[str, Any]) -> bytes:
+    """What the mechanism has to give: the bytes of the vector, and the rest of the MAC.
+
+    A vector can have the first bytes only, but these mechanisms have no parameter and always
+    give the whole MAC (PKCS#11 v3.2, 6.22.4). So a module that cuts it is wrong.
+    """
+    host = hmac.HMAC(vec["key"], _HOST_HASH[vec["mech_display"]])
+    host.update(vec["msg"])
+    given: bytes = vec["mac_expected"]
+    return given + host.finalize()[len(given) :]
+
 
 # Maximum vectors per algorithm (None = no limit)
 _MAX_PER_ALG: int | None = None
@@ -371,7 +398,7 @@ def test_acvp_hmac(
     """HMAC generation from NIST ACVP vectors.
 
     Tests that the PKCS#11 module can correctly compute HMAC MACs using
-    standard SHA-2 and SHA-3 algorithms with truncated output (macLen in bits).
+    standard SHA-2 and SHA-3 algorithms. A vector has the first macLen bits.
     """
     rs = p11_module_session
     if not rs.has_mechanism(vec["mech_display"]):
@@ -402,14 +429,9 @@ def test_acvp_hmac(
                 )
             )
 
-    # Compare truncated to expected (macLen is in bits)
-    mac_len_bytes = vec["mac_len_bits"] // 8
-    truncated = mac[:mac_len_bytes]
-    expected = vec["mac_expected"]
-
     assert_correct(
-        actual=truncated,
-        expected=expected,
+        actual=mac,
+        expected=_whole_mac(vec),
         label=f"{vec['mech_display']}:C_Sign KAT {vec_id}",
         operation="C_Sign",
         mechanism=vec["mech_display"],
