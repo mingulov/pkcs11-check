@@ -222,6 +222,16 @@ def test_an_unexpected_error_of_the_check_has_a_name(monkeypatch):
     assert "ZeroDivisionError" in probe.detail and "fixture" not in probe.detail
 
 
+def test_a_wrong_answer_of_c_finalize_does_not_undo_a_login(monkeypatch):
+    """Each test process reports C_Finalize itself; the login of this one worked."""
+    raw = _Fake()
+    raw.C_Finalize = lambda _reserved: ck.CKR_ARGUMENTS_BAD
+    monkeypatch.setattr(bootstrap, "get_slot_ids", lambda *_a, **_kw: [44])
+    monkeypatch.setattr(RawPKCS11, "from_lib", lambda *_a, **_kw: raw)
+    probe = probe_login(Path("nonexistent-inert"), "2.40", 0, b"fixture", fresh_public_session=True)
+    assert probe.status == "ok"
+
+
 def test_a_failed_login_says_what_to_check(monkeypatch):
     raw = _Fake(login=ck.CKR_FUNCTION_FAILED)
     monkeypatch.setattr(bootstrap, "get_slot_ids", lambda *_a, **_kw: [44])
