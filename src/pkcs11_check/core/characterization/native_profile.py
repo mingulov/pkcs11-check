@@ -47,6 +47,7 @@ from pkcs11_check.core.characterization.mechanisms import comparison_identity
 from pkcs11_check.core.characterization.observation import (
     OBSERVATION_PROPERTY,
     OBSERVED_CONTEXT_FIELDS,
+    comparison_of,
     observed_label,
     signature_cancel_status,
     valid_observation,
@@ -800,11 +801,7 @@ def compare_profiles(profiles: Mapping[str, dict[str, Any] | None]) -> list[dict
                 facts = {
                     "ckr": observation["ckr"],
                     "behavior": observation["behavior"],
-                    "comparison": (
-                        observation["oracle"]["comparison"]
-                        if observation["oracle"] is not None
-                        else None
-                    ),
+                    "comparison": comparison_of(observation),
                     "observed_context": {
                         k: v
                         for k, v in observation["context"].items()

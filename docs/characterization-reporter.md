@@ -121,7 +121,8 @@ library, firmware and Cryptoki version, the number of mechanisms and the start
 of the file digest of each module. Then it shows the [choices](#choices-of-a-module)
 that differ and, in this order:
 
-1. wrong results in at least one report
+1. wrong results in at least one report, also a correct signature, ciphertext or
+   wrapped key that the module calls invalid
 2. measurements that an error of the module stopped
 3. refused or rejected requests, including a refused test key
 4. different public information, and the same result with different details

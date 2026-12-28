@@ -154,7 +154,7 @@ def _cell(cell: dict[str, Any] | None, *, call_only: bool) -> str:
 def _outcome(outcome: dict[str, Any]) -> str:
     behavior = outcome["behavior"]
     comparison = outcome["comparison"]
-    if behavior == "returned" and comparison in {"match", "mismatch"}:
+    if comparison in {"match", "mismatch"}:
         label = f"measured {comparison}"
     else:
         label = {
