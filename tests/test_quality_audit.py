@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from typing import Any
+
 import pytest
 
+from pkcs11_check.cli.app import app
 from pkcs11_check.core.quality_audit import (
     build_quality_audit,
     classify_skip_reason,
     compare_mechanism_coverage_states,
 )
+from tests._plain_cli_runner import PlainCliRunner
 
 
 def test_classify_skip_reason_falls_back_to_unknown() -> None:
@@ -304,6 +310,32 @@ def test_compare_mechanism_coverage_states_reports_losses() -> None:
         "rejected_cleanly",
         "skipped_by_capability",
     ]
+
+
+@pytest.mark.parametrize("side", ["baseline", "candidate"])
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        {"mechanism_coverage": {"invoked_names": "CKM_AES_CBC"}},
+        {"mechanism_coverage": {"invoked_names": None}},
+        {"mechanism_coverage": {"invoked_names": [1]}},
+        {"mechanism_coverage": ["CKM_AES_CBC"]},
+    ],
+)
+def test_compare_coverage_refuses_a_state_that_is_no_list_of_names(
+    tmp_path: Path, side: str, damaged: dict[str, Any]
+) -> None:
+    good = {"mechanism_coverage": {"invoked_names": []}}
+    paths = []
+    for name in ("baseline", "candidate"):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps({"coverage": damaged if name == side else good}))
+        paths.append(str(path))
+
+    result = PlainCliRunner().invoke(app, ["compare-coverage", *paths, "--fail-on-loss"])
+
+    assert result.exit_code == 2, result.output
+    assert "cannot compare" in result.output
 
 
 def test_compare_mechanism_coverage_states_skips_missing_baseline_states() -> None:

@@ -581,7 +581,8 @@ def compare_mechanism_coverage_states(
 
     Only states present in the baseline are compared. This keeps older
     artifacts usable while still detecting when a newer run silently stops
-    reaching a mechanism state that the baseline reached.
+    reaching a mechanism state that the baseline reached. ValueError if a state is there
+    but is no list of names: it would count as an empty one.
     """
     baseline_mechanisms = _mechanism_coverage_mapping(baseline)
     candidate_mechanisms = _mechanism_coverage_mapping(candidate)
@@ -614,9 +615,15 @@ def compare_mechanism_coverage_states(
 
 def _mechanism_coverage_mapping(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     mechanism_coverage = payload.get("mechanism_coverage")
-    if isinstance(mechanism_coverage, Mapping):
-        return mechanism_coverage
-    return payload
+    if mechanism_coverage is None:
+        mechanism_coverage = payload
+    if not isinstance(mechanism_coverage, Mapping):
+        raise ValueError("'mechanism_coverage' is not an object")
+    for state in _MECHANISM_COMPARISON_STATES:
+        names = mechanism_coverage.get(field := _MECHANISM_STATE_FIELDS[state], [])
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            raise ValueError(f"{field!r} is not a list of names")
+    return mechanism_coverage
 
 
 def _collect_file_skipped_units(results: Mapping[str, Any]) -> list[dict[str, str]]:

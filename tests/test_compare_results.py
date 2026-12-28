@@ -488,6 +488,7 @@ def test_json_counts_carry_pairs_and_deltas(tmp_path: Path) -> None:
         "skipped": {"baseline": 4, "current": 1, "delta": -3},
         "xfailed": {"baseline": 0, "current": 0, "delta": 0},
         "xpassed": {"baseline": 0, "current": 0, "delta": 0},
+        "child_crash": {"baseline": 0, "current": 0, "delta": 0},
     }
 
     # Missing totals fall back to the target count (the code :198-199 rule).

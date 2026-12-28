@@ -16,6 +16,7 @@ from typing import Any
 
 from pkcs11_check.core._jsonl_extract import extract_run_ids_from_jsonl
 from pkcs11_check.core.report_log import (
+    has_outcome,
     iter_report_log_records,
     logical_test_vote,
     map_report_record_outcome,
@@ -177,17 +178,22 @@ class CaseSide:
             file.named[name] = outcome
 
     def read_names(self, files: Collection[str]) -> None:
-        """Name the passed tests of ``files`` from the report log, if it fits the results."""
+        """Name the passed tests of ``files`` from the report log, if it fits the results.
+
+        So are the skipped tests of a file in which none passed. The results of a run can
+        have their names or only their number, so a log without them is no problem.
+        """
+        needed = {name for name in files if self.files[name].counts["passed"]}
         found: dict[str, dict[str, str]] = {}
         for name in files:
-            if self.files[name].counts["passed"]:
+            self.files[name].passed_named = name not in needed
+            if name in needed or self.files[name].unnamed("skipped"):
                 found[name] = {}
-            else:
-                self.files[name].passed_named = True
         if not found:
             return
         if self.same_run is False:
-            self.problem = f"{self.log} is of another run than the results"
+            if needed:
+                self.problem = f"{self.log} is of another run than the results"
             return
         problems: list[str] = []
         try:
@@ -202,6 +208,8 @@ class CaseSide:
                     continue
                 nodeid = self._normalize(str(record.get("nodeid", "")))
                 cases = found.get(nodeid.partition("::")[0])
+                if cases is not None and not has_outcome(record):
+                    problems.append("has a test without an outcome")
                 vote = logical_test_vote(record.get("when"), map_report_record_outcome(record))
                 if cases is None or vote is None:
                     continue
@@ -210,9 +218,10 @@ class CaseSide:
         except OSError as exc:
             problems.append(f"cannot be read: {exc}")
         if problems:
-            self.problem = f"{self.log} {problems[0]}"
+            if needed:
+                self.problem = f"{self.log} {problems[0]}"
             return
-        self.log_used = True
+        self.log_used = bool(needed)
         for name, cases in found.items():
             file = self.files[name]
             extra = {case: vote for case, vote in cases.items() if case not in file.named}
@@ -236,11 +245,12 @@ class CaseSide:
             ):
                 file.named.update(extra)
                 file.passed_named = True
+                self.log_used = self.log_used or bool(extra)
                 once = Counter(file.named.values())
                 for vote, number in twice.items():
                     more = max(0, file.counts[vote] - once[vote])
                     file.counts[vote] -= min(number, more)
-            else:
+            elif name in needed:
                 self.problem = self.problem or (
                     f"{self.log} does not agree with the results of {name}"
                 )

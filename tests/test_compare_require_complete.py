@@ -362,3 +362,42 @@ def test_long_lists_of_a_gap_are_cut_without_verbose(tmp_path: Path) -> None:
     full = PlainCliRunner().invoke(app, [*command, "-v"]).output.partition("EVIDENCE")[2]
     assert short.count("::test_") == 50 and "... and 10 more" in short
     assert full.count("::test_") == 60
+
+
+@pytest.mark.parametrize("side", ["baseline", "current"])
+def test_a_summary_with_tests_that_no_file_has_proves_nothing(tmp_path: Path, side: str) -> None:
+    base, curr = (_run(tmp_path / name, {_FILE: _ALL_PASS}) for name in "ab")
+    _add_summary(base if side == "baseline" else curr, total=len(_ALL_PASS) + 2)
+    code, evidence, text = _compare(base, curr)
+    assert code == 4
+    assert _reasons(evidence) == [(side, "tests_without_file")]
+    assert "2 test(s) that no file of the results has" in text
+
+
+@pytest.mark.parametrize(("log", "code"), [(True, 4), (False, 1)])
+def test_a_replaced_test_in_a_file_that_only_skips_now(
+    tmp_path: Path, log: bool, code: int
+) -> None:
+    """The report log names the skipped test also when the results only count it."""
+    base = _run(tmp_path / "a", {_FILE: {"test_previous": "passed"}})
+    curr = _run(tmp_path / "b", {_FILE: {"test_replacement": "skipped"}}, log=log)
+    units = json.loads(curr.read_text(encoding="utf-8"))["units"]
+    _edit(curr, units=[{**unit, "_logical_skip_reasons": {}} for unit in units])
+    result, evidence, text = _compare(base, curr)
+    assert result == code
+    assert ("skipped before they started" in text) is not log
+    if log:
+        assert _reasons(evidence) == [("current", "missing_tests")]
+        assert evidence["gaps"][0]["targets"] == ["test_digest.py::test_previous"]
+
+
+def test_a_record_without_an_outcome_is_no_passed_test(tmp_path: Path) -> None:
+    base, curr = (_run(tmp_path / name, {_FILE: _ALL_PASS}) for name in "ab")
+    log = curr.with_name("report.jsonl")
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert records[-1].pop("outcome") == "passed"
+    log.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    code, evidence, _text = _compare(base, curr)
+    assert code == 4
+    assert _reasons(evidence) == [("current", "names_unknown")]
+    assert "has a test without an outcome" in evidence["gaps"][0]["detail"]

@@ -27,7 +27,7 @@ def _run(
     """A finished run as the runner writes it: names only for the tests that did not pass."""
     directory.mkdir()
     units: list[dict[str, Any]] = []
-    totals: Counter[str] = Counter({"skipped": unnamed_skips})
+    totals: Counter[str] = Counter()
     lines: list[dict[str, Any]] = []
     for file, tests in files.items():
         counts = Counter(tests.values())
