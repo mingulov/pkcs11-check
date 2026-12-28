@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -119,3 +120,31 @@ def test_the_end_agrees_with_the_results(
         for key, value in summary.items()
         if value and key not in {"total", "incomplete", "child_crash", "child_timeout"}
     }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pytest's own file is used there")
+@pytest.mark.parametrize("mode", ["auto", "none"])
+def test_a_crash_report_has_the_last_words_of_the_module(
+    folder: Path,  # noqa: F811  # the fixture
+    mode: str,
+) -> None:
+    """The C library, a sanitizer or a Rust panic says there what was wrong."""
+    text = f"""
+import os
+def test_good(): os.write(2, b"said by a test that passed\\n")
+def test_crash():
+    os.write(2, b"free(): double free detected in tcache 2\\n")
+    {CRASH}
+"""
+    (folder / "test_c.py").write_text(text, encoding="utf-8")
+    lines = _end(folder, "json", *RUNS[mode], "test_c.py")
+    results = json.loads((folder / "out" / "results.json").read_text(encoding="utf-8"))
+    tests = {
+        test["nodeid"].rpartition("::")[2]: test
+        for unit in results["units"]
+        for test in unit["tests"]
+    }
+    assert "double free detected" in tests["test_crash"]["longrepr"]
+    assert "said by a test" not in tests["test_crash"]["longrepr"]
+    assert any("double free detected" in line for line in lines)
+    assert not [name for name in (folder / "out").iterdir() if name.suffix == ".stderr"]

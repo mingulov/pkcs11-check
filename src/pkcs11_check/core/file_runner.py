@@ -516,6 +516,7 @@ from pkcs11_check.core.child_progress import (
     read_progress,
     running_test,
     settle,
+    take_stderr,
     timeout_exit_was_due,
 )
 from pkcs11_check.core.cleanup_evidence import (
@@ -2102,6 +2103,10 @@ def _run_subprocess_tee(
     stdout, stderr = (
         buf.getvalue().decode("utf-8", errors="replace") for buf in (stdout_buf, stderr_buf)
     )
+    if (progress := env.get(PROGRESS_ENV)) and (last_words := take_stderr(Path(progress))):
+        last_words = hide_pins(f"{last_words.rstrip()}\n", secrets)
+        stderr = last_words + stderr
+        _say_beside_the_output(last_words, lane)
     observation = build_process_observation(
         target="",
         role="unit",
@@ -2112,7 +2117,7 @@ def _run_subprocess_tee(
     )
     if running:  # an ordinary exit can still turn out to be a hang, or the module's own exit
         observation["running"] = running
-    if progress := env.get(PROGRESS_ENV):
+    if progress:
         if timed_out and after_tests(Path(progress)):
             observation["after_tests"] = True
         if step := closing_step(Path(progress)):

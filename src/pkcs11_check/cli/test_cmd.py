@@ -112,6 +112,7 @@ from pkcs11_check.core._run_units import (
     _reports_line,
     time_limit_lines,
 )
+from pkcs11_check.core._secrets import hide_pins, secret_values
 from pkcs11_check.core._unit_details import _LOGICAL_TEST_OUTCOMES, one_result_per_test
 from pkcs11_check.core._unit_discovery import files_with_tests
 from pkcs11_check.core._unit_tests import restore_deaths
@@ -132,6 +133,7 @@ from pkcs11_check.core.child_progress import (
     progress_file_for,
     running_test,
     settle,
+    take_stderr,
     timeout_exit_was_due,
 )
 from pkcs11_check.core.collection import (
@@ -2999,6 +3001,11 @@ def _finish_cut_off_run(
 
     # Where pytest-timeout cannot interrupt a test, it ends the process with code 1.
     hung = not raised and returncode == 1 and timeout_exit_was_due(log)
+    last_words = take_stderr(progress_file_for(log)).rstrip()
+    if last_words:
+        last_words = hide_pins(f"{last_words}\n", secret_values(os.environ, read_toml_settings()))
+        with suppress(OSError, ValueError):  # our own output is closed or full
+            sys.stderr.write(last_words)
     if raised:  # the process was not cut off in the test of the progress file
         with suppress(OSError):
             progress_file_for(log).unlink(missing_ok=True)
@@ -3025,6 +3032,9 @@ def _finish_cut_off_run(
         calls = process_log.calls_handed_off(facts.get("processes", {}))
         if notice := process_log.not_returned(calls):
             death["longrepr"] = f"{notice}{death['longrepr']}"
+        if last_words:
+            death["longrepr"] = f"{last_words}{death['longrepr']}"
+        if notice:
             what += f" in {process_log.calls_text(calls)}"
     not_run = _tests_without_a_result(facts.get("tests") or (), log, None if death else test)
     end = f"the test process {what}{f' in {test}' if test else ''}; " + (

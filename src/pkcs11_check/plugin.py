@@ -785,6 +785,7 @@ def pytest_configure(config: pytest.Config) -> None:
     from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
 
     child_progress.begin()
+    child_progress.keep_stderr(config)
     device_gone.begin()
     if os.environ.get(UNIT_CHILD_ENV):
         _end_with_runner()
