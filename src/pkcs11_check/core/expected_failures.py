@@ -59,16 +59,8 @@ def _same_name(nodeid: str) -> str:
     return testcases_tail(nodeid).removeprefix("testcases/")
 
 
-def _entry(row: Any, number: int) -> str:
-    label = f"expected failures: case {number}"
-    if not isinstance(row, dict) or set(row) - {"nodeid", "note", *_FIELDS}:
-        raise ValueError(f"{label}: expected a case table with known keys")
-    if not _text(row.get("nodeid")) or not _text(row.get("note")):
-        raise ValueError(f"{label}: provide a full nodeid and a nonempty note")
-    node = _same_name(row["nodeid"])
-    head, _, name = node.partition("::")
-    if not head.endswith(".py") or not name.strip() or node.strip() != node:
-        raise ValueError(f"{label}: expected a full .py::test nodeid")
+def _signature(row: dict[str, Any], label: str) -> None:
+    """Refuse a description of one failure that no record could match."""
     reason = row.get("reason")
     if not isinstance(reason, str) or reason not in _REASONS:
         raise ValueError(f"{label}: expected a reviewable classification reason")
@@ -79,6 +71,37 @@ def _entry(row: Any, number: int) -> str:
         raise ValueError(f"{label}: expected_ckr must be an array of names")
     if not isinstance(params, dict) or not all(_text(k) and _text(v) for k, v in params.items()):
         raise ValueError(f"{label}: params must map names to strings")
+
+
+def _ways(case: dict[str, Any]) -> list[dict[str, Any]]:
+    """The failures of an entry. A test of a race can fail in another way from run to run."""
+    return [{key: case[key] for key in _FIELDS if key in case}, *case.get("or", [])]
+
+
+def _entry(row: Any, number: int) -> str:
+    label = f"expected failures: case {number}"
+    if not isinstance(row, dict) or set(row) - {"nodeid", "note", "or", *_FIELDS}:
+        raise ValueError(f"{label}: expected a case table with known keys")
+    if not _text(row.get("nodeid")) or not _text(row.get("note")):
+        raise ValueError(f"{label}: provide a full nodeid and a nonempty note")
+    node = _same_name(row["nodeid"])
+    head, _, name = node.partition("::")
+    if not head.endswith(".py") or not name.strip() or node.strip() != node:
+        raise ValueError(f"{label}: expected a full .py::test nodeid")
+    _signature(row, label)
+    if "or" in row:
+        others = row["or"]
+        if (
+            not isinstance(others, list)
+            or not others
+            or not all(isinstance(other, dict) and set(other) <= set(_FIELDS) for other in others)
+        ):
+            raise ValueError(f"{label}: expected [[case.or]] tables with the fields of a failure")
+        for other in others:
+            _signature(other, f"{label}, or")
+        ways = _ways(row)
+        if any(way in ways[:at] for at, way in enumerate(ways)):
+            raise ValueError(f"{label}: the same failure is there twice")
     return node
 
 
@@ -226,7 +249,7 @@ class _Case:
             self.decision = "skipped"
         elif mapped == "passed" and not classes:
             self.decision = "now_passing" if _positive_evidence(row) else "ambiguous"
-        elif len(classes) == 1 and _matches(classes[0], case, mapped):
+        elif len(classes) == 1 and any(_matches(classes[0], way, mapped) for way in _ways(case)):
             self.decision = "expected"
         else:
             self.decision = "changed"

@@ -367,3 +367,57 @@ def test_a_field_that_never_has_a_pin_is_compared_exactly(tmp_path: Path, field:
     row = {**row, **case}
     assert gaps._matches(row, case, "xfailed")
     assert not gaps._matches({**row, field: "<redacted>"}, case, "xfailed")
+
+
+_OR = """[[case.or]]
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "Sum"
+"""
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason", "decision"),
+    [
+        ("xfailed", "not_operational", "expected"),
+        ("failed", "self_contradiction", "changed"),  # not of the kind in the entry
+        ("failed", "wrong_result", "changed"),
+        ("passed", "", "now_passing"),
+    ],
+)
+def test_an_entry_with_two_ways_to_fail_still_takes_no_other(
+    tmp_path: Path, outcome: str, reason: str, decision: str
+) -> None:
+    result = _review(tmp_path, _rows(outcome, reason=reason), text=TEXT + _OR, **{outcome: 1})
+    assert result["cases"][0]["decision"] == decision
+
+
+def test_a_test_that_fails_in_one_of_two_ways_is_expected_in_both(tmp_path: Path) -> None:
+    """Two processes at the same time: which call notices the fault changes from run to run."""
+    rows = _rows("failed", reason="self_contradiction")
+    ((_, (record,)),) = rows[2]["user_properties"]
+    record["kind"] = "lifecycle"
+    record["severity"] = classification.derive_verdict("self_contradiction", "lifecycle")[1]
+    result = _review(tmp_path, rows, text=TEXT + _OR, failed=1)
+    assert result["cases"][0]["decision"] == "expected"
+    assert result["remaining"] == {"failed": 0, "xfailed": 0}
+    assert _review(tmp_path, rows, failed=1)["cases"][0]["decision"] == "changed"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _OR.replace("self_contradiction", "crash"),
+        _OR.replace("[[case.or]]", "[case.or]"),
+        _OR + f"nodeid = '{ID}'\n",
+        _OR + 'note = "another"\n',
+        _OR + _OR,
+        '[[case.or]]\nreason = "not_operational"\noperation = "Sum"\n',
+        "or = []\n",
+        "[[case.or]]\n",
+        _OR + '[[case.or.or]]\nreason = "wrong_result"\n',
+    ],
+)
+def test_another_way_to_fail_is_checked_like_the_first(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValueError, match="expected failures: case 1"):
+        _policy(tmp_path, TEXT + text)

@@ -764,6 +764,10 @@ a nonempty public `note` and exactly one of these reasons: `not_operational`,
 fields: `kind`, `mechanism`, `operation`, `actual_ckr`, `source`, `vector_id`
 (strings), `params` (string table), `expected_ckr` (ordered string array).
 Omitting a field matches absence or null, not any value. There are no globs.
+A test of a race, such as one with several processes, can fail in another way
+from run to run. Add one `[[case.or]]` table for each further way, right after
+its case, with the reason and all signature fields of that failure. It takes
+nothing from the case above it, and only these ways count as expected.
 Path prefixes before the suite's `testcases/` root are layout-dependent;
 parameter spelling remains exact. Never include secrets. Policy entries,
 including notes, go into the JSON result.
