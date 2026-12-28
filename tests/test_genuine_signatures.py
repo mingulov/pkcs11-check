@@ -17,6 +17,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import DID_AS_MUCH, CkrAssertionError
+from pkcs11_check.raw.rv import ckr_name as ck_name
 from pkcs11_check.testcases import _eddsa_public_key as eddsa_keys
 from pkcs11_check.testcases import _genuine_data as genuine
 from pkcs11_check.testcases import _genuine_step as genuine_step
@@ -287,6 +288,30 @@ def test_a_refused_genuine_signature(
     code: int, function: str, worked: bool, wanted: tuple[str, str]
 ) -> None:
     assert _judged(policy.judge_refused_genuine, code, function, worked=worked) == wanted
+
+
+@pytest.mark.parametrize("function", ["C_VerifyInit", "C_VerifyUpdate"])
+@pytest.mark.parametrize("genuine_one", [True, False])
+@pytest.mark.parametrize("code", [int(ck.CKR_ARGUMENTS_BAD), int(ck.CKR_KEY_SIZE_RANGE)])
+def test_a_call_that_gets_no_signature_did_not_refuse_one(
+    function: str, genuine_one: bool, code: int
+) -> None:
+    judge = policy.judge_refused_genuine if genuine_one else policy.signature_rejected_or_xfail
+    assert _judged(judge, code, function)[0] == "xfail"
+    record = C.get_records()[-1]
+    which = "genuine signature" if genuine_one else "signature"
+    told = f"{function} refused with {ck_name(code)} before it got the {which}"
+    assert told in record.summary
+    assert (record.operation, record.actual_ckr) == (function, ck_name(code))
+
+
+@pytest.mark.parametrize("function", ["C_Verify", "C_VerifySignatureInit"])
+def test_a_call_that_gets_the_signature_refused_it(function: str) -> None:
+    code = int(ck.CKR_ARGUMENTS_BAD)
+    assert _judged(policy.judge_refused_genuine, code, function)[0] == "xfail"
+    assert f"{function} refused a genuine signature with" in C.get_records()[-1].summary
+    assert _judged(policy.signature_rejected_or_xfail, code, function)[0] == "xfail"
+    assert "before it got" not in C.get_records()[-1].summary
 
 
 def test_a_wrong_signature_does_not_count_against_the_module() -> None:
