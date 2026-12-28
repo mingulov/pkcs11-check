@@ -9,6 +9,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.testcases import _unwrapped_key
 from pkcs11_check.testcases import test_key_usage_policy as usage
 from pkcs11_check.testcases._block_cipher import reset_block_cipher_choice
 from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
@@ -76,9 +77,12 @@ class _Cipher(ObjectStore):
         return self.add(parse(template, count), out, "C_UnwrapKey")
 
 
+_WRAPPING = (int(ck.CKF_WRAP), int(ck.CKF_UNWRAP))
+
+
 def _usage(module: _Cipher, way: str, allowed: str, *, wraps: bool = True) -> None:
     rs = session(module)
-    rs.has_mechanism_flag = lambda name, _flag: wraps or "WRAP" not in name
+    rs.has_mechanism_flag = lambda _name, flag: wraps or flag not in _WRAPPING
     try:
         usage.TestGivenKeyUsagePolicy().test_key_only_does_what_its_template_allows(
             rs, way, allowed
@@ -97,7 +101,7 @@ def test_a_given_key_with_ignored_usage_flags_fails(
 ) -> None:
     """The function that ignores the flags is to blame, whichever it is."""
     monkeypatch.setattr(_Cipher, "keeps_flags", keeps_flags)
-    monkeypatch.setattr(usage, "require_operational_aes_keygen", lambda _rs: None)
+    monkeypatch.setattr(_unwrapped_key, "require_operational_aes_keygen", lambda _rs: None)
     _usage(_Cipher(), way, allowed)
     assert not C.get_records()
     refused = {"encrypt": "DECRYPT", "decrypt": "ENCRYPT"}[allowed]

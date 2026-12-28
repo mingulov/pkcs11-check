@@ -14,7 +14,12 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import fail_as, record_as
+from pkcs11_check.classification import (
+    Classification,
+    fail_as,
+    raise_for_record,
+    record_as,
+)
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import (
@@ -47,10 +52,12 @@ from pkcs11_check.testcases._attribute_values import (
     token_default_property,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._unwrapped_key import unwrapped_aes_key
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
+    import_secret_key_negotiated,
     skip_refused,
     xfail_if_known_ckr,
 )
@@ -511,6 +518,56 @@ class TestHistoryAfterChange:
                     expected,
                     label=label,
                 )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+
+class TestHistoryOfAGivenKey:
+    """A key that comes from outside may have been readable there."""
+
+    @pytest.mark.parametrize("sealed", [True, False], ids=["sealed", "open"])
+    @pytest.mark.parametrize("maker", ["C_CreateObject", "C_UnwrapKey"])
+    def test_flags_do_not_claim_a_history(
+        self, p11_raw_session: Any, maker: str, sealed: bool
+    ) -> None:
+        """CKA_ALWAYS_SENSITIVE and CKA_NEVER_EXTRACTABLE are false, whatever the template says.
+
+        PKCS#11 v3.2, sections 5.7.1 and 5.18.4. An unwrapped key is not CKA_LOCAL either;
+        `test_imported_key_is_not_local` has this check for an imported one.
+        """
+        rs = p11_raw_session
+        attrs: dict[int, Any] = {
+            CKA_TOKEN: False,
+            CKA_SENSITIVE: sealed,
+            CKA_EXTRACTABLE: not sealed,
+        }
+        flags: list[int] = [CKA_ALWAYS_SENSITIVE, CKA_NEVER_EXTRACTABLE]
+        if maker == "C_UnwrapKey":
+            key = unwrapped_aes_key(rs, attrs)
+            flags.append(CKA_LOCAL)
+        else:
+            key = import_secret_key_negotiated(
+                rs, CKK_AES, bytes(range(32)), attrs=attrs, preserve_policy_attrs=True
+            )
+        wrong: list[Classification] = []
+        try:
+            read = read_attributes(rs.raw, rs.sh, key, flags)
+            for flag in flags:
+                label = f"{ATTR_NAMES[flag]} of an AES key from {maker}"
+                value = _required_flag(read, flag, label=label, strict_delivery=True)
+                if value is not MISSING_ATTRIBUTE and value is not False:
+                    wrong.append(
+                        record_as(
+                            "self_contradiction",
+                            kind="metadata",
+                            label=label,
+                            operation=maker,
+                            inherit_mechanism=False,
+                            summary=f"{label} is {value!r}; the standard sets it to CK_FALSE",
+                        )
+                    )
+            if wrong:
+                raise_for_record(wrong[-1])
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

@@ -20,7 +20,6 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification, compliance
-from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template, template_ptr_count
 from pkcs11_check.raw.recipes import (
@@ -28,8 +27,6 @@ from pkcs11_check.raw.recipes import (
     output_bytes,
     read_attributes,
     to_ubyte_buf,
-    unwrap_key,
-    wrap_key,
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
@@ -56,11 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKA_WRAP,
     CKF_ENCRYPT,
-    CKF_UNWRAP,
-    CKF_WRAP,
     CKK_AES,
-    CKM_AES_KEY_WRAP,
-    CKM_AES_KEY_WRAP_KWP,
     CKM_ML_KEM,
     CKM_ML_KEM_KEY_PAIR_GEN,
     CKM_RSA_X_509,
@@ -87,8 +80,8 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
-from pkcs11_check.testcases._genuine_data import valid_key_inside
 from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
+from pkcs11_check.testcases._unwrapped_key import unwrapped_aes_key
 from pkcs11_check.testcases._usable_sizes import gen_aes_key, ml_kem_ciphertext_len
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -434,7 +427,7 @@ class TestGivenKeyUsagePolicy:
         if way == "imported":
             key = import_secret_key_negotiated(rs, CKK_AES, bytes(range(32)), attrs=attrs)
         else:
-            key = _unwrapped_aes_key(rs, attrs)
+            key = unwrapped_aes_key(rs, attrs)
         name = f"CKM_{cipher.name}"
         try:
             block = bytes(16)
@@ -456,29 +449,6 @@ class TestGivenKeyUsagePolicy:
                 label=f"{operation} on an {way} AES key with CKA_{refused.upper()}=FALSE",
             )
         finally:
-            destroy_quietly(rs.raw, rs.sh, key)
-
-
-def _unwrapped_aes_key(rs: Any, attrs: dict[int, Any]) -> int:
-    """Wrap a new AES key and unwrap it with ``attrs``."""
-    for mechanism in (CKM_AES_KEY_WRAP, CKM_AES_KEY_WRAP_KWP):
-        name = ckm_name(mechanism).removeprefix("CKM_")
-        if rs.has_mechanism_flag(name, CKF_WRAP) and rs.has_mechanism_flag(name, CKF_UNWRAP):
-            break
-    else:
-        pytest.skip("neither AES_KEY_WRAP nor AES_KEY_WRAP_KWP can wrap and unwrap")
-    require_operational_aes_keygen(rs)
-    made: list[int] = []
-    try:
-        made.append(gen_aes_key(rs.raw, rs.sh, 256, attrs={CKA_WRAP: True, CKA_UNWRAP: True}))
-        exportable = {CKA_EXTRACTABLE: True, CKA_TOKEN: False}
-        made.append(gen_aes_key(rs.raw, rs.sh, 256, attrs=exportable))
-        blob = wrap_key(rs.raw, rs.sh, made[0], made[1], mechanism)
-        wanted = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, **attrs}
-        with valid_key_inside(f"CKM_{name}: AES key that the module wrapped"):
-            return unwrap_key(rs.raw, rs.sh, made[0], blob, mechanism, attrs=wanted)
-    finally:
-        for key in made:
             destroy_quietly(rs.raw, rs.sh, key)
 
 
