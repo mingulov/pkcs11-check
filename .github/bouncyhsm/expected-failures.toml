@@ -23,6 +23,16 @@ actual_ckr = "CKR_SIGNATURE_INVALID or CKR_SIGNATURE_LEN_RANGE"
 expected_ckr = ["CKR_OK"]
 
 [[case]]
+nodeid = 'testcases/test_mech_multipart.py::TestMultipartSign::test_wrong_multipart_signature_is_refused[AES_GMAC]'
+note = "The IV of CKM_AES_GMAC is the CK_GCM_PARAMS structure itself, so C_Verify refuses the signature of C_Sign"
+reason = "wrong_result"
+kind = "crypto"
+mechanism = "CKM_AES_GMAC"
+operation = "C_VerifyFinal"
+actual_ckr = "CKR_SIGNATURE_INVALID or CKR_SIGNATURE_LEN_RANGE"
+expected_ckr = ["CKR_OK"]
+
+[[case]]
 nodeid = 'testcases/test_mech_multipart.py::TestMultipartSign::test_streaming_equals_single[AES_GMAC]'
 note = "The IV of CKM_AES_GMAC is the CK_GCM_PARAMS structure itself, so C_Verify refuses the signature of C_Sign"
 reason = "wrong_result"
