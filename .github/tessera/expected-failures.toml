@@ -114,3 +114,141 @@ reason = "self_contradiction"
 kind = "lifecycle"
 operation = "C_Login"
 actual_ckr = "CKR_FUNCTION_FAILED"
+
+[[case]]
+nodeid = 'testcases/ckr/test_ckr_verify.py::TestVerifyErrors::test_ecdsa_fixed_vector_shorter_even_encoding_verifies'
+note = "C_VerifyInit does not accept the handle of an imported EC public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+expected_ckr = ["CKR_OK"]
+
+[[case]]
+nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp256r1-off_curve]'
+note = "C_CreateObject accepts an EC public key with a malformed point, and C_VerifyInit does not accept its handle"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp256r1-truncated]'
+note = "C_CreateObject accepts an EC public key with a malformed point, and C_VerifyInit does not accept its handle"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp256r1-bad_der_length]'
+note = "C_CreateObject accepts an EC public key with a malformed point, and C_VerifyInit does not accept its handle"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp256r1-infinity]'
+note = "C_CreateObject accepts an EC public key with a malformed point, and C_VerifyInit does not accept its handle"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp521r1-off_curve]'
+note = "C_CreateObject accepts an EC public key with a malformed point, and C_VerifyInit does not accept its handle"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp521r1-truncated]'
+note = "C_CreateObject accepts an EC public key with a malformed point, and C_VerifyInit does not accept its handle"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp521r1-bad_der_length]'
+note = "C_CreateObject accepts an EC public key with a malformed point, and C_VerifyInit does not accept its handle"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp521r1-infinity]'
+note = "C_CreateObject accepts an EC public key with a malformed point, and C_VerifyInit does not accept its handle"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+mechanism = "CKM_ECDSA"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_cctv_rfc6979.py::test_rfc6979_ecdsa_verify'
+note = "C_VerifyInit does not accept the handle of an imported EC public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_ec_known_answers.py::test_ecdsa_signature_of_another_implementation[ECDSA-SigVer-1.0-tc155]'
+note = "C_VerifyInit does not accept the handle of an imported EC public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_ec_known_answers.py::test_ecdsa_signature_of_another_implementation[ECDSA-SigVer-1.0-tc160]'
+note = "C_VerifyInit does not accept the handle of an imported EC public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_ec_known_answers.py::test_ecdsa_with_a_digest_shorter_than_the_order'
+note = "C_VerifyInit does not accept the handle of an imported EC public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_verify_operability.py::TestVerifyOperability::test_module_verify_operability[ECDSA-SHA256]'
+note = "C_VerifyInit does not accept the handle of an imported EC public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_mech_sign.py::TestMechSignKAT::test_kat_vector[SHA256_RSA_PKCS_PSS]'
+note = "C_VerifyInit does not accept the handle of an imported RSA public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_verify_operability.py::TestVerifyOperability::test_module_verify_operability[RSA-PKCS1v15-SHA256]'
+note = "C_VerifyInit does not accept the handle of an imported RSA public key"
+reason = "self_contradiction"
+kind = "lifecycle"
+operation = "C_VerifyInit"
+actual_ckr = "CKR_KEY_HANDLE_INVALID"
