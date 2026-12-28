@@ -22,6 +22,7 @@ from .types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
@@ -141,6 +142,9 @@ class CkrAssertionError(AssertionError):
     of_length: Work | None = None
     #: The output buffer had the size that the module had just asked for.
     own_size: int | None = None
+    #: `contradicts` for a reason in the module alone, whatever the request was: it does not know
+    #: a key that it made, or refuses a size that it named.
+    broke_its_word: bool = False
     #: What the module did before, if `contradicts`.
     did_before: str = "the module accepted the same request earlier in this run"
     #: The object of a refused C_CreateObject with all its values, and the state of the session.
@@ -206,8 +210,17 @@ class CkrAssertionError(AssertionError):
 
     def lost_a_key(self) -> None:
         """The module calls the handle of a key invalid that it made and must still have."""
+        self._broke_its_word(MADE_THE_KEY)
+
+    def refused_own_size(self, size: int) -> None:
+        """The output buffer had the ``size`` that the module had just asked for."""
+        self.own_size = size
+        if self.rv == CKR_BUFFER_TOO_SMALL:
+            self._broke_its_word(f"the module had just asked for a buffer of {size} bytes")
+
+    def _broke_its_word(self, did_before: str) -> None:
         self._contradicts, self.unless_contradicts, self.unless_worked = True, (), None
-        self.may_be_wrong, self.did_before = False, MADE_THE_KEY
+        self.may_be_wrong, self.did_before, self.broke_its_word = False, did_before, True
 
     def is_more_than_worked(self) -> bool:
         """The module refused a length, and it did the same with less data only, or not at all.

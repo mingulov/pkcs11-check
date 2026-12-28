@@ -641,7 +641,11 @@ def record_as(
     if operation is None:
         operation = _active_operation
     refused = sys.exc_info()[1]
-    before = _contradicts(refused, actual, operation) if reason == "not_operational" else None
+    # A module may dislike one request of a mechanism that works, but not break its own word.
+    may_contradict = reason == "not_operational" or (
+        reason == "honest_deviation" and getattr(refused, "broke_its_word", False)
+    )
+    before = _contradicts(refused, actual, operation) if may_contradict else None
     if before is not None:
         # "Advertised but not operational" is not what happened, whichever helper says it.
         reason, kind = "self_contradiction", "lifecycle"

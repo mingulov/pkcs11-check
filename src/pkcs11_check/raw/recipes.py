@@ -707,7 +707,7 @@ def _two_call_output(
     try:
         expect_rv(rv, CKR_OK, context=context, operation=call_fn)
     except CkrAssertionError as exc:
-        exc.own_size = size
+        exc.refused_own_size(size)
         _keep_output(exc, call_fn, out_buf)
         raise
     return output_bytes(call_fn, out_buf, out_len.value)
