@@ -26,6 +26,7 @@ from pkcs11_check import compliance
 from pkcs11_check.raw.types_std import (
     CKR_DATA_INVALID,
     CKR_ENCRYPTED_DATA_INVALID,
+    CKR_FUNCTION_FAILED,
     CKR_OK,
     CKR_PIN_INCORRECT,
 )
@@ -249,6 +250,8 @@ def test_valid_and_invalid_calls_take_turns(monkeypatch: pytest.MonkeyPatch, kin
 class _Logins:
     """A token whose logins take given times; ``slow`` is added to one of them."""
 
+    refuses_after = 1000  # right PINs that it takes before it refuses them, too
+
     def __init__(self, right: float, wrong: float, slow: tuple[str, int] | None) -> None:
         self.seconds = {"right": right, "wrong": wrong}
         self.slow, self.order = slow, list[str]()
@@ -260,10 +263,35 @@ class _Logins:
         if (kind, self.order.count(kind)) == self.slow:
             self.now += 1.0
         self.order.append(kind)
+        if kind == "right" and self.order.count(kind) > self.refuses_after:
+            return int(CKR_FUNCTION_FAILED)
         return int(CKR_OK if kind == "right" else CKR_PIN_INCORRECT)
 
     def C_Logout(self, _sh: int) -> int:  # noqa: N802
         return int(CKR_OK)
+
+
+def _notes_of_the_pin_timing(monkeypatch: pytest.MonkeyPatch, raw: _Logins) -> list[str]:
+    monkeypatch.setattr(test_crypto_weakness.time, "perf_counter_ns", lambda: round(raw.now * 1e9))
+    monkeypatch.setattr(test_crypto_weakness, "guard_user_lockout", lambda *_a: None)
+    monkeypatch.setattr(_login_state, "skip_at_pin_reader", lambda *_a: None)
+    monkeypatch.setattr(_login_state, "logged_out", lambda *_a: nullcontext())
+    config = SimpleNamespace(pin=SimpleNamespace(get_secret_value=lambda: "1234"))
+    compliance.clear_notes()
+    test_crypto_weakness.TestPinTimingSideChannel().test_pin_timing_side_channel(
+        SimpleNamespace(raw=raw, sh=1), config
+    )
+    texts = [note.description for note in compliance.get_notes()]
+    compliance.clear_notes()
+    return texts
+
+
+def test_the_wrong_pins_end_when_the_right_one_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a good login after each wrong PIN, the next ones could lock the token."""
+    raw = _Logins(0.002, 0.002, None)
+    raw.refuses_after = 3
+    assert _notes_of_the_pin_timing(monkeypatch, raw) == []
+    assert raw.order == ["right", "wrong"] * 3 + ["right"]
 
 
 @pytest.mark.parametrize(
@@ -284,17 +312,7 @@ def test_pin_timing_with_one_pause(
     noted: bool,
 ) -> None:
     raw = _Logins(right, wrong, slow)
-    monkeypatch.setattr(test_crypto_weakness.time, "perf_counter_ns", lambda: round(raw.now * 1e9))
-    monkeypatch.setattr(test_crypto_weakness, "guard_user_lockout", lambda *_a: None)
-    monkeypatch.setattr(_login_state, "skip_at_pin_reader", lambda *_a: None)
-    monkeypatch.setattr(_login_state, "logged_out", lambda *_a: nullcontext())
-    config = SimpleNamespace(pin=SimpleNamespace(get_secret_value=lambda: "1234"))
-    compliance.clear_notes()
-    test_crypto_weakness.TestPinTimingSideChannel().test_pin_timing_side_channel(
-        SimpleNamespace(raw=raw, sh=1), config
-    )
-    texts = [note.description for note in compliance.get_notes()]
-    compliance.clear_notes()
+    texts = _notes_of_the_pin_timing(monkeypatch, raw)
     # A right PIN after each wrong one, or the token could lock.
     assert raw.order == ["right", "wrong"] * 50 + ["right"]
     assert len(texts) == noted

@@ -2396,12 +2396,15 @@ def external_provision(
             problems.append(f"is no command line ({type(exc).__name__})")
             return None
 
+        # It has to log in. The PIN can come from another place than this variable.
+        secret = getattr(cfg, "pin", None)
+        pin = {} if secret is None else {"P11TEST_PIN": secret.get_secret_value()}
         try:
             proc = subprocess.run(
                 args,
                 capture_output=True,
                 timeout=_EXTERNAL_CMD_TIMEOUT,
-                env=without_secrets(os.environ, keep="P11TEST_PIN"),  # it has to log in
+                env=without_secrets(os.environ) | pin,
             )
         except subprocess.TimeoutExpired:
             problems.append(f"did not end within {_EXTERNAL_CMD_TIMEOUT} s")

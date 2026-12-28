@@ -62,7 +62,6 @@ from pkcs11_check.raw.types_std import (
     CKR_PIN_INCORRECT,
     CKR_PUBLIC_KEY_INVALID,
     CKR_USER_ALREADY_LOGGED_IN,
-    CKR_USER_TYPE_INVALID,
     CKU_USER,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
@@ -478,8 +477,8 @@ class TestPinTimingSideChannel:
                 t0 = time.perf_counter_ns()
                 rv_ok = rs.raw.C_Login(rs.sh, int(CKU_USER), pin_buf, len(pin_bytes))
                 t1 = time.perf_counter_ns()
-                if rv_ok in (CKR_USER_ALREADY_LOGGED_IN, CKR_USER_TYPE_INVALID):
-                    # Cannot measure -- session state prevents re-login
+                if rv_ok != CKR_OK:
+                    # Cannot measure, and without a good login a wrong PIN counts for the lock
                     return
                 correct_times.append(t1 - t0)
                 logout_quietly(rs.raw, rs.sh)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import time
@@ -11,6 +12,9 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import Classification
+from pkcs11_check.compliance import ComplianceNote
+from pkcs11_check.core import _secrets
 from pkcs11_check.core._secrets import (
     HideInParts,
     Secret,
@@ -133,6 +137,55 @@ def test_a_pin_that_is_an_ordinary_word_changes_no_name(pin: str) -> None:
         assert hide_pins(name, secrets) == name
     for text in (f"login with {pin}", f"pin={pin};", f"'{pin}'", f"user:{pin}\n", f"({pin})"):
         assert hide_pins(text, secrets) == text.replace(pin, "<redacted>")
+
+
+@pytest.mark.parametrize("pin", ["1234", "secret", "Passwort", "Echo-48291"])
+@pytest.mark.parametrize(
+    "before",
+    [
+        r"out\n",
+        r"out\r\n",
+        r"a\\n",
+        r"\t",
+        r"\x00",
+        "\x1b[31m",
+        "\x1b[1;32m",
+        r"\x1b[0m",
+        r"\033[7m",
+    ],
+)
+def test_a_pin_after_an_escape_is_no_part_of_a_word(pin: str, before: str) -> None:
+    """The last letter of the escape is beside the PIN, for example the n of a line end."""
+    assert hide_pins(f"{before}{pin}\\n", _pins(pin)) == f"{before}<redacted>\\n"
+    assert hide_pins(f"x/test_a.py{before}{pin}", _pins(pin)) == f"x/test_a.py{before}<redacted>"
+
+
+def test_only_a_word_can_be_a_part_of_a_path() -> None:
+    for text in ("a/test_a.py:12:Echo-48291", "a/test_a.py:Echo-48291:", "test_a.py|Echo-48291"):
+        assert hide_pins(text, _pins("Echo-48291")) == text.replace("Echo-48291", "<redacted>")
+    assert hide_pins("test_a.py:31323334 test_a.py:1234", _pins("1234")) == (
+        "test_a.py:<redacted> test_a.py:<redacted>"
+    )
+    for name in ("t/test_a.py::test_b[1234]", "t/1234/test_a.py:7", r"C:\t\1234\test_a.py:7"):
+        assert hide_pins(name, _pins("1234")) == name
+
+
+def test_a_pin_in_an_environment_without_utf_8() -> None:
+    """Python then gives the bytes of a letter as broken characters."""
+    broken = "Pässword-7".encode().decode("ascii", "surrogateescape")
+    for text in ("a Pässword-7", "a " + "Pässword-7".encode().hex()):
+        assert hide_pins(text, _pins(broken)) == "a <redacted>"
+    live = HideInParts(_pins(broken))
+    assert live.feed("a Pässword-7 b\n".encode()) + live.finish() == b"a <redacted> b\n"
+
+
+def test_each_field_of_a_record_is_a_name_or_a_free_text() -> None:
+    """A new field with text of a module must not go into the report with the PIN in it."""
+    names = {"reason", "outcome", "severity", "kind", "operation", "mechanism", "spec_ref"}
+    names |= {"source", "vector_id", "schema", "level", "reference", "test_id"}
+    records = (Classification, ComplianceNote)
+    fields = {field.name for record in records for field in dataclasses.fields(record)}
+    assert fields - _secrets.FREE_TEXTS == names
 
 
 @pytest.mark.parametrize("pin", ["most", "recent", "call", "last", "Traceback"])
@@ -343,7 +396,7 @@ def test_output_that_begins_no_pin_is_shown_at_once() -> None:
 
 def test_only_free_texts_of_a_record_change() -> None:
     """Names, test IDs and fixed words are compared later, with a list or with another run."""
-    fixed = {"nodeid": "test", "reason": "test", "kind": "test", "expected_ckr": ["test"]}
+    fixed = {"nodeid": "test", "reason": "test", "kind": "test", "vector_id": ["test"]}
     record = {**fixed, "summary": "test said test", "detail": {"test": ["a test", 1, None]}}
     properties = [("pkcs11_test", [record]), ("pkcs11_test", "test"), ("test", {"a": "test"})]
     assert hide_pins_in_properties(properties, _pins("test")) == [

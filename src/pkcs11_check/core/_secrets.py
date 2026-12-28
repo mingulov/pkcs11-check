@@ -73,12 +73,24 @@ def secret_values(env: Mapping[str, str], toml: Mapping[str, Any] | None = None)
         for value in (variables.get(f"P11TEST_{name.upper()}"), (toml or {}).get(name)):
             if not isinstance(value, str) or len(value) < 4:
                 continue
-            data, is_key = value.encode("utf-8", _KEEP), name == "wrap_key_value"
+            is_key = name == "wrap_key_value"
+            # Without UTF-8 in the environment, the bytes of a letter are broken characters.
+            data = value.encode("utf-8", "surrogateescape" if _is_from_bytes(value) else _KEEP)
+            text = data.decode("utf-8", "replace")
             if is_key:
                 with suppress(ValueError):  # it should be hexadecimal digits
                     data = bytes.fromhex(value)
-            found.add(Secret(value, data, is_key))
+            found.add(Secret(text, data, is_key))
     return found
+
+
+def _is_from_bytes(value: str) -> bool:
+    """Whether each broken character stands for one byte, as in a variable."""
+    try:
+        value.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 _KEEP = "surrogatepass"  # a text with broken characters goes to bytes and back unchanged
@@ -87,6 +99,24 @@ _LETTERS = rb"0-9A-Za-z\x80-\xff"
 _ESCAPE = rb"\\{1,4}"  # each quotation of a quotation doubles the backslash
 _BETWEEN_BYTES = rb"[ \t]{0,3}(?:[,:;|-][ \t]{0,3})?(?:0x|" + _ESCAPE + rb"x)?"
 _SEPARATOR = re.compile(_BETWEEN_BYTES)
+#: The end of a line, of another escape or of a color code. Its last letter is no part of a word.
+_AFTER_AN_ESCAPE = (
+    rb"(?:"
+    + rb"|".join(
+        rb"(?<=" + end + rb")"
+        for end in (
+            rb"\\[abefnrtv0]",
+            rb"\\x[0-9A-Fa-f]{2}",
+            rb"\\[0-3][0-7]{2}",
+            *(
+                before + digits + rb"m"
+                for before in (rb"\[", rb";")
+                for digits in (rb"", rb"\d", rb"\d\d")
+            ),
+        )
+    )
+    + rb")"
+)
 _NEW_LINE = re.compile(rb"\r?\n|" + _ESCAPE + rb"(?:r" + _ESCAPE + rb")?n")
 _BYTE = re.compile(rb"[0-9A-Fa-f]{2}")
 _TRACEBACK = b"Traceback (most recent call last)"
@@ -124,7 +154,8 @@ def _pattern_of(secret: Secret) -> bytes:
     if secret.text.isalnum() and (len(secret.text) < 8 or secret.text.isalpha()):
         # A number can be a part of another one, and a word a part of a name.
         beside = _LETTERS if secret.text.isdigit() else _LETTERS + b"_"
-        text = rb"(?<![" + beside + rb"])" + text + rb"(?![" + beside + rb"])"
+        text = rb"(?:(?<![" + beside + rb"])|" + _AFTER_AN_ESCAPE + rb")" + text
+        text += rb"(?![" + beside + rb"])"
     return text + rb"|" + _in_a_line(secret.data)
 
 
@@ -213,14 +244,24 @@ def _across_lines(
         before = in_line
 
 
+#: A piece of a path or a test ID. A single colon and an escaped line end are no part of it.
+_NAME = rb"(?:[^\s\"'=,;():|\\]|::|\\(?!r?\\?n))*"
+_NAME_BEFORE, _NAME_AFTER = re.compile(_NAME + rb"\Z"), re.compile(_NAME)
+
+
 def _is_ours(data: bytes, start: int, end: int) -> bool:
     """Whether this is a word of a path or a test ID (``data/test_a.py::test_b[data]``), or of
     the line that shows an error in Python. Both are read by a program later."""
+    word = data[start:end]
+    if not word.isalnum() or (len(word) >= 8 and not word.isalpha()):
+        return False
+    if data[max(0, start - 1) : start].isalnum():  # the end of an escape, see the pattern
+        return False
     line = data.rfind(_TRACEBACK, max(0, start - len(_TRACEBACK)), end + len(_TRACEBACK))
     if line != -1 and line <= start and end <= line + len(_TRACEBACK):
         return True
-    before = re.search(rb"[^\s\"'=,;()]*\Z", data[max(0, start - 300) : start])
-    after = re.match(rb"[^\s\"'=,;()]*", data[end : end + 300])
+    before = _NAME_BEFORE.search(data, max(0, start - 300), start)
+    after = _NAME_AFTER.match(data, end, end + 300)
     assert before is not None and after is not None
     return b".py" in before[0] + b" " + after[0]
 
@@ -321,9 +362,9 @@ class HideInParts:
 
 #: Fields of our records that can have the output of a module in them. The others have names,
 #: test IDs and fixed words, which are compared later.
-_FREE_TEXTS = frozenset(
+FREE_TEXTS = frozenset(
     {"description", "detail", "error", "label", "message", "note", "output", "stderr", "stdout"}
-    | {"summary", "text"}
+    | {"summary", "text", "params", "actual_ckr", "expected_ckr"}
 )
 
 
@@ -342,7 +383,7 @@ def _hide_in(value: Any, secrets: Collection[Secret], *, everywhere: bool) -> An
         return hide_pins(value, secrets) if everywhere else value
     if isinstance(value, dict):
         return {
-            name: _hide_in(each, secrets, everywhere=everywhere or name in _FREE_TEXTS)
+            name: _hide_in(each, secrets, everywhere=everywhere or name in FREE_TEXTS)
             for name, each in value.items()
         }
     if type(value) in (list, tuple):

@@ -208,7 +208,10 @@ _REDACTED_ENV_KEYS = {
 }
 
 #: Ends of names whose values are secrets, also of variables that another tool reads.
-_SECRET_NAME_ENDS = ("PIN", "PASSWORD", "PASSPHRASE", "SECRET", "KEY_VALUE")
+_SECRET_NAME_ENDS = (
+    *("PIN", "PASSWORD", "PASSPHRASE", "SECRET", "KEY_VALUE"),
+    *("_PASS", "_PASSWD", "_PWD", "_PSK", "_API_KEY"),
+)
 
 # The --isolation flag value rides os.environ from test_cmd to the runner (fw#73):
 # it matches the PKCS11_ fingerprint prefix but is a plumbing detail, not run
