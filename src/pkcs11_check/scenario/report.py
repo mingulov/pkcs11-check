@@ -57,6 +57,8 @@ def exit_code(report: dict[str, Any]) -> int:
 def _case_lines(case: dict[str, Any]) -> list[str]:
     steps = case["steps"]
     done = sum(step["status"] == "passed" for step in steps)
+    if case["verdict"] == "passed" and not 0 < done == len(steps):
+        raise ReportError("is damaged: a passed case has a step that did not pass")
     lines = [f"{case['verdict'].upper():<10} {case['file']}  ({done} of {len(steps)} steps passed)"]
     if case["source"]:
         origin = case["source"]

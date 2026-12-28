@@ -25,9 +25,12 @@ def test_validation_objects(
 ) -> None:
     """List the CKO_VALIDATION objects with the values that they show; none is an answer too."""
     indicators = ValidationIndicators(p11_public_raw_session, p11_module, record_property)
-    rv = indicators.record_validations()["ckr"]
-    if rv != CKR_OK and rv not in EXPLICIT_REFUSALS:
-        fail_measurement(record_property, "C_FindObjectsInit", rv)
+    failed = indicators.record_validations()
+    # An object that cannot be read does not change the answer of the search.
+    is_read_error = failed is not None and failed[0] == "C_GetAttributeValue"
+    rv = int(CKR_OK) if failed is None or is_read_error else failed[1]
+    if failed is not None and rv != CKR_OK and rv not in EXPLICIT_REFUSALS:
+        fail_measurement(record_property, *failed)
     emit(
         record_property,
         operation="C_FindObjects",
@@ -42,6 +45,8 @@ def test_validation_objects(
         behavior="returned" if rv == CKR_OK else "refused",
         oracle_id=None,
     )
+    if failed is not None and is_read_error:
+        fail_measurement(record_property, *failed)
 
 
 @pytest.mark.parametrize("shape", ("single", "multipart"))

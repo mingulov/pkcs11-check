@@ -260,6 +260,8 @@ def _state(evidence: list[dict[str, Any]], accepted: list[str]) -> str:
         and item["collection"] == "passed"
         for item in evidence
     )
+    if proven and any(item["collection"] == "failed" for item in evidence):
+        return "conflicting"  # The other attempt can have failed after its own match.
     return "satisfied" if proven else "insufficient"
 
 

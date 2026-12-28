@@ -269,6 +269,23 @@ def test_a_match_and_a_conflicting_attempt_are_never_green(capsys, needs, tmp_pa
         assert len(cell["evidence"]) >= 2
 
 
+@pytest.mark.parametrize("phase", ["call", "teardown"])
+def test_a_match_of_an_attempt_that_failed_later_is_a_conflict(capsys, needs, tmp_path, phase):
+    second = [
+        {**row, "outcome": "failed"} if row["when"] == phase else row
+        for row in _attempt(_receipt())
+    ]
+    start = [{"$report_type": "SessionStart"}]
+    cell = _single(capsys, needs, tmp_path / "two", *_attempt(_receipt()), *start, *second)
+    assert cell["state"] == "conflicting"
+    assert [item["result"] for item in cell["evidence"]] == ["match", "match"]
+    # Alone it contradicts nothing. It is only not completed.
+    cell = _single(capsys, needs, tmp_path / "one", *second)
+    assert (cell["state"], cell["reasons"]) == ("insufficient", ["partial-attempt"])
+    twice = [*_attempt(_receipt()), *start, *_attempt(_receipt())]
+    assert _single(capsys, needs, tmp_path / "good", *twice)["state"] == "satisfied"
+
+
 def test_two_facts_in_one_call_can_conflict(capsys, needs, tmp_path):
     cell = _single(capsys, needs, tmp_path, *_attempt(_receipt(), _receipt("mismatch")))
     assert cell["state"] == "conflicting"

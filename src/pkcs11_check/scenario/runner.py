@@ -55,7 +55,6 @@ class Target:
 class Slot:
     slot_id: int
     index: int
-    token_slots: tuple[int, ...]
     interface: str
 
 
@@ -169,7 +168,6 @@ def find_slot(target: Target) -> Slot:
     return Slot(
         child.last("slot_id"),
         child.last("slot"),
-        tuple(child.last("token_slots")),
         child.last("interface"),
     )
 
@@ -251,7 +249,6 @@ def _run_case(
     request = {
         "data": case.data,
         "slot_id": slot.slot_id,
-        "token_slots": slot.token_slots,
         "exact": exact,
         "destructive": destructive,
         "refused": sorted(refused),

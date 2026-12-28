@@ -68,6 +68,15 @@ OK = int(types_std.CKR_OK)
 _TOO_SMALL = int(types_std.CKR_BUFFER_TOO_SMALL)
 _NO_FUNCTION = int(types_std.CKR_FUNCTION_NOT_SUPPORTED)
 _NO_MECHANISM = int(types_std.CKR_MECHANISM_INVALID)
+#: C_GetAttributeValue has processed every attribute if it returns one of these.
+_ATTRIBUTES_READ = frozenset(
+    {
+        OK,
+        _TOO_SMALL,
+        int(types_std.CKR_ATTRIBUTE_SENSITIVE),
+        int(types_std.CKR_ATTRIBUTE_TYPE_INVALID),
+    }
+)
 _NOT_LOGGED_IN = int(types_std.CKR_USER_NOT_LOGGED_IN)
 _LOGINS = ("C_Login", "C_LoginUser")
 #: Whose PIN a call is about.
@@ -183,8 +192,6 @@ class _Call:
 @dataclass
 class Settings:
     slot_id: int
-    #: The slots with a token, the selected one included.
-    token_slots: tuple[int, ...] = ()
     pin: bytes | None = None
     so_pin: bytes | None = None
     exact: bool = False
@@ -326,8 +333,7 @@ class Interpreter:
             observed |= read(rv)
         before = dict(self._names)
         self._measured[step.function] = (call.handles, {})
-        if rv == OK:
-            self._assign(step, observed)
+        self._assign(step, observed, rv)
         for expected in step.expected:
             self._compare(step, expected, observed, before, outcome)
         self._check_outputs(step, observed, outcome)
@@ -566,7 +572,9 @@ class Interpreter:
         elif parameter.is_structure:
             structure = getattr(types_std, kind)()
             add(byref(structure))
-            call.readers.append(lambda _: _read_structure(parameter, structure))
+            call.readers.append(
+                lambda rv: _read_structure(parameter, structure) if rv == OK else {}
+            )
         elif kind in ("new", "result"):
             number = types_std.CK_ULONG(0)
             add(byref(number))
@@ -592,14 +600,12 @@ class Interpreter:
         return pin
 
     def _check_slot(self, step: Step, slot: int) -> None:
-        """Another token may be somebody's real one: only the selected one is worked with."""
-        settings = self._settings
-        if (
-            slot != settings.slot_id
-            and slot in settings.token_slots
-            and step.function not in _READ_ONLY
-        ):
-            raise UnresolvedError("the call names another token than the selected one")
+        """Another token may be somebody's real one: only the selected one is worked with.
+
+        A slot that was empty at the start can have a token now.
+        """
+        if slot != self._settings.slot_id and step.function not in _READ_ONLY:
+            raise UnresolvedError("the call names another slot than the selected one")
 
     def _add_template(
         self, name: str, kind: str, attributes: tuple[Attribute, ...], call: _Call
@@ -623,7 +629,11 @@ class Interpreter:
                 array[place].ulValueLen = length
             buffers.append(buffer)
         call.arguments += [array, len(attributes)]
-        call.readers.append(lambda _: _read_template(name, attributes, array, buffers))
+        call.readers.append(
+            lambda rv: (
+                _read_template(name, attributes, array, buffers) if rv in _ATTRIBUTES_READ else {}
+            )
+        )
 
     def _template(self, attributes: tuple[Attribute, ...]) -> pack.TemplateArg:
         return pack.template(*(self._attribute(each) for each in attributes))
@@ -746,8 +756,9 @@ class Interpreter:
 
     # ---- results ------------------------------------------------------------------------------
 
-    def _assign(self, step: Step, observed: Mapping[str, Observed]) -> None:
-        for parameter in step.parameters:
+    def _assign(self, step: Step, observed: Mapping[str, Observed], rv: int) -> None:
+        """Keep what the call returned. Only a call that worked takes earlier values away."""
+        for parameter in step.parameters if rv == OK else ():
             if parameter.kind in ("list", "find"):
                 buffer = step.arguments[parameter.name]
                 if isinstance(buffer, Buffer) and buffer.length is None:
@@ -756,13 +767,13 @@ class Interpreter:
                 for name in [each for each in self._names if each.startswith(start)]:
                     self._lose(name, step)
         for item, each in observed.items():
-            if each.value is None and each.capacity is not None:
+            if each.value is None and each.capacity is not None and rv == OK:
                 self._lose(item, step)
             elif each.value is not None:
                 kind = returned_kind(step, each.kind)
                 hidden = self._is_hidden(item, each.kind, each.name, each.value)
                 self._keep(item, _Known(each.value, (step.function, item), kind, hidden))
-            if each.length is not None:
+            if each.length is not None and (rv == OK or each.length != UNAVAILABLE):
                 self._keep(f"{item}.length", _Known(each.length, (step.function, item)))
 
     def _keep(self, name: str, known: _Known | None) -> None:
@@ -797,7 +808,7 @@ class Interpreter:
             earlier = before.get(wanted.name)
             if actual is None:
                 self._lose(wanted.name, step)
-                self._missing(step, expected, outcome)
+                self._missing(step, expected, observed, outcome)
                 return
             canonical = f"{item}.length" if about_length else item
             origin = (step.function, item)
@@ -813,17 +824,17 @@ class Interpreter:
             ):
                 self._keep(wanted.name, _Known(actual, origin, returned_kind(step, kind), hidden))
                 return
-            if not _equal(kind, earlier.value, actual):
+            if not self._equal(expected, kind, earlier.value, actual):
                 hidden |= earlier.hidden
                 self._differs(expected, kind, earlier.value, actual, outcome, hidden=hidden)
             return
         if actual is None:
-            self._missing(step, expected, outcome)
+            self._missing(step, expected, observed, outcome)
             return
         if about_length and isinstance(wanted, int):
             key = f"Attribute.{expected.name}" if "Attribute[" in item else item
             self._measured[step.function][1][key, wanted] = int(actual)
-        if _equal(kind, wanted, actual):
+        if self._equal(expected, kind, wanted, actual):
             return
         self._differs(
             expected,
@@ -834,6 +845,18 @@ class Interpreter:
             hidden=self._is_hidden(item, kind, expected.name, actual),
             may_vary=self._may_vary(step, expected),
         )
+
+    def _equal(
+        self, expected: Expected, kind: str, wanted: int | bytes, actual: int | bytes
+    ) -> bool:
+        if kind != "text" or not isinstance(wanted, bytes) or not isinstance(actual, bytes):
+            return wanted == actual
+        # XML has no zero byte, and some tokens store the one of a C string.
+        wanted, actual = wanted.removesuffix(b"\0"), actual.removesuffix(b"\0")
+        if self._settings.exact and "Attribute[" in expected.item:
+            return wanted == actual
+        # Blanks fill the fields of the information structures.
+        return wanted.rstrip(b" ") == actual.rstrip(b" ")
 
     def _may_vary(self, step: Step, expected: Expected) -> bool:
         """Section 3.1 of the Profiles. ``exact`` keeps what no file can know: handles and lists."""
@@ -850,9 +873,16 @@ class Interpreter:
             return expected.name in _VARIABLE_ATTRIBUTES
         return expected.name in _VARIABLE_DATA
 
-    def _missing(self, step: Step, expected: Expected, outcome: Outcome) -> None:
+    def _missing(
+        self,
+        step: Step,
+        expected: Expected,
+        observed: Mapping[str, Observed],
+        outcome: Outcome,
+    ) -> None:
         """An output that the response names was not returned. Short lists are judged later."""
-        if expected.item.split(".")[0] in step.entries:
+        owner = expected.item.split(".")[0]
+        if owner in step.entries and outcome.rv == OK and observed[owner].capacity is not None:
             return
         outcome.differences.append(
             {"item": _label(expected), "expected": "a value", "observed": "not returned"}
@@ -890,11 +920,16 @@ class Interpreter:
             return
         for item, seen in observed.items():
             fault, limit = seen.fault, "a complete value"
-            if seen.capacity is not None and (seen.length or 0) > seen.capacity:
-                if seen.length == UNAVAILABLE:
+            if seen.length == UNAVAILABLE:
+                if "Attribute[" in item:
                     continue  # An attribute that cannot be read; the return value is judged.
+                fault, limit = "UnavailableInformation", "a length"
+            elif seen.capacity is not None and (seen.length or 0) > seen.capacity:
                 fault, limit = f"{seen.length}", f"at most {seen.capacity}, the size of the buffer"
-            if fault:
+            if seen.kind == "handle" and seen.value == 0:
+                row = {"item": item, "expected": "a handle", "observed": "CK_INVALID_HANDLE"}
+                outcome.differences.append(row)
+            elif fault:
                 name = f"attribute {seen.name}" if "Attribute[" in item else item
                 row = {"item": f"{name} (length)", "expected": limit, "observed": fault}
                 outcome.differences.append(row)
@@ -902,14 +937,7 @@ class Interpreter:
             output = observed.get(parameter.name)
             if output is None:
                 continue
-            if parameter.kind == "new" and output.value == 0:
-                row = {
-                    "item": parameter.name,
-                    "expected": "a handle",
-                    "observed": "CK_INVALID_HANDLE",
-                }
-                outcome.differences.append(row)
-            elif parameter.kind in ("list", "find") and output.capacity is not None:
+            if parameter.kind in ("list", "find") and output.capacity is not None:
                 if (output.length or 0) <= output.capacity:
                     self._check_list(step, parameter, output.length or 0, observed, outcome)
 
@@ -1005,8 +1033,8 @@ class Interpreter:
                 "expected": ", ".join(show("CKM", value, "Type") for value in missing),
                 "observed": f"not among the {len(found)} entries",
             }
-            all_missing = len(missing) == len(literal)
-            (outcome.differences if all_missing else outcome.variations).append(row)
+            is_wrong = self._settings.exact or len(missing) == len(literal)
+            (outcome.differences if is_wrong else outcome.variations).append(row)
 
     # ---- state of the module ------------------------------------------------------------------
 
@@ -1256,14 +1284,6 @@ def _read_template(
                 seen.fault = f"{length} bytes for a value of another size"
         found[f"{name}.Attribute[{place}]"] = seen
     return found
-
-
-def _equal(kind: str, wanted: int | bytes, actual: int | bytes) -> bool:
-    if kind == "text" and isinstance(wanted, bytes) and isinstance(actual, bytes):
-        # Blanks fill the fields of the information structures. XML has no zero byte, and some
-        # tokens store the one of a C string.
-        return wanted.rstrip(b" ") == actual.removesuffix(b"\0").rstrip(b" ")
-    return wanted == actual
 
 
 def _new_handles(step: Step, call: _Call) -> list[int]:

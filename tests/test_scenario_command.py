@@ -382,6 +382,23 @@ def test_another_version_or_a_damaged_report_is_refused(
     assert command("--report", str(saved)).exit_code == 2
 
 
+@pytest.mark.parametrize("status", ["not_run", "failed", None])
+def test_a_report_that_calls_an_unfinished_case_passed_is_refused(
+    tmp_path: Path, status: str | None
+) -> None:
+    report = run(target(tmp_path), document(*INFO))
+    case = report["cases"][0]
+    if status is None:
+        case["steps"] = []
+    else:
+        case["steps"][2]["status"] = status
+    saved = tmp_path / "report.json"
+    saved.write_text(json.dumps(report), encoding="utf-8")
+    result = command("--report", str(saved))
+    assert result.exit_code == 2
+    assert "is damaged" in result.stderr
+
+
 def test_the_command_needs_a_file_and_a_module(tmp_path: Path) -> None:
     assert command().exit_code == 2
     case = tmp_path / "case.xml"
