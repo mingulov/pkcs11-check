@@ -23,6 +23,7 @@ import pytest
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, get_notes, note
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
+from pkcs11_check.raw.metadata_std import ATTR_NAMES, KEY_TYPE_NAMES, OBJECT_CLASS_NAMES
 from pkcs11_check.raw.pack import (
     PackedMechanism,
     PointerArg,
@@ -46,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CK_ECMQV_DERIVE_PARAMS,
     CK_MECHANISM,
     CK_OBJECT_HANDLE,
+    CK_ULONG,
     CKA_CLASS,
     CKA_DERIVE,
     CKA_EC_POINT,
@@ -65,6 +67,10 @@ from pkcs11_check.raw.types_std import (
     CKM_ECMQV_DERIVE,
     CKM_HKDF_DERIVE,
     CKM_SHA256,
+    CKO_CERTIFICATE,
+    CKO_DATA,
+    CKO_PRIVATE_KEY,
+    CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_KEY_NOT_NEEDED,
     CKR_MECHANISM_PARAM_INVALID,
@@ -96,6 +102,7 @@ from pkcs11_check.testcases._own_objects import (
     note_reused_number,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._provisioning import USUAL_OBJECTS, KeyKind, Refusal, profile_for
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
@@ -194,6 +201,61 @@ class _Names:
                     "C_GetAttributeValue",
                     kind="lifecycle",
                 )
+
+
+_CLASSES = {
+    "secret": CKO_SECRET_KEY,
+    "private": CKO_PRIVATE_KEY,
+    "public": CKO_PUBLIC_KEY,
+    "cert": CKO_CERTIFICATE,
+    "data": CKO_DATA,
+}
+_KINDS = {
+    kind.obj_class if kind.key_type is None else f"{kind.obj_class}-{str(kind).split()[0]}": kind
+    for kinds in USUAL_OBJECTS.values()
+    for kind in kinds
+}
+
+
+class TestHandleOfANewObject:
+    """C_CreateObject gives "the new object's handle", and not that of another object."""
+
+    @pytest.mark.parametrize("kind", _KINDS.values(), ids=list(_KINDS))
+    def test_the_handle_names_the_object_of_the_template(
+        self, p11_raw_session: Any, kind: KeyKind
+    ) -> None:
+        """A token may keep a private key as a pair, and then has two objects to choose from.
+
+        With the handle of the wrong one, the application cannot use the key that it has
+        imported, and the refusals that follow do not say why.
+        """
+        rs = p11_raw_session
+        made = profile_for(rs).create_usual(kind)
+        if isinstance(made, Refusal):
+            pytest.skip(f"C_CreateObject takes no {kind}: {made}")
+        try:
+            faults, told = [], 0
+            for attribute, asked, names in (
+                (CKA_CLASS, _CLASSES[kind.obj_class], OBJECT_CLASS_NAMES),
+                (CKA_KEY_TYPE, kind.key_type, KEY_TYPE_NAMES),
+            ):
+                if asked is None:
+                    continue
+                value = read_or_none(rs.raw, rs.sh, made, attribute)
+                if value is None or len(value) != ctypes.sizeof(CK_ULONG):
+                    continue
+                told += 1
+                if (has := CK_ULONG.from_buffer_copy(value).value) != asked:
+                    faults.append(
+                        f"C_CreateObject of a {kind}: {made} is the handle of an object with "
+                        f"{ATTR_NAMES[attribute]} {names.get(has, hex(has))}, not {names[asked]}"
+                    )
+            if faults:
+                _fail("handle of a new object", faults, "C_CreateObject", kind="metadata")
+            if not told:
+                pytest.skip("the module tells neither the class nor the type of the new object")
+        finally:
+            destroy_quietly(rs.raw, rs.sh, made)
 
 
 class TestLiveHandles:
