@@ -84,6 +84,28 @@ unbound call to an operation observation.
   appear, with exit 2. A broken companion summary never drops valid raw call
   observations, but the reporter does not join that input's phases.
 
+## Choices of a module
+
+The standard sometimes permits more than one behavior. Such an answer is not
+wrong, but an application must know it. With `--summary`, the reporter lists the
+ones that the profile measured:
+
+```text
+  Choices where the standard permits more than one
+    CKM_AES_CTS: CS1
+    CKM_AES_KEY_WRAP_PAD: pads as RFC 5649
+    Ed25519 with a parameter but no context: signs as Ed25519ctx
+    Edwards curve given by its name: generates key pairs, refuses to import public keys
+    Edwards public keys: DER, raw
+    ML-DSA private key from its seed alone: refused with CKR_TEMPLATE_INCOMPLETE
+    Session objects: only in a read/write session
+```
+
+The same names and answers are in `choices` of the JSON output. A line is missing
+if the profile did not measure it, for example because the module does not list
+the mechanism. The list also says how the module reports a read-only session,
+which is no free choice: the standard expects "read-only".
+
 ## Compare two versions of a module
 
 Make one full profile of each version with the same version of pkcs11-check,
@@ -96,7 +118,8 @@ pkcs11-check-report profile --differences \
 
 A run folder stands for the `report.jsonl` in it. The text starts with the
 library, firmware and Cryptoki version, the number of mechanisms and the start
-of the file digest of each module. Then it shows, in this order:
+of the file digest of each module. Then it shows the [choices](#choices-of-a-module)
+that differ and, in this order:
 
 1. wrong results in at least one report
 2. measurements that an error of the module stopped

@@ -1,0 +1,147 @@
+"""Where the standard permits more than one behavior, the report names the one of the module."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.core.characterization.choices import module_choices
+from pkcs11_check.report.__main__ import main
+from tests.test_profile_differences import SIGN, _case, _report
+
+
+def _seen(operation: str, *, ckr: int = 0, **more: Any) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "operation": operation,
+        "mechanism": more.pop("mechanism", None),
+        "ckr": ckr,
+        "behavior": "rejected" if ckr else "returned",
+        "parameters": more.pop("parameters", {}),
+        "context": {"profile": "disposable", **more},
+    }
+    return item
+
+
+def _choices(*observations: dict[str, Any]) -> dict[str, str]:
+    return module_choices({"attempts": [{"observations": [item]} for item in observations]})
+
+
+@pytest.mark.parametrize(
+    ("facts", "name", "answer"),
+    [
+        ({"cts_variant": "CS3"}, "CKM_AES_CTS", "CS3"),
+        ({"wrap_padding": "pkcs7"}, "CKM_AES_KEY_WRAP_PAD", "pads as PKCS #7"),
+        ({"wrap_padding": "rfc5649"}, "CKM_AES_KEY_WRAP_PAD", "pads as RFC 5649"),
+        (
+            {"effect": "signed-as-ed25519ctx"},
+            "Ed25519 with a parameter but no context",
+            "signs as Ed25519ctx",
+        ),
+        (
+            {"effect": "signed-as-ed25519"},
+            "Ed25519 with a parameter but no context",
+            "signs as plain Ed25519",
+        ),
+    ],
+)
+def test_a_recorded_fact_becomes_an_answer(facts: dict[str, str], name: str, answer: str) -> None:
+    assert _choices(_seen("C_Encrypt", **facts))[name] == answer
+
+
+def test_different_answers_of_one_module_are_all_named() -> None:
+    seen = [_seen("C_Encrypt", cts_variant=name) for name in ("CS3", "CS1", "CS3")]
+    assert _choices(*seen)["CKM_AES_CTS"] == "CS1, CS3"
+
+
+def test_an_input_that_cannot_tell_the_variant_adds_nothing() -> None:
+    seen = [_seen("C_Encrypt", cts_variant=name) for name in ("CS1", "unknown")]
+    assert _choices(*seen)["CKM_AES_CTS"] == "CS1"
+    assert _choices(seen[1])["CKM_AES_CTS"] == "unknown"
+
+
+def test_session_objects_and_the_state_of_a_session() -> None:
+    needs = _seen("C_Encrypt", observed_rw=True)
+    assert _choices(needs)["Session objects"] == "only in a read/write session"
+    assert _choices(_seen("C_Encrypt"))["Session objects"] == "also in a read-only session"
+    for reported, answer in ((True, "read/write"), (False, "read-only")):
+        info = _seen("C_GetSessionInfo", profile="common", observed_rw=reported)
+        info["parameters"] = {"requested_rw": False}
+        choices = _choices(info)
+        assert choices == {"A read-only session is reported as": answer}
+
+
+def test_the_forms_of_keys() -> None:
+    def verified(form: str) -> dict[str, Any]:
+        parameters = {"curve": "Ed25519", "point_encoding": form}
+        return _seen("C_Verify", parameters=parameters)
+
+    def named(operation: str, ckr: int = 0) -> dict[str, Any]:
+        kind = "rfc8032" if operation == "C_GenerateKeyPair" else "edwards-public-point"
+        parameters = {
+            "curve": "Ed448",
+            "key_encoding": f"{kind}-curve-name",
+            "key_usage": "verify",
+        }
+        return _seen(operation, ckr=ckr, parameters=parameters)
+
+    assert _choices(verified("der"), verified("raw"))["Edwards public keys"] == "DER, raw"
+    assert _choices(verified("raw"))["Edwards public keys"] == "raw"
+    name = "Edwards curve given by its name"
+    both = _choices(named("C_GenerateKeyPair"), named("C_Verify"))
+    assert both[name] == "generates key pairs, imports public keys"
+    mixed = _choices(named("C_GenerateKeyPair"), named("C_CreateObject", 0x13))
+    assert mixed[name] == "generates key pairs, refuses to import public keys"
+    neither = _choices(named("C_GenerateKeyPair", 0x130), named("C_CreateObject", 0x13))
+    assert neither[name] == "refuses to generate key pairs, refuses to import public keys"
+    seed = {"parameter_set": "ML-DSA-65", "key_encoding": "mldsa-seed"}
+    name = "ML-DSA private key from its seed alone"
+    assert _choices(_seen("C_Sign", parameters=seed))[name] == "accepted"
+    refused = _seen("C_CreateObject", ckr=0xD0, parameters=seed)
+    assert _choices(refused)[name] == "refused with CKR_TEMPLATE_INCOMPLETE"
+
+
+def test_a_private_or_generated_key_says_nothing_about_public_keys() -> None:
+    name = "Edwards curve given by its name"
+    parameters = {"curve": "Ed448", "key_encoding": "rfc8032-curve-name", "key_usage": "verify"}
+    assert name not in _choices(_seen("C_Verify", parameters=parameters))  # Of a new pair.
+    parameters["key_usage"] = "sign"
+    assert name not in _choices(_seen("C_CreateObject", ckr=0x13, parameters=parameters))
+
+
+def test_a_rejected_operation_is_no_accepted_form() -> None:
+    rejected = _seen("C_Verify", ckr=0xC0, parameters={"curve": "Ed25519", "point_encoding": "der"})
+    assert "Edwards public keys" not in _choices(rejected)
+
+
+def _signed(effect: str) -> dict[str, Any]:
+    from tests.test_characterization_native_profile import observation
+
+    item = observation("match", mechanism="CKM_EDDSA")
+    item["operation"] = "C_Sign"
+    item["context"].update(
+        profile="disposable", mechanism_id=0x1057, returned_stage="C_Sign", effect=effect
+    )
+    return item
+
+
+def test_summary_json_and_differences_show_them(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = _report(tmp_path / "old", _case(SIGN, _signed("signed-as-ed25519")))
+    new = _report(tmp_path / "new", _case(SIGN, _signed("signed-as-ed25519ctx")))
+    one = ["--report", f"new={new.parent}"]
+    assert main(["profile", "--summary", *one]) == 0
+    text = capsys.readouterr().out
+    assert "Choices where the standard permits more than one" in text
+    assert "Ed25519 with a parameter but no context: signs as Ed25519ctx" in text
+    assert main(["profile", "--json", *one]) == 0
+    choices = json.loads(capsys.readouterr().out)["choices"]["new"]
+    assert choices["Ed25519 with a parameter but no context"] == "signs as Ed25519ctx"
+    assert main(["profile", "--differences", "--report", f"old={old.parent}", *one]) == 0
+    text = capsys.readouterr().out
+    assert "Different choices" in text
+    assert "old: signs as plain Ed25519; new: signs as Ed25519ctx" in text
+    assert "Session objects" not in text  # The same in both.

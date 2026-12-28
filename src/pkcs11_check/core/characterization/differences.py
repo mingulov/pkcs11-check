@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from pkcs11_check.core.characterization.choices import module_choices
 from pkcs11_check.core.characterization.codec import canonical
 from pkcs11_check.core.characterization.fields import FIELDS
 from pkcs11_check.core.characterization.mechanisms import decoded_info, standard_names
@@ -247,6 +248,18 @@ def _compare_mechanisms(profiles: Mapping[str, Mapping[str, Any]]) -> list[dict[
     return rows
 
 
+def _compare_choices(
+    profiles: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, str | None]]:
+    """The permitted choices that are not the same everywhere; None if a report has no answer."""
+    choices = {label: module_choices(profile) for label, profile in profiles.items()}
+    found = {
+        name: {label: each.get(name) for label, each in choices.items()}
+        for name in sorted(set().union(*choices.values()))
+    }
+    return {name: answers for name, answers in found.items() if len(set(answers.values())) > 1}
+
+
 def profile_differences(
     profiles: Mapping[str, Mapping[str, Any] | None],
 ) -> dict[str, Any] | None:
@@ -258,4 +271,5 @@ def profile_differences(
         "modules": {label: _module(profile) for label, profile in readable.items()},
         "cases": _compare_cases(readable),
         "mechanisms": _compare_mechanisms(readable),
+        "choices": _compare_choices(readable),
     }

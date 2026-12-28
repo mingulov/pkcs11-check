@@ -161,6 +161,12 @@ def difference_lines(data: dict[str, Any]) -> Iterator[str]:
         yield "No difference."
         return
     yield "A difference is a fact, no verdict. A refusal can be the policy of a module."
+    if data["choices"]:
+        yield ""
+        yield "Different choices where the standard permits more than one"
+    for name, answers in data["choices"].items():
+        shown = (f"{label}: {answer or 'not measured'}" for label, answer in answers.items())
+        yield f"  {name}  " + "; ".join(shown)
     for kind in KINDS:
         rows = [row for row in different if row["kind"] == kind]
         if not rows:

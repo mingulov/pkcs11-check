@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from typing import Any
 
+from pkcs11_check.core.characterization.choices import module_choices
 from pkcs11_check.core.characterization.coverage import Profiles, Records
 from pkcs11_check.core.characterization.fields import describe_fields
 from pkcs11_check.core.nodeids import testcases_tail
@@ -126,6 +127,9 @@ def overview(
         )
         if reasons:
             yield "  Not attempted  " + ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()))
+        if choices := module_choices(view):
+            yield "  Choices where the standard permits more than one"
+            yield from (f"    {name}: {answer}" for name, answer in sorted(choices.items()))
         for attempt in view["attempts"]:
             error = attempt.get("measurement_error")
             if error is not None:

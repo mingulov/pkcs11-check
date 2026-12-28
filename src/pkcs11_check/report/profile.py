@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core.characterization.choices import module_choices
 from pkcs11_check.core.characterization.codec import (
     ProfileError,
     count,
@@ -642,6 +643,7 @@ def main(args: list[str]) -> int:
                 "coverage": summary,
                 "comparison": comparisons,
                 "differences": differences,
+                "choices": {label: module_choices(view) for label, view in profiles.items()},
                 "input_errors": input_errors,
                 **({"selection_coverage": coverage} if coverage is not None else {}),
             },
