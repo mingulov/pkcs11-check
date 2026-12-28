@@ -23,16 +23,19 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import mech_bytes, mech_ccm_wrap, mech_ctr, mech_gcm_wrap
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
+    encrypt_single,
     gen_secret_key,
     read_attributes,
     wrap_key,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -560,6 +563,38 @@ def _target_unwrap_attrs(entry: MechEntry, target: int = 0) -> dict[int, Any]:
     return attrs
 
 
+def _check_with_encryption(
+    rs: Any, entry: MechEntry, key: int, wrapped: bytes, value: bytes | None, mech_param: Any
+) -> None:
+    """The wrapped key is what C_Encrypt makes of its value with the same parameter.
+
+    The round trip only shows that both functions for wrapping agree, and C_Encrypt has vectors.
+    AES and RSA are compared in test_wrap_with_another_implementation.
+    """
+    config = entry.config
+    if value is None or config is None or config.key_type in (None, CKK_AES, CKK_RSA):
+        return
+    if not ckm_name(entry.mech_id).endswith(("_ECB", "_CBC", "_CBC_PAD")):
+        return
+    mechanism = CKM(entry.mech_id)
+    try:
+        encrypted = encrypt_single(rs.raw, rs.sh, key, mechanism, value, mech_param=mech_param)
+    except CkrAssertionError:  # audit-ok: the tests of the encryption judge its refusal
+        return
+    if encrypted != wrapped:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"{entry.mech_name}: wrapped key",
+            operation="C_WrapKey",
+            mechanism=ckm_name(entry.mech_id),
+            expected=encrypted,
+            actual=wrapped,
+            summary=f"C_WrapKey with {entry.mech_name} gives other bytes than C_Encrypt gives "
+            "for the value of the key, so nobody else can open the wrapped key",
+        )
+
+
 def _raw_rsa_unwrap_hint(
     original_value: bytes,
     decrypted_block: bytes,
@@ -700,6 +735,7 @@ class TestMechWrapRoundtrip:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:wrap"):
                     return
             assert len(wrapped_blob) > 0, f"{entry.mech_name}: wrap produced empty blob"
+            _check_with_encryption(rs, entry, wrap_handle, wrapped_blob, original_value, mech_param)
 
             # Destroy the original target key -- unwrapped copy must still work
             destroy_quietly(rs.raw, rs.sh, target_key)

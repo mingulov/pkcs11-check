@@ -33,7 +33,8 @@ class Oaep(NamedTuple):
     padding: padding.OAEP
 
 
-def _with(hash_mechanism: int) -> Oaep:
+def oaep_with(hash_mechanism: int) -> Oaep:
+    """OAEP with SHA-256 or SHA-1 in both places."""
     sha256 = hash_mechanism == CKM_SHA256
     # SHA-1 is the default of OAEP, and the collisions of SHA-1 do not matter there.
     host: hashes.HashAlgorithm = hashes.SHA256() if sha256 else hashes.SHA1()  # nosec B303
@@ -55,9 +56,9 @@ def with_usable_oaep[Made](
     ``confirm`` is False if ``use`` only starts an operation.
     """
     chosen, made = with_usable_size(
-        OAEP, CKM_SHA_1, lambda each: use(_with(each)), asked=asked, confirm=confirm
+        OAEP, CKM_SHA_1, lambda each: use(oaep_with(each)), asked=asked, confirm=confirm
     )
-    return _with(chosen), made
+    return oaep_with(chosen), made
 
 
 def oaep_encrypt(rs: Any, public_key: int, data: bytes) -> tuple[Oaep, bytes]:
@@ -79,7 +80,7 @@ def oaep_for(rs: Any, public_key: int) -> Oaep:
         return oaep_encrypt(rs, public_key, b"\x00")[0]
     except CkrAssertionError as refused:  # only chooses the hash; the test judges what follows
         record_replaced(refused, "an encryption to choose the hash of OAEP", "SHA-1")
-        return _with(CKM_SHA_1)
+        return oaep_with(CKM_SHA_1)
 
 
 def with_usable_param[Made](

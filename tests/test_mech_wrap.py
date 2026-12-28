@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 
 from pkcs11_check.raw import types_std
+from pkcs11_check.raw.pack import mech_bytes
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_AES_CTR_PARAMS,
     CK_CCM_WRAP_PARAMS,
@@ -18,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CTR,
     CKM_AES_GCM,
     CKO_SECRET_KEY,
+    CKR_FUNCTION_FAILED,
 )
 from pkcs11_check.testcases import test_mech_wrap
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -182,3 +188,47 @@ def test_a_mechanism_whose_parameter_is_not_built_is_not_called(name: str) -> No
 
     with pytest.raises(pytest.skip.Exception, match="does not call this mechanism"):
         test_mech_wrap._make_wrap_mech_param(entry)
+
+
+@pytest.mark.parametrize(
+    ("name", "encrypted", "outcome"),
+    [
+        ("DES3_CBC", b"wrapped", None),
+        ("DES3_CBC", b"another", pytest.fail.Exception),
+        ("CAMELLIA_CBC_PAD", b"another", pytest.fail.Exception),
+        ("ARIA_ECB", b"another", pytest.fail.Exception),
+        ("DES3_CBC", CKR_FUNCTION_FAILED, None),  # the encryption tests judge that
+        ("AES_CBC", b"another", None),  # compared with the host, in a file of its own
+        ("CAMELLIA_CTR", b"another", None),  # not deterministic for every module
+    ],
+)
+def test_a_wrapped_key_is_its_encrypted_value(
+    monkeypatch: pytest.MonkeyPatch, name: str, encrypted: Any, outcome: Any
+) -> None:
+    """The round trip alone also passes with a module that wraps in a way of its own."""
+    calls = []
+
+    def encrypt(_raw: Any, _sh: int, key: int, mechanism: int, data: bytes, **given: Any) -> bytes:
+        calls.append((key, mechanism, data, given["mech_param"]))
+        if isinstance(encrypted, bytes):
+            return encrypted
+        raise CkrAssertionError("refused", int(encrypted), "C_EncryptInit")
+
+    monkeypatch.setattr(test_mech_wrap, "encrypt_single", encrypt)
+    mech_id = int(getattr(types_std, f"CKM_{name}"))
+    entry = MechEntry(mech_id, name, 0, 0, 0, MECHANISM_REGISTRY[mech_id])
+    param = mech_bytes(mech_id, bytes(16))
+
+    def check(value: bytes | None) -> None:
+        rs = SimpleNamespace(raw=None, sh=1)
+        test_mech_wrap._check_with_encryption(rs, entry, 7, b"wrapped", value, param)
+
+    if outcome is None:
+        check(b"v" * 16)
+    else:
+        with pytest.raises(outcome, match="C_Encrypt"):
+            check(b"v" * 16)
+    compared = "AES" not in name and "CTR" not in name
+    assert calls == ([(7, mech_id, b"v" * 16, param)] if compared else [])
+    check(None)
+    assert len(calls) == compared

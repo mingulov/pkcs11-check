@@ -235,7 +235,7 @@ _COMPARED = [name for name in _TESTS if "opens" in name]
 
 
 def _store() -> Any:
-    return rules._KeyStore(SimpleNamespace(reopen_count=0))
+    return rules.KeyStore(SimpleNamespace(reopen_count=0))
 
 
 def _outcomes(token: _WrapToken) -> dict[str, str]:
@@ -411,7 +411,7 @@ def test_ccm_takes_the_place_of_gcm() -> None:
 
 def test_new_session_gets_new_keys() -> None:
     sessions = SimpleNamespace(reopen_count=1)
-    store = rules._KeyStore(sessions)
+    store = rules.KeyStore(sessions)
     token = _WrapToken()
     first = store.keys(token)
     assert store.keys(token) is first

@@ -14,12 +14,10 @@ from __future__ import annotations
 import ctypes
 import itertools
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 import pytest
 from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
 
 from pkcs11_check.classification import Classification, fail_as, raise_strongest, record_as
@@ -32,7 +30,6 @@ from pkcs11_check.raw.pack_mechanisms import (
 )
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    encrypt_single,
     read_attributes,
     unwrap_key_authenticated,
     wrap_key_authenticated,
@@ -57,7 +54,6 @@ from pkcs11_check.raw.types_std import (
     CKG_GENERATE,
     CKG_NO_GENERATE,
     CKK_AES,
-    CKM_AES_ECB,
     CKM_AES_GCM,
     CKO_SECRET_KEY,
     CKR_ACTION_PROHIBITED,
@@ -81,16 +77,12 @@ from pkcs11_check.testcases._generated_iv import (
     TAG_LEN,
     UNWRAP_INTEGRITY_RVS,
     AeadCase,
-    aes_key_with_value,
-    key_with_value,
 )
-from pkcs11_check.testcases._generated_key import readable_key
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
-from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._negotiation import negotiate_request
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
-from pkcs11_check.testcases._usable_sizes import aes_len
+from pkcs11_check.testcases._wrap_keys import KeyStore, WrapKeys, value_or_cipher
 from pkcs11_check.testcases._wrong_refusal import fail_if_it_happened, made_with_label
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
@@ -104,7 +96,6 @@ _WRAP = "C_WrapKeyAuthenticated"
 _UNWRAP = "C_UnwrapKeyAuthenticated"
 _FLAGS = {_WRAP: CKF_WRAP, _UNWRAP: CKF_UNWRAP}
 _AAD = b"wrapped by one side, opened by the other"
-_HOST_KEY = bytes(range(0x30, 0x50))
 _FIXED_BITS = 32
 #: What a module answers if it does not take this IV, generator or number of fixed bits.
 _OTHER_PARAMETERS = (CKR_ARGUMENTS_BAD, CKR_MECHANISM_PARAM_INVALID)
@@ -136,58 +127,9 @@ class _Sealed(NamedTuple):
     tag: bytes
 
 
-@dataclass
-class _Keys:
-    """The keys that all tests of this file use, and what the module took with them."""
-
-    wrapping: int
-    wrapping_value: bytes | None
-    ordinary: int
-    ordinary_value: bytes | None
-    #: A key of the host for the module to open. It has the size of the ordinary key.
-    host_key: bytes
-    #: By mechanism name: the ordinary key, wrapped without associated data.
-    sealed: dict[str, _Sealed] = field(default_factory=dict)
-
-
-class _KeyStore:
-    """Makes the keys once for each session: they end with it."""
-
-    def __init__(self, sessions: Any) -> None:
-        self._sessions = sessions
-        self._made: tuple[int, _Keys] | None = None
-
-    def keys(self, rs: Any) -> _Keys:
-        session = self._sessions.reopen_count
-        if self._made is None or self._made[0] != session:
-            self._made = (session, _make_keys(rs))
-        return self._made[1]
-
-
 @pytest.fixture(scope="module")
-def wrap_keys(_p11_module_session_holder: Any) -> _KeyStore:
-    return _KeyStore(_p11_module_session_holder)
-
-
-def _make_keys(rs: Any) -> _Keys:
-    attrs = {CKA_TOKEN: False, CKA_WRAP: True, CKA_UNWRAP: True}
-    purpose = "authenticated wrapping key"
-    wrapping, wrapping_value = key_with_value(
-        rs,
-        CKK_AES,
-        attrs,
-        purpose,
-        lambda: gen_aes_key_or_xfail(rs, 256, attrs=attrs, purpose=purpose),
-    )
-    sensitive = {CKA_TOKEN: False, CKA_EXTRACTABLE: True}
-    ordinary, value = aes_key_with_value(
-        rs,
-        128,
-        lambda size: readable_key(rs, key_type=CKK_AES, size=size, attrs={CKA_TOKEN: False}),
-        lambda: gen_aes_key_or_xfail(rs, 128, attrs=sensitive, purpose="key to wrap"),
-    )
-    host_key = _HOST_KEY[: len(value) if value else aes_len(ordinary)]
-    return _Keys(wrapping, wrapping_value, ordinary, value, host_key)
+def wrap_keys(_p11_module_session_holder: Any) -> KeyStore:
+    return KeyStore(_p11_module_session_holder)
 
 
 def _listed(rs: Any, case: AeadCase) -> bool:
@@ -289,13 +231,14 @@ def _skip_if_not_offered(rs: Any, exc: CkrAssertionError, function: str, case: A
         skip_unless_mechanism_flag(rs, int(case.mechanism), int(_FLAGS[function]))
 
 
-def _ordinary_wrap(rs: Any, keys: _Keys, case: AeadCase) -> _Sealed:
+def _ordinary_wrap(rs: Any, keys: WrapKeys, case: AeadCase) -> _Sealed:
     if case.name not in keys.sealed:
         keys.sealed[case.name] = _wrap_with_any_iv(rs, case, keys.wrapping, keys.ordinary)
-    return keys.sealed[case.name]
+    sealed: _Sealed = keys.sealed[case.name]
+    return sealed
 
 
-def _working_case(rs: Any, keys: _Keys) -> AeadCase:
+def _working_case(rs: Any, keys: WrapKeys) -> AeadCase:
     """The first mechanism that wraps an ordinary key."""
     refused: tuple[CkrAssertionError, AeadCase] | None = None
     for case in (GCM, CCM):
@@ -328,7 +271,7 @@ def _host_wrap(case: AeadCase, wrapping_value: bytes, value: bytes, aad: bytes) 
     return _Sealed(iv, output[:-TAG_LEN], output[-TAG_LEN:])
 
 
-def _known_wrapping_value(keys: _Keys) -> bytes:
+def _known_wrapping_value(keys: WrapKeys) -> bytes:
     if keys.wrapping_value is None:
         pytest.skip(
             "not compared with another implementation: "
@@ -338,7 +281,7 @@ def _known_wrapping_value(keys: _Keys) -> bytes:
 
 
 def _what_is_wrong(
-    keys: _Keys, case: AeadCase, wrapping_value: bytes, sealed: _Sealed, aad: bytes
+    keys: WrapKeys, case: AeadCase, wrapping_value: bytes, sealed: _Sealed, aad: bytes
 ) -> str | None:
     """Why the host does not get the ordinary key out of ``sealed``, or None if it does."""
     host, value = _host(case, wrapping_value), keys.ordinary_value
@@ -362,7 +305,7 @@ def _what_is_wrong(
     )
 
 
-def _fail_unless_host_opens(keys: _Keys, case: AeadCase, sealed: _Sealed, aad: bytes) -> None:
+def _fail_unless_host_opens(keys: WrapKeys, case: AeadCase, sealed: _Sealed, aad: bytes) -> None:
     value = _known_wrapping_value(keys)
     wrong = _what_is_wrong(keys, case, value, sealed, aad)
     if wrong is None:
@@ -381,26 +324,6 @@ def _fail_unless_host_opens(keys: _Keys, case: AeadCase, sealed: _Sealed, aad: b
     )
 
 
-def _value_or_cipher(rs: Any, key: int, value: bytes) -> tuple[bytes, bytes] | None:
-    """What the module and the host have for the same key: its value, else one block with it.
-
-    None if the module gives neither.
-    """
-    told = read_value_if_given(rs, key, label="unwrapped key", secret=True)
-    if told is not None:
-        return told, value
-    if not rs.has_mechanism("AES_ECB"):
-        return None
-    try:
-        block = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, PATTERN + bytes(4))
-    except CkrAssertionError as exc:
-        if not is_clean_refusal(exc):
-            raise
-        return None
-    context = Cipher(algorithms.AES(value), modes.ECB()).encryptor()  # nosec B305
-    return block, context.update(PATTERN + bytes(4))
-
-
 _CASES = [
     pytest.param(GCM, b"", id="AES_GCM"),
     pytest.param(GCM, _AAD, id="AES_GCM-aad"),
@@ -412,7 +335,7 @@ class TestWithAnotherImplementation:
     @pytest.mark.needs_function(_WRAP)
     @pytest.mark.parametrize(("case", "aad"), _CASES)
     def test_host_opens_the_wrapped_key(
-        self, p11_module_session: Any, wrap_keys: _KeyStore, case: AeadCase, aad: bytes
+        self, p11_module_session: Any, wrap_keys: KeyStore, case: AeadCase, aad: bytes
     ) -> None:
         rs = p11_module_session
         _require_listed(rs, case)
@@ -428,7 +351,7 @@ class TestWithAnotherImplementation:
     @pytest.mark.needs_function(_UNWRAP)
     @pytest.mark.parametrize(("case", "aad"), _CASES)
     def test_module_opens_a_key_wrapped_by_the_host(
-        self, p11_module_session: Any, wrap_keys: _KeyStore, case: AeadCase, aad: bytes
+        self, p11_module_session: Any, wrap_keys: KeyStore, case: AeadCase, aad: bytes
     ) -> None:
         rs = p11_module_session
         _require_listed(rs, case)
@@ -451,7 +374,7 @@ class TestWithAnotherImplementation:
             )
             raise
         try:
-            compared = _value_or_cipher(rs, key, keys.host_key)
+            compared = value_or_cipher(rs, key, keys.host_key)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
         if compared is None:
@@ -476,7 +399,7 @@ class TestWithAnotherImplementation:
     @pytest.mark.needs_function(_UNWRAP)
     @pytest.mark.parametrize("case", [GCM, CCM], ids=["AES_GCM", "AES_CCM"])
     def test_wrong_tag_is_refused(
-        self, p11_module_session: Any, wrap_keys: _KeyStore, case: AeadCase
+        self, p11_module_session: Any, wrap_keys: KeyStore, case: AeadCase
     ) -> None:
         """The same bytes with the right tag open first. The refused call leaves no key."""
         rs = p11_module_session
@@ -501,7 +424,7 @@ class TestWithAnotherImplementation:
         )
 
 
-def _to_open(rs: Any, keys: _Keys, case: AeadCase) -> _Sealed:
+def _to_open(rs: Any, keys: WrapKeys, case: AeadCase) -> _Sealed:
     """A valid wrapped key, from the host if the value of the wrapping key is known."""
     if keys.wrapping_value is not None:
         return _host_wrap(case, keys.wrapping_value, keys.host_key, b"")
@@ -512,7 +435,9 @@ def _to_open(rs: Any, keys: _Keys, case: AeadCase) -> _Sealed:
         raise
 
 
-def _open(rs: Any, keys: _Keys, case: AeadCase, sealed: _Sealed, attrs: Mapping[int, Any]) -> int:
+def _open(
+    rs: Any, keys: WrapKeys, case: AeadCase, sealed: _Sealed, attrs: Mapping[int, Any]
+) -> int:
     """Unwrap a valid key."""
     try:
         return _unwrap(rs, case, keys.wrapping, sealed, b"", attrs)
@@ -538,7 +463,7 @@ def _unwrap_rv(
 class TestRequestedAttributes:
     @pytest.mark.needs_function(_WRAP)
     def test_fixed_bits_are_in_the_generated_iv(
-        self, p11_module_session: Any, wrap_keys: _KeyStore
+        self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
         """Section 6.13.3: "the entire IV, including the fixed portion, is returned in pIV"."""
         rs = p11_module_session
@@ -577,7 +502,7 @@ class TestRequestedAttributes:
 
     @pytest.mark.needs_function(_UNWRAP)
     def test_unwrapped_key_has_the_attributes_of_the_template(
-        self, p11_module_session: Any, wrap_keys: _KeyStore
+        self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
         """Section 5.18.7: a call that cannot support the precise template fails."""
         rs = p11_module_session
@@ -618,7 +543,7 @@ def _other_attribute(attribute: int, asked: Any, told: Any) -> Classification:
     )
 
 
-def _wrap_rv(rs: Any, keys: _Keys, case: AeadCase, wrapping: int, key: int) -> int:
+def _wrap_rv(rs: Any, keys: WrapKeys, case: AeadCase, wrapping: int, key: int) -> int:
     """Wrap as the ordinary key was wrapped; only the keys are different."""
     try:
         _wrap_with_any_iv(rs, case, wrapping, key)
@@ -629,7 +554,7 @@ def _wrap_rv(rs: Any, keys: _Keys, case: AeadCase, wrapping: int, key: int) -> i
 
 def _must_stay(
     rs: Any,
-    wrap_keys: _KeyStore,
+    wrap_keys: KeyStore,
     attribute: int,
     value: bool,
     protection: str,
@@ -670,7 +595,7 @@ def _must_stay(
 class TestRulesForTheKeys:
     @pytest.mark.needs_function(_WRAP)
     def test_key_that_is_not_extractable_stays(
-        self, p11_module_session: Any, wrap_keys: _KeyStore
+        self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
         _must_stay(
             p11_module_session,
@@ -683,7 +608,7 @@ class TestRulesForTheKeys:
 
     @pytest.mark.needs_function(_WRAP)
     def test_key_for_trusted_wrapping_keys_stays(
-        self, p11_module_session: Any, wrap_keys: _KeyStore
+        self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
         """The wrapping key was made by the user, so it is not trusted."""
         _must_stay(
@@ -697,7 +622,7 @@ class TestRulesForTheKeys:
 
     @pytest.mark.needs_function(_WRAP)
     def test_wrapping_key_without_permission_to_wrap(
-        self, p11_module_session: Any, wrap_keys: _KeyStore
+        self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
         rs = p11_module_session
         keys = wrap_keys.keys(rs)
@@ -714,7 +639,7 @@ class TestRulesForTheKeys:
 
     @pytest.mark.needs_function(_UNWRAP)
     def test_wrapping_key_without_permission_to_unwrap(
-        self, p11_module_session: Any, wrap_keys: _KeyStore
+        self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
         """It opens what the same key wrapped, and an ordinary key opens its own."""
         rs = p11_module_session

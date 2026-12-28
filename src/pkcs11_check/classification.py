@@ -456,11 +456,17 @@ def serialize(records: list[Classification]) -> list[dict[str, Any]]:
     return [asdict(r) for r in records]
 
 
+def _hex(value: bytes | bytearray | memoryview) -> str:
+    return value.hex() or "no bytes"
+
+
 def _ckr_names(codes: object) -> list[str] | None:
     if codes is None:
         return None
     if isinstance(codes, int):
         return [ckr_name(codes)]
+    if isinstance(codes, (bytes, bytearray, memoryview)):
+        return [_hex(codes)]  # a value that was compared, and no list of codes
     if isinstance(codes, str):
         # A bare string is one symbolic name, not an iterable of characters.
         return [codes]
@@ -471,6 +477,8 @@ def _ckr_names(codes: object) -> list[str] | None:
 def _ckr_name(code: object) -> str | None:
     if code is None:
         return None
+    if isinstance(code, (bytes, bytearray, memoryview)):
+        return _hex(code)
     return ckr_name(code) if isinstance(code, int) else str(code)
 
 
