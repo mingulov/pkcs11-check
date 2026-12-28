@@ -1,17 +1,12 @@
 name: macOS
 
-# Started by hand (Actions > macOS > Run workflow), because the account often waits long for a
-# macOS machine. Choose a branch, or give the number of a pull request, also of one from a fork.
-# Start it before a release, and for a change that can behave in another way on macOS.
+# Started by hand (Actions > macOS > Run workflow, or `gh workflow run macos.yml --ref BRANCH`),
+# because the account often waits long for a macOS machine. Choose `main` or the branch of a pull
+# request. Start it before a release, and for a change that can behave in another way on macOS.
+# There is no input for a pull request from a fork: its code must not run in a run for `main`.
+# Look at it first, and then push it to a branch here.
 on:
   workflow_dispatch:
-    inputs:
-      pull_request:
-        description: "Number of a pull request to test, merged into its base. Empty: the chosen branch"
-        required: false
-        type: string
-
-run-name: "macOS ${{ inputs.pull_request && format('#{0}', inputs.pull_request) || github.ref_name }}"
 
 # The job does not write to the repository.
 permissions:
@@ -36,14 +31,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          # Without a number: the branch that was chosen for the run.
-          ref: ${{ inputs.pull_request && format('refs/pull/{0}/merge', inputs.pull_request) || github.ref }}
           persist-credentials: false
           # Full history + tags: the v0.3.2 fidelity test collects the tagged tree.
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v8.1.0
         with:
-          # A run for `main` shares its cache with CI, and the code can come from a fork.
+          # A branch can hold code from a fork: it gets no shared cache.
           enable-cache: false
       - run: uv sync --frozen --extra dev
       - name: Meta-test suite (macOS)

@@ -46,7 +46,7 @@ weaker guarantee; `n/a` = not applicable.
 - The GitHub Actions `macos-latest` runner is arm64 (Apple Silicon). arm64 macOS is still
   LP64, so `CK_ULONG` is 8 bytes and the ctypes ABI path is the same as Linux; the lane
   additionally exercises the `.dylib` load path with a real Homebrew SoftHSM2 module. It is
-  started by hand (the **macOS** workflow, for a branch or for the number of a pull request),
+  started by hand (the **macOS** workflow, for `main` or for the branch of a pull request),
   because a macOS machine is often not free for hours.
 - Every pull request also runs two narrower lanes: a 32-bit Linux process (`linux/386`
   container on an x86-64 host; 4-byte pointers and `CK_ULONG`) with SoftHSM2, and native
