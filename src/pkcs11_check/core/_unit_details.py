@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -1039,6 +1040,28 @@ def _final_state_exit_code(
     return existing_exit_code
 
 
+def with_interrupted_units(
+    state: FileRunState, details: Mapping[str, Mapping[str, Any]]
+) -> FileRunState:
+    """Add a result to an output-only copy for each unit that an interrupt cut off.
+
+    Such a unit has no result in the state, so that ``--resume`` runs it again, but some of
+    its tests have one.
+    """
+    ended = {result.target for result in state.results}
+    cut_off = []
+    for unit in state.units:
+        counts = details.get(unit, {}).get("counts") or {}
+        if unit not in ended and any(counts.values()):
+            bad = any(counts.get(name) for name in ("failed", "error", "crashed", "timeout"))
+            cut_off.append(
+                FileRunResult(
+                    unit, "failed" if bad else "passed", 2, 0.0, completion_verified=False
+                )
+            )
+    return replace(state, results=[*state.results, *cut_off]) if cut_off else state
+
+
 def _resume_exit_code(state_file: Path, existing_exit_code: int) -> int:
     """Apply durable resume findings, including cached and inline report details.
 
@@ -1060,7 +1083,9 @@ def _resume_exit_code(state_file: Path, existing_exit_code: int) -> int:
         units=units,
         inline_records_by_unit=inline_records,
     )
-    return _final_state_exit_code(state, existing_exit_code, details)
+    return _final_state_exit_code(
+        with_interrupted_units(state, details), existing_exit_code, details
+    )
 
 
 def supplemental_counts(detail: Mapping[str, Any]) -> dict[str, int]:

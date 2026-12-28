@@ -103,6 +103,10 @@ Only targets missing from saved results run. Failed, crashed, timed-out, unverif
 `--resume` when those targets must be revalidated. An escalated parent remains in the saved
 results while any missing expanded child still runs.
 
+A target that Ctrl-C cut off has no saved result, so `--resume` runs it again from its first test.
+The results that its tests already had stay in the reports: a test that failed before the
+interruption and passes now still counts as failed.
+
 Without test files on the command line, `--resume` continues the saved run, whatever files that
 run had. With other test files, another `--isolation` or another choice of tests (`--match`,
 `--category`, `--marker`, `--skip-slow`, `--only-slow`) than the saved run, the command ends with

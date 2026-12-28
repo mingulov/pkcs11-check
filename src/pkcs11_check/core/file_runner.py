@@ -441,6 +441,7 @@ from pkcs11_check.core._unit_details import (
 from pkcs11_check.core._unit_details import (
     _synthetic_file_skip_detail as _synthetic_file_skip_detail,
 )
+from pkcs11_check.core._unit_details import with_interrupted_units
 from pkcs11_check.core._unit_discovery import (
     _collection_args as _collection_args,
 )
@@ -3616,6 +3617,7 @@ def _write_final_reports(
                     per_unit_details,
                 )
             restore_deaths(state, merged_details, executed_units)
+            output_state = with_interrupted_units(output_state, merged_details)
             if report_config.output_format == "json":
                 _record_output_name(state_file, state, report_config.output_path)
                 results_payload = write_isolated_json_report(
@@ -4616,6 +4618,17 @@ def _run_isolated_pytest_units_impl(
                             stdout=captured_stdout,
                             stderr=captured_stderr,
                         )
+                except (KeyboardInterrupt, WorkerStoppedError):
+                    # The unit runs again after --resume, but what its tests showed stays.
+                    if unit_jsonl_path is not None:
+                        earlier = [prior_cache_snapshot] if prior_cache_snapshot is not None else []
+                        _write_unit_report_record_cache_from_jsonl_paths(
+                            state_file, unit, [*earlier, unit_jsonl_path]
+                        )
+                        seen = _analyze_report_jsonl(unit_jsonl_path)[0]
+                        if seen is not None:
+                            per_unit_details[unit] = {**seen, "incomplete": True}
+                    raise
                 except subprocess.TimeoutExpired as exc:
                     duration_s = time.monotonic() - start
                     captured_stdout, captured_stderr = _timeout_output(exc)
