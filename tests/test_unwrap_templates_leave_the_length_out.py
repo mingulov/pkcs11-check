@@ -31,6 +31,7 @@ _ALLOWED = {
     ("characterization_disposable/probe_validation_indicators.py", "_wrap_generated_key"),
     ("security/test_tookan.py", "test_unwrap_aes_as_des3_rejected"),
     ("test_access_levels.py", "_key_maker"),
+    ("test_key_sizes.py", "test_unwrapped_key_tells_its_length"),
 }
 
 

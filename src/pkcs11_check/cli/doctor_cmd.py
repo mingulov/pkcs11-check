@@ -321,6 +321,9 @@ def doctor_command(
         _line(_SKIP, "PIN", "not checked — pass --pin (or set P11TEST_PIN) to verify login")
     if probe.write_protected:
         _line(_WARN, "write access", probe.detail)
+    if died := probe.died_at_end or manifest.died_at_end:
+        ok = False
+        _line(_BAD, "end of the process", f"the module {died}, after it had answered everything")
 
     console.print()
     if ok and probe.write_protected:

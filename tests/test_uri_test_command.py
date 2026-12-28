@@ -406,6 +406,7 @@ def test_the_login_probe_child_reports_an_unconfirmed_target(
         "detail": "changed",
         "returncode": None,
         "write_protected": False,
+        "died_at_end": None,
     }
 
 

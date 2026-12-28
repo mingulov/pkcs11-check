@@ -114,6 +114,28 @@ def death_text(returncode: int | None) -> str:
     return f"crashed ({crash_detail_name(returncode)})"
 
 
+def text_of_end(returncode: int, where: str, stderr: str = "") -> str:
+    """What a module did in the step ``where``, after it had given all its answers."""
+    if not is_crash_returncode(returncode):
+        translated = ctypes_access_violation_from_stderr(stderr)
+        if translated is None:
+            return f"called exit with code {returncode} {where}"
+        returncode = translated
+    return f"{death_text(returncode)} {where}"
+
+
+def note_on_end(died: str) -> str:
+    """What to say of a module that died after all answers, before the tests run."""
+    return (
+        f"the module {died}, after it had answered everything. The tests run; a test process "
+        "that ends in the same way is reported as a crash"
+    )
+
+
+#: The step after everything that a process of ours does itself.
+AT_THE_END = "while the process ended"
+
+
 def crash_detail_name(returncode: int | None) -> str:
     """Name a crash exit code: POSIX signal (negative) or Windows NTSTATUS (positive)."""
     if returncode is None:

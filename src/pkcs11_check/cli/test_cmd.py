@@ -153,6 +153,7 @@ from pkcs11_check.core.crash_codes import (
     death_text,
     is_crash_returncode,
     is_external_kill,
+    note_on_end,
 )
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV
 from pkcs11_check.core.disabled_baseline import (
@@ -471,6 +472,12 @@ def _so_pin_check_of_worker(first: Mapping[str, Any]) -> dict[str, Any]:
     """The same option as for the ``first`` worker, with the SO PIN of the current one."""
     own = os.environ.get("P11TEST_SO_PIN", "").encode("utf-8", "surrogateescape")
     return {name: own for name in first}
+
+
+def _say_how_it_ended(died: str | None) -> None:
+    """Tell of a module that died when a process of ours closed it, before the tests run."""
+    if died is not None:
+        console.print(f"[yellow]Note:[/yellow] {escape(note_on_end(died))}.", soft_wrap=True)
 
 
 def _login_refusal(probe: LoginProbe, slot: int) -> str | None:
@@ -3917,6 +3924,7 @@ def _run_planned_shard(
                 != plan.observed_flags
             ):
                 return _pre_dispatch_terminal("capability_drift", 2, "harness_or_config")
+            _say_how_it_ended(manifest.died_at_end)
             uninitialized = _announce_missing_pin(manifest.token_flags)
             suite = get_testcases_root()
             so_check = _so_pin_check(
@@ -3941,6 +3949,8 @@ def _run_planned_shard(
                 if refusal is not None:
                     console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
                     return _pre_dispatch_terminal(login_probe.status, 2, "harness_or_config")
+                if manifest.died_at_end is None:
+                    _say_how_it_ended(login_probe.died_at_end)
                 if pin and login_probe.status == "ok":
                     os.environ[changed_pins.ACCEPTED_ENV] = "1"
             if worker_set is not None and worker_set.parallel:
@@ -7381,6 +7391,7 @@ def test_command(
                     module, interface, slot, manifest.selected_slot_id, timeout, **bound
                 )
             raise typer.Exit(code=preflight_exit_code)
+        _say_how_it_ended(manifest.died_at_end)
 
         # U1: fail fast on a wrong PIN (one login probe, one message) instead
         # of per-test login tracebacks. Only when a PIN was actually supplied
@@ -7489,6 +7500,8 @@ def test_command(
                 # B6: same incomplete-run contract as the preflight arm above.
                 console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
+            if manifest.died_at_end is None:
+                _say_how_it_ended(login_probe.died_at_end)
             if login_probe.write_protected:
                 console.print(
                     f"[yellow]Note:[/yellow] {escape(login_probe.detail)}. The tests run in "

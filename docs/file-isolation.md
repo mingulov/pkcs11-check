@@ -400,6 +400,12 @@ every file. Processes that run at the same moment do not know that yet, so a run
 can report it more than once, and each planned shard reports it once. A run that goes on with `--resume`
 can report it once more.
 
+The two looks at the module before the tests end in the same way. If the module answers everything
+there and then crashes in `C_Finalize`, or when the process ends, its answers count: a note names the
+step, and the tests run. Only if `C_Finalize` does not return at all, the run ends before the first
+test, because each test process would wait there until its time limit. `pkcs11-check doctor` shows
+such an end as a failed check.
+
 - A module may keep itself in memory, and the musl C library (Alpine Linux) never takes one out. Then
   this step does nothing.
 - With `--isolation none`, or when you start pytest yourself, the module stays loaded.

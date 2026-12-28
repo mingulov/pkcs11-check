@@ -50,6 +50,7 @@ from pkcs11_check.core.collection_identity import (
     safety_reason,
 )
 from pkcs11_check.core.corpus_witness import missing_corpus_witnesses
+from pkcs11_check.core.crash_codes import note_on_end
 from pkcs11_check.core.disabled_baseline import (
     disabled_content_digest as _disabled_content_digest,
 )
@@ -1093,6 +1094,8 @@ def _plan_shards_inner(
             _planner_fail(
                 f"planner preflight reported errors; refusing before collection: {manifest.error}"
             )
+        if manifest.died_at_end is not None:
+            typer.echo(f"Warning: {note_on_end(manifest.died_at_end)}", err=True)
         if unreliable := [n for n, info in manifest.mechanism_info.items() if "error" in info]:
             # A finding about the module, not a reason to test nothing. Every shard has to
             # see the same unreliable entries, or it refuses with a capability drift.

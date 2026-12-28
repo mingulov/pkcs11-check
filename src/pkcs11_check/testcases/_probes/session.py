@@ -112,6 +112,12 @@ class ProbeContext:
     block_cipher: str | None = None
 
 
+def leave_open(ctx: ProbeContext) -> None:
+    """Let the process end without C_CloseSession and C_Finalize."""
+    assert isinstance(ctx.cleanup, _ProbeTeardown)
+    ctx.cleanup.sh, ctx.cleanup.initialized = None, False
+
+
 def mechanism_advertised(ctx: ProbeContext, mechanism: int) -> bool:
     """Whether the module's mechanism list provably includes ``mechanism``.
 
