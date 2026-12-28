@@ -512,6 +512,29 @@ def test_a_case_without_a_test_key_is_named_once_in_the_summary(tmp_path, capsys
     assert ("{" in text) == bool(others)
 
 
+def test_the_summary_names_the_cases_that_failed_for_another_reason(tmp_path, capsys):
+    """openCryptoki reads a buffer after the call returned: 8 cases, and only a number said so."""
+    from pkcs11_check.report.profile import main
+
+    log = []
+    for number in range(7):
+        node = f"{CASE}[{number}]"
+        ends = {"setup": "passed", "call": "failed", "teardown": "passed"}
+        prose = {"longrepr": "private words of the report"}
+        log.extend(
+            phase(w, o, node=node, **(prose if o == "failed" else {})) for w, o in ends.items()
+        )
+    capture(tmp_path / "log", session(*log))
+    for extra, shown in ((["--summary"], 5), ([], 7)):
+        assert main(["--report", f"A={tmp_path / 'log'}", *extra]) == 0
+        text = capsys.readouterr().out
+        first = text.index("  Failed for another reason, which the output of the tests has: 7")
+        lines = text[first:].splitlines()
+        assert lines[1 : shown + 1] == [f"    {CASE}[{number}]" for number in range(shown)]
+        assert (lines[shown + 1] == "    and 2 more") == bool(extra)
+        assert "private words" not in text
+
+
 def test_a_run_ends_with_its_result_in_a_few_lines(tmp_path):
     from pkcs11_check.raw import types_std as ck
     from pkcs11_check.report.profile_coverage import short_result

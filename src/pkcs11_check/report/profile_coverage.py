@@ -93,7 +93,10 @@ def _summary_cell(cell: dict[str, Any] | None) -> str:
     return ", ".join(entries) + partial
 
 
-_SHOWN_CASES = 3
+def _cases(nodes: list[str], most: int | None) -> Iterator[str]:
+    yield from (f"  {json.dumps(node, ensure_ascii=True)[1:-1]}" for node in nodes[:most])
+    if most is not None and len(nodes) > most:
+        yield f"  and {len(nodes) - most} more"
 
 
 def _wrong_results(data: dict[str, Any]) -> Iterator[str]:
@@ -106,10 +109,7 @@ def _wrong_results(data: dict[str, Any]) -> Iterator[str]:
             f"{pair['mismatch']} wrong, {pair['match']} right"
             + (f", checked through {through}" if through else "")
         )
-        shown, more = pair["cases"][:_SHOWN_CASES], len(pair["cases"]) - _SHOWN_CASES
-        yield from (f"    {json.dumps(case, ensure_ascii=True)[1:-1]}" for case in shown)
-        if more > 0:
-            yield f"    and {more} more"
+        yield from (f"  {line}" for line in _cases(pair["cases"], 3))
 
 
 def _refusals(data: dict[str, Any]) -> Iterator[str]:
@@ -214,6 +214,14 @@ def overview(
                     f"  {node}  measurement failed  {error['operation']}{mechanism}"
                     f" at {stage}: {ckr_name(error['ckr'])}{facts}"
                 )
+        others = [
+            testcases_tail(attempt["node"])
+            for attempt in view["attempts"]
+            if attempt["collection"] == "failed" and attempt.get("measurement_error") is None
+        ]
+        if others:
+            yield f"  Failed for another reason, which the output of the tests has: {len(others)}"
+            yield from (f"  {line}" for line in _cases(others, 5 if compact else None))
         if not data["inventories"]:
             yield "  No numeric inventory snapshot. Advertisement unknown."
         for item in data["inventories"]:
