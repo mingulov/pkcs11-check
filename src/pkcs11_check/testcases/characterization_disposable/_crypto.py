@@ -109,6 +109,7 @@ class OwnedObjects:
 
     def close(self) -> None:
         errors = []
+        owned = len(self._handles)
         raw = self.session.raw
         for handle in reversed(self._handles):
             if isinstance(raw, SessionObjectGuard) and raw.is_destroy_deferred(handle):
@@ -124,7 +125,8 @@ class OwnedObjects:
             )
         if errors:
             raise RuntimeError(
-                "Cleanup could not confirm destruction of every owned session object"
+                f"Cleanup: C_DestroyObject refused {len(errors)} of {owned} own objects: "
+                + ", ".join(sorted({"no answer" if rv is None else ckr_name(rv) for rv in errors}))
             )
 
 
