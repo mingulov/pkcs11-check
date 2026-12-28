@@ -535,7 +535,7 @@ class TestEncapsulateKeyErrors:
                 rv = rs.raw.C_DestroyObject(rs.sh, pub)
                 if rv != CKR_OK:
                     raise AssertionError(
-                        f"Could not destroy ML-KEM public key for stale test (CKR=0x{rv:08x})"
+                        f"Could not destroy ML-KEM public key for stale test (CKR={ckr_name(rv)})"
                     )
                 pub_destroyed = True
                 invalid = pub
@@ -888,7 +888,7 @@ class TestDecapsulateKeyErrors:
                 rv = rs.raw.C_DestroyObject(rs.sh, priv)
                 if rv != CKR_OK:
                     raise AssertionError(
-                        f"Could not destroy ML-KEM private key for stale test (CKR=0x{rv:08x})"
+                        f"Could not destroy ML-KEM private key for stale test (CKR={ckr_name(rv)})"
                     )
                 priv_destroyed = True
                 invalid = priv

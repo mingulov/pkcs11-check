@@ -927,7 +927,7 @@ def gen_symmetric_key(
 
     rv, handle_value = ask_for_symmetric_key(rs, entry, config, extra_attrs=extra_attrs)
     _xfail_if_keygen_runtime_reject(rv, entry.mech_name)
-    assert rv == CKR_OK, f"C_GenerateKey failed: {rv} for {entry.mech_name}"
+    assert rv == CKR_OK, f"C_GenerateKey failed: {ckr_name(rv)} for {entry.mech_name}"
     return handle_value
 
 
@@ -1274,7 +1274,7 @@ def generate_key_from_recipe(
         _skip_if_keygen_mechanism_absent(rs, int(keygen_mech), entry.mech_name)
         rv, key = _generate_key(rs, int(keygen_mech), mech, attrs, key_size, config.key_sizes)
         _xfail_if_keygen_runtime_reject(rv, entry.mech_name)
-        assert rv == CKR_OK, f"C_GenerateKey failed: {rv} for {entry.mech_name}"
+        assert rv == CKR_OK, f"C_GenerateKey failed: {ckr_name(rv)} for {entry.mech_name}"
         return key, None
 
     if style in ("rsa", "ec", "ec_edwards", "ec_montgomery", "pqc"):
@@ -1330,7 +1330,7 @@ def generate_key_for_encrypt(
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
         _xfail_if_keygen_runtime_reject(int(rv), entry.mech_name)
-        assert rv == CKR_OK, f"AES-XTS keygen failed: {rv}"
+        assert rv == CKR_OK, f"AES-XTS keygen failed: {ckr_name(rv)}"
         return handle.value, None
 
     # Delegate all other styles to generate_key_from_recipe

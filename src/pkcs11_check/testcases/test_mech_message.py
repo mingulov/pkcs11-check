@@ -390,7 +390,7 @@ def _message_init_or_xfail(
 
 def _message_final_or_fail(rs: RawSession, entry: MechEntry, *, final_name: str) -> None:
     rv = end_message(rs.raw, rs.sh, final_name)
-    assert rv == CKR_OK, f"{final_name}(CKM_{entry.mech_name}) failed: 0x{rv:08x}"
+    assert rv == CKR_OK, f"{final_name}(CKM_{entry.mech_name}) failed: {ckr_name(rv)}"
 
 
 def _message_permission_init_must_reject(
@@ -1600,7 +1600,7 @@ class TestMessageEncrypt:
                 _judge_message_start(rv, function, "CKM_AES_GCM")
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
                 _multipart_messages_missing(info["flags"])
-            assert rv == CKR_OK, f"C_EncryptMessageBegin failed: 0x{rv:08x}"
+            assert rv == CKR_OK, f"C_EncryptMessageBegin failed: {ckr_name(rv)}"
             with _ended_on_failure(rs, "C_MessageEncryptFinal"):
                 plaintext_buf = to_ubyte_buf(plaintext)
                 ciphertext_len = CK_ULONG(len(plaintext))
@@ -1615,10 +1615,10 @@ class TestMessageEncrypt:
                     byref(ciphertext_len),
                     CKF_END_OF_MESSAGE,
                 )
-                assert rv == CKR_OK, f"C_EncryptMessageNext failed: 0x{rv:08x}"
+                assert rv == CKR_OK, f"C_EncryptMessageNext failed: {ckr_name(rv)}"
 
                 rv = end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
-                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
+                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: {ckr_name(rv)}"
 
             ciphertext = output_bytes("C_EncryptMessageNext", ciphertext_buf, ciphertext_len.value)
             tag = packed.buffer_bytes("tag")
@@ -1760,12 +1760,12 @@ class TestMessageEncrypt:
             )
             if step == "C_MessageEncryptInit":
                 _judge_message_start(rv, step, "CKM_AES_GCM")
-            assert rv == CKR_OK, f"{step} failed: 0x{rv:08x}"
+            assert rv == CKR_OK, f"{step} failed: {ckr_name(rv)}"
             # The IV is the one of the module if it takes none of the client.
             msg_iv, auth_tag = bytes(iv_buf), bytes(tag_buf)
             with _ended_on_failure(rs, "C_MessageEncryptFinal"):
                 rv = end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
-                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
+                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: {ckr_name(rv)}"
 
             evidence["encryption"] = "performed"
             evidence["encryption_shape"] = (
@@ -1819,7 +1819,7 @@ class TestMessageEncrypt:
                     None,
                     byref(pt_out_len),
                 )
-                assert rv == CKR_OK, f"C_DecryptMessage (size query) failed: 0x{rv:08x}"
+                assert rv == CKR_OK, f"C_DecryptMessage (size query) failed: {ckr_name(rv)}"
 
                 pt_out_buf = (ctypes.c_ubyte * pt_out_len.value)()
                 dec_params.pTag = ctypes.cast(dec_tag_buf, ctypes.c_void_p)
@@ -1834,10 +1834,10 @@ class TestMessageEncrypt:
                     pt_out_buf,
                     byref(pt_out_len),
                 )
-                assert rv == CKR_OK, f"C_DecryptMessage failed: 0x{rv:08x}"
+                assert rv == CKR_OK, f"C_DecryptMessage failed: {ckr_name(rv)}"
 
                 rv = end_message(rs.raw, rs.sh, "C_MessageDecryptFinal")
-                assert rv == CKR_OK, f"C_MessageDecryptFinal failed: 0x{rv:08x}"
+                assert rv == CKR_OK, f"C_MessageDecryptFinal failed: {ckr_name(rv)}"
 
             evidence["decryption"] = "performed"
             decoded = output_bytes("C_DecryptMessage", pt_out_buf, pt_out_len.value)
@@ -2004,10 +2004,10 @@ class TestMessageEncrypt:
                     ct_buf,
                     byref(ct_len),
                 )
-                assert rv == CKR_OK, f"C_EncryptMessage failed: 0x{rv:08x}"
+                assert rv == CKR_OK, f"C_EncryptMessage failed: {ckr_name(rv)}"
 
                 rv = end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
-                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
+                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: {ckr_name(rv)}"
 
             iv_overwritten = sum(1 for byte in probe.iv_guard if byte != guard)
             tag_overwritten = sum(1 for byte in probe.tag_guard if byte != guard)
@@ -2097,10 +2097,10 @@ class TestMessageEncrypt:
                     ct_buf,
                     byref(ct_len),
                 )
-                assert rv == CKR_OK, f"C_EncryptMessage failed: 0x{rv:08x}"
+                assert rv == CKR_OK, f"C_EncryptMessage failed: {ckr_name(rv)}"
 
                 rv = end_message(rs.raw, rs.sh, "C_MessageEncryptFinal")
-                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
+                assert rv == CKR_OK, f"C_MessageEncryptFinal failed: {ckr_name(rv)}"
 
             nonce = msg_mech.buffer_bytes("nonce")
             mac = msg_mech.buffer_bytes("mac")
@@ -2269,6 +2269,6 @@ class TestMessageEncrypt:
 
             rv = end_message(rs.raw, rs.sh, "C_MessageSignFinal")
             if hasattr(rs.raw, "C_MessageSignFinal"):
-                assert rv == CKR_OK, f"C_MessageSignFinal failed: 0x{rv:08x}"
+                assert rv == CKR_OK, f"C_MessageSignFinal failed: {ckr_name(rv)}"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

@@ -14,7 +14,7 @@ from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw import metadata_std
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.recipes import destroy_quietly
-from pkcs11_check.raw.rv import expect_rv
+from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import CKA_TOKEN, CKR_CRYPTOKI_ALREADY_INITIALIZED, CKR_OK
 from pkcs11_check.testcases._interface_version import check_interface_version
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
@@ -72,7 +72,7 @@ class TestInterfaceVersion:
         assert rv in (  # audit-ok: positive-op init idempotency
             CKR_OK,
             CKR_CRYPTOKI_ALREADY_INITIALIZED,
-        ), f"C_Initialize: 0x{rv:08x}"
+        ), f"C_Initialize: {ckr_name(rv)}"
         # The session-scoped module fixture may already own the initialization.
         if rv == CKR_OK:
             expect_rv(

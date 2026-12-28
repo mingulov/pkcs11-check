@@ -367,7 +367,7 @@ class TestSignState:
             rv2 = rs.raw.C_SignInit(rs.sh, mech2.byref(), key)
             assert rv2 == CKR_OK, (
                 f"successful C_Sign did not terminate the active sign operation; "
-                f"next C_SignInit returned 0x{rv2:08x}, expected CKR_OK"
+                f"next C_SignInit returned {ckr_name(rv2)}, expected CKR_OK"
             )
         finally:
             sig_buf = (ctypes.c_ubyte * 64)()
@@ -532,7 +532,7 @@ class TestDigestState:
             rv2 = rs.raw.C_DigestInit(rs.sh, mech2.byref())
             assert rv2 == CKR_OK, (
                 f"successful C_Digest did not terminate the active digest operation; "
-                f"next C_DigestInit returned 0x{rv2:08x}, expected CKR_OK"
+                f"next C_DigestInit returned {ckr_name(rv2)}, expected CKR_OK"
             )
         finally:
             out_buf = (ctypes.c_ubyte * 64)()
@@ -588,7 +588,7 @@ class TestMultiPartCrossSession:
                 skip_missing_function("C_EncryptUpdate")
             assert rv_b in _CROSS_SESSION_NOT_INIT_RVCS, (
                 f"C_EncryptUpdate from un-initialised session B returned "
-                f"0x{rv_b:08x}, expected CKR_OPERATION_NOT_INITIALIZED — "
+                f"{ckr_name(rv_b)}, expected CKR_OPERATION_NOT_INITIALIZED — "
                 f"CKR_FUNCTION_FAILED / CKR_GENERAL_ERROR are explicitly "
                 f"NOT accepted here because they indicate exactly the "
                 f"crash-on-cross-session-probe pattern this test guards "
@@ -629,7 +629,7 @@ class TestMultiPartCrossSession:
                 skip_missing_function("C_DigestUpdate")
             assert rv_b in _CROSS_SESSION_NOT_INIT_RVCS, (
                 f"C_DigestUpdate from un-initialised session B returned "
-                f"0x{rv_b:08x}, expected CKR_OPERATION_NOT_INITIALIZED — "
+                f"{ckr_name(rv_b)}, expected CKR_OPERATION_NOT_INITIALIZED — "
                 f"CKR_FUNCTION_FAILED / CKR_GENERAL_ERROR are explicitly "
                 f"NOT accepted here (see _CROSS_SESSION_NOT_INIT_RVCS)"
             )

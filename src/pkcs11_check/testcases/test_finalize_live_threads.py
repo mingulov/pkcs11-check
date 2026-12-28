@@ -484,7 +484,7 @@ def decide_finalize_outcome(
         return OutcomeDecision(
             outcome="xfail",
             reason="honest_deviation",
-            summary=f"{context}: C_Finalize returned 0x{finalize_rv:08x} "
+            summary=f"{context}: C_Finalize returned {ckr_name(finalize_rv)} "
             "with live-but-idle threads",
             detail=evidence,
             expected=int(CKR_OK),
@@ -493,7 +493,7 @@ def decide_finalize_outcome(
     return OutcomeDecision(
         outcome="fail",
         reason="self_contradiction",
-        summary=f"{context}: C_Finalize returned 0x{finalize_rv:08x}, "
+        summary=f"{context}: C_Finalize returned {ckr_name(finalize_rv)}, "
         "not a value the call may return",
         detail=evidence,
         expected=int(CKR_OK),

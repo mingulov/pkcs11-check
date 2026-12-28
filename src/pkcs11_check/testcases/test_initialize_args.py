@@ -438,7 +438,7 @@ class TestInitArgsMatrix:
         if rv is None:
             return
         assert rv == CKR_OK, (
-            f"C_Initialize(NULL) returned 0x{rv:08x}; expected CKR_OK.  "
+            f"C_Initialize(NULL) returned {ckr_name(rv)}; expected CKR_OK.  "
             f"Stdout: {stdout!r} Stderr: {stderr!r}"
         )
 
@@ -466,7 +466,7 @@ class TestInitArgsMatrix:
                 CKR_OK,
                 CKR_CANT_LOCK,
             )
-        ), f"C_Initialize(empty struct) returned 0x{rv:08x}; expected CKR_OK or CKR_CANT_LOCK"
+        ), f"C_Initialize(empty struct) returned {ckr_name(rv)}; expected CKR_OK or CKR_CANT_LOCK"
 
     def test_init_os_locking_only(self, p11_config: Any) -> None:
         """Mode C: CKF_OS_LOCKING_OK set, no callbacks.
@@ -485,7 +485,7 @@ class TestInitArgsMatrix:
         if rv is None:
             return
         assert rv == CKR_OK, (
-            f"C_Initialize(OS_LOCKING_OK) returned 0x{rv:08x}; "
+            f"C_Initialize(OS_LOCKING_OK) returned {ckr_name(rv)}; "
             f"expected CKR_OK on any multi-threaded-capable module"
         )
 
@@ -515,7 +515,7 @@ class TestInitArgsMatrix:
                 CKR_OK,
                 CKR_CANT_LOCK,
             )
-        ), f"C_Initialize(app callbacks) returned 0x{rv:08x}; expected CKR_OK or CKR_CANT_LOCK"
+        ), f"C_Initialize(app callbacks) returned {ckr_name(rv)}; expected CKR_OK or CKR_CANT_LOCK"
 
     def test_init_both_callbacks_and_os_locking_ok(self, p11_config: Any) -> None:
         """Mode E: callbacks set AND CKF_OS_LOCKING_OK set.
@@ -542,7 +542,7 @@ class TestInitArgsMatrix:
                 CKR_CANT_LOCK,
             )
         ), (
-            f"C_Initialize(callbacks + OS_LOCKING_OK) returned 0x{rv:08x}; "
+            f"C_Initialize(callbacks + OS_LOCKING_OK) returned {ckr_name(rv)}; "
             f"expected CKR_OK or CKR_CANT_LOCK"
         )
 

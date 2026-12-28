@@ -284,7 +284,7 @@ def test_no_later_case_of_a_process_repeats_a_login_that_failed(monkeypatch):
     )
     monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
     config = SimpleNamespace(stash=pytest.Stash())
-    for text in ("login returned 0x000000a0", "not tried again"):
+    for text in ("login returned CKR_PIN_INCORRECT", "not tried again"):
         request = SimpleNamespace(node=SimpleNamespace(user_properties=[]), config=config)
         session = _profile_session.profile_ro_session(
             None,

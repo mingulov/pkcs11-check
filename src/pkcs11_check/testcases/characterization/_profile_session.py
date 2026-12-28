@@ -19,6 +19,7 @@ from pkcs11_check.core.characterization.profile_auth import (
 from pkcs11_check.core.loader import P11Module
 from pkcs11_check.fixtures import RawSession, _open_raw_session, _record_fixture_cleanup
 from pkcs11_check.raw.recipes import consume_session_reopen_request
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import CKR_OK
 
 #: A case of this process could not verify its login. No later one may use up another try.
@@ -59,7 +60,7 @@ def profile_ro_session(
                 disposable=disposable,
             )
             if rv != CKR_OK:
-                raise ProfileAuthenticationError(f"Profile USER login returned 0x{rv:08x}.")
+                raise ProfileAuthenticationError(f"Profile USER login returned {ckr_name(rv)}.")
             owns_login = True
         require_profile_ro_state(raw, sh, slot_id, authenticated=owns_login, disposable=disposable)
         bootstrap = dict(raw.call_log)

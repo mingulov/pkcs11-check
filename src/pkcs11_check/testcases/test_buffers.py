@@ -488,7 +488,7 @@ class TestOutputBufferEdgeCases:
         small_len = CK_ULONG(8)
         rv = int(rs.raw.C_DigestFinal(rs.sh, small_buf, byref(small_len)))
         assert rv == CKR_BUFFER_TOO_SMALL, (
-            f"C_DigestFinal with 8-byte buffer for SHA256 returned 0x{rv:08x}, "
+            f"C_DigestFinal with 8-byte buffer for SHA256 returned {ckr_name(rv)}, "
             f"expected CKR_BUFFER_TOO_SMALL"
         )
 
@@ -497,7 +497,7 @@ class TestOutputBufferEdgeCases:
         out_len = CK_ULONG(32)
         rv = int(rs.raw.C_DigestFinal(rs.sh, out_buf, byref(out_len)))
         assert rv == CKR_OK, (
-            f"Retry C_DigestFinal with 32-byte buffer returned 0x{rv:08x} — "
+            f"Retry C_DigestFinal with 32-byte buffer returned {ckr_name(rv)} — "
             f"module failed to preserve operation state across "
             f"CKR_BUFFER_TOO_SMALL"
         )
@@ -540,7 +540,7 @@ class TestOutputBufferEdgeCases:
             buf_len = CK_ULONG(attempt_size)
             rv = int(rs.raw.C_DigestFinal(rs.sh, buf, byref(buf_len)))
             assert rv == CKR_BUFFER_TOO_SMALL, (
-                f"Retry #{attempt_size}: expected CKR_BUFFER_TOO_SMALL, got 0x{rv:08x}"
+                f"Retry #{attempt_size}: expected CKR_BUFFER_TOO_SMALL, got {ckr_name(rv)}"
             )
             named.append(buf_len.value)
 
@@ -549,7 +549,7 @@ class TestOutputBufferEdgeCases:
         out_len = CK_ULONG(32)
         rv = int(rs.raw.C_DigestFinal(rs.sh, out_buf, byref(out_len)))
         assert rv == CKR_OK, (
-            f"After 3 retries, correct-size C_DigestFinal returned 0x{rv:08x} — "
+            f"After 3 retries, correct-size C_DigestFinal returned {ckr_name(rv)} — "
             f"state was not preserved"
         )
         _assert_digest_matches_reference(output_bytes("C_DigestFinal", out_buf, out_len.value), msg)
@@ -586,7 +586,8 @@ class TestOutputBufferEdgeCases:
         probe_len = CK_ULONG(0)  # garbage; should be overwritten
         rv = int(rs.raw.C_DigestFinal(rs.sh, None, byref(probe_len)))
         assert rv == CKR_OK, (
-            f"C_DigestFinal(NULL, &size) returned 0x{rv:08x}; spec says CKR_OK with size populated"
+            f"C_DigestFinal(NULL, &size) returned {ckr_name(rv)}; "
+            "spec says CKR_OK with size populated"
         )
 
         # State must still be intact: a follow-up Final with real buffer succeeds.
@@ -594,7 +595,7 @@ class TestOutputBufferEdgeCases:
         out_len = CK_ULONG(32)
         rv = int(rs.raw.C_DigestFinal(rs.sh, out_buf, byref(out_len)))
         assert rv == CKR_OK, (
-            f"After NULL-buffer probe, real C_DigestFinal returned 0x{rv:08x} — state was lost"
+            f"After NULL-buffer probe, real C_DigestFinal returned {ckr_name(rv)} — state was lost"
         )
         assert out_len.value == 32, f"C_DigestFinal reported {out_len.value} bytes for SHA256"
         _assert_digest_matches_reference(bytes(out_buf)[: out_len.value], msg)
@@ -633,7 +634,7 @@ class TestOutputBufferEdgeCases:
         oversize_buf = (ctypes.c_ubyte * 1024)()
         oversize_len = CK_ULONG(1024)
         rv = int(rs.raw.C_DigestFinal(rs.sh, oversize_buf, byref(oversize_len)))
-        assert rv == CKR_OK, f"C_DigestFinal with 1024-byte buffer: 0x{rv:08x}"
+        assert rv == CKR_OK, f"C_DigestFinal with 1024-byte buffer: {ckr_name(rv)}"
         assert oversize_len.value == 32, (
             f"With oversize buffer, pulSize must reflect actual written bytes (32); "
             f"got {oversize_len.value}"
@@ -675,7 +676,7 @@ class TestOutputBufferEdgeCases:
             small_len = CK_ULONG(16)
             rv = int(rs.raw.C_SignFinal(rs.sh, small_buf, byref(small_len)))
             assert rv == CKR_BUFFER_TOO_SMALL, (
-                f"C_SignFinal with 16-byte buffer for RSA-{8 * size} returned 0x{rv:08x}, "
+                f"C_SignFinal with 16-byte buffer for RSA-{8 * size} returned {ckr_name(rv)}, "
                 f"expected CKR_BUFFER_TOO_SMALL"
             )
 
@@ -684,7 +685,7 @@ class TestOutputBufferEdgeCases:
             sig_len = CK_ULONG(size)
             rv = int(rs.raw.C_SignFinal(rs.sh, sig_buf, byref(sig_len)))
             assert rv == CKR_OK, (
-                f"Retry C_SignFinal with {size}-byte buffer returned 0x{rv:08x} — "
+                f"Retry C_SignFinal with {size}-byte buffer returned {ckr_name(rv)} — "
                 f"signature state was not preserved across BUFFER_TOO_SMALL"
             )
             assert sig_len.value == size

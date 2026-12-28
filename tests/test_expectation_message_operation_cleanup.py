@@ -102,7 +102,7 @@ def test_multipart_messages_advertised_but_missing_is_xfail(
 def test_multipart_device_error_fails_and_ends_the_operation(
     monkeypatch: pytest.MonkeyPatch, module: _MessageModule
 ) -> None:
-    with pytest.raises(AssertionError, match="0x00000030"):
+    with pytest.raises(AssertionError, match="CKR_DEVICE_ERROR"):
         _multipart(_message_rs(monkeypatch, module))
     assert (module.active, module.finals) == (False, 1)
 
