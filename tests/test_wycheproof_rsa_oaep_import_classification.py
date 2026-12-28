@@ -42,7 +42,7 @@ def test_rsa_oaep_private_import_runtime_reject_is_xfail(
     with pytest.raises(pytest.xfail.Exception, match="RSA private-key import is not operational"):
         test_wycheproof_rsa_oaep.test_rsa_oaep(_RsaSession(), None, vec_id, vec)
 
-    assert test_wycheproof_rsa_oaep._REFUSED_RSA_KEYS == set()
+    assert test_wycheproof_rsa_oaep._REFUSED_RSA_KEYS == {}
 
 
 def test_rsa_oaep_private_import_unknown_assertion_propagates(

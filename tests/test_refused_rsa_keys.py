@@ -62,7 +62,7 @@ def test_a_refused_exponent_does_not_switch_off_the_size(monkeypatch: pytest.Mon
     if not rows:
         pytest.skip(_NO_VECTORS)
     module = _Module(lambda exponent, _key: exponent >= 65537)
-    monkeypatch.setattr(rsa, "_REFUSED_RSA_KEYS", set())
+    monkeypatch.setattr(rsa, "_REFUSED_RSA_KEYS", {})
     monkeypatch.setattr(rsa, "import_rsa_public_key_negotiated", module)
     monkeypatch.setattr(rsa, "verify_single", lambda *_a, **_k: False)
     monkeypatch.setattr(rsa, "destroy_quietly", lambda *_a: None)
@@ -92,7 +92,7 @@ def test_a_refused_key_with_three_primes_does_not_switch_off_the_size(
     if not rsa_oaep._ALL_OAEP_VECTORS:
         pytest.skip(_NO_VECTORS)
     module = _Module(lambda _exponent, key: "pkcs8" not in key)
-    remembered: set[Any] = set()
+    remembered: dict[Any, Any] = {}
     monkeypatch.setattr(rsa_oaep, "_REFUSED_RSA_KEYS", remembered)
     monkeypatch.setattr(rsa_oaep, "provision_rsa_private_key", module)
     monkeypatch.setattr(rsa_oaep, "decrypt_single", _not_judged)

@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._announced_sizes import classify_refused_before
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._operability import (
     Operability,
@@ -72,7 +73,7 @@ from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa
 
 # The kinds of keys that the module refused: size in bits, public exponent, and whether the key has
 # more than two primes. The next vectors with such a key do not ask again.
-_REFUSED_RSA_KEYS: set[tuple[int, int, bool]] = set()
+_REFUSED_RSA_KEYS: dict[tuple[int, int, bool], CkrAssertionError] = {}
 
 _RSA_PRIVATE_IMPORT_UNSUPPORTED_CKRS = (
     CKR_KEY_SIZE_RANGE,
@@ -370,7 +371,7 @@ def _skip_or_xfail_rsa_oaep_private_import_reject(
     if not isinstance(exc, CkrAssertionError):
         raise exc
     if is_known_error(exc, _RSA_PRIVATE_IMPORT_UNSUPPORTED_CKRS):
-        _REFUSED_RSA_KEYS.add((key_bits, exponent, is_multiprime))
+        _REFUSED_RSA_KEYS[key_bits, exponent, is_multiprime] = exc
         classify(
             "not_operational",
             summary=not_operational_reason(
@@ -451,12 +452,12 @@ def test_rsa_oaep(
         pkcs8_kwargs["pkcs8"] = bytes.fromhex(pkcs8_hex)
 
     exponent = int.from_bytes(pub_exponent, "big")
-    if (key_bits, exponent, is_multiprime) in _REFUSED_RSA_KEYS:
+    if (refused := _REFUSED_RSA_KEYS.get((key_bits, exponent, is_multiprime))) is not None:
         # Cached broad import-reject: same advertised-but-not-operational signal
         # the first failure recorded (import-skip audit A11) -> xfail, not skip.
-        classify(
-            "not_operational",
-            summary=not_operational_reason(
+        classify_refused_before(
+            refused,
+            not_operational_reason(
                 "RSA_PKCS_OAEP:key-import",
                 f"{key_bits}-bit private key import not operational (cached)",
             ),

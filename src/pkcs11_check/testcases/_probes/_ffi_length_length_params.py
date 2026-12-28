@@ -89,7 +89,7 @@ from pkcs11_check.testcases._probes.honeypot import (
     HoneypotUnavailable,
 )
 from pkcs11_check.testcases._probes.session import ProbeContext
-from pkcs11_check.testcases._usable_sizes import gen_aes_key
+from pkcs11_check.testcases._usable_sizes import AES, gen_aes_key, with_usable_size
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -116,16 +116,21 @@ def _run_aes_cbc_encrypt_data_malformed(ctx: ProbeContext, extra: dict[str, Any]
             print(f"{SETUP_XFAIL_PREFIX}{exc}")
             return
 
-    try:
-        attrs = {CKA_DERIVE: True, CKA_TOKEN: False}
-        base_key = probe_secret_key_or_generate(
+    attrs = {CKA_DERIVE: True, CKA_TOKEN: False}
+
+    def make_base_key(bits: int) -> int:
+        value = bytes(range(bits // 8))
+        return probe_secret_key_or_generate(
             raw,
             sh,
-            lambda: import_secret_key(raw, sh, CKK_AES, bytes(range(32)), attrs=attrs),
+            lambda: import_secret_key(raw, sh, CKK_AES, value, attrs=attrs),
             key_type=CKK_AES,
-            size=32,
+            size=len(value),
             attrs=attrs,
         )
+
+    try:
+        _bits, base_key = with_usable_size(AES, 256, make_base_key, asked=("base key", attrs))
     except CkrAssertionError as exc:
         function = exc.operation or "C_CreateObject"
         emit_setup_xfail(function, exc.rv, "AES derive base-key import rejected")

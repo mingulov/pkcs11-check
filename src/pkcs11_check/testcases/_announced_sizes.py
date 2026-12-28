@@ -8,8 +8,9 @@ which is wrong in some modules. A size within the range stays offered, whatever 
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NoReturn
 
+from pkcs11_check.classification import classify
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import CkrAssertionError, SizeAsked
 from pkcs11_check.raw.types_std import (
@@ -87,6 +88,18 @@ def outside(rs: Any, exc: BaseException, named: str | None = None) -> str | None
         return None
     text = never_offered(rs, exc.key_size, named)
     return None if text is None or exc.accepted_before else text
+
+
+def classify_refused_before(refused: CkrAssertionError, summary: str) -> NoReturn:
+    """Give a vector the verdict of an earlier one whose key the module refused with ``refused``.
+
+    The refusal is handled once more, so the record knows the size and the code it was about.
+    """
+    try:
+        raise refused.with_traceback(None)
+    except CkrAssertionError:
+        classify("not_operational", summary=summary)
+        raise
 
 
 def _type_of(mechanism: int) -> int | None:

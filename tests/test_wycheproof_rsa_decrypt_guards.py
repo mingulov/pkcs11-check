@@ -242,7 +242,7 @@ def test_importaudit_a12_cached_keysize_early_exit_xfails(monkeypatch: pytest.Mo
     modulus = rsa_dec.pkcs11_bigint_from_hex(vec["_group"]["privateKey"]["modulus"])
     key_bits = len(modulus) * 8
     rsa_dec._REFUSED_RSA_KEYS.clear()
-    rsa_dec._REFUSED_RSA_KEYS.add((key_bits, 65537))
+    rsa_dec._REFUSED_RSA_KEYS[key_bits, 65537] = _TEMPLATE_INCONS
     monkeypatch.setattr(
         rsa_dec.pytest, "skip", lambda message: pytest.fail(f"unexpected skip: {message}")
     )

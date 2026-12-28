@@ -22,6 +22,7 @@ from pkcs11_check.raw.recipes import destroy_quietly, import_call, pack_attrs, r
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ObjectCall,
+    SizeAsked,
     ckr_name,
     gives_no_reason,
     is_standard_ckr,
@@ -48,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._announced_sizes import may_be_about_the_size, never_offered
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._unjudged_refusal import missing_call, skip_missing
 from pkcs11_check.testcases.conftest import is_refusal_without_a_reason, skip_refused
@@ -186,6 +188,13 @@ def _skip_if_refused_anyway(label: str, reason: str, *codes: int) -> None:
     skip_refused(worst, reason, label=label, operation="C_CreateObject")
 
 
+def _skip_if_no_such_size(rs: Any, key_type: int, rv: int) -> None:
+    """Skip if ``rv`` may be about the size of the key and the token announces only others."""
+    asked = SizeAsked("C_CreateObject", None, key_type, 8 * len(_VALUE))
+    if may_be_about_the_size(asked.function, rv) and (text := never_offered(rs, asked)):
+        pytest.skip(text)
+
+
 def _judge_refusal(label: str, rv: int, allowed: frozenset[int]) -> None:
     """The only difference to an accepted template is the length, so the code must fit."""
     if rv not in allowed:
@@ -222,6 +231,8 @@ def test_create_without_value_len(p11_raw_session: Any, name: str) -> None:
     rv, handle = _create(rs, key_type, None)
     if rv != CKR_OK:
         other = _answer(rs, key_type, len(_VALUE))
+        if other != CKR_OK:
+            _skip_if_no_such_size(rs, key_type, rv)
         text = "accepted" if other == CKR_OK else f"refused too ({ckr_name(other)})"
         xfail_as(
             "not_operational",

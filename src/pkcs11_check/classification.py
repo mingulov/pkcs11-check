@@ -293,9 +293,15 @@ def record(rec: Classification) -> None:
 
 
 def _refused_size(rec: Classification) -> RefusedSize | None:
-    """The refusal being handled, if ``rec`` is about it and the size of its key is known."""
+    """The refusal being handled, if ``rec`` is about it and the size of its key is known.
+
+    Not if the test wanted a refusal: it names the codes that fit.
+    """
     refused = sys.exc_info()[1]
-    if rec.reason != "not_operational" or not isinstance(refused, CkrAssertionError):
+    valid_request = rec.reason == "not_operational" or (
+        rec.reason == "nonspec_reject" and not rec.expected_ckr
+    )
+    if not valid_request or not isinstance(refused, CkrAssertionError):
         return None
     if refused.key_size is None or refused.seen_accepted:
         return None

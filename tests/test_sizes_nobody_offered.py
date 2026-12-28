@@ -16,17 +16,25 @@ from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.testcases import conftest as shared
 from pkcs11_check.testcases import mechanism_vectors, test_mech_encrypt, test_mech_sign
+from pkcs11_check.testcases import test_secret_key_templates as secret_keys
 from pkcs11_check.testcases._import_negotiation import create_object_negotiated
+from pkcs11_check.testcases._probes import _ffi_length_length_params
 from pkcs11_check.testcases._unjudged_refusal import refused_call_from, refused_call_line
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MechConfig, ParamRecipe
+from pkcs11_check.testcases.wycheproof import (
+    test_wycheproof_rsa,
+    test_wycheproof_rsa_decrypt,
+    test_wycheproof_rsa_oaep,
+)
 from tests._scripted_objects import through_the_call_layer
 
 OK, RANGE = int(ck.CKR_OK), int(ck.CKR_KEY_SIZE_RANGE)
+ARGUMENTS = int(ck.CKR_ARGUMENTS_BAD)
 ECB, CBC, AES_GEN = int(ck.CKM_AES_ECB), int(ck.CKM_AES_CBC), int(ck.CKM_AES_KEY_GEN)
 RSA_SIGN, RSA_PSS = int(ck.CKM_SHA256_RSA_PKCS), int(ck.CKM_RSA_PKCS_PSS)
 RSA_GEN, EC_GEN = int(ck.CKM_RSA_PKCS_KEY_PAIR_GEN), int(ck.CKM_EC_KEY_PAIR_GEN)
-SHA256 = int(ck.CKM_SHA256)
+SHA256, OAEP = int(ck.CKM_SHA256), int(ck.CKM_RSA_PKCS_OAEP)
 
 
 class _Module:
@@ -35,7 +43,7 @@ class _Module:
     def __init__(self, sizes: dict[int, tuple[int, int]], code: int = RANGE) -> None:
         self.sizes, self.code, self.info_code = sizes, code, OK
         self.refuses_objects = self.refuses_keygen = self.refuses_start = False
-        self.handle = 10
+        self.handle, self.imports = 10, 0
 
     def _new(self, refuses: bool, *out: Any) -> int:
         if refuses:
@@ -46,6 +54,7 @@ class _Module:
         return OK
 
     def C_CreateObject(self, _sh: int, _tmpl: Any, _count: int, out: Any) -> int:  # noqa: N802
+        self.imports += 1
         return self._new(self.refuses_objects, out)
 
     def C_GenerateKey(self, _sh: int, _m: Any, _t: Any, _n: int, out: Any) -> int:  # noqa: N802
@@ -84,6 +93,9 @@ class _Session:
 
     def advertised_mechanism_id(self, mechanism: int) -> int | None:
         return mechanism if mechanism in self.listed else None
+
+    def has_mechanism(self, _name: str) -> bool:
+        return True
 
     def has_mechanism_flag(self, _mechanism: int, _flag: int) -> bool:
         return True
@@ -255,6 +267,101 @@ def test_an_import_for_one_mechanism_is_measured_by_that_one() -> None:
     C.clear()
     sizes = {RSA_SIGN: (2048, 4096), RSA_PSS: (2048, 2048)}
     assert _run(test, _Session(_module("refuses_objects", sizes)))[0] == "xfail"
+
+
+@pytest.mark.parametrize(("expected", "outcome"), [((), "skipped"), ((ARGUMENTS,), "xfail")])
+def test_only_a_valid_request_is_measured_by_the_sizes(expected: Any, outcome: str) -> None:
+    """A test that wants a refusal knows which code fits it, whatever the size is."""
+
+    def test(rs: Any) -> None:
+        try:
+            _import_rsa(rs)
+        except rv.CkrAssertionError as exc:
+            shared.reject_or_classify(exc, expected, label="key import", kind="lifecycle")
+
+    rs = _Session(_module("refuses_objects", {RSA_SIGN: (2048, 2048)}))
+    assert _run(test, rs)[0] == outcome
+
+
+@pytest.mark.parametrize(
+    ("largest", "outcome", "says"),
+    [(16, pytest.skip.Exception, "no key of 256 bits"), (32, pytest.xfail.Exception, "refused")],
+)
+def test_a_template_is_not_to_blame_for_a_size(largest: int, outcome: Any, says: str) -> None:
+    rs = _Session(_module("refuses_objects", {ECB: (16, largest)}))
+    with pytest.raises(outcome, match=says):
+        secret_keys.test_create_without_value_len(rs, "aes")
+
+
+def test_a_probe_takes_a_base_key_that_the_token_has(capsys: pytest.CaptureFixture[str]) -> None:
+    """The probe is about the parameter. A token with AES-128 only can answer it too."""
+
+    class _Small(_Module):
+        derived = 0
+
+        def C_CreateObject(self, _sh: int, tmpl: Any, count: int, out: Any) -> int:  # noqa: N802
+            sizes = [each.ulValueLen for each in tmpl[:count] if each.type == ck.CKA_VALUE]
+            return self._new(sizes != [16], out)
+
+        def C_DeriveKey(self, *_args: Any) -> int:  # noqa: N802
+            self.derived += 1
+            return ARGUMENTS
+
+    fake = _Small({AES_GEN: (16, 16)})
+    fake.refuses_keygen = True
+    context: Any = SimpleNamespace(sh=1, raw=through_the_call_layer(fake))
+    extra = {"case_label": "null", "null_data": True, "data_len": 16}
+    _ffi_length_length_params._run_aes_cbc_encrypt_data_malformed(context, extra)
+    assert fake.derived == 1, capsys.readouterr().out
+
+
+def _verify(rs: Any, vector: dict[str, Any]) -> None:
+    test_wycheproof_rsa.test_rsa_wycheproof(rs, "tc1", vector)
+
+
+def _decrypt(rs: Any, vector: dict[str, Any]) -> None:
+    test_wycheproof_rsa_decrypt.test_rsa_pkcs1_decrypt(rs, None, "tc1", vector)
+
+
+def _decrypt_oaep(rs: Any, vector: dict[str, Any]) -> None:
+    test_wycheproof_rsa_oaep.test_rsa_oaep(rs, None, "tc1", vector)
+
+
+@pytest.mark.parametrize("test", [_verify, _decrypt, _decrypt_oaep])
+@pytest.mark.parametrize(("largest", "outcome"), [(2048, "skipped"), (4096, "xfail")])
+def test_a_remembered_refusal_has_the_verdict_of_the_first(
+    monkeypatch: pytest.MonkeyPatch, test: Any, largest: int, outcome: str
+) -> None:
+    """Many vectors share a key. The module is asked once, and its answer counts for all."""
+
+    def provision(rs: Any, *_args: Any, **_kwargs: Any) -> None:
+        _import_rsa(rs)
+
+    for module in (test_wycheproof_rsa_decrypt, test_wycheproof_rsa_oaep):
+        monkeypatch.setattr(module, "provision_rsa_private_key", provision)
+    numbers = {"modulus": "c1" + "35" * 383, "publicExponent": "010001", "privateExponent": "03"}
+    vector = {
+        "msg": "",
+        "sig": "00",
+        "ct": "00",
+        "result": "valid",
+        "_mechanism": RSA_SIGN,
+        "_sha": "SHA-256",
+        "_mgfSha": "SHA-256",
+        "_group": {"publicKey": numbers, "privateKey": numbers},
+    }
+    sizes = dict.fromkeys((RSA_SIGN, int(ck.CKM_RSA_PKCS), OAEP), (2048, largest))
+    fake = _module("refuses_objects", sizes)
+    rs = _Session(fake)
+
+    ends, asked = [], []
+    for _ in range(3):
+        ends.append(_run(lambda session: test(session, vector), rs))
+        asked.append(fake.imports)
+        C.clear()
+
+    assert [each for each, _text in ends] == [outcome] * 3, ends
+    assert asked[0] == asked[2]
 
 
 @pytest.mark.parametrize("told", [(128, 128), (16, 16)])

@@ -332,8 +332,8 @@ def refused_size_never_offered(
 ) -> str | None:
     """The reason of a skip after a test gave an expected failure ``record`` for a key size.
 
-    None if the token announces the size. Only for a refusal that the test calls "advertised but
-    not operational": a test that wants a refusal of the size may expect one certain code.
+    None if the token announces the size. Only for the refusal of a valid request: a test that
+    wants a refusal of the size may expect one certain code.
     """
     refused: RefusedSize | None = getattr(record, REFUSED_SIZE, None)
     if record is None or refused is None:
