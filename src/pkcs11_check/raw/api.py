@@ -262,6 +262,17 @@ _KEY_ARGS: dict[str, tuple[int, ...]] = {
 }
 
 
+#: What a call answers that does not know one of its keys.
+_UNKNOWN_HANDLE = frozenset(
+    {
+        int(CKR_KEY_HANDLE_INVALID),
+        int(CKR_OBJECT_HANDLE_INVALID),
+        int(CKR_UNWRAPPING_KEY_HANDLE_INVALID),
+        int(CKR_WRAPPING_KEY_HANDLE_INVALID),
+    }
+)
+
+
 #: Where the calls that make an object return its handle.
 _NEW_HANDLE_ARGS: dict[str, tuple[int, ...]] = {
     "C_CopyObject": (4,),
@@ -331,6 +342,15 @@ def _asks_for_a_length(name: str, args: tuple[Any, ...]) -> bool:
     """Whether the call only asks how long its output is: an answer proves no more."""
     place = _OUTPUT_ARGS.get(name)
     return place is not None and place < len(args) and not args[place]
+
+
+def _must_have_the_keys(name: str, args: tuple[Any, ...]) -> bool:
+    """Whether every key of the call was made here and has to exist still."""
+    places = _KEY_ARGS.get(name, ())
+    if not places or places[-1] >= len(args):
+        return False
+    session = _handle(args[0])
+    return all(known_state.must_be_there(session, _handle(args[each])) for each in places)
 
 
 def _handle(value: Any) -> int:
@@ -1213,6 +1233,8 @@ class RawPKCS11:
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
         last_call.seen, last_call.work = None if asked is None else (asked, result), work
+        lost = result in _UNKNOWN_HANDLE and _must_have_the_keys(name, args)
+        last_call.lost_a_key = last_call.seen if lost else None
         ckr = _to_ckr(result)
         out_len = _read_out_len(name, args, result) if tracing else None
         if journal_i is not None and self._journal is not None:

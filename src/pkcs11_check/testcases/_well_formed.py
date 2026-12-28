@@ -35,6 +35,7 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rng_evidence import observe_rng_flag
 from pkcs11_check.raw.rv import (
+    MADE_THE_KEY,
     CkrAssertionError,
     ObjectCall,
     SizeAsked,
@@ -47,6 +48,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
     last_call,
+    lost_a_key,
     may_contradict,
     refusal_name,
     same_was_accepted,
@@ -405,11 +407,8 @@ def fail_if_start_contradicts(
             f"{label} was refused with {refusal_name(rv)}; the module accepted the same "
             "request earlier in this run"
         )
-    elif rv == CKR_OBJECT_HANDLE_INVALID:
-        summary = (
-            f"{label} returned {ckr_name(rv)} for the handle of a key that the module "
-            "returned before"
-        )
+    elif rv == CKR_OBJECT_HANDLE_INVALID or lost_a_key(rv, function):
+        summary = f"{label} was refused with {ckr_name(rv)}; {MADE_THE_KEY}"
     else:
         return
     fail_as(

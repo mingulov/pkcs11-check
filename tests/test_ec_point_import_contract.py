@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_OK,
     CKR_PUBLIC_KEY_INVALID,
     CKR_SIGNATURE_INVALID,
@@ -117,6 +118,8 @@ class _Token:
         return int(CKR_OK)
 
     def C_VerifyInit(self, _sh: int, _mech: Any, key: int) -> int:  # noqa: N802
+        if "forgets_the_key" in self.bugs:
+            return int(CKR_KEY_HANDLE_INVALID)
         if self.objects[key]["point"] is None and "lazy" in self.bugs:
             return int(CKR_PUBLIC_KEY_INVALID)
         if self.objects[key]["point"] is None and "late_other_code" in self.bugs:
@@ -244,6 +247,7 @@ def test_raw_point_token_passes(curve: str, kind: str) -> None:
         (("repairs_the_point", "unreadable"), "off_curve", "fail"),
         (("import_broken",), "off_curve", "xfail"),
         (("verify_never_works",), "off_curve", "xfail"),
+        (("forgets_the_key",), "off_curve", "fail"),
         (("curve_unsupported",), "off_curve", "skip"),
     ],
 )

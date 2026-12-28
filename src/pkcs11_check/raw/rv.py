@@ -6,7 +6,8 @@ import hashlib
 import json
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any, NamedTuple
 
 from . import metadata_std
@@ -203,6 +204,11 @@ class CkrAssertionError(AssertionError):
         self._contradicts = did_as_much(work)
         self.unless_worked = None if self._contradicts else work
 
+    def lost_a_key(self) -> None:
+        """The module calls the handle of a key invalid that it made and must still have."""
+        self._contradicts, self.unless_contradicts, self.unless_worked = True, (), None
+        self.may_be_wrong, self.did_before = False, MADE_THE_KEY
+
     def is_more_than_worked(self) -> bool:
         """The module refused a length, and it did the same with less data only, or not at all.
 
@@ -270,6 +276,19 @@ class _LastCall(threading.local):
     work: Work | None = None
     #: It opened or checked data that nobody has shown to be good.
     may_be_wrong: bool = False
+    #: ``seen`` again, if the call used only keys that the module made and must still have, and
+    #: the module calls a handle invalid.
+    lost_a_key: tuple[Asked, int] | None = None
+
+    @contextmanager
+    def kept(self) -> Iterator[None]:
+        """For a call in between: the one before it is still what has to be judged."""
+        before = dict(self.__dict__)
+        try:
+            yield
+        finally:
+            self.__dict__.clear()
+            self.__dict__.update(before)
 
 
 last_call = _LastCall()
@@ -299,6 +318,8 @@ _raised: list[Any] = ["", {}]
 _unwritten: set[Kind] = set()
 #: What `CkrAssertionError.did_before` says of an operation.
 DID_AS_MUCH = "the module did the same operation with as much data earlier in this run"
+#: The same of a key that the module then does not know.
+MADE_THE_KEY = "the module returned the handle of that key before"
 
 #: Codes about the mechanism as a whole, whatever the key.
 _ABOUT_THE_MECHANISM = frozenset({int(CKR_MECHANISM_INVALID), int(CKR_FUNCTION_NOT_SUPPORTED)})
@@ -478,22 +499,32 @@ def _is_said_to_be_good() -> bool:
     return current_claimed_op() is not None
 
 
-def answer_contradicts(rv: int, function: str | None) -> bool:
-    """Whether the last call contradicts an operation that worked, if it returned ``rv``.
+def lost_a_key(rv: int, function: str | None = None) -> bool:
+    """Whether the last call returned ``rv`` for a key that the module made and must still have."""
+    seen = last_call.seen
+    if seen is None or seen[1] != int(rv) or function not in (None, seen[0].function):
+        return False
+    return last_call.lost_a_key is seen
+
+
+def answer_contradicts(rv: int, function: str | None) -> str | None:
+    """What the module did before, if the last call contradicts it and returned ``rv``.
 
     For a test that reads the code itself, and calls it the refusal of a valid request.
     """
+    if lost_a_key(rv, function):
+        return MADE_THE_KEY
     seen, work = last_call.seen, last_call.work
     if seen is None or work is None or seen[1] != int(rv) or int(rv) not in NO_REASON_RVS:
-        return False
+        return None
     if function is not None and function != seen[0].function:
-        return False
+        return None
     if last_call.may_be_wrong and not _is_said_to_be_good():
-        return False
+        return None
     if did_as_much(work):
-        return True
+        return DID_AS_MUCH
     note_assumed_limit(work)
-    return False
+    return None
 
 
 def note_missing(function: str) -> None:
@@ -738,6 +769,8 @@ def expect_rv(
         if work is not None and int(rv) == int(CKR_DATA_LEN_RANGE):
             error.of_length = work
         error.called, error.mechanism = seen[0][:2]
+        if last_call.lost_a_key is seen:
+            error.lost_a_key()
         bits = size_in_bits(seen[0].keys[0]) if seen[0].keys else None
         if bits is not None and error.mechanism is not None:
             error.key_size = SizeAsked(seen[0].function, error.mechanism, None, bits)
@@ -802,6 +835,7 @@ __all__ = [
     "worked_in",
     "Work",
     "answer_contradicts",
+    "lost_a_key",
     "did_as_much",
     "most_data",
     "note_worked",

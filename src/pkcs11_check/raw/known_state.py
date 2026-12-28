@@ -334,6 +334,18 @@ def facts_of(session: int, handle: int) -> ObjectFacts | None:
     return object_facts.get(handle)
 
 
+def must_be_there(session: int, handle: int) -> bool:
+    """Whether ``session`` has to know the object of ``handle``, which a recipe made.
+
+    A logout ends the private session objects and hides the private token objects. Whether the
+    module made an object private is not known if the recipe did not ask for it.
+    """
+    facts = facts_of(session, handle)
+    if facts is None or not made_here(handle):
+        return False
+    return facts.private == 0 or _slot(session) in logins
+
+
 def _slot(session: int | None) -> int | None:
     return sessions[session][0] if session in sessions else None
 

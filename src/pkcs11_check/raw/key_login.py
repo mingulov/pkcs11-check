@@ -98,9 +98,8 @@ def _reads_true(raw: Any, session: int, key: int) -> bool:
     asked = CK_ATTRIBUTE(
         CKA_ALWAYS_AUTHENTICATE, ctypes.cast(ctypes.byref(value), ctypes.c_void_p), 1
     )
-    seen = last_call.seen, last_call.work
-    rv = raw.C_GetAttributeValue(session, key, ctypes.byref(asked), 1)
-    last_call.seen, last_call.work = seen  # the refusal is still what has to be judged
+    with last_call.kept():
+        rv = raw.C_GetAttributeValue(session, key, ctypes.byref(asked), 1)
     return bool(rv == CKR_OK and asked.ulValueLen == 1 and value.value)
 
 

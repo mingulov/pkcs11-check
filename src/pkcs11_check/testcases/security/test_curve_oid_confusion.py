@@ -71,6 +71,7 @@ from pkcs11_check.testcases._key_on_no_curve import (
     use_key_on_no_curve,
     verify_ecdsa,
 )
+from pkcs11_check.testcases._key_use import fail_if_key_is_unknown
 from pkcs11_check.testcases._well_formed import EC_PUBLIC_KEY, judge_valid_start, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -362,7 +363,9 @@ class TestMalformedECPoint:
         finally:
             destroy_quietly(rs.raw, rs.sh, control)
         if verified != CKR_OK:
-            if init == CKR_OK:
+            if init != CKR_OK:
+                fail_if_key_is_unknown(init, "EC public key", "C_VerifyInit", mechanism="CKM_ECDSA")
+            else:
                 fail_if_code_calls_invalid(
                     verified,
                     "C_Verify",

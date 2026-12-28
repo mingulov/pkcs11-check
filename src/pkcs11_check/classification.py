@@ -30,7 +30,6 @@ from typing import Any, Literal, NamedTuple, NoReturn, cast
 import pytest
 
 from pkcs11_check.raw.rv import (
-    DID_AS_MUCH,
     CkrAssertionError,
     SizeAsked,
     answer_contradicts,
@@ -572,30 +571,29 @@ def classify(
         raise_for_record(rec)
 
 
-def _contradicts(refused: BaseException | None, actual: object, operation: str | None) -> bool:
-    """Whether the refusal being judged is one of a request that the module accepted before."""
+def _contradicts(
+    refused: BaseException | None, actual: object, operation: str | None
+) -> str | None:
+    """What the module did before, if the refusal being judged contradicts it."""
     # A vector that has to be refused, or may be: its data are no good data.
     wrong_data = _active_operation is not None and not _active_expect_success
     if not isinstance(refused, CkrAssertionError) and isinstance(actual, int):
         if wrong_data:
-            return False
+            return None
         by_name = operation is not None and operation.startswith("C_")
         return answer_contradicts(int(actual), operation if by_name else None)
-    if not getattr(refused, "wanted_ok", False):
-        return False
+    if not isinstance(refused, CkrAssertionError) or not refused.wanted_ok:
+        return None
     if isinstance(actual, int):
-        if int(actual) != getattr(refused, "rv", None):
-            return False
+        if int(actual) != refused.rv:
+            return None
     # Without a code the record may be about another call than the one that was refused.
-    elif operation is not None and operation not in (
-        getattr(refused, "operation", None),
-        getattr(refused, "called", None),
-    ):
-        return False
-    if wrong_data and isinstance(refused, CkrAssertionError):
+    elif operation is not None and operation not in (refused.operation, refused.called):
+        return None
+    if wrong_data:
         refused.had_wrong_data()
     # Last, because the verdict relies on the answer from here on.
-    return bool(getattr(refused, "contradicts", False))
+    return refused.did_before if refused.contradicts else None
 
 
 def _code_of(refused: BaseException | None, actual: object) -> tuple[int, str | None] | None:
@@ -643,10 +641,10 @@ def record_as(
     if operation is None:
         operation = _active_operation
     refused = sys.exc_info()[1]
-    if reason == "not_operational" and _contradicts(refused, actual, operation):
+    before = _contradicts(refused, actual, operation) if reason == "not_operational" else None
+    if before is not None:
         # "Advertised but not operational" is not what happened, whichever helper says it.
         reason, kind = "self_contradiction", "lifecycle"
-        before = refused.did_before if isinstance(refused, CkrAssertionError) else DID_AS_MUCH
         summary = f"{summary or label}; {before}"
     outcome, severity = derive_verdict(reason, kind)
     code, function = (outcome == "xfail" and _code_of(refused, actual)) or (None, None)
