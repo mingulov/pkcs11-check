@@ -51,7 +51,8 @@ def test_publish_verify_is_bounded_and_waits_for_the_exact_ci_condition(path: Pa
     """Both publishers wait for the exact push CI run through GitHub's CLI."""
     verify = _workflow(path)["jobs"]["verify"]
 
-    assert verify["timeout-minutes"] == "35"
+    # The CI of main takes about 30 minutes, and longer if its jobs wait for a machine.
+    assert verify["timeout-minutes"] == "75"
     assert verify["permissions"] == {"contents": "read", "actions": "read"}
     gate = next(
         step for step in verify["steps"] if step.get("name") == "Require green CI on this commit"

@@ -33,7 +33,8 @@ module=/usr/lib64/pkcs11/libsofthsm2.so
 "$python" -c 'import sys; assert sys.byteorder == "big"'
 
 # The meta tests of layouts, byte order and memory. One test that is left out would compile
-# cryptography, and the other one only reads the source.
+# cryptography, and the other one only reads the source. None of them uses hypothesis. Its plugin
+# would import it at the end, and that takes longer here than a worker of xdist has to finish.
 meta="$(mktemp -d)/meta.xml"
 "$python" -m pytest \
     tests/test_{raw_pack,raw_pack_mechanisms,attribute_encoding_contract,ckr_ctypes_abi}.py \
@@ -43,7 +44,7 @@ meta="$(mktemp -d)/meta.xml"
     --deselect tests/test_raw_pack.py::test_sdist_and_wheel_ship_generated_raw_modules_without_the_vendored_header \
     --deselect tests/test_same_object.py::test_no_test_destroys_search_results_unseen \
     -q -rs --tb=short --timeout=600 -o addopts= -n 4 --dist=loadfile --max-worker-restart=0 \
-    --junitxml="$meta"
+    -p no:hypothesispytest --junitxml="$meta"
 "$python" scripts/check_run_floor.py "$meta" 1000
 
 # Functional tests with SoftHSM2, without test vectors. SoftHSM2 passes all of them, except for the

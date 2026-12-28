@@ -99,7 +99,7 @@ def test_testpypi_verify_validates_the_candidate_and_its_stable_base() -> None:
     workflow = _workflow()
     verify = workflow["jobs"]["verify"]
 
-    assert verify["timeout-minutes"] == "35"
+    assert verify["timeout-minutes"] == "75"
     assert verify["permissions"] == {"contents": "read", "actions": "read"}
     assert verify["outputs"] == {
         "version": "${{ steps.candidate.outputs.version }}",
