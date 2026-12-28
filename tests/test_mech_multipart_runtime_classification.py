@@ -91,7 +91,7 @@ def test_multipart_encrypt_runtime_reject_is_xfail(
         )
 
     monkeypatch.setattr(mech_multipart, "generate_key_for_encrypt", lambda *_args: (1, None))
-    monkeypatch.setattr(mech_multipart, "get_test_plaintext_bytes", lambda: b"0" * 32)
+    monkeypatch.setattr(mech_multipart, "_PLAINTEXT", b"0" * 32)
     monkeypatch.setattr(mech_multipart, "make_mech_param", lambda _entry: None)
     monkeypatch.setattr(mech_multipart, "encrypt_single", lambda *_args, **_kwargs: b"1" * 32)
     monkeypatch.setattr(mech_multipart, "encrypt_multipart", _encrypt_multipart_reject)
@@ -116,7 +116,7 @@ def test_multipart_decrypt_runtime_reject_is_xfail(
         )
 
     monkeypatch.setattr(mech_multipart, "generate_key_for_encrypt", lambda *_args: (1, None))
-    monkeypatch.setattr(mech_multipart, "get_test_plaintext_bytes", lambda: b"0" * 32)
+    monkeypatch.setattr(mech_multipart, "_PLAINTEXT", b"0" * 32)
     monkeypatch.setattr(mech_multipart, "make_mech_param", lambda _entry: b"iv" * 8)
     monkeypatch.setattr(mech_multipart, "encrypt_single", lambda *_args, **_kwargs: b"1" * 32)
     monkeypatch.setattr(mech_multipart, "decrypt_multipart", _decrypt_multipart_reject)
@@ -141,7 +141,7 @@ def test_multipart_encrypt_aead_reference_retries_buffer_too_small(
         return b"1" * 48
 
     monkeypatch.setattr(mech_multipart, "generate_key_for_encrypt", lambda *_args: (1, None))
-    monkeypatch.setattr(mech_multipart, "get_test_plaintext_bytes", lambda: b"0" * 32)
+    monkeypatch.setattr(mech_multipart, "_PLAINTEXT", b"0" * 32)
     monkeypatch.setattr(mech_multipart, "make_mech_param", lambda _entry: b"gcm")
     monkeypatch.setattr(mech_multipart, "encrypt_single", _encrypt_single)
     monkeypatch.setattr(mech_multipart, "decrypt_multipart", lambda *_args, **_kwargs: b"0" * 32)
@@ -233,7 +233,7 @@ def _run_ciphertext_check(
         raise _refused(bad)
 
     monkeypatch.setattr(mech_multipart, "generate_key_for_encrypt", lambda *_: (1, None))
-    monkeypatch.setattr(mech_multipart, "get_test_plaintext_bytes", lambda: _TEXT)
+    monkeypatch.setattr(mech_multipart, "_PLAINTEXT", _TEXT)
     monkeypatch.setattr(mech_multipart, "encrypt_multipart", lambda *_a, **_k: multi)
     monkeypatch.setattr(mech_multipart, "encrypt_single", lambda *_a, **_k: b"one-shot")
     monkeypatch.setattr(mech_multipart, "decrypt_single", decrypt)
@@ -340,3 +340,47 @@ def test_the_text_names_the_function_that_signed(monkeypatch: pytest.MonkeyPatch
     assert _check_verification(monkeypatch, lambda _parts, _signature: False) == "fail"
     (record,) = classification.get_records()
     assert "from C_SignFinal of this module" in str(record.summary)
+
+
+@pytest.mark.parametrize("wrong_from", [3, 4, None])
+@pytest.mark.parametrize("direction", ["encrypt", "decrypt", "encrypt, then decrypt"])
+def test_a_cipher_that_is_wrong_from_the_third_part_on_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    direction: str,
+    wrong_from: int | None,
+) -> None:
+    """The fake cipher adds 1 to each byte. In parts of whole blocks, two parts are right."""
+
+    def shifted(data: bytes, by: int) -> bytes:
+        return bytes((byte + by) % 256 for byte in data)
+
+    def in_parts(parts: list[bytes], by: int) -> bytes:
+        assert all(len(part) % 16 == 0 for part in parts)
+        right = len(parts) if wrong_from is None else wrong_from - 1
+        return shifted(b"".join(parts[:right]), by) + bytes(len(b"".join(parts[right:])))
+
+    def patch(name: str, function: Callable[..., Any]) -> None:
+        monkeypatch.setattr(mech_multipart, name, function)
+
+    patch("generate_key_for_encrypt", lambda *_: (1, None))
+    patch("make_mech_param", lambda _entry: None if direction == "encrypt" else b"iv")
+    patch("encrypt_single", lambda *args, **_: shifted(args[4], 1))
+    patch("decrypt_single", lambda *args, **_: shifted(args[4], -1))
+    patch("encrypt_multipart", lambda *args, **_: in_parts(args[4], 1))
+    patch("decrypt_multipart", lambda *args, **_: in_parts(args[4], -1))
+    patch("destroy_quietly", lambda *_: None)
+    tests = mech_multipart.TestMultipartEncrypt()
+    entry = _encrypt_entry(deterministic=direction == "encrypt")
+
+    def run() -> None:
+        if direction == "encrypt, then decrypt":
+            tests.test_multipart_ciphertext_decrypts(_session(), entry)
+        else:
+            tests.test_streaming_equals_single(_session(), entry, request)
+
+    if wrong_from is None:
+        run()
+    else:
+        with pytest.raises(AssertionError, match="multipart"):
+            run()

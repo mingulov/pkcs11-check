@@ -45,7 +45,6 @@ from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
     generate_key_for_encrypt,
     generate_key_for_sign,
-    get_test_plaintext_bytes,
     make_mech_param,
     make_mech_param_or_skip,
 )
@@ -71,6 +70,18 @@ except ImportError:
     pass
 
 
+#: Four blocks of 16 bytes, no two alike.
+_PLAINTEXT = bytes(range(64))
+
+
+def _in_parts(data: bytes) -> list[bytes]:
+    """``data`` in parts of one block of 16 bytes: some modules are wrong from the third part on.
+
+    `test_cipher_in_parts` has parts of other sizes, which not every module takes.
+    """
+    return [data[start : start + 16] for start in range(0, len(data), 16)]
+
+
 class TestMultipartEncrypt:
     """Compare multipart and one-shot operations of each supported recipe."""
 
@@ -94,7 +105,7 @@ class TestMultipartEncrypt:
         dec_key_handle = dec_key if dec_key is not None else enc_key
 
         try:
-            plaintext = get_test_plaintext_bytes()
+            plaintext = _PLAINTEXT
             mech_param = make_mech_param(entry)
             if mech_param == "SKIP":
                 pytest.skip(f"{entry.mech_name}: cannot build mech param generically")
@@ -114,7 +125,7 @@ class TestMultipartEncrypt:
 
             if compare_encrypt:
                 # Multi-part must produce identical ciphertext
-                chunks = [plaintext[: len(plaintext) // 2], plaintext[len(plaintext) // 2 :]]
+                chunks = _in_parts(plaintext)
                 try:
                     ct_multi = encrypt_multipart(
                         rs.raw, rs.sh, enc_key, mech_id, chunks, mech_param=mech_param
@@ -149,10 +160,7 @@ class TestMultipartEncrypt:
                         rs.sh,
                         dec_key_handle,
                         mech_id,
-                        [
-                            one_shot_ct[: len(one_shot_ct) // 2],
-                            one_shot_ct[len(one_shot_ct) // 2 :],
-                        ],
+                        _in_parts(one_shot_ct),
                         mech_param=mech_param,
                     )
                 except AssertionError as exc:
@@ -200,8 +208,7 @@ class TestMultipartEncrypt:
             pytest.skip(f"{name}: test_streaming_equals_single compares the ciphertext")
 
         enc_key, dec_key = generate_key_for_encrypt(rs, entry, config)
-        mech, plaintext = CKM(entry.mech_id), get_test_plaintext_bytes()
-        half = len(plaintext) // 2
+        mech, plaintext = CKM(entry.mech_id), _PLAINTEXT
 
         def decrypt(ciphertext: bytes) -> bytes:
             key = enc_key if dec_key is None else dec_key
@@ -214,7 +221,7 @@ class TestMultipartEncrypt:
                     rs.sh,
                     enc_key,
                     mech,
-                    [plaintext[:half], plaintext[half:]],
+                    _in_parts(plaintext),
                     mech_param=mech_param,
                 )
             except AssertionError as exc:
