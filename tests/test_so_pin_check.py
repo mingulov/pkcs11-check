@@ -12,6 +12,7 @@ import subprocess
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,6 +27,7 @@ from pkcs11_check.core.doctor_probe import LoginProbe, probe_login
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.bootstrap import TargetNotConfirmedError
 from pkcs11_check.raw.rv import ckr_name
 from tests._plain_cli_runner import PlainCliRunner
 from tests.test_write_protection import PROTECTED, SLOT, LoginToken
@@ -63,6 +65,29 @@ def _probe(monkeypatch: pytest.MonkeyPatch, token: _Token, pin: bytes = b"1234")
 
 _USER_LOGIN = [(USER, b"1234"), "logout"]
 _SO_LOGIN = (SO, SO_PIN.encode())
+
+
+@pytest.mark.parametrize("found", ["the token of before", "a new token", None])
+def test_no_pin_goes_to_a_token_that_took_the_place_of_another(
+    monkeypatch: pytest.MonkeyPatch, found: str | None
+) -> None:
+    token = _Token()
+    _probe(monkeypatch, token)
+    token.said.clear()
+    read = SimpleNamespace(identity=found)
+    monkeypatch.setattr("pkcs11_check.core.target_binding.read_token", lambda *_a, **_k: read)
+
+    def probe() -> LoginProbe:
+        return probe_login(
+            Path("m.so"), "auto", 0, b"1234", expected_identity="the token of before"
+        )
+
+    if found == "the token of before":
+        assert probe() == LoginProbe("ok") and token.said == _USER_LOGIN
+    else:
+        with pytest.raises(TargetNotConfirmedError, match="another token"):
+            probe()
+        assert token.said == []
 
 
 def test_a_right_so_pin_costs_one_login_after_the_user_left(

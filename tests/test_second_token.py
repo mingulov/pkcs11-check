@@ -126,6 +126,7 @@ class _Demo:
     def __init__(self) -> None:
         self.preflights: list[tuple[Any, int]] = []
         self.logins: list[tuple[int, bytes, bytes | None]] = []
+        self.expected: list[str | None] = []
         self.runs: list[dict[str, Any]] = []
         self.selections: list[dict[str, Any]] = []
         self.second: dict[str, Any] = {}
@@ -150,6 +151,7 @@ class _Demo:
 
     def login(self, _module: Path, **options: Any) -> LoginProbe:
         self.logins.append((options["expected_slot_id"], options["pin"], options.get("so_pin")))
+        self.expected.append(options.get("expected_identity"))
         return LoginProbe(self.refused.get(options["expected_slot_id"], "ok"), "demo")
 
     def run(self, _units: Any, pytest_args: list[str], **options: Any) -> int:
@@ -207,6 +209,7 @@ def test_the_second_token_is_looked_up_tried_once_and_named(
     assert result.exit_code == 0, result.output
     assert demo.preflights == [(0, 0), (1 if by == "slot" else _URI, 2)]
     assert demo.logins == [(70, b"1111", None), (71, b"2222", None)]
+    assert demo.expected[-1] == "token 1", "the PIN is for the token that was found"
     (run,) = demo.runs
     assert run["env"]["P11TEST_OTHER_SLOT"] == selector
     assert run["env"]["P11TEST_OTHER_PIN"] == "2222" and run["env"]["P11TEST_PIN"] == "1111"
@@ -314,12 +317,39 @@ def test_every_worker_has_a_second_token_of_its_own(
     assert result.exit_code == 0, result.output
     assert demo.preflights == [(0, 0), (2, 2), (1, 4), (3, 6)]
     assert demo.logins == [(71, b"2222", None), (73, b"3333", None)]
+    assert demo.expected == ["token 1", "token 3"]
     (run,) = demo.runs
     one, two = run["workers"]
     assert (one.env["P11TEST_OTHER_SLOT"], one.env["P11TEST_OTHER_PIN"]) == ("1", "2222")
     assert (two.env["P11TEST_OTHER_SLOT"], two.env["P11TEST_OTHER_PIN"]) == ("3", "3333")
     assert two.description["second_token"] == {"slot_index": 3, "selected_by": "slot"}
     assert "PIN_A2" not in run["env"] and "Second tokens: a slot 1, b slot 3" in result.output
+
+
+@pytest.mark.parametrize("destructive", [False, True])
+def test_the_so_pins_of_the_second_tokens_need_no_so_pin_of_the_first(
+    demo: _Demo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, destructive: bool
+) -> None:
+    for name, pin in (("PIN_A2", "2222"), ("PIN_B2", "3333"), ("SO_A2", "7777"), ("SO_B2", "8888")):
+        monkeypatch.setenv(name, pin)
+    text = _LIST % 3
+    for name in ("A2", "B2"):
+        text = text.replace(f'"PIN_{name}"', f'"PIN_{name}"\nother_so_pin_env = "SO_{name}"')
+    result = _test(*_workers(tmp_path, text), *(["--destructive"] if destructive else []))
+    assert result.exit_code == 0, result.output
+    sent = (b"7777", b"8888") if destructive else (None, None)
+    assert demo.logins == [(71, b"2222", sent[0]), (73, b"3333", sent[1])]
+
+
+def test_the_pin_of_a_worker_is_for_the_token_that_was_found(
+    demo: _Demo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("P11TEST_PIN", "1111")
+    text = '[[worker]]\nid = "a"\nslot = 1\n[[worker]]\nid = "b"\nslot = 3\n'
+    result = _test(*_workers(tmp_path, text))
+    assert result.exit_code == 0, result.output
+    assert demo.logins == [(71, b"1111", None), (73, b"1111", None)]
+    assert demo.expected == ["token 1", "token 3"]
 
 
 @pytest.mark.parametrize("place", [0, 1])

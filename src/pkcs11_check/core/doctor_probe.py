@@ -235,11 +235,13 @@ def probe_login(
     so_pin: bytes = b"",
     fresh_public_session: bool = False,
     expected_slot_id: int | None = None,
+    expected_identity: str | None = None,
 ) -> LoginProbe:
     """Open the session that the tests use and attempt a single C_Login, mapping the result.
 
     Without a PIN only the session is tried. With ``so_pin`` a single login as security
-    officer follows, unless the user PIN was refused.
+    officer follows, unless the user PIN was refused. No PIN is sent if the token is not the
+    one of ``expected_identity`` (``fresh_public_session`` does not look at it).
     """
     from pkcs11_check.raw.api import RawPKCS11
     from pkcs11_check.raw.bootstrap import (
@@ -248,6 +250,7 @@ def probe_login(
         resolve_slot_id,
         session_handle_output,
         slot_positions,
+        target_not_confirmed,
     )
     from pkcs11_check.raw.types_std import (
         CK_NOTIFY,
@@ -290,6 +293,14 @@ def probe_login(
         assert slot_id is not None
         if expected_slot_id is not None and slot_id != expected_slot_id:
             return LoginProbe("error", "Selected slot changed since discovery; reselect the token.")
+        if expected_identity is not None:
+            from pkcs11_check.core.target_binding import read_token
+
+            if read_token(raw, slot_id, with_slot_info=False).identity != expected_identity:
+                raise target_not_confirmed(
+                    "another token is in the slot now, or its label and serial number "
+                    "could not be read; no PIN was sent"
+                )
         sess = session_handle_output()
         kind = "read/write"
         rv = raw.C_OpenSession(
@@ -430,12 +441,14 @@ def run_login_probe_subprocess(
     fresh_public_session: bool = False,
     expected_slot_id: int | None = None,
     target_binding: str | None = None,
+    expected_identity: str | None = None,
     so_pin: bytes = b"",
 ) -> LoginProbe:
     """Run the login probe in a fresh subprocess (crash survival).
 
     ``target_binding`` makes the child re-confirm a URI selection before it opens
-    a session.
+    a session. ``expected_identity`` does it for a slot number: it is the digest of the
+    token information that the preflight found there.
 
     ``counters`` engages counter collection for the probe child (the
     test-path U1 probe, preflight unit / attempt 1); ``None`` (doctor)
@@ -461,6 +474,8 @@ def run_login_probe_subprocess(
     ]
     if expected_slot_id is not None:
         cmd.extend(["--expected-slot-id", str(expected_slot_id)])
+    if expected_identity is not None:
+        cmd.extend(["--expected-identity", expected_identity])
     if fresh_public_session:
         cmd.append("--fresh-public-session")
     # Output goes to files, so a process that the module leaves behind cannot
@@ -568,6 +583,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--slot", type=int, default=0)
     parser.add_argument("--fresh-public-session", action="store_true")
     parser.add_argument("--expected-slot-id", type=int)
+    parser.add_argument("--expected-identity")
     return parser.parse_args()
 
 
@@ -586,6 +602,7 @@ def main() -> None:
             pin=pin,
             fresh_public_session=args.fresh_public_session,
             expected_slot_id=args.expected_slot_id,
+            expected_identity=args.expected_identity,
             so_pin=so_pin,
         )
     except TargetNotConfirmedError as exc:
