@@ -258,10 +258,10 @@ def _ended_early_lines(view: dict[str, Any]) -> Iterator[str]:
     if not ended:
         return
     yield f"{len(ended)} test process(es) ended early, by a crash, a kill or a timeout:"
-    for item in ended:
-        node = item["node"]
+    for (node, timeout), times in Counter((i["node"], i["timeout"]) for i in ended).items():
         name = "no test was running" if node is None else json.dumps(testcases_tail(node))
-        yield f"  {name}{' (timeout)' if item['timeout'] else ''}"
+        notes = ["timeout"] * bool(timeout) + [f"{times} times"] * (times > 1)
+        yield f"  {name}{f' ({", ".join(notes)})' if notes else ''}"
 
 
 def _discovery_lines(view: dict[str, Any], *, compact: bool) -> Iterator[str]:
