@@ -30,7 +30,7 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
-from pkcs11_check.raw.bootstrap import close_session_quietly, login_user
+from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, logout_quietly
 from pkcs11_check.raw.bootstrap import open_session as raw_open_session
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
@@ -294,6 +294,6 @@ def so_session(rs: Any, p11_config: Any, *, rw: bool = True) -> Iterator[int]:
         expect_rv(rv, CKR_OK)
         yield sh
     finally:
-        rs.raw.C_Logout(sh)
+        logout_quietly(rs.raw, sh)
         if not own:
             close_session_quietly(rs.raw, sh)

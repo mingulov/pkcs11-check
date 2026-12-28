@@ -10,8 +10,13 @@ errors while the suite stays green.
 
 from __future__ import annotations
 
+import ast
+import importlib
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 from pkcs11_check._plugin_report_attach import _convert_missing_function_to_skip
 
@@ -100,3 +105,49 @@ def test_missing_excinfo_is_untouched() -> None:
     _convert_missing_function_to_skip(report, call)
 
     assert report.outcome == "failed"
+
+
+class _WithoutLogout:
+    """corePKCS11 has no C_Logout; the call layer then raises what `raw/api.py` raises."""
+
+    def C_Logout(self, _session: int) -> int:  # noqa: N802
+        raise AttributeError("C_Logout not available in this module")
+
+
+@pytest.mark.parametrize("name", ("test_session_state_machine", "test_access_levels"))
+def test_a_cleanup_without_logout_keeps_the_finding(name: str) -> None:
+    """The report named only the missing C_Logout, not that an SO login was accepted."""
+    module = importlib.import_module(f"pkcs11_check.testcases.{name}")
+    with pytest.raises(pytest.fail.Exception, match="the finding"):
+        try:
+            pytest.fail("the finding")
+        finally:
+            module._logout_safe(_WithoutLogout(), 1)
+
+
+def _logs_out(block: list[ast.stmt]) -> list[int]:
+    calls = (node for statement in block for node in ast.walk(statement))
+    return [
+        node.lineno
+        for node in calls
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "C_Logout"
+    ]
+
+
+def test_no_cleanup_calls_logout_directly() -> None:
+    """`logout_quietly` does not replace a finding when the module has no C_Logout.
+
+    Probes run in a process of their own, and their reader knows a missing function.
+    """
+    import pkcs11_check.testcases as testcases
+
+    root = Path(testcases.__path__[0])
+    found = [
+        f"{path.relative_to(root)}:{line}"
+        for path in sorted(root.rglob("*.py"))
+        if "_probes" not in path.parts
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Try)
+        for line in _logs_out(node.finalbody)
+    ]
+    assert found == []

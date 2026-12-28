@@ -32,6 +32,7 @@ from pkcs11_check.classification import (
 )
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
+    logout_quietly,
     usual_flags,
 )
 from pkcs11_check.raw.bootstrap import (
@@ -239,9 +240,7 @@ def _login_user_raw(raw: Any, sh: int, pin_bytes: bytes | None) -> None:
 
 def _logout_safe(raw: Any, sh: int) -> None:
     """Logout ignoring not-logged-in or closed-session errors."""
-    rv = raw.C_Logout(sh)
-    # Silently accept any error -- just cleaning up
-    _ = rv
+    logout_quietly(raw, sh)
 
 
 def _cleanup_owned_token_object(
