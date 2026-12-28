@@ -38,6 +38,10 @@ def multiply(scalar: int, point: Point) -> Point:
     return result
 
 
+def _number(encoded: bytes) -> int:
+    return int.from_bytes(encoded, "little")  # spec-mandated-le: RFC 8032 section 5.1
+
+
 def encode(point: Point) -> bytes:
     x, y = point
     return (y | (x & 1) << 255).to_bytes(32, "little")
@@ -45,7 +49,7 @@ def encode(point: Point) -> bytes:
 
 def decode(encoded: bytes) -> Point | None:
     """The point, or None if these bytes are the encoding of no point."""
-    value = int.from_bytes(encoded, "little")
+    value = _number(encoded)
     sign, y = value >> 255, value & ((1 << 255) - 1)
     if len(encoded) != 32 or y >= _P:
         return None
@@ -66,10 +70,10 @@ BASE: Point = _BASE
 def valid_ed25519ctx(public: bytes, message: bytes, signature: bytes, context: bytes) -> bool:
     """Whether this is a signature of the message with exactly this context, maybe empty."""
     key, commitment = decode(public), decode(signature[:32])
-    answer = int.from_bytes(signature[32:], "little")
+    answer = _number(signature[32:])
     if key is None or commitment is None or len(signature) != 64 or answer >= ORDER:
         return False
     prefix = _DOMAIN + bytes((0, len(context))) + context
     digest = hashlib.sha512(prefix + signature[:32] + public + message).digest()
-    challenge = int.from_bytes(digest, "little") % ORDER
+    challenge = _number(digest) % ORDER
     return multiply(answer, BASE) == add(commitment, multiply(challenge, key))
