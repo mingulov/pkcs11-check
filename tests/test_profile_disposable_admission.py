@@ -163,6 +163,18 @@ def _native_child(
         else []
     )
     native = json.loads(attempts.read_text(encoding="utf-8")) if attempts.exists() else {}
+    # The reader and the requirements of an application count a result only if it is known how it
+    # was checked.
+    unknown = {
+        value["oracle"]["id"]
+        for event in events
+        for name, value in event.get("user_properties", ())
+        if name == "pkcs11_characterization_v2"
+        and value["oracle"]
+        and value["oracle"]["comparison"] == "match"
+        and "check_method" not in value["parameters"]
+    }
+    assert unknown == set()
     return child, events, native.get("totals", {}), native.get("cases", {})
 
 

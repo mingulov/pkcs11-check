@@ -180,21 +180,25 @@ wherever you want the files created.
 
 ### Profile a configured test module
 
-`pkcs11-check profile --list` previews dedicated measurements without a provider.
-On an authorized, already configured test module, `pkcs11-check profile` writes
-native run evidence. `pkcs11-check-report profile --report report.jsonl` reads
-that evidence offline as a Provider Behavior Profile. See the [Profile
-guide](https://github.com/mingulov/pkcs11-check/blob/main/docs/profile.md)
-for run options and interpretation limits.
+A profile shows what a module does with each mechanism: which results are right,
+wrong or refused. `pkcs11-check-report` reads it later without the module. The
+[profile guide](https://github.com/mingulov/pkcs11-check/blob/main/docs/profile.md)
+starts with four commands.
 
-A first run on a test token, with no PIN and a small fixed sample:
+A first look at a test token, with no PIN and a small fixed sample:
 
 ```bash
 pkcs11-check profile --quick --module /usr/lib/softhsm/libsofthsm2.so \
     --slot 0 --pin '' --run-dir my-profile
-pkcs11-check-report profile --report my-profile/report.jsonl \
-    --results-json my-profile/results.json \
-    --selection my-profile/profile-selection.json
+pkcs11-check-report profile --summary --report my-profile
+```
+
+The full profile of a test token creates session objects and takes one to
+three minutes with most software modules. It takes the PIN from `P11TEST_PIN`:
+
+```bash
+pkcs11-check profile --disposable --module /usr/lib/softhsm/libsofthsm2.so \
+    --slot 0 --run-dir my-full-profile
 ```
 
 With a profile of two versions of a module, `pkcs11-check-report profile

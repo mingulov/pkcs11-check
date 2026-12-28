@@ -143,7 +143,7 @@ def short_result(report: Path) -> Iterator[str]:
         yield (
             f"Pairs of a mechanism and an operation: {pairs['measured']} measured, "
             f"{pairs['independently_matched']} right by an independent check, "
-            f"{pairs['round_trip_only']} right in a round trip only, "
+            f"{pairs['matched'] - pairs['independently_matched']} right by a weaker check only, "
             f"{pairs['mismatched']} wrong, {pairs['refused_or_rejected']} refused or rejected"
         )
     yield from _wrong_results(data)

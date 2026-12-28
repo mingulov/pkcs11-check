@@ -63,6 +63,7 @@ def test_generated_ec_keypair_signs_under_its_own_public_key(
         operation="C_GenerateKeyPair",
         mechanism=CKM_EC_KEY_PAIR_GEN,
         parameters={
+            "check_method": "independent_implementation",
             "key_bits": curve.key_size,
             "key_usage": "sign-verify",
             "curve": curve_name,

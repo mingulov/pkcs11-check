@@ -584,7 +584,7 @@ def test_a_run_ends_with_its_result_in_a_few_lines(tmp_path):
     )
     assert list(short_result(log)) == [
         "Pairs of a mechanism and an operation: 3 measured, 1 right by an independent check, "
-        "0 right in a round trip only, 1 wrong, 1 refused or rejected",
+        "0 right by a weaker check only, 1 wrong, 1 refused or rejected",
         "Wrong results",
         "  CKM_TLS_KDF CKF_DERIVE: 1 wrong, 0 right, checked through C_Encrypt",
         f"    {CASE}",
