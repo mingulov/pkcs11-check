@@ -684,3 +684,18 @@ class TestU1Threading:
         assert isinstance(engaged, PreflightCounters)
         assert engaged.unit == PREFLIGHT_UNIT
         assert engaged.attempt == 1
+
+
+@pytest.mark.parametrize("closing", ["C_Finalize", None])
+def test_a_text_of_the_module_without_a_line_end_hides_no_answer(
+    capsys: pytest.CaptureFixture[str], closing: str | None
+) -> None:
+    """The answer before C_Finalize would count, as if that call had not returned."""
+    from pkcs11_check.core import doctor_probe
+
+    doctor_probe._write(doctor_probe.LoginProbe("ok", ""), closing="C_Finalize")
+    print("closing now", end="")
+    doctor_probe._write(doctor_probe.LoginProbe("ok", ""), closing=closing)
+    answer, in_finalize = doctor_probe._last_answer(capsys.readouterr().out, 0)
+    assert answer is not None and answer.status == "ok"
+    assert in_finalize is (closing is not None)

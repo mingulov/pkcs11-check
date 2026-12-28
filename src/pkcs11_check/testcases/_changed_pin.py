@@ -293,6 +293,8 @@ class ChangedPin:
         tried: list[str] = []
         finding: CkrAssertionError | None = None
         if self._new_works:
+            self._now = self._maybe()  # if the test ends within this call
+            changed_pins.note(self._now)
             try:
                 set_pin(self._rs.raw, sh, self.new, self._old)
             except CkrAssertionError as exc:

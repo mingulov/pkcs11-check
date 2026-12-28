@@ -329,12 +329,32 @@ def test_only_the_third_part_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None
 def test_a_poor_code_for_a_wrong_signature_is_an_expected_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def verify(_parts: list[bytes], signature: bytes) -> bool:
-        if signature == b"0000":
+    signed: list[list[bytes]] = []
+
+    def verify(parts: list[bytes], signature: bytes) -> bool:
+        signed.append(parts)
+        if signature == b"0000" and parts == signed[0]:
             return True
         raise CkrAssertionError("refused", int(CKR_GENERAL_ERROR), "C_VerifyFinal")
 
     assert _check_verification(monkeypatch, verify) == "xfail"
+    assert len(signed) == 6
+    assert len(classification.get_records()) == 1  # five wrong signatures got the same code
+
+
+def test_a_poor_code_does_not_hide_a_part_that_is_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second part counts neither in the signature nor in its check."""
+    signed: list[list[bytes]] = []
+
+    def verify(parts: list[bytes], signature: bytes) -> bool:
+        signed.append(parts)
+        if signature == b"0000" and parts[:1] + parts[2:] == signed[0][:1] + signed[0][2:]:
+            return True
+        raise CkrAssertionError("refused", int(CKR_GENERAL_ERROR), "C_VerifyFinal")
+
+    assert _check_verification(monkeypatch, verify) == "fail"
+    assert len(signed) == 4  # the genuine one, one with another bit, and two other parts
+    assert [r.reason for r in classification.get_records()][-1] == "accepted_invalid"
 
 
 @pytest.mark.parametrize("roundtrip", [False, True])

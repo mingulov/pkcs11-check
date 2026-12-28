@@ -671,7 +671,8 @@ def main() -> None:
 def _write(result: LoginProbe, closing: str | None = None) -> None:
     """One line for the parent, at once: the module may end the process in the next step."""
     line = asdict(result) if closing is None else {**asdict(result), "closing": closing}
-    sys.stdout.write(json.dumps(line) + "\n")
+    # On a line of its own, also after a text of the module that has no line end.
+    sys.stdout.write("\n" + json.dumps(line) + "\n")
     sys.stdout.flush()
 
 

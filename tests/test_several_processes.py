@@ -169,7 +169,9 @@ class _Module(ObjectStore):
     def C_GenerateRandom(self, _session: int, out: Any, size: int) -> int:  # noqa: N802
         if self._is("no numbers for others") and self is not self.token.modules[0]:
             return int(CKR_DEVICE_ERROR)
-        same = self._is("the same start of the generator") or (
+        if "numbers after a login" in self.token.fault and not self.is_logged_in:
+            return int(CKR_USER_NOT_LOGGED_IN)
+        same = self.token.fault.startswith("the same") or (
             self._is("two processes in one second") and self in self.token.modules[2:4]
         )
         ctypes.memmove(out, bytes(size) if same else os.urandom(size), size)
@@ -361,6 +363,8 @@ def test_fewer_processes_do_the_work_where_a_token_has_few_sessions(case: str) -
         ("random-numbers", "the same start of the generator", "wrong_result"),
         ("random-numbers", "two processes in one second", "wrong_result"),
         ("random-numbers", "no numbers for others", "self_contradiction"),
+        ("random-numbers", "numbers after a login", ""),
+        ("random-numbers", "the same numbers after a login", "wrong_result"),
         ("one-is-killed", "a lock stays", "self_contradiction"),
         ("one-is-killed", "all lose their login", "wrong_result"),
     ],

@@ -458,14 +458,23 @@ class TestMultipartSign:
                 data = list(parts)
                 data[number] = data[number][:-1] + b"\xff"
                 wrong[f"a signature for data with another part {number + 1}"] = data, signature
+            poor: dict[int | None, BaseException] = {}  # refused, but the code does not fit
             for what, (data, given) in wrong.items():
                 try:
                     accepted = verify(data, given)
                 except AssertionError as exc:
-                    accepted = signature_rejected_or_xfail(exc, f"{name}: {what}")
+                    if (rv := getattr(exc, "rv", None)) in poor:
+                        continue
+                    try:
+                        accepted = signature_rejected_or_xfail(exc, f"{name}: {what}")
+                    except pytest.xfail.Exception as expected:
+                        poor[rv] = expected
+                        continue  # the module may still accept the next one
                 require_rejected(
                     accepted, what=what, mechanism=f"CKM_{name}", operation="C_VerifyFinal"
                 )
+            if poor:
+                raise next(iter(poor.values()))
         finally:
             destroy_quietly(rs.raw, rs.sh, sign_key)
             if verify_key is not None:
