@@ -42,6 +42,29 @@ def test_capability_gaps_splits_never_invoked_coverage_gap() -> None:
     assert "called, but neither accepted nor cleanly refused" in out
 
 
+def test_capability_gaps_say_only_what_the_records_say_about_a_call() -> None:
+    names = ["CKM_AES_CBC", "CKM_AES_CTR", "CKM_AES_ECB", "CKM_AES_GCM", "CKM_AES_OFB"]
+    coverage = {"advertised_names": names, "invoked_names": ["CKM_AES_ECB", "CKM_AES_GCM"]}
+    findings = [
+        {"mechanism": "CKM_AES_ECB", "advertised": True},  # does not say whether it was called
+        {"mechanism": "CKM_AES_CTR", "advertised": True, "invoked": False},
+        {"mechanism": "CKM_AES_GCM", "advertised": True, "invoked": False},
+        {"mechanism": "CKM_AES_OFB", "advertised": True},
+    ]
+    rows = dict(
+        line[2:].split("): ") for line in render_capability_gaps(coverage, [], findings).splitlines()
+        if line.startswith("- ")
+    )  # fmt: skip
+    assert rows == {
+        "advertised, but no test of this run called it (not a fault of the module) (1": (
+            "CKM_AES_CTR"
+        ),
+        "advertised, but the records disagree on whether it was called (1": "CKM_AES_GCM",
+        "advertised and called, but neither accepted nor cleanly refused (1": "CKM_AES_ECB",
+        "advertised, but neither accepted nor cleanly refused (2": "CKM_AES_CBC, CKM_AES_OFB",
+    }
+
+
 MC = {
     "advertised_names": ["CKM_AES_GCM", "CKM_RSA_PKCS", "CKM_AES_CMAC", "CKM_DSA"],
     "accepted_names": ["CKM_AES_GCM"],
