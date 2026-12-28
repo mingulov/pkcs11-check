@@ -112,6 +112,7 @@ _PQ_MECHANISMS = {
     ck.CKM_SLH_DSA,
     ck.CKM_HASH_ML_DSA_SHA256,
     ck.CKM_HASH_SLH_DSA_SHA3_256,
+    ck.CKM_ML_DSA_KEY_PAIR_GEN,
     ck.CKM_SLH_DSA_KEY_PAIR_GEN,
 }
 _MLDSA_KEYS = {
@@ -268,6 +269,36 @@ def _slh_keypair(args: tuple[Any, ...]) -> int:
             ck.CKA_KEY_TYPE: bytes(ck.CK_ULONG(ck.CKK_SLH_DSA)),
             ck.CKA_PARAMETER_SET: parameter,
         }
+    return ck.CKR_OK
+
+
+def _is_mldsa(mech: Any) -> bool:
+    return bool(mech._obj.mechanism == ck.CKM_ML_DSA_KEY_PAIR_GEN)
+
+
+def _mldsa_keypair(args: tuple[Any, ...]) -> int:
+    session, mech, pub, pub_count, priv, priv_count, public, private = args
+    assert session in _OPEN and mech._obj.mechanism == ck.CKM_ML_DSA_KEY_PAIR_GEN
+    if _MODE == "message-pq-import-refused":
+        return ck.CKR_TEMPLATE_INCONSISTENT
+    public_attrs, private_attrs = _attributes(pub, pub_count), _attributes(priv, priv_count)
+    parameter = public_attrs[ck.CKA_PARAMETER_SET]
+    key = _MLDSA_KEYS[int.from_bytes(parameter, sys.byteorder)][0].generate()
+    handle = 1000 + 2 * sum(_CALLS.values())
+    for output, number, key_class, attrs in (
+        (public, handle, ck.CKO_PUBLIC_KEY, public_attrs),
+        (private, handle + 1, ck.CKO_PRIVATE_KEY, private_attrs),
+    ):
+        output._obj.value = number
+        _HANDLES[number] = session
+        _SIGNATURE_KEYS[number] = {
+            **attrs,
+            ck.CKA_CLASS: bytes(ck.CK_ULONG(key_class)),
+            ck.CKA_KEY_TYPE: bytes(ck.CK_ULONG(ck.CKK_ML_DSA)),
+            ck.CKA_PARAMETER_SET: parameter,
+        }
+    _SIGNATURE_KEYS[handle][ck.CKA_VALUE] = key.public_key().public_bytes_raw()
+    _SIGNATURE_KEYS[handle + 1][ck.CKA_SEED] = key.private_bytes_raw()
     return ck.CKR_OK
 
 
@@ -840,11 +871,13 @@ class InertRaw(RawPKCS11):
                     flags |= ck.CKF_MESSAGE_SIGN
                 if _MODE != "message-signature-no-multi":
                     flags |= ck.CKF_MULTI_MESSAGE
-                if args[1] == ck.CKM_SLH_DSA_KEY_PAIR_GEN:
+                if args[1] in (ck.CKM_SLH_DSA_KEY_PAIR_GEN, ck.CKM_ML_DSA_KEY_PAIR_GEN):
                     flags = ck.CKF_GENERATE_KEY_PAIR
                 args[2]._obj.flags = flags
                 args[2]._obj.ulMinKeySize = 255 if _EDWARDS else 1
                 args[2]._obj.ulMaxKeySize = 448 if _EDWARDS else (2048 if _CLASSICAL else 256)
+            elif name == "C_GenerateKeyPair" and _PQ and _is_mldsa(args[1]):
+                return _mldsa_keypair(args)
             elif name == "C_GenerateKeyPair" and _PQ:
                 return _slh_keypair(args)
             elif name == "C_GenerateKeyPair":
@@ -897,6 +930,7 @@ class InertRaw(RawPKCS11):
                     "hotp-import-refused",
                     "message-mac-import-refused",
                     "message-pq-import-refused",
+                    "message-pq-seed-refused",
                 }:
                     return ck.CKR_TEMPLATE_INCONSISTENT
                 if name == "C_DeriveKey" and _MODE == "xof-derive-refusal":
@@ -1099,6 +1133,15 @@ class InertRaw(RawPKCS11):
                     assert entry.ulValueLen >= len(der)
                     ctypes.memmove(entry.pValue, der, len(der))
                 entry.ulValueLen = len(der)
+            elif name == "C_GetAttributeValue" and _MODE == "message-pq-seed-refused":
+                session, handle, ptr, count = args
+                assert _HANDLES[handle] == session
+                for attr in ctypes.cast(ptr, ck.CK_ATTRIBUTE_PTR)[:count]:
+                    value = _SIGNATURE_KEYS[handle][attr.type]
+                    if attr.pValue:
+                        assert attr.ulValueLen >= len(value)
+                        ctypes.memmove(attr.pValue, value, len(value))
+                    attr.ulValueLen = len(value)
             elif name == "C_GetAttributeValue" and args[1] in _AES_KEY_METADATA:
                 session, handle, ptr, count = args
                 assert _HANDLES[handle] == session
@@ -1411,6 +1454,7 @@ elif _MODE.startswith("message-pq-"):
         "message-pq-gen-refused": slh_sign,
         "message-pq-gen-missing-verify": slh_sign,
         "message-pq-import-refused": ml_sign,
+        "message-pq-seed-refused": ml_sign,
         "message-pq-mismatch": ml_sign,
         "message-pq-cancel-interrupted": ml_sign,
         "message-pq-roundtrip": slh_sign,

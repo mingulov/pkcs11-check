@@ -119,10 +119,10 @@ def overview(
         reasons = Counter(a["admission"]["reason"] for a in view["attempts"] if a.get("admission"))
         reasons.update(
             # The module refused the test key, so the operation itself was never called.
-            f"{item['operation']} {ckr_name(item['ckr'])}"
+            # A second try in a read/write session does not make it a second case.
+            f"{a['observations'][-1]['operation']} {ckr_name(a['observations'][-1]['ckr'])}"
             for a in view["attempts"]
-            if a["collection"] == "skipped"
-            for item in a["observations"]
+            if a["collection"] == "skipped" and a["observations"]
         )
         if reasons:
             yield "  Not attempted  " + ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()))

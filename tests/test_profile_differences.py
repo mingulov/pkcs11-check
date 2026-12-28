@@ -28,6 +28,7 @@ KEY = _FOLDER + "probe_digest_key.py::test_sha256_digest_session_key_public_know
 INFO = "testcases/characterization/probe_public_platform.py::test_library_version"
 TOKEN = "testcases/characterization/probe_public_platform.py::test_token_metadata"
 CKR_DEVICE_ERROR = 0x30
+CKR_ATTRIBUTE_VALUE_INVALID = 0x13
 CKR_SESSION_READ_ONLY = 0xB5
 
 
@@ -317,6 +318,18 @@ def test_the_summary_counts_refused_test_keys(
     path = _report(tmp_path / "one", refused)
     assert main(["profile", "--summary", "--report", str(path.parent)]) == 0
     assert "C_CreateObject CKR_SESSION_READ_ONLY=1" in capsys.readouterr().out
+
+
+def test_the_summary_counts_the_last_refusal_of_a_case(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A second try in a read/write session is still the same case."""
+    twice = _key_refused(CKR_SESSION_READ_ONLY), _key_refused(CKR_ATTRIBUTE_VALUE_INVALID)
+    path = _report(tmp_path / "one", _case(KEY, *twice, outcome="skipped"))
+    assert main(["profile", "--summary", "--report", str(path.parent)]) == 0
+    text = capsys.readouterr().out
+    assert "C_CreateObject CKR_ATTRIBUTE_VALUE_INVALID=1" in text
+    assert "CKR_SESSION_READ_ONLY=" not in text
 
 
 def test_an_error_behind_an_expected_failure_is_a_failed_measurement(tmp_path: Path) -> None:
