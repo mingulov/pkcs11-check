@@ -10,7 +10,7 @@ from pkcs11_check.core.characterization.admission import mechanism_prerequisite_
 from pkcs11_check.fixtures import RawSession, _record_fixture_cleanup
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.recipes import destroy_quietly
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKM,
     CKR_ACTION_PROHIBITED,
@@ -121,6 +121,10 @@ class OwnedObjects:
             if rv != CKR_OK:
                 errors.append(rv)
         self._handles.clear()
+        if isinstance(raw, SessionObjectGuard) and (closed := raw.close_read_write()) != CKR_OK:
+            raise RuntimeError(
+                f"Cleanup could not close the read/write session: {ckr_name(closed)}"
+            )
         if errors:
             raise RuntimeError(
                 "Cleanup could not confirm destruction of every owned session object"
@@ -155,6 +159,7 @@ class CryptoObservation:
     record_property: RecordProperty
     call_shape: str = "single"
     import_key_encoding: str | None = None
+    read_write: bool = False
 
     def context(self, stage: str, facts: PublicFields | None = None) -> PublicFields:
         return {
@@ -163,6 +168,7 @@ class CryptoObservation:
             "call_shape": self.call_shape,
             "advertised": True,
             "returned_stage": stage,
+            **({"observed_rw": True} if self.read_write else {}),
             **(facts or {}),
         }
 
@@ -259,6 +265,14 @@ class CryptoObservation:
         except CkrAssertionError as exc:
             if not self.refusal_if_measured(int(exc.rv), "C_CreateObject"):
                 raise
+            raw = objects.session.raw
+            if (
+                int(exc.rv) == CKR_SESSION_READ_ONLY
+                and isinstance(raw, SessionObjectGuard)
+                and raw.continue_read_write()
+            ):
+                self.read_write = True
+                return self.import_handle(objects, create)
             # The import returned a meaningful CKR. The planned crypto
             # measurement did not happen, so only the prerequisite has a receipt.
             pytest.skip("Session-object prerequisite not met; planned operation not attempted")
