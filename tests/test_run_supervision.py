@@ -368,6 +368,7 @@ def test_a_report_that_cannot_be_written_does_not_look_complete(
         output="json",
         output_file=str(results),
         junit_file=None,
+        secrets=set(),
     )
     summary = json.loads(results.read_text(encoding="utf-8"))["summary"]
     assert (code, summary["passed"], summary["incomplete"]) == (1, 0, True)
@@ -386,6 +387,7 @@ def test_an_interrupt_before_the_first_test_is_an_incomplete_run(
         output="text",
         output_file=None,
         junit_file=None,
+        secrets=set(),
     )
     assert code == expected
 
@@ -429,6 +431,7 @@ def test_an_interrupted_run_keeps_the_code_of_a_failure_in_every_format(
         output=output,
         output_file=None if output == "rich" else str(tmp_path / f"results.{output}"),
         junit_file=None,
+        secrets=set(),
     )
     assert code == expected
 

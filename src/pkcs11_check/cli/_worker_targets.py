@@ -187,13 +187,8 @@ class WorkerSet:
         for name in ENVIRONMENT:
             self._set(name, None)
         for target in (*self.targets, *self.unused):
-            for name in (
-                target.pin_env,
-                target.so_pin_env,
-                target.other_pin_env,
-                target.other_so_pin_env,
-            ):
-                if name and name not in (_PIN, _SO_PIN, *ENVIRONMENT):
+            for name in target.pin_variables:
+                if name not in (_PIN, _SO_PIN, *ENVIRONMENT):
                     self._set(name, None)
         for name in {name for target in self.targets for name in target.env}:
             self._saved.setdefault(name, os.environ.get(name))

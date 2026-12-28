@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -334,6 +336,69 @@ def test_a_crash_ends_one_case_and_not_the_rest_of_its_file(tmp_path, monkeypatc
     assert ended.get("test_b") != "passed"
     totals = json.loads((run / "results.json").read_text(encoding="utf-8"))["summary"]
     assert not totals.get("incomplete"), totals
+
+
+#: Loaded by each Python process of the run: a test folder of its own, and no module.
+_OTHER_ROOT = """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, {repo!r})
+from pkcs11_check.cli import profile_cmd, test_cmd
+from tests.test_profile_command import _inert_preflight
+
+profile_cmd.get_testcases_root = lambda: Path({root!r})
+test_cmd.run_preflight_subprocess = _inert_preflight
+"""
+
+
+@pytest.mark.parametrize("crash", [False, True], ids=["whole", "crash"])
+def test_one_process_can_run_a_whole_profile(tmp_path, monkeypatch, crash):
+    """For a slow simulator. After a crash the reports still say what was measured."""
+    end = CRASH if crash else "pass"
+    each = "import os\n\ndef test_{}():\n    print('process', os.getpid(), 'end')\n    {}\n"
+    file, inert = _inert_run(tmp_path, monkeypatch, each.format("a", "pass"))
+    (file.parent / "probe_two.py").write_text(each.format("b", end), encoding="utf-8")
+    (file.parent / "probe_with.py").write_text(each.format("c", "pass"), encoding="utf-8")
+    guard = Path(os.environ["PYTHONPATH"].split(os.pathsep)[0]) / "sitecustomize.py"
+    values = {"repo": str(Path(__file__).parents[1]), "root": str(file.parents[1])}
+    guard.write_text(_OTHER_ROOT.format(**values), encoding="utf-8")
+    run = tmp_path / "output"
+    command = ["profile", "--module", str(inert), "--pin", "", "--run-dir", str(run)]
+    done = subprocess.run(
+        [sys.executable, "-m", "pkcs11_check", *command, "--isolation", "none"],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=240,
+    )
+    assert done.returncode == int(crash), done.stderr
+    rows = [json.loads(line) for line in (run / "report.jsonl").open(encoding="utf-8")]
+    ended = {
+        row["nodeid"].rpartition("::")[2]: row
+        for row in rows
+        if row.get("$report_type") == "TestReport" and row["when"] == "call"
+    }
+    assert ended["test_a"]["outcome"] == "passed"
+    assert ("test_c" in ended) is not crash
+    printed = {str(dict(row["sections"])) for row in ended.values() if row["outcome"] == "passed"}
+    assert len(printed) == 1 and "process" in printed.pop()
+    totals = json.loads((run / "results.json").read_text(encoding="utf-8"))["summary"]
+    assert (totals["passed"], totals.get("crashed", 0)) == ((1, 1) if crash else (3, 0))
+    selection = json.loads((run / "profile-selection.json").read_text(encoding="utf-8"))
+    assert selection["report"]["bytes"] == (run / "report.jsonl").stat().st_size
+    again = PlainCliRunner().invoke(app, [*command, "--isolation", "none"])
+    assert again.exit_code == 2 and "exists already" in again.output
+
+
+@pytest.mark.parametrize("option", [["--budget", "60"], []], ids=["budget", "no-run-dir"])
+def test_a_profile_in_one_process_says_what_it_needs(tmp_path, monkeypatch, option):
+    _, inert = _inert_run(tmp_path, monkeypatch, "def test_a():\n    pass\n")
+    place = ["--run-dir", str(tmp_path / "output")] if option else []
+    command = ["profile", "--module", str(inert), "--pin", "", "--isolation", "none"]
+    result = PlainCliRunner().invoke(app, [*command, *place, *option])
+    assert result.exit_code == 2
+    assert ("--budget" if option else "--run-dir") in result.output
+    assert not (tmp_path / "output").exists()
 
 
 def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_path, monkeypatch):

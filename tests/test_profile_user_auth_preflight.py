@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pkcs11_check import fixtures
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization import profile_auth
 from pkcs11_check.core.characterization.profile_auth import ProfileAuthenticationError
@@ -16,6 +17,7 @@ from pkcs11_check.core.doctor_probe import probe_login
 from pkcs11_check.raw import bootstrap
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.characterization import _profile_session
 
 
@@ -284,7 +286,7 @@ def test_no_later_case_of_a_process_repeats_a_login_that_failed(monkeypatch):
     )
     monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
     config = SimpleNamespace(stash=pytest.Stash())
-    for text in ("login returned 0x000000a0", "not tried again"):
+    for text in ("login returned CKR_PIN_INCORRECT", "not tried again"):
         request = SimpleNamespace(node=SimpleNamespace(user_properties=[]), config=config)
         session = _profile_session.profile_ro_session(
             None,
@@ -329,3 +331,71 @@ def test_every_case_of_a_process_has_to_have_its_login(tmp_path, target, outcome
     ]
     report.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     assert profile_auth.profile_user_setup_unverified(report, target) is stops
+
+
+def _cases(monkeypatch, *, disposable=True):
+    """A function that runs one case of a process, and what the module was asked for.
+
+    ``case(breaks=True)`` leaves a module that answers CKR_GENERAL_ERROR until C_Initialize,
+    as OP-TEE does after its trusted application ended.
+    """
+    raw = _Fake()
+    raw.call_log = {}
+    raw.reset_call_log = raw.reset_used_mechanisms = lambda: None
+    works = [True]
+
+    def unless_broken(real):
+        return lambda *args: real(*args) if works[0] else ck.CKR_GENERAL_ERROR
+
+    raw.C_Logout, raw.C_CloseSession = map(unless_broken, (raw.C_Logout, raw.C_CloseSession))
+
+    def open_session(*_args, **_kwargs):
+        if not works[0]:
+            raise CkrAssertionError("C_GetSlotList", rv=ck.CKR_GENERAL_ERROR)
+        return raw, 11, 44, False
+
+    def reinitialize(**_kwargs):
+        raw.calls.append("again")
+        works[0] = True
+
+    module = SimpleNamespace(reinitialize=reinitialize, reinit_count=1)
+    for place in (_profile_session, fixtures):
+        monkeypatch.setattr(place, "_open_raw_session", open_session)
+    monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
+    config = SimpleNamespace(stash=pytest.Stash())
+
+    def case(*, breaks=False):
+        request = SimpleNamespace(node=SimpleNamespace(user_properties=[]), config=config)
+        with _profile_session.profile_ro_session(
+            module,
+            P11TestConfig(module=Path("nonexistent-inert"), pin="fixture"),
+            authenticated=True,
+            disposable=disposable,
+            fixture_name="fixture",
+            request=request,
+        ):
+            works[0] = works[0] and not breaks
+
+    return case, raw.calls, works
+
+
+def test_a_module_that_stops_working_is_initialized_again(monkeypatch):
+    case, calls, _works = _cases(monkeypatch)
+    with pytest.raises(ProfileAuthenticationError, match="logout"):
+        case(breaks=True)
+    with pytest.warns(UserWarning, match="reconnected"):
+        case()
+    case()
+    assert calls.count("again") == 1 and calls.count("login") == 3
+
+
+@pytest.mark.parametrize("disposable", [True, False])
+def test_a_module_that_never_worked_is_not_initialized_again(monkeypatch, disposable):
+    case, calls, works = _cases(monkeypatch, disposable=disposable)
+    if not disposable:  # the other profiles leave a module as it is, also after a good start
+        with pytest.raises(ProfileAuthenticationError, match="logout"):
+            case(breaks=True)
+    works[0] = False
+    with pytest.raises(ProfileAuthenticationError, match="could not be verified"):
+        case()
+    assert "again" not in calls

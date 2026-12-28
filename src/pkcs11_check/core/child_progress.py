@@ -12,10 +12,13 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import stat
 import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Literal, get_args
+
+from pkcs11_check.core.bounded_output import BoundedCapture
 
 _WINDOWS = os.name == "nt"
 
@@ -57,6 +60,56 @@ _progress = _Progress()
 def progress_file_for(report_path: Path) -> Path:
     """Return the progress file of the process that writes this report log."""
     return Path(f"{report_path}.progress")
+
+
+def _stderr_file_for(progress: Path) -> Path:
+    return progress.with_suffix(".stderr")
+
+
+def keep_stderr(config: Any) -> None:
+    """Let pytest collect the standard error output in a file that outlives this process.
+
+    pytest uses a file without a name, which is gone when the module ends the process. That is
+    where the C library, a sanitizer, a failed ``assert`` or a Rust panic tells the reason. A
+    test that ends takes its own text out of the file, so only the last test is in it.
+    """
+    if _WINDOWS or _progress.path is None:  # Windows deletes no file that is still open
+        return
+    path = _stderr_file_for(_progress.path)
+    # Without ``--capture=fd`` there is no such file, and the text goes to the parent directly.
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        capture = config.pluginmanager.getplugin("capturemanager")._global_capturing.err
+        theirs = capture.tmpfile.fileno()
+        path.unlink(missing_ok=True)
+        ours = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(ours, os.pread(theirs, os.fstat(theirs).st_size, 0))
+            os.dup2(ours, theirs, inheritable=False)
+            if capture._state == "started":
+                os.dup2(ours, capture.targetfd)
+        finally:
+            os.close(ours)
+
+
+def take_stderr(progress: Path) -> str:
+    """Parent side, after the process has ended: what :func:`keep_stderr` kept of its last test.
+
+    The folder can be one where others can write, so a link, a pipe and a file of another user
+    say nothing.
+    """
+    if _WINDOWS:
+        return ""
+    path = _stderr_file_for(progress)
+    kept = BoundedCapture("stderr")
+    with contextlib.suppress(OSError):
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+            _check_owner(path, file.fileno())
+            if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                while chunk := file.read(1024 * 1024):
+                    kept.write(chunk)
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
+    return kept.getvalue().decode("utf-8", errors="replace")
 
 
 def begin() -> None:
@@ -114,14 +167,20 @@ def note_closing(step: ClosingStep) -> None:
 
 def _read(path: Path) -> Any:
     """Parent side: what the file says. A file of another user says nothing."""
-    log = path.with_suffix("")
     with path.open("rb") as file:
-        if not _WINDOWS:
-            # A network drive may give all files of a user another owner, so ask the log first.
-            owner = log.stat().st_uid if log.exists() else os.getuid()
-            if os.fstat(file.fileno()).st_uid != owner:
-                raise PermissionError("somebody else made this file")
+        _check_owner(path, file.fileno())
         return json.loads(file.readline())
+
+
+def _check_owner(path: Path, fd: int) -> None:
+    """Raise if another user made ``path``, a file beside the report log that ``fd`` reads."""
+    if _WINDOWS:
+        return
+    log = path.with_suffix("")
+    # A network drive may give all files of a user another owner, so ask the log first.
+    owner = log.stat().st_uid if log.exists() else os.getuid()
+    if os.fstat(fd).st_uid != owner:
+        raise PermissionError("somebody else made this file")
 
 
 def read_progress(path: Path) -> dict[str, Any]:
@@ -158,6 +217,8 @@ def end() -> None:
     """
     if _progress.fd is None or _progress.path is None:
         return
+    with contextlib.suppress(OSError):
+        _stderr_file_for(_progress.path).unlink(missing_ok=True)
     keep = _progress.state.get("after_tests") and os.environ.get("PKCS11_CHECK_UNIT_CHILD")
     # Also in a file that is deleted next: Windows refuses that while the parent looks into it.
     _progress.save(ended=True)

@@ -14,6 +14,7 @@ import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.recipes import generate_random
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.testcases._size_limit import large_request, random_data
 from pkcs11_check.testcases._timed_rounds import timed_rounds
 from pkcs11_check.testcases.conftest import skip_unless_generate_random_supported
@@ -171,7 +172,7 @@ class TestRNGStatistical:
         skip_rvs = (CKR_RANDOM_SEED_NOT_SUPPORTED, CKR_FUNCTION_NOT_SUPPORTED)
         rv = p11_session.seed_random(b"entropy seed data for testing 12345", extra_ok=skip_rvs)
         if rv in skip_rvs:
-            pytest.skip(f"C_SeedRandom not supported ({rv:#x})")
+            pytest.skip(f"C_SeedRandom not supported ({ckr_name(rv)})")
         assert rv == CKR_OK
         outputs = [p11_session.generate_random(256) for _ in range(2)]
         if outputs[0] == outputs[1] or any(len(set(output)) == 1 for output in outputs):

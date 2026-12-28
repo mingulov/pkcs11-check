@@ -41,6 +41,9 @@ If a case crashes or hangs, the other cases of its file still run, and that case
 runs once more alone. With `--isolation file` they do not.
 Use `--isolation test` for a process of its own for each case; that takes much
 longer. A budget and a part of a file also give each case its own process.
+`--isolation none` runs all cases in one process. Use it where Python needs a long
+time to start, for example in an emulated machine. If a case crashes there, the cases
+after it have no result. This mode needs `--run-dir` and works without `--budget`.
 
 `pkcs11-check profile --disposable --list` adds session-object candidates to
 the listing. It does not admit them or measure anything. `--quick` selects a
@@ -119,6 +122,8 @@ is identified in their observations. SO PIN is never used. A refused login
 preflight starts no cases. A failed or unverified setup in an authenticated
 native worker stops later units without assigning them a behavior result, and
 the later cases of the same worker do not try the login again.
+On a disposable target, a module that worked before and now cannot open a session is
+initialized again before the login of the next case.
 With `--disposable`, a module that reports the session wrongly (as read/write, as
 logged in or not logged in, with a slot that does not exist, or without
 `C_GetSessionInfo`) is measured all the same; only another slot of the module than the
