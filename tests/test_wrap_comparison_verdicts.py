@@ -95,7 +95,7 @@ class _Module:
         mechanism = packed.ck.mechanism
         if mechanism == CKM_AES_ECB:
             assert packed.ck.ulParameterLen == 0
-            return Cipher(algorithms.AES(_KEK), modes.ECB())
+            return Cipher(algorithms.AES(_KEK), modes.ECB())  # nosec B305
         if mechanism == CKM_AES_CTR:
             block = bytes(_struct(packed, CK_AES_CTR_PARAMS).cb)
             return Cipher(algorithms.AES(_KEK), modes.CTR(self._iv(block)))
@@ -108,7 +108,7 @@ class _Module:
     def _oaep(self, params: Any) -> padding.OAEP:
         sha256 = params.hashAlg == CKM_SHA256 and "always SHA-1" not in self.bugs
         assert (params.hashAlg == CKM_SHA256) == (params.mgf == CKG_MGF1_SHA256)
-        used: Any = hashes.SHA256() if sha256 else hashes.SHA1()
+        used: Any = hashes.SHA256() if sha256 else hashes.SHA1()  # nosec B303
         return padding.OAEP(padding.MGF1(used), used, None)
 
     def _padding(self, packed: Any) -> Any:

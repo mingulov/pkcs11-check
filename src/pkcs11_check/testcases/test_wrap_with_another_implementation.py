@@ -10,7 +10,7 @@ AES key wrap has vectors of its own and is not in this file.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from typing import Any, NamedTuple, Protocol
@@ -481,9 +481,8 @@ class TestRsa:
                     value = HOST_KEY[: bits // 8]
                     # Raw RSA does not say how long the key is, so the template has to.
                     raw = case.mechanism == CKM_RSA_X_509
-                    more: dict[int, Any] = {CKA_VALUE_LEN: len(value)} if raw else {}
-                    blob = host.seal(value)
-                    return _unwrap(rs, case.name, case.mechanism, private, blob, packed, more)
+                    blob, length = host.seal(value), len(value) if raw else None
+                    return _unwrap(rs, case.name, case.mechanism, private, blob, packed, length)
 
                 asked = "key wrapped by another implementation", case.name
                 return with_usable_size(AES, 128, open_key, asked=asked)
@@ -509,9 +508,10 @@ def _unwrap(
     unwrapping: int,
     blob: bytes,
     packed: PackedMechanism,
-    more: Mapping[int, Any] | None = None,
+    length: int | None = None,
 ) -> int:
     """The key in ``blob``, readable if the module allows that."""
+    key_attrs = _AES_KEY if length is None else {**_AES_KEY, CKA_VALUE_LEN: length}
     key: int = negotiate_request(
         lambda attrs: unwrap_key(
             rs.raw,
@@ -519,7 +519,7 @@ def _unwrap(
             unwrapping,
             blob,
             mechanism,
-            attrs={**_AES_KEY, **(more or {}), **attrs},
+            attrs={**key_attrs, **attrs},
             mech_param=packed,
         ),
         [_READABLE, {CKA_ENCRYPT: True}],

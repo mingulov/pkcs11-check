@@ -1412,12 +1412,22 @@ class TestDSAParameterGen:
         try:
             assert dp != 0
             attrs = read_attributes(rs.raw, rs.sh, dp, [CKA_PRIME, CKA_BASE, CKA_SUBPRIME])
-            check_generated_parameters(
-                "CKM_DSA_PARAMETER_GEN",
-                attrs.get(CKA_PRIME),  # test_parameter_gen_and_keypair records what is missing
-                attrs.get(CKA_BASE),
-                attrs.get(CKA_SUBPRIME),
+            prime, base, subprime = (
+                attr_or_record(
+                    attrs,
+                    attribute,
+                    label=f"DSA parameter gen: {name} readback",
+                    reason="not_operational",
+                    inherit_mechanism=False,
+                    strict_delivery=True,
+                )
+                for name, attribute in (
+                    ("CKA_PRIME", CKA_PRIME),
+                    ("CKA_BASE", CKA_BASE),
+                    ("CKA_SUBPRIME", CKA_SUBPRIME),
+                )
             )
+            check_generated_parameters("CKM_DSA_PARAMETER_GEN", prime, base, subprime)
         finally:
             destroy_quietly(rs.raw, rs.sh, dp)
 

@@ -991,7 +991,7 @@ def test_a_key_derivation_function_that_is_left_out(
     ).to_bytes(256, "big")
     assert secret[-32:] == test_x942_dh._X942_RFC5114_EXPECTED_SECRET_32
     key = {"front": secret[:16], "end": secret[-16:], "derived": bytes(16)}[piece]
-    cipher = Cipher(algorithms.AES(key), modes.ECB())
+    cipher = Cipher(algorithms.AES(key), modes.ECB())  # nosec B305
 
     monkeypatch.setattr(test_x942_dh, "_import_x942_private_key", lambda *_args: 55)
     monkeypatch.setattr(test_x942_dh, "derive_key", lambda *_args, **_given: 77)

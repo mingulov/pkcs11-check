@@ -1385,11 +1385,20 @@ class TestDHParameterGeneration:
                 CKA_PRIME,
                 label="CKM_DH_PKCS_PARAMETER_GEN:CKA_PRIME readback",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if prime is MISSING_ATTRIBUTE:
                 return
             if type(prime) is bytes and len(prime) * 8 >= bits:
-                base = attrs.get(CKA_BASE)  # the next test records it if it is missing
+                base = attr_or_record(
+                    attrs,
+                    CKA_BASE,
+                    label="CKM_DH_PKCS_PARAMETER_GEN:CKA_BASE readback",
+                    inherit_mechanism=False,
+                    strict_delivery=True,
+                )
+                if base is MISSING_ATTRIBUTE:
+                    base = None
                 check_generated_parameters("CKM_DH_PKCS_PARAMETER_GEN", prime, base)
                 return
             try:
