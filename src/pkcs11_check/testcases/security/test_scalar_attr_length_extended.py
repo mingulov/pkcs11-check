@@ -12,7 +12,7 @@ Broaden the existing declared-length-mismatch coverage in
 - ``CKA_VALUE_LEN`` in ``C_DeriveKey(HKDF)`` (previously zero declared-length coverage)
 - Wild-oversized (``ulValueLen=0xFFFFFFFF``) declared length on bool/ulong
 
-Each probe declares a tiny real buffer with an impossible claimed length;
+Each probe declares a value with an impossible length, and has memory for all of it;
 crash or accept-invalid = fail, spec-correct reject = pass, other clean
 reject = xfail (nonspec).
 """
@@ -20,14 +20,15 @@ reject = xfail (nonspec).
 from __future__ import annotations
 
 import ctypes
-from ctypes import byref, sizeof
+from collections.abc import Iterator
+from contextlib import contextmanager
+from ctypes import byref, cast, memmove, memset, sizeof, string_at
 from typing import Any
 
 import pytest
 
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
-    LengthArg,
     attr_bool,
     attr_bytes,
     attr_ulong,
@@ -41,6 +42,7 @@ from pkcs11_check.raw.rv import SizeAsked
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
+    CK_VOID_PTR,
     CKA_ALWAYS_SENSITIVE,
     CKA_CLASS,
     CKA_COEFFICIENT,
@@ -95,6 +97,7 @@ from pkcs11_check.testcases._ec_export import (
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
 from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._probes.honeypot import HoneypotUnavailable, demand_zero_region
 from pkcs11_check.testcases._usable_sizes import AES, RSA, gen_aes_key, normal_size
 from pkcs11_check.testcases._well_formed import (
     DATA_OBJECT,
@@ -117,11 +120,32 @@ from pkcs11_check.testcases.conftest import (
 pytestmark = pytest.mark.security
 
 
-# Wild-oversized declared length: real buffer is tiny, ulValueLen = 0xFFFFFFFF.
+# Wild-oversized declared length: no attribute here can have so many bytes.
 # This is the "impossible claimed length" probe class distinct from the
 # moderate overlong (CK_ULONG-sized for bool, sizeof+1 for ulong) used by
 # the existing make_bool_attr_overlong / make_ulong_attr_with_length helpers.
 _WILD_OVERSIZED_LENGTH = 0xFFFFFFFF
+
+
+@contextmanager
+def _claims_too_much(tmpl: Any, attribute: int) -> Iterator[None]:
+    """``attribute`` of ``tmpl`` has 0xFFFFFFFF bytes: its value, and then zeros.
+
+    All of them can be read. A module may copy a value before it looks at the size, and with less
+    memory than claimed its crash would be the fault of the test (docs/probe-soundness.md).
+    """
+    (each,) = [each for each in tmpl.array if each.type == attribute]
+    value = string_at(each.pValue, each.ulValueLen)
+    try:
+        memory = demand_zero_region(_WILD_OVERSIZED_LENGTH).ptr
+    except HoneypotUnavailable as exc:
+        pytest.skip(f"needs {_WILD_OVERSIZED_LENGTH} bytes of memory for the claimed length: {exc}")
+    memmove(memory, value, len(value))
+    each.pValue, each.ulValueLen = cast(memory, CK_VOID_PTR), _WILD_OVERSIZED_LENGTH
+    try:
+        yield
+    finally:
+        memset(memory, 0, len(value))
 
 
 # ---------------------------------------------------------------------------
@@ -301,8 +325,8 @@ class TestRsaModulusBitsInKeygen:
 
 class TestRsaPublicKeyAttrOverlong:
     """``CKA_PUBLIC_EXPONENT`` and ``CKA_MODULUS`` (byte arrays) declared with
-    wildly oversized ``ulValueLen`` (real buffer tiny, declared length
-    ``0xFFFFFFFF``) in ``C_CreateObject`` must be rejected cleanly."""
+    wildly oversized ``ulValueLen`` (``0xFFFFFFFF``, with so much memory) in
+    ``C_CreateObject`` must be rejected cleanly."""
 
     @pytest.mark.parametrize(
         ("attr_type", "attr_name"),
@@ -323,14 +347,11 @@ class TestRsaPublicKeyAttrOverlong:
             attr_ulong(CKA_CLASS, CKO_PUBLIC_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_RSA),
             attr_bytes(CKA_LABEL, own := new_label()),
-            attr_bytes(
-                attr_type,
-                b"\x01\x00\x01",
-                length=LengthArg.explicit_value(_WILD_OVERSIZED_LENGTH),
-            ),
+            attr_bytes(attr_type, b"\x01\x00\x01"),
         )
         handle = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
+        with _claims_too_much(tmpl, attr_type):
+            rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
         fail_if_left_over(rs, rv, own)
@@ -410,7 +431,7 @@ class TestDeriveKeyAttrLengthMismatch:
 
 
 class TestWildOversizedAttrInCreate:
-    """Attr declared length = ``0xFFFFFFFF`` (tiny real buffer) in
+    """Attr declared length = ``0xFFFFFFFF`` (with so much memory) in
     ``C_CreateObject`` template must be rejected without crash. Distinct from
     the moderate overlong probes in :class:`TestOperationPermissionBoolOverlong`
     / :class:`TestSensitivityBoolOverlong` (which use ``CK_ULONG``-sized storage
@@ -424,14 +445,11 @@ class TestWildOversizedAttrInCreate:
             attr_ulong(CKA_CLASS, CKO_DATA),
             attr_bytes(CKA_LABEL, own := new_label()),
             attr_bytes(CKA_VALUE, b"value"),
-            attr_bool(
-                CKA_ENCRYPT,
-                False,
-                length=LengthArg.explicit_value(_WILD_OVERSIZED_LENGTH),
-            ),
+            attr_bool(CKA_ENCRYPT, False),
         )
         handle = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
+        with _claims_too_much(tmpl, CKA_ENCRYPT):
+            rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
         fail_if_left_over(rs, rv, own)
@@ -452,15 +470,12 @@ class TestWildOversizedAttrInCreate:
             attr_bytes(CKA_VALUE, value),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_SENSITIVE, False),
-            attr_ulong(
-                CKA_VALUE_LEN,
-                len(value),
-                length=LengthArg.explicit_value(_WILD_OVERSIZED_LENGTH),
-            ),
+            attr_ulong(CKA_VALUE_LEN, len(value)),
             attr_bytes(CKA_LABEL, own := new_label()),
         )
         handle = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
+        with _claims_too_much(tmpl, CKA_VALUE_LEN):
+            rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
         fail_if_left_over(rs, rv, own)
@@ -794,7 +809,7 @@ class TestRsaPrivatePartOversize:
 
     Each probe builds an otherwise-valid RSA-2048 private-key import template
     and corrupts exactly ONE CRT component's declared length to
-    ``0xFFFFFFFF``, keeping the real buffer small (the actual component bytes).
+    ``0xFFFFFFFF``: the actual component bytes, and zeros behind them.
     ``CKR_OK`` on a malformed declared length is the finding (accepted_invalid).
     """
 
@@ -819,32 +834,25 @@ class TestRsaPrivatePartOversize:
 
         k = _rsa_crt_components()
 
-        def _bytes(attr_type: int, data: bytes, *, corrupt: bool = False) -> Any:
-            """Build an attr_bytes item; oversized length on the corrupted attr."""
-            if corrupt:
-                return attr_bytes(
-                    attr_type, data, length=LengthArg.explicit_value(_WILD_OVERSIZED_LENGTH)
-                )
-            return attr_bytes(attr_type, data)
-
         tmpl = template(
             attr_ulong(CKA_CLASS, CKO_PRIVATE_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_RSA),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_EXTRACTABLE, True),
-            _bytes(CKA_MODULUS, k["n"]),
-            _bytes(CKA_PUBLIC_EXPONENT, k["e"]),
-            _bytes(CKA_PRIVATE_EXPONENT, k["d"]),
-            _bytes(CKA_PRIME_1, k["p"], corrupt=(target_attr == CKA_PRIME_1)),
-            _bytes(CKA_PRIME_2, k["q"], corrupt=(target_attr == CKA_PRIME_2)),
-            _bytes(CKA_EXPONENT_1, k["dmp1"], corrupt=(target_attr == CKA_EXPONENT_1)),
-            _bytes(CKA_EXPONENT_2, k["dmq1"]),
-            _bytes(CKA_COEFFICIENT, k["iqmp"]),
+            attr_bytes(CKA_MODULUS, k["n"]),
+            attr_bytes(CKA_PUBLIC_EXPONENT, k["e"]),
+            attr_bytes(CKA_PRIVATE_EXPONENT, k["d"]),
+            attr_bytes(CKA_PRIME_1, k["p"]),
+            attr_bytes(CKA_PRIME_2, k["q"]),
+            attr_bytes(CKA_EXPONENT_1, k["dmp1"]),
+            attr_bytes(CKA_EXPONENT_2, k["dmq1"]),
+            attr_bytes(CKA_COEFFICIENT, k["iqmp"]),
             attr_bytes(CKA_LABEL, own := new_label()),
         )
         handle = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
+        with _claims_too_much(tmpl, target_attr):
+            rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
         fail_if_left_over(rs, rv, own)

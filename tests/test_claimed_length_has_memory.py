@@ -1,0 +1,111 @@
+"""A test that claims a length for an attribute has so much memory behind it.
+
+A module may copy a value before it looks at the size. With less memory than claimed, its crash
+would be the fault of the test (docs/probe-soundness.md, "The decisive test").
+"""
+
+from __future__ import annotations
+
+import ast
+import os
+from collections.abc import Callable
+from ctypes import c_ubyte, c_void_p, cast
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import pkcs11_check.testcases as testcases
+from pkcs11_check.raw.types_std import CKR_ATTRIBUTE_VALUE_INVALID
+from pkcs11_check.testcases._probes import honeypot
+from pkcs11_check.testcases.security import test_scalar_attr_length_extended as subject
+from tests._scripted_objects import ObjectStore, session
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="needs mmap and a pipe")
+
+
+def _is_there(address: int) -> bool:
+    """Whether the byte at ``address`` can be read. The kernel looks, so nothing crashes."""
+    read, write = os.pipe()
+    try:
+        return os.write(write, (c_ubyte * 1).from_address(address)) == 1
+    except OSError:
+        return False
+    finally:
+        os.close(read)
+        os.close(write)
+
+
+class _Module(ObjectStore):
+    """Refuses every template, and notes the claimed values that are not all there."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.claimed: list[tuple[int, bool]] = []
+
+    def C_CreateObject(self, _session: int, template: Any, count: int, _out: Any) -> int:  # noqa: N802
+        for each in template[:count]:
+            start, length = cast(each.pValue, c_void_p).value or 0, int(each.ulValueLen)
+            if length > 1 << 20:
+                places = (0, 4096, length // 2, length - 1)
+                self.claimed.append((length, all(_is_there(start + place) for place in places)))
+        return int(CKR_ATTRIBUTE_VALUE_INVALID)
+
+
+_PUBLIC = subject.TestRsaPublicKeyAttrOverlong().test_rsa_pub_attr_wild_oversized_in_create
+_PRIVATE = subject.TestRsaPrivatePartOversize().test_rsa_private_part_wild_oversized_in_create
+_SCALAR = subject.TestWildOversizedAttrInCreate()
+CASES: dict[str, Callable[[Any], None]] = {
+    "public exponent": lambda rs: _PUBLIC(rs, subject.CKA_PUBLIC_EXPONENT, "public_exponent"),
+    "modulus": lambda rs: _PUBLIC(rs, subject.CKA_MODULUS, "modulus"),
+    "prime 1": lambda rs: _PRIVATE(rs, subject.CKA_PRIME_1, "prime_1"),
+    "prime 2": lambda rs: _PRIVATE(rs, subject.CKA_PRIME_2, "prime_2"),
+    "exponent 1": lambda rs: _PRIVATE(rs, subject.CKA_EXPONENT_1, "exponent_1"),
+    "bool": _SCALAR.test_wild_oversized_bool_attr,
+    "number": _SCALAR.test_wild_oversized_ulong_attr,
+}
+
+
+def _run(case: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch) -> _Module:
+    module = _Module()
+    monkeypatch.setattr(subject, "require_import", lambda *_args: None)
+    monkeypatch.setattr(subject, "fail_if_left_over", lambda *_args: None)
+    monkeypatch.setattr(subject, "skip_unless_create_object_supported", lambda _rs: None)
+    case(session(module))
+    return module
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_all_of_the_claimed_bytes_can_be_read(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _run(CASES[name], monkeypatch)
+
+    assert module.claimed == [(0xFFFFFFFF, True)]
+
+
+def test_without_so_much_memory_there_is_no_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    def none(_length: int) -> Any:
+        raise honeypot.HoneypotUnavailable("no room")
+
+    monkeypatch.setattr(subject, "demand_zero_region", none)
+
+    with pytest.raises(pytest.skip.Exception, match="4294967295 bytes of memory.*no room"):
+        _run(CASES["modulus"], monkeypatch)
+
+
+def test_the_next_user_of_the_memory_finds_zeros(monkeypatch: pytest.MonkeyPatch) -> None:
+    _run(CASES["modulus"], monkeypatch)
+
+    assert bytes(honeypot.demand_zero_region(4096).ptr[:16]) == bytes(16)
+
+
+def test_no_test_gives_an_attribute_a_length_of_its_own() -> None:
+    """Only a helper that also has the memory may say how long a value is."""
+    package = Path(testcases.__file__).parent
+    claims = [
+        f"{path.relative_to(package)}:{node.lineno}"
+        for path in sorted(package.rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Attribute) and node.attr == "explicit_value"
+    ]
+
+    assert claims == []

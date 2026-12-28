@@ -4,8 +4,7 @@ These are in-process probes that assert *structural* properties guaranteeing
 finding-safety for the RSA private-part oversize probes:
 
 1. The class and probe method exist.
-2. The probe body passes ``LengthArg.explicit_value(_WILD_OVERSIZED_LENGTH)``
-   (the byte-string keep-alive / oversize-declaration mechanism).
+2. What it claims and what is there: see ``test_claimed_length_has_memory.py``.
 3. The probe body calls ``classify_negative_rv`` with ``TEMPLATE_ERRORS``.
 4. The probe is guarded by ``skip_unless_create_object_supported``.
 5. The probe parametrizes over CKA_PRIME_1, CKA_PRIME_2, CKA_EXPONENT_1.
@@ -58,12 +57,6 @@ def _src() -> str:
             "test_rsa_private_part_wild_oversized_in_create",
         )
     )
-
-
-def test_probe_uses_wild_oversized_length() -> None:
-    """Probe must use LengthArg.explicit_value (byte-string oversize mechanism)."""
-    assert "LengthArg.explicit_value" in _src()
-    assert "_WILD_OVERSIZED_LENGTH" in _src()
 
 
 def test_probe_calls_classify_negative_rv_with_template_errors() -> None:
