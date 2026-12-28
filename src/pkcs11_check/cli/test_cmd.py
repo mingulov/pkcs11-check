@@ -8100,11 +8100,8 @@ def test_command(
                 # completed units (reset at start, saved per unit), on resume
                 # it folds prior findings too -- either way a provider finding
                 # upgrades 2 to 1, matching the non-isolated path's
-                # report-evidence precedence. Residual (R1-F5, B1-owned): the
-                # in-flight unit's own partial report dies with its temp
-                # JSONL, so only completed-unit findings upgrade; preserving
-                # in-flight evidence on abort paths is B1's failure-path
-                # preservation work, not this arm.
+                # report-evidence precedence. The records that the cut-off child had
+                # written count too (with_interrupted_units).
                 goes_on = " The same command with --resume goes on with it." if resumable else ""
                 console.print(
                     f"[yellow]Interrupted[/yellow] -- run incomplete.{goes_on}", soft_wrap=True

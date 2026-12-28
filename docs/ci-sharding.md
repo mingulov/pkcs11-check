@@ -765,6 +765,8 @@ preserves the available evidence but exits 1 as incomplete. The bundle
 records `shards.expected_count` beside the number of directories supplied
 (`shards.count`), with a warning on stderr and in `shards.warnings`.
 Explicitly named missing paths already make the merge incomplete.
+A failed test in a shard gives exit 1 as well. Up to 0.3.5 a merge gave 0 there, and for an empty or
+missing folder only a warning.
 No usable inputs, a nonpositive count, too many or repeated paths, or
 combining `--expect` with `--plan` exits 2 without publishing.
 
