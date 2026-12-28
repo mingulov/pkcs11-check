@@ -4290,6 +4290,7 @@ def _run_isolated_pytest_units_impl(
             detail: dict[str, Any] | None,
             left_out: set[str],
             *,
+            status: str = "crashed",
             returncode: int,
             duration_s: float,
             verified: bool,
@@ -4302,7 +4303,7 @@ def _run_isolated_pytest_units_impl(
                 state,
                 FileRunResult(
                     target=unit,
-                    status="crashed",
+                    status=status,
                     returncode=returncode,
                     duration_s=duration_s,
                     completion_verified=verified,
@@ -4912,9 +4913,7 @@ def _run_isolated_pytest_units_impl(
                                             )
                                         ],
                                     )
-                                if iter_status == "crashed" and to_crash_count.reached(
-                                    max_crashes_per_file
-                                ):
+                                if to_crash_count.reached(max_crashes_per_file):
                                     if run_rest_alone(unit, to_deselect, to_deaths_alone):
                                         escalate = to_past_limit = True
                                         break
@@ -4922,6 +4921,7 @@ def _run_isolated_pytest_units_impl(
                                         to_crash_count,
                                         _ensure_timeout_recorded(to_accum_detail, unit),
                                         to_deselect,
+                                        status=iter_status,
                                         returncode=iter_returncode,
                                         duration_s=duration_s + total_retry_dur,
                                         verified=all_confirmation_completion_verified,

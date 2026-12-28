@@ -77,7 +77,7 @@ class DeathCount:
     def text(self, limit: int) -> str:
         """What reached the limit."""
         if self.own >= limit:
-            return f"{self.own} confirmed crashes"
+            return f"{self.own} confirmed crashes and timeouts"
         return f"{self.killed} processes killed from outside"
 
     def progress(self, limit: int) -> str:
