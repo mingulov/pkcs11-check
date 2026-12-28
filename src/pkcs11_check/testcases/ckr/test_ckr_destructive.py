@@ -79,15 +79,15 @@ def _classify_destructive_ckr(out: str, expected_rvs: tuple[int, ...], *, label:
     classify_negative_rv(rv, expected_rvs, label=label)
 
 
-def _run_destructive(probe: str, *, interface: str) -> tuple[int, str, str]:
+def _run_destructive(probe: str, p11_config: Any) -> tuple[int, str, str]:
     """Run a destructive probe against a temporary throwaway token."""
     cap = throwaway.require_throwaway_capability()
-    with throwaway.admin_session(cap, prefix="pkcs11_check_ckr_") as minted:
+    with throwaway.admin_session(cap, prefix="pkcs11_check_ckr_", p11_config=p11_config) as minted:
         result = run_probe(
             "ckr_destructive",
             {"module_path": minted.module_path, "probe": probe},
             coverage="session",
-            interface=interface,
+            interface=getattr(p11_config, "interface", "auto"),
         )
     return result.returncode, result.stdout.strip(), result.stderr.strip()
 
@@ -97,9 +97,7 @@ class TestInitTokenErrors:
 
     def test_init_token_session_exists(self, p11_config: Any) -> None:
         """C_InitToken with open session -> CKR_SESSION_EXISTS."""
-        rc, out, err = _run_destructive(
-            "init_token_session_exists", interface=getattr(p11_config, "interface", "auto")
-        )
+        rc, out, err = _run_destructive("init_token_session_exists", p11_config)
         assert_ckr_subprocess_ok(rc, out, err, context="C_InitToken with an open session")
         _classify_destructive_ckr(
             out, (CKR_SESSION_EXISTS,), label="C_InitToken with an open session"
@@ -107,9 +105,7 @@ class TestInitTokenErrors:
 
     def test_init_token_wrong_so_pin(self, p11_config: Any) -> None:
         """C_InitToken with wrong SO PIN -> CKR_PIN_INCORRECT."""
-        rc, out, err = _run_destructive(
-            "init_token_wrong_so_pin", interface=getattr(p11_config, "interface", "auto")
-        )
+        rc, out, err = _run_destructive("init_token_wrong_so_pin", p11_config)
         assert_ckr_subprocess_ok(rc, out, err, context="C_InitToken with a wrong SO PIN")
         if {"TOKEN_NOT_INITIALIZED", f"CKR:0x{int(CKR_OK):08x}"} <= set(out.splitlines()):
             pytest.skip(
@@ -126,9 +122,7 @@ class TestSetPINErrors:
 
     def test_set_pin_wrong_old(self, p11_config: Any) -> None:
         """C_SetPIN with wrong old PIN -> CKR_PIN_INCORRECT."""
-        rc, out, err = _run_destructive(
-            "set_pin_wrong_old", interface=getattr(p11_config, "interface", "auto")
-        )
+        rc, out, err = _run_destructive("set_pin_wrong_old", p11_config)
         assert_ckr_subprocess_ok(rc, out, err, context="C_SetPIN with a wrong old PIN")
         _classify_destructive_ckr(out, (CKR_PIN_INCORRECT,), label="C_SetPIN with a wrong old PIN")
 
@@ -138,9 +132,7 @@ class TestInitPINErrors:
 
     def test_init_pin_not_logged_in(self, p11_config: Any) -> None:
         """C_InitPIN without SO login -> CKR_USER_NOT_LOGGED_IN."""
-        rc, out, err = _run_destructive(
-            "init_pin_not_logged_in", interface=getattr(p11_config, "interface", "auto")
-        )
+        rc, out, err = _run_destructive("init_pin_not_logged_in", p11_config)
         assert_ckr_subprocess_ok(rc, out, err, context="C_InitPIN without SO login")
         _classify_destructive_ckr(
             out, (CKR_USER_NOT_LOGGED_IN,), label="C_InitPIN without SO login"
@@ -148,9 +140,7 @@ class TestInitPINErrors:
 
     def test_init_pin_short_pin(self, p11_config: Any) -> None:
         """C_InitPIN with 1-byte PIN -> CKR_PIN_TOO_WEAK or related PIN error."""
-        rc, out, err = _run_destructive(
-            "init_pin_short_pin", interface=getattr(p11_config, "interface", "auto")
-        )
+        rc, out, err = _run_destructive("init_pin_short_pin", p11_config)
         assert_ckr_subprocess_ok(rc, out, err, context="C_InitPIN with a 1-byte PIN")
         _classify_destructive_ckr(
             out,
@@ -171,7 +161,7 @@ class TestInitPINErrors:
         os.makedirs(os.path.join(token_dir, "tokens"), exist_ok=True)
 
         try:
-            with throwaway.throwaway_conf_env(cap, conf_path):
+            with throwaway.throwaway_conf_env(cap, conf_path, p11_config=p11_config):
                 result = run_probe(
                     "ckr_destructive",
                     {"module_path": cap.module_path, "probe": "init_pin_token_not_initialized"},
@@ -389,7 +379,7 @@ def _run_qc11c_reset_node(
     _session_factory: throwaway.SessionFactory = throwaway.admin_session,
     _launch: throwaway.LaunchProbe = throwaway.launch_admin_probe,
 ) -> None:
-    with _session_factory(cap, prefix="pkcs11_check_qc11c_") as minted:
+    with _session_factory(cap, prefix="pkcs11_check_qc11c_", p11_config=p11_config) as minted:
         rc1, out1, err1 = _launch(minted, "qc11c_journey", {}, p11_config=p11_config)
         # R21-01: shared journey-leg gate — a setup-failed provision with
         # undefined snapshots FAILs instead of skipping (R20-01a twin site).

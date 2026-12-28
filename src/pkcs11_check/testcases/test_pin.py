@@ -969,7 +969,7 @@ def _run_qc11a_burn_node(
         attempts = _QC11A_LOCKOUT_ATTEMPTS
     else:
         raise ValueError(f"unknown mode {mode!r}")
-    with _session_factory(cap, prefix="pkcs11_check_qc11a_") as minted:
+    with _session_factory(cap, prefix="pkcs11_check_qc11a_", p11_config=p11_config) as minted:
         rc, out, err = _launch(
             minted,
             "qc11a_burn",
@@ -997,7 +997,7 @@ def _run_qc11a_independence_node(
     _session_factory: throwaway.SessionFactory = throwaway.admin_session,
     _launch: throwaway.LaunchProbe = throwaway.launch_admin_probe,
 ) -> None:
-    with _session_factory(cap, prefix="pkcs11_check_qc11a_") as minted:
+    with _session_factory(cap, prefix="pkcs11_check_qc11a_", p11_config=p11_config) as minted:
         rc, out, err = _launch(
             minted,
             "qc11a_burn",
@@ -1078,7 +1078,7 @@ def _run_init_pin_after_lockout(
     _session_factory: throwaway.SessionFactory = throwaway.admin_session,
     _launch: throwaway.LaunchProbe = throwaway.launch_admin_probe,
 ) -> None:
-    with _session_factory(cap, prefix="pkcs11_check_qc11a_") as minted:
+    with _session_factory(cap, prefix="pkcs11_check_qc11a_", p11_config=p11_config) as minted:
         rc, out, err = _launch(
             minted,
             "qc11a_burn",
@@ -1104,7 +1104,7 @@ def _run_qc11a_reset_node(
     _session_factory: throwaway.SessionFactory = throwaway.admin_session,
     _launch: throwaway.LaunchProbe = throwaway.launch_admin_probe,
 ) -> None:
-    with _session_factory(cap, prefix="pkcs11_check_qc11a_") as minted:
+    with _session_factory(cap, prefix="pkcs11_check_qc11a_", p11_config=p11_config) as minted:
         rc, out, err = _launch(
             minted,
             "qc11a_burn",
@@ -1130,7 +1130,7 @@ def _run_qc11a_persistence_node(
     _session_factory: throwaway.SessionFactory = throwaway.admin_session,
     _launch: throwaway.LaunchProbe = throwaway.launch_admin_probe,
 ) -> None:
-    with _session_factory(cap, prefix="pkcs11_check_qc11a_") as minted:
+    with _session_factory(cap, prefix="pkcs11_check_qc11a_", p11_config=p11_config) as minted:
         rc1, out1, err1 = _launch(
             minted,
             "qc11a_burn",
@@ -1177,7 +1177,7 @@ def _run_qc11a_same_process_node(
     _launch: throwaway.LaunchProbe = throwaway.launch_admin_probe,
 ) -> None:
     label = f"{role} same-process restart"
-    with _session_factory(cap, prefix="pkcs11_check_qc11a_") as minted:
+    with _session_factory(cap, prefix="pkcs11_check_qc11a_", p11_config=p11_config) as minted:
         rc, out, err = _launch(
             minted,
             "qc11a_same_process",

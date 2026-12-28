@@ -367,6 +367,12 @@ these three variables. If one is missing, they skip.
 | `PKCS11_CHECK_TOKEN_CONF_ENV` | Name of the variable in which this module looks for its configuration file |
 | `PKCS11_CHECK_TOKEN_MINT_CMD` | Command that makes one new token; it runs in a shell for each test and has 120 seconds |
 
+Before each of these tests the module is asked which tokens it shows, once with your usual
+configuration and once with the one of the command. If a token is there both times, it may be your
+own, for example because of a typing error in the name of the variable. The test then sends nothing
+and skips with that reason. Tokens count as the same if label, serial number, manufacturer and model
+are equal.
+
 In the command, `{token_dir}` is a new empty folder and `{conf_path}` the path of the
 configuration file, which the command must write. The token must be the first one that the module
 shows, and it must be initialized with the SO PIN `87654321` and the user PIN `1234`. The folder is

@@ -915,8 +915,8 @@ def _fake_session_factory(
 def _session_factory(
     *, exit_error: BaseException | None = None, record: list[Any] | None = None
 ) -> Any:
-    def _factory(_cap: throwaway.ThrowawayCapability, *, prefix: str) -> Any:
-        del prefix
+    def _factory(_cap: throwaway.ThrowawayCapability, *, prefix: str, p11_config: Any) -> Any:
+        del prefix, p11_config
         return _fake_session_factory(exit_error=exit_error, record=record)
 
     return _factory
@@ -1349,17 +1349,22 @@ def test_throwaway_token_body_and_reset_failures_chain(
     assert isinstance(exc_info.value.__context__, ValueError)
 
 
+def _one_token_for_each_configuration(_module_path: str, _config: object) -> list[str]:
+    return [os.environ.get("FAKE_TOKEN_CONF", "the token of the user")]
+
+
 def test_conf_env_sets_and_restores(
     _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_capability_env(monkeypatch)
     cap = throwaway.require_throwaway_capability()
     monkeypatch.delenv("FAKE_TOKEN_CONF", raising=False)
-    with throwaway.throwaway_conf_env(cap, "/fake/conf"):
+    monkeypatch.setattr(throwaway, "shown_tokens", _one_token_for_each_configuration)
+    with throwaway.throwaway_conf_env(cap, "/fake/conf", p11_config=None):
         assert os.environ["FAKE_TOKEN_CONF"] == "/fake/conf"
     assert "FAKE_TOKEN_CONF" not in os.environ
     monkeypatch.setenv("FAKE_TOKEN_CONF", "/prev/conf")
-    with throwaway.throwaway_conf_env(cap, "/fake/conf"):
+    with throwaway.throwaway_conf_env(cap, "/fake/conf", p11_config=None):
         assert os.environ["FAKE_TOKEN_CONF"] == "/fake/conf"
     assert os.environ["FAKE_TOKEN_CONF"] == "/prev/conf"
 
@@ -1370,7 +1375,8 @@ def test_admin_session_points_conf_and_resets(
     _set_capability_env(monkeypatch)
     cap = throwaway.require_throwaway_capability()
     monkeypatch.delenv("FAKE_TOKEN_CONF", raising=False)
-    with throwaway.admin_session(cap, prefix="pkcs11_check_qc11_test_") as minted:
+    monkeypatch.setattr(throwaway, "shown_tokens", _one_token_for_each_configuration)
+    with throwaway.admin_session(cap, prefix="pkcs11_check_qc11_test_", p11_config=None) as minted:
         assert os.path.isdir(minted.token_dir)
         assert os.environ["FAKE_TOKEN_CONF"] == minted.conf_path
         token_dir = minted.token_dir
@@ -1385,7 +1391,7 @@ def test_admin_session_mint_failure_skips(
     cap = throwaway.require_throwaway_capability()
 
     def _enter() -> None:
-        with throwaway.admin_session(cap, prefix="pkcs11_check_qc11_test_"):
+        with throwaway.admin_session(cap, prefix="pkcs11_check_qc11_test_", p11_config=None):
             pytest.fail("must not enter the body when minting fails")
 
     skipped = assert_skips(_enter)

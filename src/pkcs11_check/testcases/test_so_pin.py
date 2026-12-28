@@ -746,7 +746,7 @@ def _run_qc11c_journey_node(
     _session_factory: throwaway.SessionFactory = throwaway.admin_session,
     _launch: throwaway.LaunchProbe = throwaway.launch_admin_probe,
 ) -> None:
-    with _session_factory(cap, prefix="pkcs11_check_qc11c_") as minted:
+    with _session_factory(cap, prefix="pkcs11_check_qc11c_", p11_config=p11_config) as minted:
         rc1, out1, err1 = _launch(minted, "qc11c_journey", {}, p11_config=p11_config)
         # R20-01a collect-then-judge (same trace): when phase one would skip,
         # its own undefined-snapshot FAIL grades preempt the skip (shared
@@ -1017,7 +1017,7 @@ def _run_qc11c_concurrent_node(
     _session_factory: throwaway.SessionFactory = throwaway.admin_session,
     _launch: throwaway.LaunchProbe = throwaway.launch_admin_probe,
 ) -> None:
-    with _session_factory(cap, prefix="pkcs11_check_qc11c_") as minted:
+    with _session_factory(cap, prefix="pkcs11_check_qc11c_", p11_config=p11_config) as minted:
         rc, out, err = _launch(
             minted, "qc11c_concurrent_pin", {}, p11_config=p11_config, timeout=stretched(60)
         )
