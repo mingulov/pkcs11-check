@@ -183,8 +183,6 @@ class _Call:
 @dataclass
 class Settings:
     slot_id: int
-    #: The slots with a token, the selected one included.
-    token_slots: tuple[int, ...] = ()
     pin: bytes | None = None
     so_pin: bytes | None = None
     exact: bool = False
@@ -592,14 +590,12 @@ class Interpreter:
         return pin
 
     def _check_slot(self, step: Step, slot: int) -> None:
-        """Another token may be somebody's real one: only the selected one is worked with."""
-        settings = self._settings
-        if (
-            slot != settings.slot_id
-            and slot in settings.token_slots
-            and step.function not in _READ_ONLY
-        ):
-            raise UnresolvedError("the call names another token than the selected one")
+        """Another token may be somebody's real one: only the selected one is worked with.
+
+        A slot that was empty at the start can have a token now.
+        """
+        if slot != self._settings.slot_id and step.function not in _READ_ONLY:
+            raise UnresolvedError("the call names another slot than the selected one")
 
     def _add_template(
         self, name: str, kind: str, attributes: tuple[Attribute, ...], call: _Call

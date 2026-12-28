@@ -477,7 +477,7 @@ def test_every_name_that_a_call_writes_is_known_with_its_kind(function: str) -> 
     known = parameters(function) or ()
     given = {each.name: ARGUMENTS.get(each.kind) for each in known}
     step = Step(1, 1, function, known, given, 0, (), {})
-    settings = Settings(SLOTS[0], SLOTS, b"1", b"1", destructive=True)
+    settings = Settings(SLOTS[0], b"1", b"1", destructive=True)
     interpreter = Interpreter(ScenarioModule(), Plan(), settings, lambda *_: None)
     observed = {}
     for read in interpreter._prepare(step).readers:

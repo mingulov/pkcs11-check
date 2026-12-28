@@ -78,7 +78,7 @@ def session_info(state: str = "RW_PUBLIC_SESSION") -> str:
 
 
 def run(module: ScenarioModule, *steps: str, **settings: Any) -> list[tuple[str, Outcome]]:
-    chosen: dict[str, Any] = {"slot_id": SLOTS[0], "token_slots": SLOTS, "pin": PIN} | settings
+    chosen: dict[str, Any] = {"slot_id": SLOTS[0], "pin": PIN} | settings
     done: list[tuple[str, Outcome]] = []
     plan = make_plan(document(*steps))
     Interpreter(module, plan, Settings(**chosen), lambda *_: None).run(
@@ -328,8 +328,13 @@ def test_the_selected_slot_is_the_first_of_the_list_and_the_real_length_is_used(
 def test_no_work_is_done_on_another_token() -> None:
     module = ScenarioModule()
     other = OPEN.replace('SlotID value="7"', 'SlotID value="9"')
-    assert run(module, other)[-1][1].status == "incomplete"
+    close = pair("C_CloseAllSessions", '<SlotID value="9"/>')
+    for step in (other, close):
+        assert run(module, step)[-1][1].status == "incomplete"
     assert module.log == []
+    # Questions stay possible.
+    look = pair("C_GetSlotInfo", '<SlotID value="9"/>')
+    assert run(module, look)[-1][1].status == "passed"
 
 
 def test_another_return_value_ends_the_scenario_and_the_module_is_finalized() -> None:
@@ -471,7 +476,7 @@ def test_a_refusal_is_told_before_the_next_call() -> None:
     notes: list[dict[str, Any]] = []
     module = ScenarioModule()
     module.returns["C_Login"] = INCORRECT
-    settings = Settings(slot_id=SLOTS[0], token_slots=SLOTS, pin=PIN)
+    settings = Settings(slot_id=SLOTS[0], pin=PIN)
     plan = make_plan(document(OPEN, login(rv="PIN_INCORRECT")))
     runner = Interpreter(module, plan, settings, lambda *_: None, notes.append)
     runner.run(lambda step, _: notes.append({"finished": step.function}))
@@ -486,7 +491,7 @@ def test_a_login_is_told_before_its_call_and_taken_back_after_it() -> None:
     order: list[Any] = []
     module = ScenarioModule()
     module._Login = lambda *_: order.append("called") or 0  # type: ignore[method-assign, func-returns-value]
-    settings = Settings(slot_id=SLOTS[0], token_slots=SLOTS, pin=PIN)
+    settings = Settings(slot_id=SLOTS[0], pin=PIN)
     plan = make_plan(document(OPEN, login()))
     # The line before the call stays the last one, because it names the step of a crash.
     Interpreter(module, plan, settings, lambda *a: order.append(a[1]), order.append).run(
@@ -618,7 +623,7 @@ def left(module: ScenarioModule, *steps: str) -> list[dict[str, Any]]:
 
 def notes_of(module: ScenarioModule, *steps: str) -> list[dict[str, Any]]:
     notes: list[dict[str, Any]] = []
-    settings = Settings(slot_id=SLOTS[0], token_slots=SLOTS, pin=PIN, destructive=True)
+    settings = Settings(slot_id=SLOTS[0], pin=PIN, destructive=True)
     plan = make_plan(document(*steps))
     Interpreter(module, plan, settings, lambda *_: None, notes.append).run(lambda *_: None)
     return notes
@@ -711,7 +716,7 @@ def test_each_token_object_is_told_once() -> None:
 
 def test_a_new_token_has_no_object_of_the_scenario() -> None:
     init = '<SlotID value="7"/><Pin value="${Pin}"/><Label value="x"/>'
-    settings = Settings(SLOTS[0], SLOTS, PIN, PIN, destructive=True)
+    settings = Settings(SLOTS[0], PIN, PIN, destructive=True)
     notes: list[dict[str, Any]] = []
     close = pair("C_CloseSession", SESSION)
     plan = make_plan(document(OPEN, create(token="true"), close, pair("C_InitToken", init)))

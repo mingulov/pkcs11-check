@@ -59,7 +59,7 @@ def _resolve(request: dict[str, Any], raw: Any, write: Callable[[dict[str, Any]]
     try:
         slots = get_slot_ids(raw, token_present=True)
         index, slot_id = choose_slot(raw, slots, request["slot"], request["uri"])
-        write({"slot_id": slot_id, "slot": index, "token_slots": slots})
+        write({"slot_id": slot_id, "slot": index})
     except (CkrAssertionError, ValueError) as exc:
         write({"problem": str(exc), "is_selection": isinstance(exc, WrongSlotError)})
     write({"call": "C_Finalize"})
@@ -71,7 +71,6 @@ def _run(request: dict[str, Any], raw: Any, write: Callable[[dict[str, Any]], No
     pins = [_pin(PIN_ENV), _pin(SO_PIN_ENV)]
     settings = Settings(
         slot_id=request["slot_id"],
-        token_slots=tuple(request["token_slots"]),
         pin=pins[0],
         so_pin=pins[1],
         exact=request["exact"],
