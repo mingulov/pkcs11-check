@@ -48,6 +48,7 @@ from pkcs11_check.core.subprocess_trace import (
 )
 from pkcs11_check.fixtures import MODULE_SESSION_CALL_FAILED_ATTR
 from pkcs11_check.raw.bootstrap import TargetNotConfirmedError, set_target_error_type
+from pkcs11_check.raw.rv import CkrAssertionError
 
 _RV_TRACE_RAW_SOURCES = (
     "p11_raw_session",
@@ -145,20 +146,23 @@ def _statement_up_to_the_line(original: Callable[..., Any]) -> Callable[..., Any
 def _expected_failure_traceback_without_parsing(
     item: pytest.Item, call: pytest.CallInfo[Any]
 ) -> Iterator[None]:
-    """Write an expected failure's ``--tb=short`` traceback without parsing.
+    """Write the ``--tb=short`` traceback of an expected failure or refusal without parsing.
 
     For every frame pytest parses the whole source file to find where the
     statement ends, which costs far more than most tests that end in an expected
     failure.  The short form shows only the line itself, so the answer is never
     used and the traceback comes out the same.  Other traceback forms do use it
-    and are left alone, as are real failures, errors and other projects.
+    and are left alone, as are other failures, errors and other projects.  A return
+    code that a test did not expect is among them because most of these are clean
+    refusals: `_judge_unjudged_refusal` makes them an expected failure or a skip
+    afterwards, and a module may refuse thousands of vectors.
     """
     original = getattr(pytest_code, "getstatementrange_ast", None)
     excinfo = getattr(call, "excinfo", None)
     if not (
         original is not None
         and excinfo is not None
-        and excinfo.errisinstance(pytest.xfail.Exception)
+        and excinfo.errisinstance((pytest.xfail.Exception, CkrAssertionError))
         and item.config.getoption("tbstyle", "auto") == "short"
         and not item.config.getoption("fulltrace", False)
         and _is_testcase_item(item)

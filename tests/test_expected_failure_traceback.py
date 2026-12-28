@@ -80,6 +80,39 @@ def test_refused_in_setup(refusing_fixture):
     pass
 """
 
+# A test that asks for something valid and leaves the refusal to the common verdict.
+_UNJUDGED_REFUSALS = """
+import pytest
+
+from pkcs11_check.raw.types_std import CKR_KEY_SIZE_RANGE, CKR_OK
+from pkcs11_check.raw.rv import expect_rv
+
+
+def refuse():
+    expect_rv(CKR_KEY_SIZE_RANGE, CKR_OK, operation="C_GenerateKey")
+
+
+@pytest.fixture
+def refusing_fixture():
+    refuse()
+
+
+def test_refused():
+    refuse()
+
+
+def test_refused_in_a_long_statement():
+    values = [
+        1,
+        refuse(
+        ),
+    ]
+
+
+def test_refused_in_setup(refusing_fixture):
+    pass
+"""
+
 # Takes the helper out again, to see what pytest writes on its own.
 _WITHOUT_THE_SHORTCUT = """
 import contextlib
@@ -126,11 +159,18 @@ def test_expected_failure_parses_no_source(
     assert all(r["outcome"] == "skipped" for r in refused)
 
 
-def test_traceback_is_the_one_pytest_writes(pytester: pytest.Pytester) -> None:
-    _, ours = _run(pytester, _EXPECTED_FAILURES, "--tb=short")
-    parsed, theirs = _run(
-        pytester, _EXPECTED_FAILURES, "--tb=short", conftest=_WITHOUT_THE_SHORTCUT
-    )
+def test_unjudged_refusal_parses_no_source(pytester: pytest.Pytester) -> None:
+    """A module may refuse thousands of vectors: the text of each cost far more than its call."""
+    parsed, reports = _run(pytester, _UNJUDGED_REFUSALS, "--tb=short")
+
+    assert parsed == 0
+    assert [r["when"] for r in reports if r.get("wasxfail")] == ["call", "call", "setup"]
+
+
+@pytest.mark.parametrize("source", [_EXPECTED_FAILURES, _UNJUDGED_REFUSALS], ids=["own", "common"])
+def test_traceback_is_the_one_pytest_writes(pytester: pytest.Pytester, source: str) -> None:
+    _, ours = _run(pytester, source, "--tb=short")
+    parsed, theirs = _run(pytester, source, "--tb=short", conftest=_WITHOUT_THE_SHORTCUT)
 
     assert parsed > 0
     assert [r["longrepr"] for r in ours] == [r["longrepr"] for r in theirs]
