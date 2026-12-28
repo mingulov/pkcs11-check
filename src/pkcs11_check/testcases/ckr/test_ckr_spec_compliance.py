@@ -122,7 +122,7 @@ class TestCKRTemplateCompliance:
                 actual=rv,
                 summary="Should have raised for missing CKA_CLASS",
             )
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(rs, rv, own, asked="C_CreateObject without CKA_CLASS")
         _check_ckr("C_CreateObject(missing CLASS)", CKR_TEMPLATE_INCOMPLETE, rv)
         require_import(rs, rv, DATA_OBJECT, "data object")
 
@@ -146,7 +146,7 @@ class TestCKRTemplateCompliance:
                 actual=rv,
                 summary="Should have raised for invalid CLASS",
             )
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(rs, rv, own, asked="C_CreateObject with CKA_CLASS 0xdeadbeef")
         _check_ckr("C_CreateObject(bad CLASS)", CKR_ATTRIBUTE_VALUE_INVALID, rv)
         require_import(rs, rv, DATA_OBJECT, "data object")
 

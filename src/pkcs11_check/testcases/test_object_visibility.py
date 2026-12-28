@@ -565,7 +565,8 @@ class TestCrossSessionModification:
                             kind="metadata",
                             label="CKA_VALUE mutability (C_SetAttributeValue on CKO_DATA)",
                             operation="C_SetAttributeValue",
-                            summary=("Module treats CKA_VALUE as read-only after object creation"),
+                            summary="C_SetAttributeValue refused another CKA_VALUE for a data "
+                            f"object: {e}",
                         )
                     what = "CKA_VALUE mutability (C_SetAttributeValue on CKO_DATA)"
                     if isinstance(e, CkrAssertionError):

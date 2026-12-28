@@ -118,7 +118,7 @@ def _judge_refusal(
     if refusal.rv in _NOT_ABOUT_THE_REQUEST:
         raise refusal
     if own is not None:
-        fail_if_left_over(rs, refusal.rv, own)
+        fail_if_left_over(rs, refusal.rv, own, asked=f"C_CreateObject:{label}")
     reject_or_classify(
         refusal,
         {*TEMPLATE_ERRORS, *more},

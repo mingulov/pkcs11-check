@@ -80,7 +80,12 @@ def check_search(
     """
     asked = {**(within or {}), attribute: value}
     known = (*finds, *leaves_out)
-    found = find_objects(rs.raw, rs.sh, template_from_dict(asked), known=known)
+    try:
+        found = find_objects(rs.raw, rs.sh, template_from_dict(asked), known=known)
+    except CkrAssertionError as exc:
+        names = " and ".join(ATTR_NAMES.get(int(each), f"0x{int(each):x}") for each in asked)
+        exc.args = (f"{exc} (search by {names})",)
+        raise
     name = ATTR_NAMES[int(attribute)]
     facts: dict[str, Any] = {
         "kind": "metadata",

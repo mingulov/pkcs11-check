@@ -561,7 +561,8 @@ class TestECKeygen:
         if refused := refusal(own):
             skip_refused(
                 refused.rv,
-                f"CKM_{name} makes no key on {own}: {ckr_name(refused.rv)}",
+                f"C_GenerateKeyPair with CKM_{name} refused {own}, a curve of this mechanism: "
+                f"{ckr_name(refused.rv)}",
                 label=f"CKM_{name} on {own}",
                 operation="C_GenerateKeyPair",
                 mechanism=f"CKM_{name}",

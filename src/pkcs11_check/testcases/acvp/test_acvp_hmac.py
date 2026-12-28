@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from pkcs11_check._vector_effect import VectorCase
 
 from pkcs11_check.classification import set_mechanism, xfail_as
+from pkcs11_check.raw.metadata_std import KEY_TYPE_NAMES
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     sign_single,
@@ -186,6 +187,10 @@ def _hmac_setup_or_sign_refused(
     setup: bool,
 ) -> NoReturn:
     role = "import" if setup else "sign"
+    key_name = KEY_TYPE_NAMES.get(key_type, f"key type {key_type:#x}")
+    asked = f"a {key_name} key of {len(vec['key'])} bytes"
+    if not setup:
+        asked += f", a message of {len(vec['msg'])} bytes"
     xfail_as(
         "not_operational",
         kind="crypto",
@@ -193,9 +198,7 @@ def _hmac_setup_or_sign_refused(
         operation=operation,
         expected=CKR_OK,
         actual=exc.rv,
-        summary=(
-            f"{vec['mech_display']}:{operation} refused key type {key_type:#x} ({ckr_name(exc.rv)})"
-        ),
+        summary=f"{operation} for {vec['mech_display']} returned {ckr_name(exc.rv)}: {asked}",
         source=vec.get("_source"),
         vector_id=vec.get("_vector_id"),
         detail={"key_type": key_type, "reported_operation": exc.operation},

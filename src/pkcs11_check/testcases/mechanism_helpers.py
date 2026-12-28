@@ -14,6 +14,7 @@ from dataclasses import replace
 from typing import Any
 
 from pkcs11_check.core._durability_io import CounterPersistenceError
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.pack import (
     PackedMechanism,
@@ -394,7 +395,9 @@ def _pbkdf2_keygen_mechanism() -> Any:
     )
 
 
-def _xfail_if_keypair_runtime_reject(exc: CkrAssertionError, mech_name: str) -> None:
+def _xfail_if_keypair_runtime_reject(
+    exc: CkrAssertionError, mech_name: str, keygen_mech: int
+) -> None:
     from pkcs11_check.classification import classify
 
     if not lists_refusal(exc.rv, _KEYPAIR_RUNTIME_REJECT_RVS):
@@ -403,8 +406,12 @@ def _xfail_if_keypair_runtime_reject(exc: CkrAssertionError, mech_name: str) -> 
         "not_operational",
         label=f"{mech_name}:keypair",
         operation="C_GenerateKeyPair",
+        mechanism=ckm_name(keygen_mech),
         actual=exc.rv,
-        summary=f"{mech_name} keypair rejected at runtime: {ckr_name(exc.rv)}",
+        summary=(
+            f"C_GenerateKeyPair with {ckm_name(keygen_mech)} returned {ckr_name(exc.rv)}: "
+            f"no key pair for {mech_name}"
+        ),
     )
 
 
@@ -418,7 +425,7 @@ def _generate_keypair_or_xfail(
     try:
         return callback()
     except CkrAssertionError as exc:
-        _xfail_if_keypair_runtime_reject(exc, entry.mech_name)
+        _xfail_if_keypair_runtime_reject(exc, entry.mech_name, keygen_mech)
         raise
 
 

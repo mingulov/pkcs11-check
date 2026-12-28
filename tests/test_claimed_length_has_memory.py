@@ -69,7 +69,7 @@ CASES: dict[str, Callable[[Any], None]] = {
 def _run(case: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch) -> _Module:
     module = _Module()
     monkeypatch.setattr(subject, "require_import", lambda *_args: None)
-    monkeypatch.setattr(subject, "fail_if_left_over", lambda *_args: None)
+    monkeypatch.setattr(subject, "fail_if_left_over", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(subject, "skip_unless_create_object_supported", lambda _rs: None)
     case(session(module))
     return module

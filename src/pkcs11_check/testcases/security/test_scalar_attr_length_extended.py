@@ -196,7 +196,9 @@ class TestOperationPermissionBoolOverlong:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(
+            rs, rv, own, asked=f"C_CreateObject with a {ATTR_NAMES[attr_type]} of CK_ULONG size"
+        )
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -247,7 +249,9 @@ class TestSensitivityBoolOverlong:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(
+            rs, rv, own, asked=f"C_CreateObject with a {ATTR_NAMES[attr_type]} of CK_ULONG size"
+        )
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -354,7 +358,12 @@ class TestRsaPublicKeyAttrOverlong:
             rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(
+            rs,
+            rv,
+            own,
+            asked=f"C_CreateObject with a much too large length for CKA_{attr_name.upper()}",
+        )
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -452,7 +461,9 @@ class TestWildOversizedAttrInCreate:
             rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(
+            rs, rv, own, asked="C_CreateObject with a much too large length for CKA_ENCRYPT"
+        )
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -478,7 +489,9 @@ class TestWildOversizedAttrInCreate:
             rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(
+            rs, rv, own, asked="C_CreateObject with a much too large length for CKA_VALUE_LEN"
+        )
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -855,7 +868,13 @@ class TestRsaPrivatePartOversize:
             rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(
+            rs,
+            rv,
+            own,
+            asked="C_CreateObject of an RSA private key with a much too large length for "
+            f"CKA_{attr_name.upper()}",
+        )
         if rv not in TEMPLATE_ERRORS:
             bits = int.from_bytes(k["n"]).bit_length()
             skip_if_never_offered(rs, rv, SizeAsked("C_CreateObject", None, CKK_RSA, bits))
