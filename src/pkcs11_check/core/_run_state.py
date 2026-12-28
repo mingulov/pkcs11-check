@@ -181,6 +181,7 @@ from pkcs11_check.core.second_token import (
     OTHER_SLOT_ENV,
     OTHER_SO_PIN_ENV,
     SECOND_TOKEN_ENV,
+    identity_in,
 )
 from pkcs11_check.provenance import known_run_ids, versions_used
 
@@ -891,6 +892,9 @@ def build_state_fingerprint(
     }
     if shard_identity is not None:
         payload_obj["shard"] = dict(shard_identity)
+    # A digest. The place of the token may change, for example when a reader is plugged in.
+    if (second := identity_in((env or os.environ).get(SECOND_TOKEN_ENV))) is not None:
+        payload_obj["second_token"] = second
     payload = json.dumps(
         payload_obj,
         sort_keys=True,

@@ -110,11 +110,19 @@ def test_no_pin_and_no_serial_number_gets_into_a_state_file() -> None:
         text = str(kept)
         assert not any(secret in text for secret in ("7391", "7392", "0042"))
         assert text != str(build_state_fingerprint([], [], env={}))
-        bound = {**env, second_token.SECOND_TOKEN_ENV: "known only later"}
-        assert text in (
-            str(build_state_fingerprint([], [], env=bound)),
-            str(build_policy_fingerprint([], bound)),
-        )
+
+
+def test_a_resumed_run_needs_the_same_second_token() -> None:
+    def bound(slot_id: int, identity: str) -> dict[str, str]:
+        binding = second_token.encode(Path("m.so"), "1", 1, slot_id, identity)
+        return {"P11TEST_OTHER_SLOT": "1", second_token.SECOND_TOKEN_ENV: binding}
+
+    first, other_place, other = bound(71, "a1"), bound(75, "a1"), bound(71, "b2")
+    state = [build_state_fingerprint([], [], env=env) for env in (first, other_place, other)]
+    assert state[0] == state[1] != state[2]
+    # What is known about crashes of a module does not depend on the token.
+    policy = [build_policy_fingerprint([], env) for env in (first, other_place, other)]
+    assert policy[0] == policy[1] == policy[2]
 
 
 # -- the command -----------------------------------------------------------------------
