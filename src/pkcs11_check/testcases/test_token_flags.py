@@ -22,6 +22,8 @@ from pkcs11_check.raw.rv import (
     is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
+    CK_INFO,
+    CK_SLOT_INFO,
     CK_TOKEN_INFO,
     CK_UNAVAILABLE_INFORMATION,
     CK_UNAVAILABLE_INFORMATION_32,
@@ -34,10 +36,35 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_RANDOM_NO_RNG,
 )
+from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._interface_version import is_older_version
 from pkcs11_check.testcases.conftest import xfail_unproved_rng_capability
 
 pytestmark = pytest.mark.access
+
+
+def _check_text(info: Any, field: str, *, operation: str, may_end_with_nul: bool = False) -> None:
+    """The text in a field of fixed size "MUST be padded with the blank character".
+
+    A zero byte in the token structure is never right ("MUST NOT be null-terminated"). For the
+    others that is only a "should", so one zero byte before the blanks is allowed. A client that
+    removes the blanks finds the token by this text and does not expect other bytes in it.
+    """
+    value = bytes(getattr(info, field))
+    if may_end_with_nul:
+        value = value.replace(b"\0", b" ", 1) if value.endswith(b" ") else value
+    if b"\0" not in value:
+        return
+    name = f"{type(info).__name__}.{field}"
+    fail_as(
+        "wrong_result",
+        kind="metadata",
+        label=name,
+        operation=operation,
+        inherit_mechanism=False,
+        summary=f"{operation}: {name} has a zero byte at position {value.index(0)}. The text has "
+        "to be filled up with blanks",
+    )
 
 
 class TestTokenInfo:
@@ -50,28 +77,24 @@ class TestTokenInfo:
         return info
 
     def test_token_has_label(self, p11_raw_session: Any) -> None:
-        """Token label is a non-empty string."""
-        info = self._get_token_info(p11_raw_session)
-        label = bytes(info.label).decode("utf-8", errors="replace").strip()
-        assert isinstance(label, str)
+        """The label is text, filled up with blanks."""
+        _check_text(self._get_token_info(p11_raw_session), "label", operation="C_GetTokenInfo")
 
     def test_token_has_manufacturer(self, p11_raw_session: Any) -> None:
-        """Token has a manufacturer ID."""
-        info = self._get_token_info(p11_raw_session)
-        manufacturer = bytes(info.manufacturerID).decode("utf-8", errors="replace").strip()
-        assert isinstance(manufacturer, str)
+        """The manufacturer ID is text, filled up with blanks."""
+        _check_text(
+            self._get_token_info(p11_raw_session), "manufacturerID", operation="C_GetTokenInfo"
+        )
 
     def test_token_has_model(self, p11_raw_session: Any) -> None:
-        """Token has a model string."""
-        info = self._get_token_info(p11_raw_session)
-        model = bytes(info.model).decode("utf-8", errors="replace").strip()
-        assert isinstance(model, str)
+        """The model is text, filled up with blanks."""
+        _check_text(self._get_token_info(p11_raw_session), "model", operation="C_GetTokenInfo")
 
     def test_token_has_serial(self, p11_raw_session: Any) -> None:
-        """Token has a serial number."""
-        info = self._get_token_info(p11_raw_session)
-        serial = bytes(info.serialNumber).decode("utf-8", errors="replace").strip()
-        assert isinstance(serial, str)
+        """The serial number is text, filled up with blanks."""
+        _check_text(
+            self._get_token_info(p11_raw_session), "serialNumber", operation="C_GetTokenInfo"
+        )
 
     def test_token_hardware_version_is_valid(self, p11_raw_session: Any) -> None:
         """CK_TOKEN_INFO.hardwareVersion fields must be readable CK_BYTE values."""
@@ -108,6 +131,41 @@ class TestTokenInfo:
                 summary=f"C_GetTokenInfo reports {total} open sessions, {writable} of them "
                 "read/write, while the session of this test is open",
             )
+
+    def test_session_count_follows_the_sessions(self, p11_raw_session: Any) -> None:
+        """Both numbers go up by one with a further read/write session, and down after it."""
+        rs = p11_raw_session
+
+        def numbers() -> tuple[int, int]:
+            info = self._get_token_info(rs)
+            return int(info.ulSessionCount), int(info.ulRwSessionCount)
+
+        before = numbers()
+        known = [
+            each not in (int(CK_UNAVAILABLE_INFORMATION), int(CK_UNAVAILABLE_INFORMATION_32))
+            for each in before
+        ]
+        if not any(known):
+            pytest.skip("the module does not tell the number of open sessions")
+        further = open_alongside(rs)
+        try:
+            during = numbers()
+        finally:
+            expect_rv(rs.raw.C_CloseSession(further), CKR_OK, context="C_CloseSession")
+        seen = before, during, numbers()
+        for name, told, (first, second, third) in zip(
+            ("ulSessionCount", "ulRwSessionCount"), known, zip(*seen, strict=True), strict=True
+        ):
+            if told and (second, third) != (first + 1, first):
+                fail_as(
+                    "wrong_result",
+                    kind="metadata",
+                    label=f"CK_TOKEN_INFO.{name}",
+                    operation="C_GetTokenInfo",
+                    inherit_mechanism=False,
+                    summary=f"C_GetTokenInfo: {name} is {first}, then {second} with one more "
+                    f"read/write session, and {third} after that one was closed",
+                )
 
 
 class TestTokenFlags:
@@ -250,6 +308,14 @@ class TestSlotInfo:
         for slot_id in get_slot_ids(rs.raw, token_present=True):
             get_slot_info(rs.raw, slot_id)
 
+    def test_slot_text_is_padded_with_blanks(self, p11_raw_session: Any) -> None:
+        """The description and the manufacturer ID are filled up with blanks."""
+        info = CK_SLOT_INFO()
+        rs = p11_raw_session
+        expect_rv(rs.raw.C_GetSlotInfo(rs.slot_id, byref(info)), CKR_OK, context="C_GetSlotInfo")
+        for field in ("slotDescription", "manufacturerID"):
+            _check_text(info, field, operation="C_GetSlotInfo", may_end_with_nul=True)
+
     def test_slot_has_token_present_flag(self, p11_raw_session: Any) -> None:
         """Slots from get_slot_ids(token_present=True) must have CKF_TOKEN_PRESENT set."""
         rs = p11_raw_session
@@ -284,13 +350,18 @@ class TestSlotInfo:
 class TestLibraryInfo:
     """Validate library info fields via C_GetInfo."""
 
+    def test_library_text_is_padded_with_blanks(self, p11_raw_session: Any) -> None:
+        """The manufacturer ID and the description are filled up with blanks."""
+        info = CK_INFO()
+        expect_rv(p11_raw_session.raw.C_GetInfo(byref(info)), CKR_OK, context="C_GetInfo")
+        for field in ("manufacturerID", "libraryDescription"):
+            _check_text(info, field, operation="C_GetInfo", may_end_with_nul=True)
+
     def test_cryptoki_version_at_least_240(self, p11_raw_session: Any) -> None:
         """C_GetInfo cryptokiVersion must be >= 2.40 per PKCS#11 baseline.
 
         This is the only test that judges an old version, also one of the function table.
         """
-        from pkcs11_check.raw.types_std import CK_INFO
-
         rs = p11_raw_session
         info = CK_INFO()
         rv = rs.raw.C_GetInfo(byref(info))
