@@ -102,6 +102,6 @@ def test_every_view_calls_it_wrong(tmp_path: Path, capsys: pytest.CaptureFixture
     assert main(["profile", "--summary", *reports]) == 0
     text = capsys.readouterr().out
     assert "1 mismatched, 0 refused or rejected" in text
-    assert "C_Verify mismatch CKR=0xc0" in text
+    assert "C_Verify mismatch CKR_SIGNATURE_INVALID" in text
     assert main(["profile", *reports]) == 0
-    assert "measured mismatch (count=1); CKR=0xc0" in capsys.readouterr().out
+    assert "measured mismatch (count=1); CKR_SIGNATURE_INVALID" in capsys.readouterr().out

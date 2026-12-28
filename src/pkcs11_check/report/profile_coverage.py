@@ -10,6 +10,7 @@ from typing import Any
 from pkcs11_check.core.characterization.choices import module_choices
 from pkcs11_check.core.characterization.coverage import Profiles, Records
 from pkcs11_check.core.characterization.fields import describe_fields
+from pkcs11_check.core.characterization.validation import mechanism_text
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.raw.rv import ckr_name
 
@@ -59,6 +60,10 @@ def _inventory_text(item: dict[str, Any]) -> str:
     )
 
 
+def _is_ckr(name: str, value: object) -> bool:
+    return name.endswith("_ckr") and type(value) is int
+
+
 def _summary_cell(cell: dict[str, Any] | None) -> str:
     if cell is None:
         return "unknown"
@@ -69,14 +74,14 @@ def _summary_cell(cell: dict[str, Any] | None) -> str:
         if result in (None, "not_applicable"):
             result = outcome["behavior"]
         facts = "".join(
-            f" {k}={json.dumps(v, ensure_ascii=True)}"
+            f" {k}={ckr_name(v) if _is_ckr(k, v) else json.dumps(v, ensure_ascii=True)}"
             for k, v in sorted(outcome["observed_context"].items())
             if k not in {"returned_stage", "mechanism_id", "advertised"}
         )
         partial = outcome.get("partial", 0)
         if partial:
             facts += f" partial={partial}/{outcome['count']}"
-        entries.append(f"{stage} {result} CKR=0x{outcome['ckr']:x}{facts}")
+        entries.append(f"{stage} {result} {ckr_name(outcome['ckr'])}{facts}")
     partial = f" ({cell['partial']} partial)" if cell["partial"] else ""
     return ", ".join(entries) + partial
 
@@ -117,6 +122,15 @@ def overview(
                 f"{pairs['refused_or_rejected']} refused or rejected, "
                 f"{pairs['partial']} with partial receipts. Categories can overlap."
             )
+        if wrong := data["wrong_results"]:
+            yield "  Wrong results"
+            for pair in wrong:
+                through = ", ".join(pair["checked_through"])
+                yield (
+                    f"    {mechanism_text(pair['mechanism_id'])} {pair['flag']}: "
+                    f"{pair['mismatch']} wrong, {pair['match']} right"
+                    + (f", checked through {through}" if through else "")
+                )
         reasons = Counter(a["admission"]["reason"] for a in view["attempts"] if a.get("admission"))
         reasons.update(
             # The module refused the test key, so the operation itself was never called.
@@ -142,12 +156,12 @@ def overview(
                 node = json.dumps(testcases_tail(attempt["node"]), ensure_ascii=True)
                 stage = error["stage"] or "unknown stage"
                 mid = error["mechanism_id"]
-                mechanism = "" if mid is None else f" mechanism=0x{mid:x}"
+                mechanism = "" if mid is None else f" {mechanism_text(mid)}"
                 progress = error.get("context")
                 facts = "" if progress is None else " " + json.dumps(progress, sort_keys=True)
                 yield (
                     f"  {node}  measurement failed  {error['operation']}{mechanism}"
-                    f" at {stage} CKR=0x{error['ckr']:x}{facts}"
+                    f" at {stage}: {ckr_name(error['ckr'])}{facts}"
                 )
         if not data["inventories"]:
             yield "  No numeric inventory snapshot. Advertisement unknown."
@@ -298,6 +312,8 @@ def mechanism_lines(rows: Records) -> Iterator[str]:
                 results = ",".join(f"{k}={v}" for k, v in sorted(op["recorded"].items()))
                 partial = f" ({op['partial']} partial)" if op["partial"] else ""
                 parts.append(f"{flag} {results}{partial}")
+                for call, count in sorted(op.get("checked_through", {}).items()):
+                    parts.append(f"{flag} checked through {call} ×{count}")
                 if data := op.get("message_data"):
                     data_results = ",".join(f"{k}={v}" for k, v in sorted(data.items()))
                     parts.append(f"{flag} message data {data_results}")

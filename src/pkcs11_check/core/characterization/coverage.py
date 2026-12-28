@@ -56,14 +56,67 @@ _FLAG_BY_STAGE = {
 }
 
 
+def _maker(item: dict[str, Any]) -> tuple[int, str] | None:
+    """The mechanism and the flag of the call that made the key or the object of this check.
+
+    The check of a derived key, for example, says "C_DeriveKey.CKM_TLS_KDF" in its input form.
+    """
+    name, _, mechanism = str(item["parameters"].get("input_form", "")).partition(".")
+    mid = mechanism_id(mechanism or None)
+    return None if mid is None or name not in OPERATIONS else (mid, OPERATIONS[name])
+
+
+def _user(item: dict[str, Any]) -> tuple[int, str] | None:
+    """The mechanism and the flag of the check itself, if it is an operation of a mechanism."""
+    mid = item["context"].get("mechanism_id", mechanism_id(item["mechanism"]))
+    flag = OPERATIONS.get(item["operation"])
+    return None if mid is None or flag is None else (mid, flag)
+
+
+def _pair(operations: dict[int, dict[str, Any]], mid: int, flag: str) -> dict[str, Any]:
+    pair: dict[str, Any] = operations[mid].setdefault(
+        flag,
+        {
+            "recorded": Counter(),
+            "partial": 0,
+            "stages": set(),
+            "call_shapes": set(),
+            "passed": Counter(),
+            "passed_matches_by_method": Counter(),
+        },
+    )
+    return pair
+
+
 def _operations(
     profile: dict[str, Any],
 ) -> tuple[dict[int, dict[str, Any]], SegmentEvidence, WorkflowReceipts]:
-    """Count only literal operation receipts. A refusal is still an observation."""
+    """Count only literal operation receipts. A refusal is still an observation.
+
+    A check of a produced key or object counts for the call that made it, see `_maker`. If the
+    result is wrong, it does not count for the call that used the key, as long as the report
+    shows that call to be right elsewhere, and never wrong.
+    """
     operations: dict[int, dict[str, Any]] = defaultdict(dict)
     segments: SegmentEvidence = {}
     follow_ups: WorkflowReceipts = defaultdict(Counter)
     bound = profile["source"]["phase_binding"] == "recorded-segment"
+    of_products = []
+
+    def add_result(attempt: dict[str, Any], item: dict[str, Any], mid: int, flag: str) -> None:
+        op, label = _pair(operations, mid, flag), observed_label(item)
+        op["recorded"][label] += 1
+        if attempt["collection"] == "passed":
+            op["passed"][label] += 1
+            if bound:
+                by_id = segments.setdefault(attempt["segment"], {})
+                by_id.setdefault(mid, {}).setdefault(flag, set()).add(label)
+            if label == "match":
+                method = item["parameters"].get("check_method", "unspecified")
+                op["passed_matches_by_method"][method] += 1
+        else:
+            op["partial"] += 1
+
     for attempt in profile["attempts"]:
         error = attempt.get("measurement_error")
         receipts = [*attempt["observations"]]
@@ -77,6 +130,9 @@ def _operations(
             if unexpected and context.get("call_shape") == "sequence":
                 dual_cipher = dual_cipher_direction(item["operation"], stage)
             flag = OPERATIONS.get(item["operation"])
+            if not unexpected and observed_label(item) in ("match", "mismatch"):
+                if (maker := _maker(item)) is not None:
+                    of_products.append((attempt, item, maker))
             if dual_cipher is not None:
                 flag = OPERATIONS[f"C_{dual_cipher}"]
             elif unexpected and "dual_peer_init_ckr" in context and flag is None:
@@ -92,17 +148,7 @@ def _operations(
                 if not unexpected:
                     follow_ups[mid][f"{item['operation']} -> {stage}"] += 1
                 continue
-            op = operations[mid].setdefault(
-                flag,
-                {
-                    "recorded": Counter(),
-                    "partial": 0,
-                    "stages": set(),
-                    "call_shapes": set(),
-                    "passed": Counter(),
-                    "passed_matches_by_method": Counter(),
-                },
-            )
+            op = _pair(operations, mid, flag)
             if "data_comparison" in context:
                 data_label = "rejected" if context["data_ckr"] else context["data_comparison"]
                 op.setdefault("message_data", Counter())[data_label] += 1
@@ -124,18 +170,20 @@ def _operations(
                 op["unexpected_errors"] = op.get("unexpected_errors", 0) + 1
                 op["partial"] += 1
                 continue
-            label = observed_label(item)
-            op["recorded"][label] += 1
-            if attempt["collection"] == "passed":
-                op["passed"][label] += 1
-                if bound:
-                    by_id = segments.setdefault(attempt["segment"], {})
-                    by_id.setdefault(mid, {}).setdefault(flag, set()).add(label)
-                if label == "match":
-                    method = item["parameters"].get("check_method", "unspecified")
-                    op["passed_matches_by_method"][method] += 1
-            else:
-                op["partial"] += 1
+            if of_products and of_products[-1][1] is item and observed_label(item) == "mismatch":
+                continue  # who gets it depends on the other results
+            add_result(attempt, item, mid, flag)
+    for attempt, item, maker in of_products:
+        user = _user(item)
+        if user is not None and observed_label(item) == "mismatch":
+            others = _pair(operations, *user)
+            if "mismatch" in others["recorded"] or "match" not in others["passed"]:
+                add_result(attempt, item, *user)
+                continue
+            follow_ups[user[0]][f"{item['parameters']['input_form']} -> {item['operation']}"] += 1
+        add_result(attempt, item, *maker)
+        checked = _pair(operations, *maker).setdefault("checked_through", Counter())
+        checked[item["operation"]] += 1
     for by_flag in operations.values():
         for op in by_flag.values():
             for key in ("stages", "call_shapes"):
@@ -353,6 +401,18 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
         inventories.append(info)
     return {
         "operation_pairs": _operation_pairs(cells),
+        "wrong_results": [
+            {
+                "mechanism_id": mid,
+                "flag": flag,
+                "mismatch": op["passed"]["mismatch"],
+                "match": op["passed"]["match"],
+                "checked_through": sorted(op.get("checked_through", ())),
+            }
+            for mid, cell in cells.items()
+            for flag, op in sorted(cell["operations"].items())
+            if op["passed"]["mismatch"]
+        ],
         "workflow_follow_up_receipts": sum(
             sum(cell["workflow_follow_ups"].values()) for cell in cells.values()
         ),

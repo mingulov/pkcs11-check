@@ -237,6 +237,15 @@ Missing shards and unstarted cases are not provider refusals.
   fields are unknown (`null`), not zero. Even a matching segment does not
   identify a physical token. Missing metadata leaves flags unknown.
   Legacy names and native counters never supply numeric inventory.
+- A key that a module derives, unwraps or generates is checked with another call,
+  for example `C_Encrypt` with `CKM_AES_ECB`. The result counts for the call that
+  made the key, and `checked_through` of that pair names the other call. A wrong
+  result does not count for the other call as long as the same report shows it to be
+  right elsewhere and never wrong. Otherwise it counts for the other call only,
+  because the key can be right then.
+- `coverage[LABEL].wrong_results` lists each pair with a completed mismatch: the
+  mechanism, the operation flag, how many results were wrong and right, and
+  `checked_through`. `--summary` shows it under "Wrong results".
 - `coverage[LABEL].operation_pairs` counts distinct (numeric mechanism ID,
   operation flag) pairs represented in the supplied report, including operations
   outside the earlier advertised flags. It is not a count of retries or
@@ -353,7 +362,7 @@ expressions, and an unknown `schema` or field is an error.
 sha256-abc-multipart: C_DigestFinal CKM_SHA256, rfc6234-sha256-abc
   accepted checks: independent_implementation, known_answer
   A: satisfied
-    "testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2" (line 12): match, checked by known answer, CKR=0x0, stage C_DigestFinal, collection passed
+    "testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2" (line 12): match, checked by known answer, CKR_OK, stage C_DigestFinal, collection passed
   B: insufficient evidence
     the case was not selected in this run
     case that measures this: --target testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2

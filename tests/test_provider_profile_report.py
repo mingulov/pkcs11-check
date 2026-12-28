@@ -168,7 +168,7 @@ def test_profile_text_and_json_preserve_two_measurement_shapes(tmp_path: Path) -
     assert "2 profiling attempt(s)" in text.stdout
     assert "Collection: passed=2" in text.stdout
     assert "measured mismatch" in text.stdout and "measured match" in text.stdout
-    assert "recorded refusal" in text.stdout and "CKR=0x54" in text.stdout
+    assert "recorded refusal" in text.stdout and "CKR_FUNCTION_NOT_SUPPORTED" in text.stdout
     assert "stage=C_DigestUpdate" in text.stdout
     assert "Advertised mechanism inventory: 2 recorded names" in text.stdout
     assert "Advertised mechanism inventory: unknown" in text.stdout

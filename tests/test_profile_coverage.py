@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from pkcs11_check.core.characterization.native_profile import compare_profiles, profile_report
 from tests.test_characterization_native_profile import capture, observation, phase, session
 from tests.test_profile_inventory import ALIAS, SHA, VENDOR, Module, collect, listing
@@ -174,7 +176,7 @@ def test_cli_summary_and_json_keep_real_parameter_differences(tmp_path: Path, ca
     assert main([*args, "--summary"]) == 0
     text = capsys.readouterr().out
     assert "CKM_SHA256" in text and "different" in text.lower()
-    assert "CKR=0x71" in text and "C_Digest" in text
+    assert "CKR_MECHANISM_PARAM_INVALID" in text and "C_Digest" in text
     assert "Exact observed parameter tuples" not in text
 
 
@@ -255,7 +257,7 @@ def test_summary_groups_sixty_labels_by_public_values_even_with_equal_ckrs(tmp_p
         args.extend(["--report", f"build{i}={path}"])
     assert main([*args, "--summary"]) == 0
     text = capsys.readouterr().out
-    assert text.count("CKR=0x0") == 2
+    assert text.count("CKR_OK") == 2
     assert "library_major=1" in text and "library_major=2" in text
     assert "build0, build2" in text and "build1, build3" in text
     assert len(text.splitlines()) < 200
@@ -319,6 +321,77 @@ def test_followup_ckr_never_counts_as_the_producer_operation(tmp_path, capsys):
     assert merged["operation_pairs"]["measured"] == 0
     assert merged["operation_pairs"]["partial"] == 3
     assert merged["workflow_follow_up_receipts"] == 1
+
+
+def _with_a_key_of(maker, kind, *, operation="C_Encrypt", mechanism="CKM_AES_ECB"):
+    """A check of the key that ``maker`` produced, as `_key_effect` records it."""
+    from pkcs11_check.core.characterization.mechanisms import mechanism_id
+
+    item = _receipt(mechanism_id(mechanism), mechanism, operation=operation, kind=kind)
+    item["parameters"].update(input_form=maker, check_method="independent_implementation")
+    return item
+
+
+@pytest.mark.parametrize("ecb", ["right", "wrong", "unknown"])
+def test_a_wrong_key_is_charged_to_the_function_that_made_it(tmp_path, capsys, ecb):
+    """Kryoptic derived a wrong TLS key, and the profile called its AES-ECB wrong."""
+    from pkcs11_check.raw import types_std as ck
+    from pkcs11_check.report.profile import main
+
+    ikm, tls, aes = int(ck.CKM_HKDF_DERIVE), int(ck.CKM_TLS_KDF), int(ck.CKM_AES_ECB)
+    direct = {"right": ["match"], "wrong": ["mismatch"], "unknown": []}[ecb]
+    log = tmp_path / "saved.jsonl"
+    _profile(
+        log,
+        None,
+        _receipt(tls, "CKM_TLS_KDF", operation="C_DeriveKey", kind="not_applicable"),
+        _with_a_key_of("C_DeriveKey.CKM_TLS_KDF", "mismatch"),
+        *(_receipt(aes, "CKM_AES_ECB", operation="C_Encrypt", kind=kind) for kind in direct),
+        *([_with_a_key_of("C_DeriveKey.CKM_HKDF_DERIVE", "match")] if ecb == "right" else []),
+    )
+    assert main(["--report", str(log), "--json"]) == 0
+    profile = json.loads(capsys.readouterr().out)
+    rows = {r["id"]: r["profiles"]["profile"] for r in profile["mechanism_matrix"]}
+    derived = rows[tls]["operations"]["CKF_DERIVE"]
+    encrypted = rows[aes]["operations"]["CKF_ENCRYPT"]
+    pairs = profile["coverage"]["profile"]["operation_pairs"]
+    if ecb == "right":
+        assert derived["recorded"] == {"returned": 1, "mismatch": 1}
+        assert derived["checked_through"] == {"C_Encrypt": 1}
+        assert encrypted["recorded"] == {"match": 2}
+        assert rows[aes]["workflow_follow_ups"] == {"C_DeriveKey.CKM_TLS_KDF -> C_Encrypt": 1}
+        hkdf = rows[ikm]["operations"]["CKF_DERIVE"]
+        assert hkdf["passed_matches_by_method"] == {"independent_implementation": 1}
+        assert (pairs["independently_matched"], pairs["mismatched"]) == (2, 1)
+    else:  # the key can be right and AES-ECB wrong
+        assert derived["recorded"] == {"returned": 1}
+        assert encrypted["recorded"] == {"mismatch": 1 + len(direct)}
+        assert encrypted["stages"] == ["C_Encrypt"] and pairs["mismatched"] == 1
+    assert main(["--report", str(log), "--summary"]) == 0
+    text = capsys.readouterr().out
+    wrong = {
+        "right": "CKM_TLS_KDF CKF_DERIVE: 1 wrong, 0 right, checked through C_Encrypt",
+        "wrong": "CKM_AES_ECB CKF_ENCRYPT: 2 wrong, 0 right",
+        "unknown": "CKM_AES_ECB CKF_ENCRYPT: 1 wrong, 0 right",
+    }
+    assert text.splitlines().count("  Wrong results") == 1
+    assert [line for line in text.splitlines() if " wrong, " in line] == [f"    {wrong[ecb]}"]
+    assert main(["--report", str(log)]) == 0
+    said = "CKF_DERIVE mismatch=1,returned=1 | CKF_DERIVE checked through C_Encrypt ×1"
+    assert (said in capsys.readouterr().out) == (ecb == "right")
+
+
+def test_an_attribute_can_prove_the_function_that_made_the_object(tmp_path):
+    from pkcs11_check.core.characterization.coverage import mechanism_matrix
+    from pkcs11_check.raw.types_std import CKM_HKDF_DATA
+
+    item = _with_a_key_of("C_DeriveKey.CKM_HKDF_DATA", "match", operation="C_GetAttributeValue")
+    item["mechanism"] = None
+    del item["context"]["mechanism_id"]
+    [row] = mechanism_matrix({"A": _profile(tmp_path / "log", None, item)})
+    assert row["id"] == int(CKM_HKDF_DATA)
+    op = row["profiles"]["A"]["operations"]["CKF_DERIVE"]
+    assert op["passed"] == {"match": 1} and op["checked_through"] == {"C_GetAttributeValue": 1}
 
 
 def test_observed_effect_does_not_change_the_planned_recipe(tmp_path, capsys):

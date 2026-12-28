@@ -9,6 +9,7 @@ from typing import Any
 
 from pkcs11_check.core.characterization.codec import canonical
 from pkcs11_check.core.characterization.validation import mechanism_text, object_text
+from pkcs11_check.raw.rv import ckr_name
 
 _SUBJECTS = {
     "session_flags": "last operation",
@@ -45,7 +46,7 @@ def _indicator_text(row: dict[str, Any], numbers: list[int]) -> str:
     if row["state"] != "reported":
         text = row["state"].replace("-", " ")
         if row["state"] == "query-error":
-            text += f" CKR=0x{row['ckr']:x}"
+            text += f" {ckr_name(row['ckr'])}"
         elif row["state"] == "unknown":
             text += " (nothing written)" if not row["written"] else f" value {row['value']:#x}"
         return f"{subject}: {text}"
@@ -67,14 +68,14 @@ def _record_lines(record: dict[str, Any], numbers: dict[bytes, int]) -> Iterator
     validations = record["validations"]
     if record["operation"] is None:
         if validations["ckr"]:
-            yield f"  search for validation objects: CKR=0x{validations['ckr']:x}"
+            yield f"  search for validation objects: {ckr_name(validations['ckr'])}"
         elif not validations["objects"]:
             yield "  the module shows no validation object"
         return
     used = [numbers[canonical(item)] for item in (validations or {"objects": []})["objects"]]
     mechanism = mechanism_text(record["mechanism_id"])
     name = " ".join(filter(None, (record["operation"], mechanism)))
-    line = f"  {name}: CKR=0x{record['operation_ckr']:x}"
+    line = f"  {name}: {ckr_name(record['operation_ckr'])}"
     if record["operation_ckr"]:
         line += "; not asked, because the operation did not complete"
     for row in record["indicators"]:

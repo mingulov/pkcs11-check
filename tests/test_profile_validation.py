@@ -583,7 +583,7 @@ def test_the_report_shows_the_operation_and_its_indicator_separately(capsys, tmp
     for mode in ([], ["--summary"]):
         assert main(["--report", str(report), *mode]) == 0
         text = capsys.readouterr().out
-        assert "C_Digest CKM_SHA256: CKR=0x0" in text
+        assert "C_Digest CKM_SHA256: CKR_OK" in text
         assert "validation 1 not indicated" in text
         assert "no certificate" in text and "approved" not in text
 
@@ -623,7 +623,7 @@ def test_equal_lines_are_counted_and_a_difference_is_named(capsys, tmp_path) -> 
     assert "bits 0x1 belong to no validation that is known" in lines[0]
     assert "the two ways differ for the last operation" in lines[0]
     assert lines[0].endswith("(2 times)")
-    assert "CKR=0x5; not asked" in lines[1]
+    assert "CKR_GENERAL_ERROR; not asked" in lines[1]
 
 
 def test_text_of_a_module_cannot_leave_its_line(capsys, tmp_path) -> None:

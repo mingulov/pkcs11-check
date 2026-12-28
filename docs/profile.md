@@ -288,8 +288,8 @@ These are observations, and no test fails because of them:
 ```text
 Validation indicators, as the module reports them. They are no certificate and do not change the result of an operation.
   validation 1: flag 0x1, type software, authority NIST CMVP, level 1, version 3.0, module id "Example module, unvalidated", certificate identifier "", ...
-  C_GenerateKey CKM_AES_KEY_GEN: CKR=0x0; last operation: flags 0x0, validation 1 not indicated; new object: flags 0x1, validation 1 indicated
-  C_WrapKey CKM_AES_KEY_WRAP: CKR=0x0; last operation: flags 0x0, validation 1 not indicated
+  C_GenerateKey CKM_AES_KEY_GEN: CKR_OK; last operation: flags 0x0, validation 1 not indicated; new object: flags 0x1, validation 1 indicated
+  C_WrapKey CKM_AES_KEY_WRAP: CKR_OK; last operation: flags 0x0, validation 1 not indicated
 ```
 
 A set flag means that the module indicates this validation. It does not show
