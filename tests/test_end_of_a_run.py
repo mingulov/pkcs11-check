@@ -133,12 +133,13 @@ def test_a_crash_report_has_the_last_words_of_the_module(
 import os
 def test_good(): os.write(2, b"said by a test that passed\\n")
 def test_crash():
-    os.write(2, b"free(): double free detected in tcache 2\\n")
+    os.write(2, b"PIN 7391845 free(): double free detected in tcache 2\\n")
     {CRASH}
 """
     (folder / "test_c.py").write_text(text, encoding="utf-8")
-    lines = _end(folder, "json", *RUNS[mode], "test_c.py")
+    lines = _end(folder, "json", *RUNS[mode], "--pin", "7391845", "test_c.py")
     results = json.loads((folder / "out" / "results.json").read_text(encoding="utf-8"))
+    assert "7391845" not in json.dumps(results) + "".join(lines)
     tests = {
         test["nodeid"].rpartition("::")[2]: test
         for unit in results["units"]

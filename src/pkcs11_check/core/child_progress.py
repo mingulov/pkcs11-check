@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import stat
 import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -91,14 +92,23 @@ def keep_stderr(config: Any) -> None:
 
 
 def take_stderr(progress: Path) -> str:
-    """Parent side, after the process has ended: what :func:`keep_stderr` kept of its last test."""
+    """Parent side, after the process has ended: what :func:`keep_stderr` kept of its last test.
+
+    The folder can be one where others can write, so a link, a pipe and a file of another user
+    say nothing.
+    """
+    if _WINDOWS:
+        return ""
     path = _stderr_file_for(progress)
     kept = BoundedCapture("stderr")
     with contextlib.suppress(OSError):
-        with path.open("rb") as file:
-            while chunk := file.read(1024 * 1024):
-                kept.write(chunk)
-        path.unlink()
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+            _check_owner(path, file.fileno())
+            if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                while chunk := file.read(1024 * 1024):
+                    kept.write(chunk)
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
     return kept.getvalue().decode("utf-8", errors="replace")
 
 
@@ -157,14 +167,20 @@ def note_closing(step: ClosingStep) -> None:
 
 def _read(path: Path) -> Any:
     """Parent side: what the file says. A file of another user says nothing."""
-    log = path.with_suffix("")
     with path.open("rb") as file:
-        if not _WINDOWS:
-            # A network drive may give all files of a user another owner, so ask the log first.
-            owner = log.stat().st_uid if log.exists() else os.getuid()
-            if os.fstat(file.fileno()).st_uid != owner:
-                raise PermissionError("somebody else made this file")
+        _check_owner(path, file.fileno())
         return json.loads(file.readline())
+
+
+def _check_owner(path: Path, fd: int) -> None:
+    """Raise if another user made ``path``, a file beside the report log that ``fd`` reads."""
+    if _WINDOWS:
+        return
+    log = path.with_suffix("")
+    # A network drive may give all files of a user another owner, so ask the log first.
+    owner = log.stat().st_uid if log.exists() else os.getuid()
+    if os.fstat(fd).st_uid != owner:
+        raise PermissionError("somebody else made this file")
 
 
 def read_progress(path: Path) -> dict[str, Any]:

@@ -105,7 +105,12 @@ def _end(out: Path, planned: dict[str, Any], cases: list[_Case]) -> bool:
 
 
 def _cut_off(
-    module: Path, out: Path, cases: list[_Case], facts: dict[str, Any], returncode: int | None
+    module: Path,
+    out: Path,
+    cases: list[_Case],
+    pin: str | None,
+    facts: dict[str, Any],
+    returncode: int | None,
 ) -> int:
     """Write the reports of a profile in one process that did not come to its end."""
     from pkcs11_check.cli.test_cmd import _finish_cut_off_run
@@ -117,6 +122,7 @@ def _cut_off(
         output="json",
         output_file=str(out / "results.json"),
         junit_file=None,
+        options={"pin": pin},
     )
     (out / ".profile-disposable-receipt.json").unlink(missing_ok=True)
     if (selection := out / SELECTION_FILE).is_file():
@@ -485,7 +491,9 @@ def profile_command(
             out = run_dir.resolve()
             if isolation == "none" and _supervise.can_supervise() and not out.exists():
                 # A crash ends the process with the cases, and this one then writes the reports.
-                raise typer.Exit(_supervise.supervise(partial(_cut_off, module, out, cases)))
+                raise typer.Exit(
+                    _supervise.supervise(partial(_cut_off, module, out, cases, user_pin))
+                )
             try:
                 out.mkdir(mode=0o700, exist_ok=False)
             except FileExistsError:

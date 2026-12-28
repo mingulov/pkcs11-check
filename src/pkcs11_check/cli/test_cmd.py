@@ -2960,10 +2960,12 @@ def _finish_cut_off_run(
     output: str,
     output_file: str | None,
     junit_file: str | None,
+    options: Mapping[str, Any],
 ) -> int:
     """Report a run without isolation whose process ended early; return the exit code.
 
     ``returncode`` is of that process, or ``None`` if a signal or Ctrl-C stopped the run.
+    ``options`` are those of the command that can have a PIN or a key.
     """
     planned = facts.get("planned")
     raised = bool(facts.get("raised"))
@@ -3003,7 +3005,8 @@ def _finish_cut_off_run(
     hung = not raised and returncode == 1 and timeout_exit_was_due(log)
     last_words = take_stderr(progress_file_for(log)).rstrip()
     if last_words:
-        last_words = hide_pins(f"{last_words}\n", secret_values(os.environ, read_toml_settings()))
+        secrets = secret_values(os.environ, read_toml_settings()) | secret_values({}, options)
+        last_words = hide_pins(f"{last_words}\n", secrets)
         with suppress(OSError, ValueError):  # our own output is closed or full
             sys.stderr.write(last_words)
     if raised:  # the process was not cut off in the test of the progress file
@@ -6054,6 +6057,7 @@ def test_command(
                 output=output,
                 output_file=output_file,
                 junit_file=junit_file,
+                options=options,
             )
             return 2 if changed else code
 

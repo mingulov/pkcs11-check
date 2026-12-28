@@ -694,6 +694,8 @@ def test_the_file_of_another_user_is_not_read(
 ) -> None:
     report = tmp_path / "report.jsonl"
     report.write_text("{}\n", encoding="utf-8")
+    words = report.with_name("report.jsonl.stderr")
+    words.write_text("double free", encoding="utf-8")
     said = {"nodeid": "t", "module_loaded": True, "exit_at": 0, "after_tests": True}
     progress = child_progress.progress_file_for(report)
     progress.write_text(json.dumps(said) + "\n", encoding="utf-8")
@@ -706,10 +708,25 @@ def test_the_file_of_another_user_is_not_read(
         return os.stat_result(seen)
 
     monkeypatch.setattr(os, "fstat", of_another)
+    assert not child_progress.take_stderr(progress)
     assert not child_progress.after_tests(progress)
     assert not child_progress.timeout_exit_was_due(report)
     child_progress.settle(report)
     assert report.read_text(encoding="utf-8") == "{}\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="there is no such file")
+@pytest.mark.parametrize("kind", ["link", "pipe"])
+def test_the_last_words_come_from_an_ordinary_file_only(tmp_path: Path, kind: str) -> None:
+    report, other = tmp_path / "report.jsonl", tmp_path / "other"
+    other.write_text("not ours", encoding="utf-8")
+    words = report.with_name("report.jsonl.stderr")
+    if kind == "link":
+        words.symlink_to(other)
+    else:
+        os.mkfifo(words)
+    assert child_progress.take_stderr(child_progress.progress_file_for(report)) == ""
+    assert not os.path.lexists(words) and other.read_text(encoding="utf-8") == "not ours"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="making a link needs a special right")
