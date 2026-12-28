@@ -10,6 +10,7 @@ from typing import Any, Literal, cast
 from pkcs11_check import refused_cleanups
 from pkcs11_check.core.counted_tests import CLAIM_STATE
 from pkcs11_check.core.hollow_coverage import assess_hollow_coverage
+from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.report_log import (
     F11_CONTRACT_VERSION,
     F11_COUNT_SEMANTICS,
@@ -1090,6 +1091,26 @@ def _merge_skip_bucket(
     merged["sources"].update(bucket.get("sources", set()))
 
 
+def _already_explicit(names: Iterable[str], explicit: Iterable[str]) -> set[str]:
+    """Those of ``names`` that ``explicit`` has too, perhaps with a shorter path.
+
+    The results name a skipped test by its whole path, a test record by the path from the
+    root folder of pytest. The longest path chooses first, so each record finds its own test.
+    """
+    candidates: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+    for name in names:
+        path, _, test = normalize_nodeid(name).partition("::")
+        candidates[path.rpartition("/")[2], test].append((f"/{path}", name))
+    found: set[str] = set()
+    for nodeid in sorted(map(normalize_nodeid, explicit), key=len, reverse=True):
+        path, _, test = nodeid.partition("::")
+        for whole, name in candidates.get((path.rpartition("/")[2], test), ()):
+            if name not in found and whole.endswith(f"/{path}"):
+                found.add(name)
+                break
+    return found
+
+
 def _merge_aggregate_skip_buckets(
     target: MutableMapping[tuple[str, str], dict[str, Any]],
     source: Mapping[tuple[str, str], dict[str, Any]],
@@ -1097,8 +1118,7 @@ def _merge_aggregate_skip_buckets(
     """Merge results-side aggregates, subtracting only proven overlap.
 
     An attributed aggregate nodeid already present on the explicit side is
-    the same skip seen twice (a literal pytest nodeid is proven owner
-    identity); every other aggregate count -- unattributed remainder or
+    the same skip seen twice; every other aggregate count -- unattributed remainder or
     attributed-but-unmatched -- is added in full, never dropped
     (tier-2 R1 F2). The floor guards hand-built files whose map claims
     more nodeids than their count; same-run writer output always has
@@ -1110,10 +1130,11 @@ def _merge_aggregate_skip_buckets(
         if merged is None:
             _merge_skip_bucket(target, bucket)
             continue
-        overlap = set(bucket.get("nodeids", set())) & set(merged.get("nodeids", set()))
+        nodeids = set(bucket.get("nodeids", set()))
+        overlap = _already_explicit(nodeids, merged.get("nodeids", set()))
         add = _coerce_int(bucket.get("count"), default=0) - len(overlap)
         merged["count"] = _coerce_int(merged.get("count"), default=0) + max(0, add)
-        merged["nodeids"].update(bucket.get("nodeids", set()))
+        merged["nodeids"].update(nodeids - overlap)
         merged["sources"].update(bucket.get("sources", set()))
 
 

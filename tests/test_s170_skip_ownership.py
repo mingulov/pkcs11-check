@@ -229,3 +229,24 @@ def test_explicit_plus_aggregate_only_holdout_counts_three() -> None:
     audit = build_quality_audit(results=results, report_log_records=[])
     bucket = _bucket(audit)
     assert bucket["count"] == 3
+
+
+def test_whole_path_in_the_results_and_relative_path_in_the_log_count_once() -> None:
+    """A run names the skipped tests of its results by their whole path."""
+    root = "/abs/root"
+    skipped = [f"{root}/test_a.py::t[x/y::z]", f"{root}/sub/test_a.py::t[x/y::z]"]
+    audit = build_quality_audit(
+        results=_aggregate_results(f"{root}/test_a.py", _AGG, skipped),
+        report_log_records=_raw_many("test_a.py::t[x/y::z]", "sub/test_a.py::t[x/y::z]"),
+    )
+    bucket = _bucket(audit)
+    assert bucket["count"] == 2
+    assert bucket["nodeids"] == ["sub/test_a.py::t[x/y::z]", "test_a.py::t[x/y::z]"]
+
+
+def test_a_path_that_only_ends_alike_is_another_test() -> None:
+    audit = build_quality_audit(
+        results=_aggregate_results("/abs/my_test_a.py", _AGG, ["/abs/my_test_a.py::t"]),
+        report_log_records=_raw_many("test_a.py::t", "other/my_test_a.py::t"),
+    )
+    assert _bucket(audit)["count"] == 3
