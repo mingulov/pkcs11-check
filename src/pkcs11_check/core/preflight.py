@@ -75,7 +75,7 @@ from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     build_process_observation,
 )
-from pkcs11_check.core.second_token import PIN_ENVIRONMENT
+from pkcs11_check.core.second_token import OTHER_PIN_ENV, OTHER_SO_PIN_ENV, PIN_ENVIRONMENT
 from pkcs11_check.core.target_binding import read_token, select_by_uri
 from pkcs11_check.core.time_factor import slow_module_advice, stretched
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, resolve_slot_id
@@ -119,6 +119,10 @@ _SCRUBBED_CHILD_ENV_KEYS = frozenset(
         TARGET_IDENTIFY_ENV,
         TOKEN_FLAGS_ENV,
         TARGET_BINDING_ENV,  # A caller that wants a selection confirmed passes it.
+        # Secrets for the tests alone. The module could read them in this process.
+        OTHER_PIN_ENV,
+        OTHER_SO_PIN_ENV,
+        "P11TEST_WRAP_KEY_VALUE",
         PROBE_SEQ_ENV,
         PROBE_SIDECAR_ENV,
         PROBE_PARENT_ENV,

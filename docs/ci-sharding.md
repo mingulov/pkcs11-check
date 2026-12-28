@@ -794,7 +794,8 @@ tail only.
   variables (CI secrets) or the `--pin` / `--so-pin` flags. Other
   artifacts (results, diagnostics) can retain provider/test output,
   so treat uploaded attempt directories as sensitive if a provider
-  might log secrets.
+  might log secrets. They get the access rights that the umask gives, so
+  on a host with other users choose a folder that only you can read.
 - The plan binds the module SHA-256, corpus receipt, product tree,
   and the full node roster; a merge against a different plan than
   the workers executed refuses.
