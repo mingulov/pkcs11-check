@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKK_DES,
     CKK_DES3,
     CKM_AES_CBC,
+    CKM_AES_CBC_PAD,
     CKM_AES_CFB8,
     CKM_AES_CFB128,
     CKM_AES_CMAC,
@@ -389,6 +390,26 @@ OTHERS = (
     ),
 )
 
+#: The modes of AES without a tag, and CBC with padding: the same text without its last 4 bytes.
+IN_PARTS = (
+    *(case for case in PUBLISHED if case.key_type == CKK_AES),
+    CipherCase(
+        "AES-CBC-PAD",
+        "NIST SP 800-38A appendix F, with the padding of PKCS #7",
+        CKM_AES_CBC_PAD,
+        CKK_AES,
+        _SP800_38A_KEY,
+        lambda: mech_bytes(CKM_AES_CBC_PAD, _SP800_38A_IV),
+        _SP800_38A_TEXT[:60],
+        _hex(
+            "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2"
+            "73bed6b8e3c1743b7116e69e222295162c509bd396148c7ce205978abae9ee61"
+        ),
+    ),
+)
+#: Below, at and above the size of a block. A text of 64 bytes always has more than two parts.
+PART_SIZES = (1, 15, 16, 17)
+
 _Cipher = Callable[[Any, int, PackedMechanism, bytes], bytes]
 
 
@@ -398,7 +419,7 @@ def _in_one_part(function: Callable[..., bytes]) -> _Cipher:
     )
 
 
-def _in_parts(function: Callable[..., bytes], size: int) -> _Cipher:
+def _in_parts(function: Callable[..., bytes], size: int, **more: int) -> _Cipher:
     return lambda rs, key, parameter, data: function(
         rs.raw,
         rs.sh,
@@ -406,6 +427,7 @@ def _in_parts(function: Callable[..., bytes], size: int) -> _Cipher:
         parameter.ck.mechanism,
         [data[at : at + size] for at in range(0, len(data), size)],
         mech_param=parameter,
+        **more,
     )
 
 
@@ -463,6 +485,25 @@ def test_wrap_padding_and_long_nonce(p11_module_session: Any, case: CipherCase) 
         case,
         _in_one_part(encrypt_single),
         _in_one_part(decrypt_single),
+        CKR_DATA_LEN_RANGE,
+        CKR_ENCRYPTED_DATA_LEN_RANGE,
+    )
+
+
+@pytest.mark.parametrize("size", PART_SIZES)
+@pytest.mark.parametrize("case", IN_PARTS, ids=lambda case: case.name)
+def test_cipher_in_parts(p11_raw_session: Any, case: CipherCase, size: int) -> None:
+    """The result of a cipher does not depend on how the caller cuts the data.
+
+    A module that takes only whole blocks in a part says so with a code, and not with wrong bytes.
+    A session of its own: such a module may not end the operation that it began.
+    """
+    _check(
+        p11_raw_session,
+        case,
+        # A buffer for the last call too: other tests ask for its size.
+        _in_parts(encrypt_multipart, size, final_size_hint=32),
+        _in_parts(decrypt_multipart, size, final_size_hint=32),
         CKR_DATA_LEN_RANGE,
         CKR_ENCRYPTED_DATA_LEN_RANGE,
     )

@@ -3960,6 +3960,7 @@ def _multipart_output(
     chunks: list[bytes] | tuple[bytes, ...],
     *,
     cancel_flag: int,
+    final_size_hint: int,
 ) -> bytes:
     """Shared Init -> Update(chunks) -> Final for encrypt/decrypt.
 
@@ -3972,6 +3973,9 @@ def _multipart_output(
     ``*Init`` succeeded -- mirroring the single-shot cancel-on-error fix
     (commit c509013) so a reused session is not left with an active op that
     would mis-attribute a spurious ``CKR_OPERATION_ACTIVE`` to a later call.
+
+    ``final_size_hint`` is the buffer for the Final call. With 0 the module is asked for the
+    size first, as most clients do.
     """
     rv = getattr(raw, init_fn)(session, *init_args)
     expect_rv(rv, CKR_OK, context=init_fn)
@@ -4005,7 +4009,7 @@ def _multipart_output(
             expect_rv(rv, CKR_OK, context=update_fn)
             if out_len.value > 0:
                 parts.append(output_bytes(update_fn, out_buf, out_len.value))
-        parts.append(_two_call_output(raw, final_fn, session))
+        parts.append(_two_call_output(raw, final_fn, session, output_size_hint=final_size_hint))
         return b"".join(parts)
     except BaseException:
         # An Update or Final call raised after *Init succeeded: cancel the
@@ -4023,6 +4027,7 @@ def encrypt_multipart(
     chunks: list[bytes] | tuple[bytes, ...],
     *,
     mech_param: PackedMechanism | None = None,
+    final_size_hint: int = 0,
 ) -> bytes:
     """Encrypt data in multiple parts. Returns ciphertext."""
     mech = _resolve_mech(mechanism, mech_param)
@@ -4035,6 +4040,7 @@ def encrypt_multipart(
         (mech.byref(), key),
         chunks,
         cancel_flag=int(CKF_ENCRYPT),
+        final_size_hint=final_size_hint,
     )
 
 
@@ -4047,6 +4053,7 @@ def decrypt_multipart(
     chunks: list[bytes] | tuple[bytes, ...],
     *,
     mech_param: PackedMechanism | None = None,
+    final_size_hint: int = 0,
 ) -> bytes:
     """Decrypt data in multiple parts. Returns plaintext."""
     mech = _resolve_mech(mechanism, mech_param)
@@ -4059,6 +4066,7 @@ def decrypt_multipart(
         (mech.byref(), key),
         chunks,
         cancel_flag=int(CKF_DECRYPT),
+        final_size_hint=final_size_hint,
     )
 
 
