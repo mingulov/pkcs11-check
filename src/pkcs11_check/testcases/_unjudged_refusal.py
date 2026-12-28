@@ -209,7 +209,7 @@ def _says_no(exc: BaseException) -> bool:
     if signs_no_such_length(exc):
         return True
     if exc.rv == CKR_KEY_FUNCTION_NOT_PERMITTED:
-        return _refuses_the_use(function, exc.mechanism, getattr(exc, "key_made_by", None))
+        return _refuses_the_use(function, exc.mechanism, exc.key_made_by)
     if exc.rv in _POLICY_REFUSALS.get(function or "", ()):
         return True
     if exc.rv in _OWN_REFUSALS.get(function or "", ()):
@@ -499,7 +499,7 @@ def refused_call_line(
         "rv": int(exc.rv),
         "offered": offered,
         "flagged": flagged,
-        "key_made_by": getattr(exc, "key_made_by", None),
+        "key_made_by": exc.key_made_by,
         "missing": exc.missing,
         "key_size": exc.key_size,
     }
@@ -525,7 +525,7 @@ def refused_call_from(stdout: str) -> CkrAssertionError | None:
         exc.key_size = SizeAsked._make(size)
     setattr(exc, "offered", facts.get("offered"))
     setattr(exc, "flagged", facts.get("flagged"))
-    setattr(exc, "key_made_by", facts.get("key_made_by"))
+    exc.key_made_by = facts.get("key_made_by")
     return exc if is_clean_refusal(exc) else None
 
 

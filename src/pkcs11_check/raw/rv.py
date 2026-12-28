@@ -153,6 +153,8 @@ class CkrAssertionError(AssertionError):
     missing: ObjectCall | None = None
     #: The size of the key, if it is known.
     key_size: SizeAsked | None = None
+    #: The function that made the key, if that is known.
+    key_made_by: str | None = None
 
     def __init__(self, message: str, rv: int, operation: str | None = None) -> None:
         super().__init__(message)
@@ -292,6 +294,8 @@ class _LastCall(threading.local):
     #: ``seen`` again, if the call used only keys that the module made and must still have, and
     #: the module calls a handle invalid.
     lost_a_key: tuple[Asked, int] | None = None
+    #: The function that made the first key that it used, if that is known.
+    key_made_by: str | None = None
 
     @contextmanager
     def kept(self) -> Iterator[None]:
@@ -782,6 +786,7 @@ def expect_rv(
         if work is not None and int(rv) == int(CKR_DATA_LEN_RANGE):
             error.of_length = work
         error.called, error.mechanism = seen[0][:2]
+        error.key_made_by = last_call.key_made_by
         if last_call.lost_a_key is seen:
             error.lost_a_key()
         bits = size_in_bits(seen[0].keys[0]) if seen[0].keys else None

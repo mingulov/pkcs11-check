@@ -435,6 +435,14 @@ def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
     return Asked(name, mechanism, keys, params, whole, forbidden, data)
 
 
+def _maker_of_the_key(name: str, args: tuple[Any, ...]) -> str | None:
+    """The function that made the first key that this call uses, if that is known."""
+    places = _KEY_ARGS.get(name, ())
+    if not places or places[0] >= len(args):
+        return None
+    return known_state.made_by(_handle(args[places[0]]))
+
+
 _MECHANISM_ARG_FUNCS = frozenset(
     {
         "C_EncryptInit",
@@ -1213,6 +1221,7 @@ class RawPKCS11:
         # Before the call: C_DestroyObject ends what is known about its key.
         observed = self._is_evidence
         asked = _asked(name, args, counter_mech_id) if observed else None
+        made_by = _maker_of_the_key(name, args) if observed else None
         work = operations.work_of(name, args) if observed and name in operations.DOES else None
         result = red_zones.call(name, func, args, mech_id)
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
@@ -1235,6 +1244,7 @@ class RawPKCS11:
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
         last_call.seen, last_call.work = None if asked is None else (asked, result), work
+        last_call.key_made_by = made_by
         lost = result in _UNKNOWN_HANDLE and _must_have_the_keys(name, args)
         last_call.lost_a_key = last_call.seen if lost else None
         ckr = _to_ckr(result)
