@@ -2090,8 +2090,9 @@ def _run_subprocess_tee(
     running = process_log.running_calls(proc.pid)
     process_log.note_end_of(proc)
     process_log.collect()
-    stdout = hide_pins(stdout_buf.getvalue().decode("utf-8", errors="replace"), secrets)
-    stderr = hide_pins(stderr_buf.getvalue().decode("utf-8", errors="replace"), secrets)
+    stdout, stderr = (
+        buf.getvalue().decode("utf-8", errors="replace") for buf in (stdout_buf, stderr_buf)
+    )
     observation = build_process_observation(
         target="",
         role="unit",
@@ -2112,8 +2113,8 @@ def _run_subprocess_tee(
                 observation["termination"] = {**_termination(observation), "kind": "abrupt_exit"}
     return (
         _TIMEOUT_RETURN_CODE if timed_out else (returncode if returncode is not None else 1),
-        stdout,
-        stderr,
+        hide_pins(stdout, secrets),
+        hide_pins(stderr, secrets),
         observation,
     )
 

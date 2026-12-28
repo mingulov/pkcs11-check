@@ -13,10 +13,13 @@ package can use it without import cycles.
 
 from __future__ import annotations
 
+import json
 import re
-from collections.abc import Collection, Mapping, Sequence
+from bisect import bisect_right
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
-from typing import Any
+from functools import lru_cache
+from typing import Any, NamedTuple
 
 #: pytest flags whose values are secrets (framework- or user-supplied).
 SECRET_ARGV_FLAGS = frozenset({"--p11-pin", "--p11-so-pin", "--p11-wrap-key-value"})
@@ -49,62 +52,225 @@ def redact_secret_args(args: Sequence[str]) -> list[str]:
     return redacted
 
 
-def _in_hexadecimal(data: bytes) -> list[str]:
-    """How a dump shows ``data``: with or without spaces, in small or capital letters."""
-    return [form for text in (data.hex(), data.hex(" ")) for form in (text, text.upper())]
+class Secret(NamedTuple):
+    """A PIN or a key of the user."""
+
+    text: str
+    #: What the module gets, and what a dump shows.
+    data: bytes
+    #: The digits of a key can come back in small or capital letters.
+    any_case: bool = False
 
 
-def secret_values(env: Mapping[str, str], toml: Mapping[str, Any] | None = None) -> set[str]:
-    """The PINs and keys of the user in the variables and in the settings file, also as a dump.
+def secret_values(env: Mapping[str, str], toml: Mapping[str, Any] | None = None) -> set[Secret]:
+    """The PINs and keys of the user in the variables and in the settings file.
 
     One with less than four characters does not count: it is a part of nearly every text.
     """
     variables = {name.upper(): value for name, value in env.items()}
-    found: set[str] = set()
+    found: set[Secret] = set()
     for name in SECRET_SETTINGS:
         for value in (variables.get(f"P11TEST_{name.upper()}"), (toml or {}).get(name)):
             if not isinstance(value, str) or len(value) < 4:
                 continue
-            found.add(value)
-            if name != "wrap_key_value":
-                found.update(_in_hexadecimal(value.encode("utf-8", "surrogateescape")))
-                continue
-            found.update((value.lower(), value.upper()))
-            with suppress(ValueError):  # it should be hexadecimal digits
-                found.update(_in_hexadecimal(bytes.fromhex(value)))
+            data, is_key = value.encode("utf-8", _KEEP), name == "wrap_key_value"
+            if is_key:
+                with suppress(ValueError):  # it should be hexadecimal digits
+                    data = bytes.fromhex(value)
+            found.add(Secret(value, data, is_key))
     return found
 
 
-def hide_pins(text: str, secrets: Collection[str]) -> str:
+_KEEP = "surrogatepass"  # a text with broken characters goes to bytes and back unchanged
+_HIDDEN = b"<redacted>"
+_LETTERS = rb"0-9A-Za-z\x80-\xff"
+_ESCAPE = rb"\\{1,4}"  # each quotation of a quotation doubles the backslash
+_BETWEEN_BYTES = rb"[ \t]{0,3}(?:[,:;|-][ \t]{0,3})?(?:0x|" + _ESCAPE + rb"x)?"
+_SEPARATOR = re.compile(_BETWEEN_BYTES)
+_NEW_LINE = re.compile(rb"\r?\n|" + _ESCAPE + rb"(?:r" + _ESCAPE + rb")?n")
+_BYTE = re.compile(rb"[0-9A-Fa-f]{2}")
+_TRACEBACK = b"Traceback (most recent call last)"
+_ADDRESS = 60  # the most characters before the first byte in a line of a dump
+
+
+def _character(character: str) -> bytes:
+    """A pattern for ``character`` as it is and as a quoted text or a log shows it."""
+    data = character.encode("utf-8", _KEEP)
+    plain = re.escape(data)
+    if character.isascii() and character.isalnum():
+        return plain
+    forms = [
+        rb"\\{0,4}" + plain,
+        b"".join(_ESCAPE + rb"x(?i:%02x)" % each for each in data),
+        b"".join(_ESCAPE + rb"%03o" % each for each in data),
+        rb"\\{0,3}(?i:" + re.escape(json.dumps(character)[1:-1].encode()) + rb")",
+    ]
+    if not character.isascii():
+        replaced = "\N{REPLACEMENT CHARACTER}".encode()
+        forms.append(re.escape(data.decode("latin-1").encode()))
+        forms.append(rb"(?:[.?]|" + replaced + rb"){1,%d}" % len(data))
+    return rb"(?:" + b"|".join(forms) + rb")"
+
+
+def _in_a_line(data: bytes) -> bytes:
+    """A pattern for a dump of ``data`` without the end of a line in it."""
+    return rb"(?i:" + _BETWEEN_BYTES.join(rb"%02x" % each for each in data) + rb")"
+
+
+def _pattern_of(secret: Secret) -> bytes:
+    text = b"".join(map(_character, secret.text))
+    if secret.any_case:
+        text = rb"(?i:" + text + rb")"
+    if secret.text.isalnum() and (len(secret.text) < 8 or secret.text.isalpha()):
+        # A number can be a part of another one, and a word a part of a name.
+        beside = _LETTERS if secret.text.isdigit() else _LETTERS + b"_"
+        text = rb"(?<![" + beside + rb"])" + text + rb"(?![" + beside + rb"])"
+    return text + rb"|" + _in_a_line(secret.data)
+
+
+@lru_cache(maxsize=16)
+def _pattern(secrets: frozenset[Secret]) -> re.Pattern[bytes]:
+    """All in one, the longest first: one PIN can be a part of another one."""
+    longest_first = sorted(secrets, key=lambda secret: (-len(secret.text), secret.text))
+    return re.compile(rb"|".join(map(_pattern_of, longest_first)))
+
+
+@lru_cache(maxsize=16)
+def _neighbors(data: bytes) -> re.Pattern[bytes]:
+    """Two bytes of ``data`` in one line. Each dump of it in lines has one of these pairs:
+    with eight bytes or more in a line, not all three can be broken."""
+    pairs = {data[:2], data[1:3], data[-2:]}
+    return re.compile(rb"|".join(map(_in_a_line, sorted(pairs))))
+
+
+def _places(data: bytes, secrets: Collection[Secret]) -> list[tuple[int, int]]:
+    """Where the secrets are, in order and without overlaps."""
+    found = [
+        place.span()
+        for place in _pattern(frozenset(secrets)).finditer(data)
+        if not _is_ours(data, *place.span())
+    ]
+    for secret in secrets:
+        found += _dumps_in_lines(data, secret.data)
+    places: list[tuple[int, int]] = []
+    for start, end in sorted(found):
+        if places and start < places[-1][1]:
+            places[-1] = places[-1][0], max(end, places[-1][1])
+        else:
+            places.append((start, end))
+    return places
+
+
+def _dumps_in_lines(data: bytes, wanted: bytes) -> Iterator[tuple[int, int]]:
+    """Dumps in which a line ends inside ``wanted``, with the text beside the bytes."""
+    hits = [hit.start() for hit in _neighbors(wanted).finditer(data)]
+    if not hits:
+        return
+    breaks = [place.span() for place in _NEW_LINE.finditer(data)]
+    starts = [0, *(end for _, end in breaks)]
+    ends = [*(start for start, _ in breaks), len(data)]
+    around = len(wanted) // 8 + 2  # lines before and after a hit that can have the rest
+    parts: list[tuple[int, int]] = []
+    for line in sorted({bisect_right(starts, hit) - 1 for hit in hits}):
+        first, last = max(0, line - around), min(len(starts), line + around + 1)
+        if parts and first <= parts[-1][1]:
+            parts[-1] = parts[-1][0], last
+        else:
+            parts.append((first, last))
+    for first, last in parts:
+        if last - first > 1:
+            lines = list(zip(starts[first:last], ends[first:last], strict=True))
+            yield from _across_lines(data, lines, wanted)
+
+
+def _across_lines(
+    data: bytes, lines: Sequence[tuple[int, int]], wanted: bytes
+) -> Iterator[tuple[int, int]]:
+    """Follow ``wanted`` from byte to byte and from line to line.
+
+    Each table says for a number of bytes that agree where the first of them is. What looks like
+    a byte at the end of a line can be the text beside the dump, so the next line can go on after
+    any byte of this one.
+    """
+    before: dict[int, int] = {}
+    for line_start, line_end in lines:
+        in_line: dict[int, int] = {}
+        last: dict[int, int] = {}
+        last_end = line_start
+        for byte in _BYTE.finditer(data, line_start, line_end):
+            value = int(byte[0], 16)
+            now: dict[int, int] = {}
+            if byte.start() - line_start <= _ADDRESS:
+                now = {size + 1: at for size, at in before.items() if wanted[size] == value}
+            if last and _SEPARATOR.fullmatch(data, last_end, byte.start()):
+                now |= {size + 1: at for size, at in last.items() if wanted[size] == value}
+            if value == wanted[0]:
+                now[1] = byte.start()
+            if (start := now.pop(len(wanted), line_start)) < line_start:
+                yield start, line_end
+            in_line = now | in_line
+            last, last_end = now, byte.end()
+        before = in_line
+
+
+def _is_ours(data: bytes, start: int, end: int) -> bool:
+    """Whether this is a word of a path or a test ID (``data/test_a.py::test_b[data]``), or of
+    the line that shows an error in Python. Both are read by a program later."""
+    line = data.rfind(_TRACEBACK, max(0, start - len(_TRACEBACK)), end + len(_TRACEBACK))
+    if line != -1 and line <= start and end <= line + len(_TRACEBACK):
+        return True
+    before = re.search(rb"[^\s\"'=,;()]*\Z", data[max(0, start - 300) : start])
+    after = re.match(rb"[^\s\"'=,;()]*", data[end : end + 300])
+    assert before is not None and after is not None
+    return b".py" in before[0] + b" " + after[0]
+
+
+def hide_pins(text: str, secrets: Collection[Secret]) -> str:
     """``text`` with ``<redacted>`` instead of each of the ``secrets``.
 
-    A module can print the PIN that it got, and its output goes into the reports. A short PIN of
-    letters and digits only counts where no other letter or digit is beside it: 1234 is also a
-    part of many numbers.
-
-    All go in one pass, the longest first: one PIN can be a part of another one.
+    A module can print the PIN that it got, and its output goes into the reports. It can also
+    print the bytes as a dump, or special characters as an escape. A short PIN of digits only
+    counts where no other letter or digit is beside it, because 1234 is also a part of many
+    numbers. One that is a word does not count inside a name or a path: these are our own.
     """
-    found = [secret for secret in secrets if secret in text]
-    if not found:
+    if not secrets:
         return text
-    patterns = [
-        rf"(?<![^\W_]){re.escape(secret)}(?![^\W_])"
-        if len(secret) < 8 and secret.isalnum()
-        else re.escape(secret)
-        for secret in sorted(found, key=len, reverse=True)
-    ]
-    return re.sub("|".join(patterns), "<redacted>", text)
+    data = text.encode("utf-8", _KEEP)
+    hidden = _hide(data, _places(data, secrets))
+    return text if hidden is data else hidden.decode("utf-8", _KEEP)
+
+
+def _hide(data: bytes, places: Iterable[tuple[int, int]]) -> bytes:
+    parts, at = [], 0
+    for start, end in places:
+        parts += [data[at:start], _HIDDEN]
+        at = end
+    return b"".join([*parts, data[at:]]) if parts else data
 
 
 class HideInParts:
     """:func:`hide_pins` for the live output, which comes in parts that can end inside a PIN.
 
-    The end of a part that could begin a PIN waits for the next part. All else is shown at once.
+    The end of a part that could begin a PIN waits for the next part, and so do the last lines
+    of a dump. All else is shown at once.
     """
 
-    def __init__(self, secrets: Collection[str]) -> None:
+    _DUMP_LINE = re.compile(
+        rb"(?:[0-9A-Fa-f]{2}[ \t:,;|-]{1,6}(?:0x|\\x)?){3}|(?:\\x[0-9A-Fa-f]{2}){3}"
+    )
+    _IN_A_DUMP = b"0123456789abcdefABCDEFxX\\ \t,:;|-"
+    _MOST = 8192  # of a long dump; a PIN is much shorter
+
+    def __init__(self, secrets: Collection[Secret]) -> None:
         self._secrets = secrets
-        self._in_bytes = [secret.encode("utf-8", "surrogateescape") for secret in secrets]
+        self._texts = [secret.text.encode("utf-8", "surrogateescape") for secret in secrets]
+        #: The first bytes and the most length of a text that a log can show with escapes.
+        self._escaped = [
+            (text[:1], 12 * len(text))
+            for secret, text in zip(secrets, self._texts, strict=True)
+            if not (secret.text.isascii() and secret.text.isalnum())
+        ]
+        self._longest_dump = max((16 * len(secret.data) for secret in secrets), default=0)
         self._held = b""
 
     def feed(self, part: bytes) -> bytes:
@@ -112,42 +278,73 @@ class HideInParts:
         if not self._secrets:
             return part
         data = self._held + part
-        cut = min(
-            (
-                len(data) - size
-                for secret in self._in_bytes
-                for size in range(1, len(secret))
-                if data.endswith(secret[:size])
-            ),
-            default=len(data),
-        )
-        found = True
-        while found:  # a whole PIN around this place stays in one piece
-            found = False
-            for secret in self._in_bytes:
-                size = len(secret)
-                at = data.find(secret, max(0, cut - size + 1), cut + size - 1)
-                if at != -1:
-                    cut, found = at, True
+        cut, places = self._possible_begin(data), []
+        for start, end in _places(data, self._secrets):
+            if end > cut:
+                if start < len(data) - 2 * self._MOST:  # one repeated byte: hide it so far
+                    places.append((start, cut))
+                else:
+                    cut = min(cut, start)
+                break
+            places.append((start, end))
         self._held = data[cut:]
-        return self._hide(data[:cut])
+        return _hide(data[:cut], places)
 
     def finish(self) -> bytes:
         """The rest, at the end of the output."""
         rest, self._held = self._held, b""
-        return self._hide(rest)
+        return _hide(rest, _places(rest, self._secrets)) if self._secrets else rest
 
-    def _hide(self, data: bytes) -> bytes:
-        text = data.decode("utf-8", "surrogateescape")
-        return hide_pins(text, self._secrets).encode("utf-8", "surrogateescape")
+    def _possible_begin(self, data: bytes) -> int:
+        """Where something begins that can become a PIN with the next part."""
+        cut = len(data)
+        for text in self._texts:
+            sizes = range(min(len(text) - 1, len(data)), 0, -1)
+            cut = min(cut, len(data) - next((n for n in sizes if data.endswith(text[:n])), 0))
+        for first, length in self._escaped:
+            window = max(0, len(data) - length)
+            starts = [at for byte in (first, b"\\") if (at := data.find(byte, window)) != -1]
+            cut = min([cut, *starts])
+        end = data[max(0, len(data) - self._longest_dump) :]
+        dump = end[len(end.rstrip(self._IN_A_DUMP)) :].lstrip(b" \t,:;|-")
+        cut = min(cut, len(data) - len(dump))
+        line = data.rfind(b"\n") + 1
+        if self._DUMP_LINE.search(data, line):
+            cut = min(cut, line)
+        while line and len(data) - line < self._MOST:
+            before = data.rfind(b"\n", 0, line - 1) + 1
+            if not self._DUMP_LINE.search(data, before, line):
+                break
+            cut, line = min(cut, before), before
+        return max(cut, len(data) - 2 * self._MOST)
 
 
-def hide_pins_in(value: Any, secrets: Collection[str]) -> Any:
-    """The same for each text in a record of a report. The names of its fields stay."""
+#: Fields of our records that can have the output of a module in them. The others have names,
+#: test IDs and fixed words, which are compared later.
+_FREE_TEXTS = frozenset(
+    {"description", "detail", "error", "label", "message", "note", "output", "stderr", "stdout"}
+    | {"summary", "text"}
+)
+
+
+def hide_pins_in_properties(
+    properties: Iterable[tuple[str, Any]], secrets: Collection[Secret]
+) -> list[tuple[str, Any]]:
+    """The records of a test for the report, without the PINs. Names of fields stay."""
+    return [
+        (name, _hide_in(value, secrets, everywhere=not str(name).startswith("pkcs11_")))
+        for name, value in properties
+    ]
+
+
+def _hide_in(value: Any, secrets: Collection[Secret], *, everywhere: bool) -> Any:
     if isinstance(value, str):
-        return hide_pins(value, secrets)
+        return hide_pins(value, secrets) if everywhere else value
     if isinstance(value, dict):
-        return {name: hide_pins_in(each, secrets) for name, each in value.items()}
+        return {
+            name: _hide_in(each, secrets, everywhere=everywhere or name in _FREE_TEXTS)
+            for name, each in value.items()
+        }
     if type(value) in (list, tuple):
-        return type(value)(hide_pins_in(each, secrets) for each in value)
+        return type(value)(_hide_in(each, secrets, everywhere=everywhere) for each in value)
     return value
