@@ -27,14 +27,14 @@ def test_tampered_ecdsa_non_clean_reject_is_xfail(
     def _verify_reject(*_args: Any, **_kwargs: Any) -> bool:
         raise CkrAssertionError("Unexpected CK_RV CKR_DEVICE_ERROR", int(CKR_DEVICE_ERROR))
 
-    monkeypatch.setattr(test_ecdsa_extended, "gen_nist_keypair", lambda *_args: (1, 2))
+    monkeypatch.setattr(test_ecdsa_extended, "gen_nist_keypair_or_xfail", lambda *_args: (1, 2))
     monkeypatch.setattr(test_ecdsa_extended, "sign_single", lambda *_args, **_kwargs: b"sig")
     monkeypatch.setattr(test_ecdsa_extended, "verify_single", _verify_reject)
     monkeypatch.setattr(test_ecdsa_extended, "destroy_quietly", lambda *_args: None)
 
     with pytest.raises(pytest.xfail.Exception, match="signature verification rejected"):
         test_ecdsa_extended.TestECDSAPrehash().test_tampered_data_fails(
-            _session("ECDSA_SHA224"),
+            _session("ECDSA_SHA224", "EC_KEY_PAIR_GEN"),
             "ECDSA_SHA224",
             CKM_ECDSA_SHA224,
         )

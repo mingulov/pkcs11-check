@@ -48,6 +48,7 @@ def _session_with_mechanisms(*mechanisms: str) -> SimpleNamespace:
         raw=object(),
         sh=1,
         has_mechanism=lambda name: name in names,
+        has_mechanism_flag=lambda name, _flag: name in names,
     )
 
 
@@ -1271,7 +1272,7 @@ def test_ckr_dual_encrypt_wrapper_xfails_advertised_aes_setup_reject(
         raising=False,
     )
     monkeypatch.setattr(raw_recipes, "gen_aes_key", _raise_function_not_supported)
-    rs = _session_with_mechanisms("AES_KEY_GEN")
+    rs = _session_with_mechanisms("AES_KEY_GEN", "AES_ECB")
 
     with pytest.raises(pytest.xfail.Exception, match="128-bit key generation"):
         test_ckr_dual.TestOperationStateWrapper().test_encrypt_twice_succeeds(rs)
@@ -1296,7 +1297,7 @@ def test_ckr_dual_sign_then_encrypt_xfails_advertised_aes_setup_reject(
     monkeypatch.setattr(raw_recipes, "gen_rsa_keypair", lambda *_args, **_kwargs: (10, 11))
     monkeypatch.setattr(test_ckr_dual, "sign_single", lambda *_args, **_kwargs: b"s" * 256)
     monkeypatch.setattr(test_ckr_dual, "destroy_quietly", lambda *_args, **_kwargs: None)
-    rs = _session_with_mechanisms("AES_KEY_GEN", "RSA_PKCS_KEY_PAIR_GEN")
+    rs = _session_with_mechanisms("AES_KEY_GEN", "AES_ECB", "RSA_PKCS_KEY_PAIR_GEN")
 
     with pytest.raises(pytest.xfail.Exception, match="128-bit key generation"):
         test_ckr_dual.TestOperationStateWrapper().test_sign_then_encrypt(rs)
