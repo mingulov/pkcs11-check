@@ -71,7 +71,7 @@ from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases._object_labels import new_object_label
-from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
+from pkcs11_check.testcases._usable_sizes import EC, gen_aes_key, normal_size, rsa_len
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
@@ -314,7 +314,8 @@ class TestECKeyLifecycle:
         if not rs.has_mechanism("ECDSA"):
             pytest.skip("ECDSA not supported")
 
-        curve_oid = encode_named_curve_parameters("secp256r1")
+        curve = normal_size(rs, EC, "secp256r1")
+        curve_oid = encode_named_curve_parameters(curve)
         pub_tmpl = template(
             attr_bytes(CKA_EC_PARAMS, curve_oid),
             attr_bytes(CKA_VERIFY, b"\x01"),
@@ -340,8 +341,8 @@ class TestECKeyLifecycle:
         if rv in _CURVE_UNSUPPORTED_RVS:
             skip_refused(
                 rv,
-                f"secp256r1 not supported: {ckr_name(rv)}",
-                label="generation of a secp256r1 key pair",
+                f"{curve} not supported: {ckr_name(rv)}",
+                label=f"generation of a {curve} key pair",
                 operation="C_GenerateKeyPair",
                 mechanism="CKM_EC_KEY_PAIR_GEN",
             )

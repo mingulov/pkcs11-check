@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,12 +16,17 @@ from pkcs11_check.raw import recipes, rv
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.testcases import _well_formed as well_formed
 from pkcs11_check.testcases import conftest as shared
 from pkcs11_check.testcases import mechanism_vectors, test_mech_encrypt, test_mech_sign
+from pkcs11_check.testcases import test_provisioning_capability as capability
 from pkcs11_check.testcases import test_secret_key_templates as secret_keys
 from pkcs11_check.testcases._import_negotiation import create_object_negotiated
 from pkcs11_check.testcases._probes import _ffi_length_length_params
+from pkcs11_check.testcases._provisioning import profile_for
 from pkcs11_check.testcases._unjudged_refusal import refused_call_from, refused_call_line
+from pkcs11_check.testcases._usable_sizes import AES, normal_size, reset_usable_sizes
+from pkcs11_check.testcases.ckr import test_ckr_verify
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MechConfig, ParamRecipe
 from pkcs11_check.testcases.wycheproof import (
@@ -499,3 +506,65 @@ def test_a_loop_checks_the_sizes_that_the_token_announces(
     assert not C.get_records()
     offered = _Session(_Module({int(entry.mech_id): (16, 32)}))
     assert _run(test, offered)[0] == "xfail"
+
+
+@pytest.fixture(autouse=True)
+def _forget_answers() -> None:
+    reset_usable_sizes()
+    well_formed.reset_well_formed_cache()
+
+
+@pytest.mark.parametrize(("smallest", "text"), [(32, "of 128 bits"), (16, "is refused too")])
+def test_a_refused_control_key_of_another_size_is_a_skip(smallest: int, text: str) -> None:
+    """The ordinary key beside a refused bad one has a fixed value."""
+    rs = _Session(_module("refuses_objects", {ECB: (smallest, 32)}))
+    end = pytest.skip.Exception if smallest > 16 else pytest.xfail.Exception
+    with pytest.raises(end, match=text):
+        well_formed.require_import(rs, RANGE, well_formed.AES_KEY, "AES key")
+
+
+@pytest.mark.parametrize(("smallest", "text"), [(3072, "of 2048 bits"), (1024, "is refused too")])
+def test_a_refused_control_key_pair_of_another_size_is_one_too(smallest: int, text: str) -> None:
+    rs = _Session(_module("refuses_keygen", {RSA_GEN: (smallest, 4096)}))
+    end = pytest.skip.Exception if smallest > 2048 else pytest.xfail.Exception
+    with pytest.raises(end, match=text):
+        well_formed.require_rsa_pair(rs, int(ck.CKR_TEMPLATE_INCONSISTENT), 2048, {})
+
+
+@pytest.mark.parametrize(("smallest", "text"), [(32, "of 128 bits"), (16, "was refused with")])
+def test_the_fixed_key_of_a_mac(smallest: int, text: str) -> None:
+    module = _module("refuses_objects", {int(ck.CKM_AES_CMAC): (smallest, 32), AES_GEN: (32, 32)})
+    module.refuses_keygen = True
+    mac = next(each for each in test_ckr_verify._MACS if each.name == "AES_CMAC")
+    end = pytest.skip.Exception if smallest > 16 else pytest.xfail.Exception
+    with pytest.raises(end, match=text):
+        test_ckr_verify._import_mac_key(_Session(module), mac)
+
+
+@pytest.mark.parametrize("smallest", [4096, 1024])
+def test_a_token_without_the_usual_sizes_may_still_take_other_objects(smallest: int) -> None:
+    sizes = {RSA_SIGN: (smallest, 4096), int(ck.CKM_ECDSA): (384 if smallest > 2048 else 256, 521)}
+    rs = _Session(_module("refuses_objects", sizes))
+    assert profile_for(rs).create_verdict("public") == "create_prohibited"
+    end = pytest.skip.Exception if smallest > 2048 else pytest.xfail.Exception
+    with pytest.raises(end, match="public"):
+        capability.test_create_object_available(rs, "public")
+
+
+def test_no_probe_wants_one_size_of_aes_keys() -> None:
+    """The generator of the recipes asks for one size only, and a token may have others."""
+    probes = Path(_ffi_length_length_params.__file__).parent
+    fixed = [
+        path.name
+        for path in sorted(probes.glob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("raw.recipes")
+        if any(each.name == "gen_aes_key" for each in node.names)
+    ]
+    assert fixed == []
+
+
+def test_a_module_that_does_not_tell_its_sizes_gets_the_usual_one() -> None:
+    """C_GetMechanismInfo may be missing in its function list."""
+    missing = SimpleNamespace(raw=SimpleNamespace(), slot_id=0)
+    assert normal_size(missing, AES, 128) == 128

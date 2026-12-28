@@ -128,7 +128,7 @@ from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases._usable_sizes import RSA, SIZES, gen_aes_key, normal_size, rsa_len
 from pkcs11_check.testcases._well_formed import (
-    AES_KEY,
+    aes_key,
     is_device_or_general_error,
     judge_valid_request,
     judge_valid_start,
@@ -1800,7 +1800,7 @@ class TestAttributeWithoutValue:
         made = template(
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
-            attr_bytes(CKA_VALUE, bytes(range(16))),
+            attr_bytes(CKA_VALUE, aes_key(rs)[CKA_VALUE]),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_ENCRYPT, True),
@@ -1817,7 +1817,7 @@ class TestAttributeWithoutValue:
             label=f"C_CreateObject with {attribute} of NULL_PTR and a length",
             operation="C_CreateObject",
         )
-        require_import(rs, rv, {**AES_KEY, CKA_SENSITIVE: False}, "AES key")
+        require_import(rs, rv, {**aes_key(rs), CKA_SENSITIVE: False}, "AES key")
 
     def test_search(self, p11_raw_session: Any) -> None:
         """A search for a label that is not there may not run."""

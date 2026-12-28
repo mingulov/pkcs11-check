@@ -96,6 +96,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._announced_sizes import outside
 from pkcs11_check.testcases._ec_export import (
     SECP256R1_ORDER,
     assert_exact_dss_width_or_classify,
@@ -357,6 +358,8 @@ def _import_mac_key(rs: Any, mac: _Mac) -> tuple[int, bytes]:
             return made
     if refusal.rv == CKR_FUNCTION_NOT_SUPPORTED:
         raise refusal
+    if (never := outside(rs, refusal, mac.name)) is not None:
+        pytest.skip(never)
     xfail_as(
         "not_operational",
         label=f"CKM_{mac.name}: key import",

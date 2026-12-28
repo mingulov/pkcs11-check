@@ -37,6 +37,7 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.pack_mechanisms import mech_hkdf
 from pkcs11_check.raw.recipes import destroy_quietly, wrap_key
+from pkcs11_check.raw.rv import SizeAsked
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -85,6 +86,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._announced_sizes import skip_if_never_offered
 from pkcs11_check.testcases._ec_export import (
     nist_curve,
     read_conventional_ec_point_or_xfail,
@@ -95,9 +97,9 @@ from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._usable_sizes import AES, RSA, gen_aes_key, normal_size
 from pkcs11_check.testcases._well_formed import (
-    AES_KEY,
     DATA_OBJECT,
     RSA_PUBLIC_KEY,
+    aes_key,
     judge_valid_request,
     require_import,
 )
@@ -443,15 +445,16 @@ class TestWildOversizedAttrInCreate:
     def test_wild_oversized_ulong_attr(self, p11_raw_session: Any) -> None:
         """CKA_VALUE_LEN ulong with ulValueLen=0xFFFFFFFF must reject cleanly."""
         rs = p11_raw_session
+        value = aes_key(rs)[CKA_VALUE]
         tmpl = template(
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
-            attr_bytes(CKA_VALUE, b"\x01" * 16),
+            attr_bytes(CKA_VALUE, value),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_SENSITIVE, False),
             attr_ulong(
                 CKA_VALUE_LEN,
-                16,
+                len(value),
                 length=LengthArg.explicit_value(_WILD_OVERSIZED_LENGTH),
             ),
             attr_bytes(CKA_LABEL, own := new_label()),
@@ -466,7 +469,7 @@ class TestWildOversizedAttrInCreate:
             TEMPLATE_ERRORS,
             label="C_CreateObject with wildly oversized CKA_VALUE_LEN ulong attribute",
         )
-        require_import(rs, rv, {**AES_KEY, CKA_SENSITIVE: False}, "AES key")
+        require_import(rs, rv, {**aes_key(rs), CKA_SENSITIVE: False}, "AES key")
 
 
 # ---------------------------------------------------------------------------
@@ -845,6 +848,9 @@ class TestRsaPrivatePartOversize:
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
         fail_if_left_over(rs, rv, own)
+        if rv not in TEMPLATE_ERRORS:
+            bits = int.from_bytes(k["n"]).bit_length()
+            skip_if_never_offered(rs, rv, SizeAsked("C_CreateObject", None, CKK_RSA, bits))
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,

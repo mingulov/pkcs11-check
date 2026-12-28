@@ -89,7 +89,7 @@ from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_ke
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
-from pkcs11_check.testcases._usable_sizes import AES, normal_size
+from pkcs11_check.testcases._usable_sizes import AES, RSA, normal_size
 from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key
 from pkcs11_check.testcases._wrong_refusal import (
     LabelBefore,
@@ -303,7 +303,7 @@ class TestROTokenObjectCreation:
                 {
                     CKA_CLASS: CKO_SECRET_KEY,
                     CKA_KEY_TYPE: CKK_AES,
-                    CKA_VALUE: os.urandom(16),
+                    CKA_VALUE: os.urandom(normal_size(rs, AES, 128) // 8),
                     CKA_TOKEN: True,
                     CKA_LABEL: (own := new_label()),
                 }
@@ -372,7 +372,7 @@ class TestROTokenObjectCreation:
             # Some modules require CKA_PUBLIC_EXPONENT; without it, they return
             # CKR_TEMPLATE_INCOMPLETE before the session-type check.
             pub_tmpl = template(
-                attr_ulong(CKA_MODULUS_BITS, 2048),
+                attr_ulong(CKA_MODULUS_BITS, normal_size(rs, RSA, 2048)),
                 attr_bytes(CKA_PUBLIC_EXPONENT, b"\x01\x00\x01"),
                 attr_bool(CKA_TOKEN, True),
                 attr_bool(CKA_VERIFY, True),
@@ -821,7 +821,7 @@ class TestROExactCKR:
                 {
                     CKA_CLASS: CKO_SECRET_KEY,
                     CKA_KEY_TYPE: CKK_AES,
-                    CKA_VALUE: os.urandom(16),
+                    CKA_VALUE: os.urandom(normal_size(rs, AES, 128) // 8),
                     CKA_TOKEN: True,
                     CKA_LABEL: (own := new_label()),
                 }

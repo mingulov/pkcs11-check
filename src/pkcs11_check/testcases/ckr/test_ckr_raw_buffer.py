@@ -1555,7 +1555,7 @@ class TestBufferTooSmall:
             out,
             err,
             context="C_Sign undersized buffer",
-            expected_count=256,
+            expected_count=int(_parse_buffer_fields(out).get("INITIAL_COUNT", "256")),
             count_mode="exact",
             at_least=True,
             require_retry=True,

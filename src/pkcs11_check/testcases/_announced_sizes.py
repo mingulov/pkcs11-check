@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any, NoReturn
 
+import pytest
+
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import CkrAssertionError, SizeAsked
@@ -78,6 +80,12 @@ def never_offered(rs: Any, asked: SizeAsked, named: str | None = None) -> str | 
         f"{asked.function}: the token announces no key of {asked.bits} bits "
         f"({', '.join(ranges[:3])}{', ...' if len(ranges) > 3 else ''})"
     )
+
+
+def skip_if_never_offered(rs: Any, rv: int, asked: SizeAsked) -> None:
+    """Skip if ``rv`` may be about the size of the key and the token announces only others."""
+    if may_be_about_the_size(asked.function, rv) and (text := never_offered(rs, asked)):
+        pytest.skip(text)
 
 
 def outside(rs: Any, exc: BaseException, named: str | None = None) -> str | None:

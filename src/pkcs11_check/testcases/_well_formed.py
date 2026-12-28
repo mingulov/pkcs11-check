@@ -31,11 +31,13 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_ec_keypair,
     gen_rsa_keypair,
+    size_asked,
 )
 from pkcs11_check.raw.rng_evidence import observe_rng_flag
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ObjectCall,
+    SizeAsked,
     _add,
     _may_be_about_the_parameter,
     ckr_name,
@@ -64,6 +66,8 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKK_EC,
     CKK_RSA,
+    CKM_EC_KEY_PAIR_GEN,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_DATA,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
@@ -77,6 +81,7 @@ from pkcs11_check.raw.types_std import (
     CKR_RANDOM_NO_RNG,
     CKR_RANDOM_SEED_NOT_SUPPORTED,
 )
+from pkcs11_check.testcases._announced_sizes import skip_if_never_offered
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._import_negotiation import (
@@ -86,6 +91,7 @@ from pkcs11_check.testcases._import_negotiation import (
     create_object_negotiated,
 )
 from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
+from pkcs11_check.testcases._usable_sizes import AES, normal_size
 
 _FAULTS = (CKR_DEVICE_ERROR, CKR_DEVICE_REMOVED, *NO_ROOM_RVS)
 
@@ -136,6 +142,11 @@ _answers: dict[tuple[object, ...], int] = {}
 _asked: dict[tuple[object, ...], str] = {}
 #: CKF_RNG by slot, None if the module did not write it.
 _generator_flag: dict[int, bool | None] = {}
+
+
+def aes_key(rs: Any) -> dict[Any, Any]:
+    """``AES_KEY`` in a size that the token has, for a request that is judged by its answer."""
+    return {**AES_KEY, CKA_VALUE: bytes(range(normal_size(rs, AES, 128) // 8))}
 
 
 def reset_well_formed_cache() -> None:
@@ -253,11 +264,18 @@ def require_import(
         return int(CKR_OK)
 
     answer = _answer((*request, negotiated), send)
+    if (asked := size_asked("C_CreateObject", None, template)) is not None:
+        skip_if_never_offered(_session(where), answer, asked)
     judge_valid_request(answer, f"import of a well-formed {what}", "C_CreateObject")
 
 
 def _require_pair(
-    where: Any, rv: int, what: str, key: tuple[object, ...], make: Callable[[Any], tuple[int, int]]
+    where: Any,
+    rv: int,
+    what: str,
+    key: tuple[object, ...],
+    make: Callable[[Any], tuple[int, int]],
+    asked: SizeAsked | None,
 ) -> None:
     """After C_GenerateKeyPair refused a request with ``rv``: it must do what ``make`` asks."""
     if not _is_refusal(rv) or rv == CKR_GENERAL_ERROR:
@@ -275,6 +293,8 @@ def _require_pair(
         return int(CKR_OK)
 
     answer = _answer(key, send)
+    if asked is not None:
+        skip_if_never_offered(_session(where), answer, asked)
     judge_valid_request(answer, f"{what} ({_asked.get(key)})", "C_GenerateKeyPair")
 
 
@@ -290,17 +310,20 @@ def require_rsa_pair(where: Any, rv: int, bits: int, private: Mapping[Any, Any])
         f"an ordinary RSA key pair of {bits} bits",
         ("C_GenerateKeyPair", bits, describe_request(private)),
         lambda rs: gen_rsa_keypair(rs.raw, rs.sh, bits, private_attrs=private),
+        SizeAsked("C_GenerateKeyPair", CKM_RSA_PKCS_KEY_PAIR_GEN, CKK_RSA, bits),
     )
 
 
 def require_ec_pair(where: Any, rv: int, curve: str) -> None:
     """The same for an EC key pair on ``curve``."""
+    params = encode_named_curve_parameters(curve)
     _require_pair(
         where,
         rv,
         f"an ordinary EC key pair on {curve}",
         ("C_GenerateKeyPair", curve),
-        lambda rs: gen_ec_keypair(rs.raw, rs.sh, encode_named_curve_parameters(curve)),
+        lambda rs: gen_ec_keypair(rs.raw, rs.sh, params),
+        size_asked("C_GenerateKeyPair", CKM_EC_KEY_PAIR_GEN, {CKA_EC_PARAMS: params}),
     )
 
 

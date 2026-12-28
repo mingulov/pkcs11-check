@@ -6,12 +6,14 @@ import ctypes
 import json
 import sys
 from collections.abc import Iterator
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import Prehashed, decode_dss_signature
 
 from pkcs11_check import classification as C  # noqa: N812 - classification alias convention
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -20,6 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_HANDLE_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
 )
+from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._probes import _attribute_facts as facts
 from pkcs11_check.testcases._probes import operation_state_uaf as probe
 from pkcs11_check.testcases._probes.session import ProbeContext
@@ -1208,3 +1211,21 @@ def test_derive_child_cleanup_attempts_every_handle_and_prefers_access_violation
 
 def test_derive_probe_has_no_required_attribute_access_violation() -> None:
     assert analyze_file("src/pkcs11_check/testcases/_probes/operation_state_uaf.py") == []
+
+
+@pytest.mark.parametrize("name", ["secp256r1", "secp384r1", "secp521r1"])
+@pytest.mark.parametrize("wrong", [False, True])
+def test_the_signature_after_the_destroy_is_checked_on_the_curve_of_the_key(
+    name: str, wrong: bool
+) -> None:
+    """The probe takes another curve if the token has no P-256."""
+    curve = nist_curve(name)
+    key = ec.generate_private_key(curve.host)
+    digest = Prehashed(hashes.SHA256())
+    r, s = decode_dss_signature(key.sign(bytes(range(32)), ec.ECDSA(digest)))
+    signature = b"".join((each + wrong).to_bytes(curve.size) for each in (r, s))
+    form = serialization.PublicFormat.UncompressedPoint
+    point = key.public_key().public_bytes(serialization.Encoding.X962, form)
+    out = f"SIGN_OUT:{signature.hex()}\nEC_CURVE:{name}\nEC_POINT:{point.hex()}\n"
+    with pytest.raises(pytest.fail.Exception, match="wrong signature") if wrong else nullcontext():
+        uaf._check_ecdsa_signature(out)

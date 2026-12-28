@@ -27,7 +27,6 @@ from pkcs11_check.raw.recipes import (
     RSAUsage,
     destroy_quietly,
     fitting,
-    gen_aes_key,
     gen_rsa_keypair,
     get_mechanism_info,
     output_bytes,
@@ -53,6 +52,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import named
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 #: A call that takes at least this long shows whether the module does something else meanwhile.
 _LONG_CALL_SECONDS = stretched(1.0)

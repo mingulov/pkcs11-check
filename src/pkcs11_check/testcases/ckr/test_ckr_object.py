@@ -87,7 +87,7 @@ from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._find_pages import read_find_pages
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._own_objects import is_free_or_ours, new_label
-from pkcs11_check.testcases._well_formed import AES_KEY, DATA_OBJECT, RSA_PUBLIC_KEY, require_import
+from pkcs11_check.testcases._well_formed import DATA_OBJECT, RSA_PUBLIC_KEY, aes_key, require_import
 from pkcs11_check.testcases._wrong_refusal import (
     fail_if_done,
     fail_if_left_over,
@@ -155,7 +155,7 @@ class TestCreateObjectErrors:
     def test_missing_key_type(self, p11_raw_session: Any) -> None:
         """A secret key without CKA_KEY_TYPE, which has no default -> CKR_TEMPLATE_INCOMPLETE."""
         rs = p11_raw_session
-        attrs: dict[int, Any] = {k: v for k, v in AES_KEY.items() if k != CKA_KEY_TYPE}
+        attrs: dict[int, Any] = {k: v for k, v in aes_key(rs).items() if k != CKA_KEY_TYPE}
         attrs[CKA_LABEL] = own = new_label()
         label = "C_CreateObject: secret key without CKA_KEY_TYPE"
         try:
@@ -167,7 +167,7 @@ class TestCreateObjectErrors:
             rv = int(CKR_OK)
         fail_if_left_over(rs, rv, own)
         classify_negative_rv(rv, TEMPLATE_ERRORS, label=label, operation="C_CreateObject")
-        require_import(rs, rv, AES_KEY, "AES key")
+        require_import(rs, rv, aes_key(rs), "AES key")
 
     def test_invalid_class_value(self, p11_raw_session: Any) -> None:
         """CKA_CLASS=0xDEADBEEF -> CKR_ATTRIBUTE_VALUE_INVALID."""
@@ -317,7 +317,7 @@ class TestCreateObjectErrors:
             TEMPLATE_ERRORS,
             label=f"C_CreateObject with {case_name} CKA_KEY_TYPE CK_ULONG attribute",
         )
-        require_import(rs, rv, {**AES_KEY, CKA_SENSITIVE: False}, "AES key")
+        require_import(rs, rv, {**aes_key(rs), CKA_SENSITIVE: False}, "AES key")
 
     def test_allowed_mechanisms_null_pointer_nonzero_length(
         self,
@@ -328,7 +328,7 @@ class TestCreateObjectErrors:
         tmpl = template(
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
-            attr_bytes(CKA_VALUE, b"\x01" * 16),
+            attr_bytes(CKA_VALUE, aes_key(rs)[CKA_VALUE]),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_ENCRYPT, True),
@@ -346,7 +346,7 @@ class TestCreateObjectErrors:
             TEMPLATE_ERRORS,
             label=("C_CreateObject with CKA_ALLOWED_MECHANISMS NULL_PTR and nonzero ulValueLen"),
         )
-        require_import(rs, rv, {**AES_KEY, CKA_SENSITIVE: False}, "AES key")
+        require_import(rs, rv, {**aes_key(rs), CKA_SENSITIVE: False}, "AES key")
 
     def test_allowed_mechanisms_empty_null_pointer_enforced(
         self,
@@ -359,7 +359,7 @@ class TestCreateObjectErrors:
         tmpl = template(
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
-            attr_bytes(CKA_VALUE, b"\x01" * 16),
+            attr_bytes(CKA_VALUE, aes_key(rs)[CKA_VALUE]),
             attr_bool(CKA_TOKEN, False),
             attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_ENCRYPT, True),
@@ -376,7 +376,7 @@ class TestCreateObjectErrors:
                 TEMPLATE_ERRORS,
                 label=("C_CreateObject with empty CKA_ALLOWED_MECHANISMS NULL_PTR array"),
             )
-            require_import(rs, rv, {**AES_KEY, CKA_SENSITIVE: False}, "AES key")
+            require_import(rs, rv, {**aes_key(rs), CKA_SENSITIVE: False}, "AES key")
             return
 
         try:

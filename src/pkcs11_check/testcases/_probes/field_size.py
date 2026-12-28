@@ -45,7 +45,7 @@ from __future__ import annotations
 import ctypes
 from typing import Any
 
-from pkcs11_check.raw.recipes import create_object, destroy_quietly, gen_aes_key
+from pkcs11_check.raw.recipes import create_object, destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -85,6 +85,7 @@ from pkcs11_check.testcases._probes.honeypot import (
     demand_zero_buffer,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 _ATTR_PTR = ctypes.POINTER(CK_ATTRIBUTE)
 
