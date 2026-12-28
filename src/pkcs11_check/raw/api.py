@@ -22,7 +22,7 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from . import known_state, metadata_std, operations, red_zones, types_std, without_login
 from ._platform import close_library, is_library_loaded
 from ._platform import windows_dll_directory as _windows_dll_directory
-from .pack import has_data
+from .pack import has_data, may_name_an_object
 from .rv import (
     ABOUT_OBJECTS,
     Asked,
@@ -348,6 +348,8 @@ def _must_have_the_keys(name: str, args: tuple[Any, ...]) -> bool:
     """Whether every key of the call was made here and has to exist still."""
     places = _KEY_ARGS.get(name, ())
     if not places or places[-1] >= len(args):
+        return False
+    if name in _MECHANISM_ARG_FUNCS and may_name_an_object(getattr(args[1], "_obj", None)):
         return False
     session = _handle(args[0])
     return all(known_state.must_be_there(session, _handle(args[each])) for each in places)

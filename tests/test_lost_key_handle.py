@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -11,8 +12,10 @@ from pkcs11_check import classification
 from pkcs11_check.classification import record_as
 from pkcs11_check.raw import known_state, recipes
 from pkcs11_check.raw import rv as raw_rv
-from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.types_std import (
+    CK_KMAC_PARAMS,
+    CK_MECHANISM,
     CKA_PRIVATE,
     CKA_VERIFY,
     CKM_ECDSA,
@@ -159,6 +162,42 @@ def test_a_handle_that_is_gone_is_no_contradiction(
     raw = through_the_call_layer(_Forgets())
 
     assert judge(raw, make(raw)).startswith("xfail not_operational: ")
+
+
+def _kmac(key: int) -> Any:
+    params = CK_KMAC_PARAMS(hKey=key)
+    packed = PackedMechanism(
+        CK_MECHANISM(
+            CKM_ECDSA, ctypes.cast(ctypes.byref(params), ctypes.c_void_p), ctypes.sizeof(params)
+        ),
+        storage=params,
+        params=params,
+    )
+    return packed.byref()
+
+
+def _not_packed_here(_key: int) -> Any:
+    params = CK_KMAC_PARAMS()
+    return ctypes.byref(
+        CK_MECHANISM(
+            CKM_ECDSA, ctypes.cast(ctypes.byref(params), ctypes.c_void_p), ctypes.sizeof(params)
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("mechanism", "other", "outcome"),
+    [(_kmac, 4711, "xfail"), (_not_packed_here, 0, "xfail"), (_kmac, 0, "fail")],
+)
+def test_the_unknown_handle_may_be_the_one_in_the_parameter(
+    mechanism: Callable[[int], Any], other: int, outcome: str
+) -> None:
+    raw = through_the_call_layer(_Forgets())
+    rv = int(raw.C_VerifyInit(1, mechanism(other), _key(raw)))
+
+    record = record_as("not_operational", label="verify", operation="C_VerifyInit", actual=rv)
+
+    assert record.outcome == outcome
 
 
 def test_a_check_that_the_handle_is_refused_is_no_contradiction() -> None:

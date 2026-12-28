@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import datetime
 import hashlib
+import re
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -15,6 +16,7 @@ from .types_std import (
     CK_CHAR,
     CK_DATE,
     CK_MECHANISM,
+    CK_OBJECT_HANDLE,
     CK_ULONG,
     CK_VOID_PTR,
     CKA,
@@ -152,6 +154,28 @@ def has_data(mechanism: Any) -> bool:
         return ctypes.sizeof(storage) != ctypes.sizeof(CK_ULONG)
     return _has_array(storage) or any(
         isinstance(part, ctypes.Array) for part in getattr(mechanism, "_owned", ())
+    )
+
+
+#: The fields of mechanism parameters with the handle of an object: hKey, but not hash.
+_HANDLE_FIELD = re.compile("h[A-Z]|certificateHandle$|publicKey$")
+
+
+def may_name_an_object(mechanism: Any) -> bool:
+    """Whether the parameter of a CK_MECHANISM has the handle of an object, or nobody can tell.
+
+    A module that calls a handle invalid may mean that one.
+    """
+    if not getattr(mechanism, "ulParameterLen", 0):
+        return False
+    if not hasattr(mechanism, "_owned"):
+        return True  # it was not packed here
+    parts = (getattr(mechanism, "_storage", None), *mechanism._owned)
+    return any(
+        kind is CK_OBJECT_HANDLE and _HANDLE_FIELD.match(name) and getattr(part, name)
+        for part in parts
+        if isinstance(part, ctypes.Structure)
+        for name, kind, *_bits in part._fields_
     )
 
 
