@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import tomllib
 from collections import Counter
 from collections.abc import Mapping
@@ -139,6 +140,18 @@ def _positive_evidence(report: dict[str, Any]) -> bool:
     )
 
 
+def _same(recorded: Any, expected: Any) -> bool:
+    """Compare a recorded field. A PIN can be a usual number and is hidden in the report."""
+    if isinstance(recorded, str) and isinstance(expected, str):
+        parts = map(re.escape, recorded.split("<redacted>"))
+        return re.fullmatch(".+".join(parts), expected, re.DOTALL) is not None
+    if isinstance(recorded, dict) and isinstance(expected, dict):
+        return recorded.keys() == expected.keys() and all(
+            _same(value, expected[key]) for key, value in recorded.items()
+        )
+    return bool(recorded == expected)
+
+
 def _matches(row: Any, case: dict[str, Any], observed: str) -> bool:
     verdict, severity = derive_verdict(case["reason"], case.get("kind"))
     return (
@@ -148,7 +161,7 @@ def _matches(row: Any, case: dict[str, Any], observed: str) -> bool:
         and row.get("outcome") == verdict
         and row.get("severity") == severity
         and observed == ("failed" if verdict == "fail" else "xfailed")
-        and all(row.get(key) == case.get(key) for key in _FIELDS)
+        and all(_same(row.get(key), case.get(key)) for key in _FIELDS)
     )
 
 

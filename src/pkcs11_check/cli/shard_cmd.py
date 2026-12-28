@@ -330,7 +330,7 @@ def _merge_planned_command(
     missing_ids = plan_block.get("missing_shard_ids", []) if isinstance(plan_block, dict) else []
     console.print(
         f"[green]Merged[/green] planned {len(dispositions)} shard(s) "
-        f"(missing={missing_ids}) -> {output}  "
+        f"(missing={missing_ids}) -> {escape(str(output))}  "
         f"total={summary.get('total', 0)} "
         f"passed={summary.get('passed', 0)} failed={summary.get('failed', 0)} "
         f"crashed={summary.get('crashed', 0)} timeout={summary.get('timeout', 0)} "
@@ -396,7 +396,7 @@ def _merge_planned_command(
             + str(projection["peak_vector_call_us"] or "unknown")
             + "; not wall time"
         )
-        console.print(f"vector-costs: {projection['status']} {detail}")
+        console.print(f"vector-costs: {projection['status']} {escape(detail)}")
     code = (
         2
         if worker_diagnostic
@@ -535,7 +535,7 @@ def merge_shards_command(
         else f"{len(existing)} shards"
     )
     console.print(
-        f"[green]Merged[/green] {scope} -> {output}  "
+        f"[green]Merged[/green] {scope} -> {escape(str(output))}  "
         f"total={summary.get('total', 0)} "
         f"passed={summary.get('passed', 0)} failed={summary.get('failed', 0)} "
         f"crashed={summary.get('crashed', 0)} timeout={summary.get('timeout', 0)} "
@@ -1464,7 +1464,7 @@ def _plan_shards_inner(
         )
         console.print(f"plan_id: {plan.plan_id}")
         console.print(f"transport_id: {plan.transport_id}")
-        console.print(f"plan_dir: {out}")
+        console.print(f"plan_dir: {escape(str(out))}")
         if plan.vector_files:
             console.print(
                 f"{plan.vector_algorithm}: {len(plan.vector_files)} declared file(s), "
@@ -1472,13 +1472,13 @@ def _plan_shards_inner(
             )
         if plan.duration_history.status == "ignored":
             console.print(
-                f"duration history not used: {plan.duration_history.ignored_reason}",
+                f"duration history not used: {escape(str(plan.duration_history.ignored_reason))}",
                 soft_wrap=True,
             )
         for name, streams in plan.stream_maps.items():
             count = len(set(streams.values()))
             console.print(
-                f"split-only: {name} {count} stream(s), no vector evidence", soft_wrap=True
+                f"split-only: {escape(name)} {count} stream(s), no vector evidence", soft_wrap=True
             )
         if not plan.vector_files and not plan.split_files:
             status = plan.duration_history.status

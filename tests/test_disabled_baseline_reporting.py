@@ -8,9 +8,12 @@ the results.json block make every baseline effect explicit and machine-auditable
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 from typing import Any
+
+from rich.console import Console
 
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.core._report_writers import _build_isolated_json_payload
@@ -34,6 +37,16 @@ def test_banner_reports_all_baseline_effects() -> None:
     assert "2 unit(s) fully excluded" in banner
     assert "5 deselected in scheduled units" in banner
     assert "abcdef123456" in banner  # short fingerprint for log correlation
+
+
+def test_the_console_prints_a_fingerprint_that_looks_like_a_color() -> None:
+    banner = format_disabled_baseline_banner(
+        nodeid_count=1, excluded_units=0, per_file_deselected=1, fingerprint="abcdef1234567890"
+    )
+    console = Console(file=io.StringIO(), width=200)
+    console.print(f"[yellow]{banner}[/yellow]")
+    assert isinstance(console.file, io.StringIO)
+    assert "abcdef123456" in console.file.getvalue()
 
 
 def test_banner_is_loud_when_baseline_matches_nothing() -> None:
@@ -145,10 +158,6 @@ def test_collection_failure_results_carry_block(tmp_path: Path) -> None:
             "total_per_file_deselected": 0,
         },
     )
-    import io
-
-    from rich.console import Console
-
     test_cmd._persist_collection_failure(
         diagnostic="boom",
         state_file=Path(tmp_path / "state.json"),

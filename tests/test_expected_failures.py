@@ -321,3 +321,16 @@ def test_duplicate_json_property_is_not_a_successful_review(tmp_path: Path) -> N
     )
     assert review["status"] == "unverified"
     assert review["remaining"] is None
+
+
+@pytest.mark.parametrize(
+    ("recorded", "decision"),
+    [("<redacted>", "expected"), ("<redacted>-bit", "changed"), ("4096", "changed")],
+)
+def test_a_parameter_that_is_hidden_as_a_pin_still_matches(
+    tmp_path: Path, recorded: str, decision: str
+) -> None:
+    rows = _rows()
+    rows[2]["user_properties"][0][1][0]["params"] = {"bits": recorded}
+    review = _review(tmp_path, rows, text=TEXT + 'params = { bits = "2048" }\n')
+    assert review["cases"][0]["decision"] == decision
