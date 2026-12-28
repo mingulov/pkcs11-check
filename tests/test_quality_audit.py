@@ -329,7 +329,9 @@ def test_compare_coverage_refuses_a_state_that_is_no_list_of_names(
     paths = []
     for name in ("baseline", "candidate"):
         path = tmp_path / f"{name}.json"
-        path.write_text(json.dumps({"coverage": damaged if name == side else good}))
+        path.write_text(
+            json.dumps({"coverage": damaged if name == side else good}), encoding="utf-8"
+        )
         paths.append(str(path))
 
     result = PlainCliRunner().invoke(app, ["compare-coverage", *paths, "--fail-on-loss"])
