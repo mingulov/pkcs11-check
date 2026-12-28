@@ -79,18 +79,22 @@ def _module_identity(module: Path) -> tuple[Path, str, tuple[int, ...]]:
         path = module.resolve(strict=True)
         if not path.is_file():
             raise AdmissionError("The selected profile module is not a regular file.")
+        # Times are compared only between answers of the same call: under QEMU user emulation
+        # fstat has whole seconds, and stat of the same file has nanoseconds.
+        named = _module_path_stat(path)
         with os.fdopen(os.open(path, _open_flags()), "rb") as handle:
             before = os.fstat(handle.fileno())
             if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= _MAX_MODULE:
                 raise AdmissionError("The selected profile module is not a bounded regular file.")
             digest = hashlib.file_digest(handle, "sha256").hexdigest()
             after = os.fstat(handle.fileno())
-        stamp = _stat_tuple(before)
+        stamp = _stat_tuple(named)
         current = _module_path_stat(path)
         if (
             not stat.S_ISREG(current.st_mode)
-            or stamp != _stat_tuple(after)
             or stamp != _stat_tuple(current)
+            or stamp[:3] != _stat_tuple(before)[:3]
+            or _stat_tuple(before) != _stat_tuple(after)
         ):
             raise AdmissionError("The selected profile module changed during verification.")
         return path, digest, stamp

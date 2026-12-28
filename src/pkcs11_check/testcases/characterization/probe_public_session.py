@@ -22,6 +22,7 @@ from pkcs11_check.testcases.characterization._measure import (
     RecordProperty,
     emit,
     fail_measurement,
+    not_attempted,
     record_error,
 )
 
@@ -44,6 +45,9 @@ def test_public_session_info(
         "expected_session_state": int(expected_state),
     }
     oracle = "pkcs11-ro-session-slot-flags-state-v2"
+    if operation not in s.raw.available_function_names():
+        reason = "function_entry_point_unavailable"
+        not_attempted(record_property, operation, None, "single", reason, operation)
     try:
         fields = read_session_samples(s.raw, s.sh)
     except CkrAssertionError as exc:

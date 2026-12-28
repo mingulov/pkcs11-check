@@ -6,6 +6,7 @@ import os
 import subprocess
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -275,17 +276,55 @@ def test_direct_default_hold_and_ambient_reject_never_load_standin(tmp_path: Pat
     assert not counts and not traces and not any(e.get("when") == "call" for e in events)
 
 
-@pytest.mark.parametrize("mode", ("logged-in", "close-failed"))
+@pytest.mark.parametrize("mode", ("other-slot", "close-failed"))
 def test_fixture_incomplete_is_not_a_normal_completion(tmp_path: Path, mode: str) -> None:
     child, events, counts, traces = _native_child(tmp_path, mode)
     assert child.returncode == 1, (child.stdout, child.stderr)
-    expected = "setup" if mode == "logged-in" else "teardown"
+    expected = "setup" if mode == "other-slot" else "teardown"
     assert any(e.get("when") == expected and e.get("outcome") == "failed" for e in events)
     assert counts["C_OpenSession"] == counts["C_CloseSession"] == 1
     assert "C_Login" not in counts and "C_Logout" not in counts
     assert len(traces) == 1 and next(iter(traces.values()))[-1] == "C_CloseSession"
-    if mode == "logged-in":
+    if mode == "other-slot":
         assert "C_CreateObject" not in counts
+
+
+@pytest.mark.skipif(os.name == "nt", reason="QEMU user emulation runs on Linux")
+def test_a_module_under_emulation_is_admitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fstat of QEMU user emulation gives whole seconds, and stat of the path nanoseconds."""
+    from pkcs11_check.core.characterization import disposable_admission as admission
+
+    module = tmp_path / "module.so"
+    module.write_bytes(b"module")
+    os.utime(module, ns=(1_700_000_000_123_456_789, 1_700_000_000_123_456_789))
+    fstat = os.fstat
+
+    def whole_seconds(fd: int) -> SimpleNamespace:
+        info = fstat(fd)
+        fields = {name: getattr(info, name) for name in ("st_mode", "st_dev", "st_ino", "st_size")}
+        return SimpleNamespace(
+            **fields,
+            st_mtime_ns=info.st_mtime_ns // 10**9 * 10**9,
+            st_ctime_ns=info.st_ctime_ns // 10**9 * 10**9,
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(admission.os, "fstat", whole_seconds)
+        path, _, stamp = admission._module_identity(module)
+        found = admission.DisposableAdmission(path, 0, "auto", stamp)
+        found.check_unchanged()
+    os.utime(module, ns=(1_700_000_000_123_456_790, 1_700_000_000_123_456_790))
+    with pytest.raises(admission.AdmissionError, match="changed after admission"):
+        found.check_unchanged()
+
+
+def test_a_module_that_claims_a_login_is_measured(tmp_path: Path) -> None:
+    child, events, counts, _ = _native_child(tmp_path, "logged-in")
+    assert child.returncode == 0, (child.stdout, child.stderr)
+    assert any(e.get("when") == "call" and e.get("outcome") == "passed" for e in events)
+    assert counts["C_CreateObject"] and "C_Login" not in counts
 
 
 def test_unadvertised_is_a_call_skip_not_disposable_support(tmp_path: Path) -> None:

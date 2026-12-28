@@ -74,7 +74,9 @@ def test_user_login_requires_written_public_state_and_slot(slot, state, auth_all
         return ck.CKR_OK
 
     raw = SimpleNamespace(
-        C_GetSessionInfo=info, C_Login=lambda *_: calls.append("login") or ck.CKR_OK
+        C_GetSessionInfo=info,
+        C_Login=lambda *_: calls.append("login") or ck.CKR_OK,
+        available_function_names=lambda: {"C_GetSessionInfo", "C_Login"},
     )
     if auth_allowed:
         assert attempt_profile_user_login(raw, 4, 0, b"fixture") == ck.CKR_OK

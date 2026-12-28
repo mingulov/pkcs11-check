@@ -72,7 +72,12 @@ def p11_characterization_disposable_session(request: pytest.FixtureRequest) -> I
     module: P11Module = request.getfixturevalue("p11_module")
     # RO restricts token objects, not case-owned public session objects.
     with profile_ro_session(
-        module, cfg, authenticated=authenticated, fixture_name=_FIXTURE, request=request
+        module,
+        cfg,
+        authenticated=authenticated,
+        disposable=True,
+        fixture_name=_FIXTURE,
+        request=request,
     ) as session:
         guarded = cast(
             RawPKCS11, SessionObjectGuard(session.raw, session=session.sh, slot=session.slot_id)

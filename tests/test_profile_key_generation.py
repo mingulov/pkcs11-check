@@ -240,7 +240,8 @@ def test_new_signing_pair_has_independent_producer_and_native_role_evidence(
 
         def _mechanism(self, packed):
             assert packed._obj.mechanism == mechanism
-            if mechanism == ck.CKM_EDDSA:
+            # PKCS #11 3.2 table 73: Ed448 needs the parameter, plain Ed25519 has none.
+            if mechanism == ck.CKM_EDDSA and bits == 448:
                 assert packed._obj.ulParameterLen == ctypes.sizeof(ck.CK_EDDSA_PARAMS)
                 p = ck.CK_EDDSA_PARAMS.from_address(packed._obj.pParameter)
                 assert p.phFlag == p.ulContextDataLen == 0 and not p.pContextData

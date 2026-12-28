@@ -1,6 +1,7 @@
 """Checked standard AES transport and the corresponding independent cipher directions."""
 
 from ctypes import byref
+from dataclasses import replace
 from typing import Literal
 
 import pytest
@@ -66,7 +67,8 @@ def _host_wrapped(variant: str, data: bytes) -> bytes:
     if variant in ("pad", "pkcs7"):
         # PKCS #11 v3.0 defined legacy PAD as PKCS #7 before AES-KW. Later
         # revisions deprecated PAD, and define the explicit PKCS7 ID on
-        # 8-byte semiblocks. KWP is RFC 5649 and never enters this branch.
+        # 8-byte semiblocks. KWP is RFC 5649 and never enters this branch;
+        # it is also what v2.40 meant by PAD.
         padder = padding.PKCS7(64).padder()
         data = padder.update(data) + padder.finalize()
     return keywrap.aes_key_wrap(_WRAP_KEK, data)
@@ -80,7 +82,9 @@ def _wrap(
     capacity: int,
     *,
     params: PackedMechanism | None = None,
+    forms: dict[str, bytes] | None = None,
 ) -> None:
+    """``forms`` names every output that the standard allows, if there are several."""
     session = objects.session
     raw, sh = session.raw, session.sh
     target_observation = CryptoObservation(
@@ -108,7 +112,11 @@ def _wrap(
         ):
             raise unexpected_return("C_WrapKey", rv)
         return
-    matches = size.value <= capacity and expected == bytes(buf[: size.value])
+    actual = bytes(buf[: size.value]) if size.value <= capacity else None
+    form = next((name for name, value in (forms or {}).items() if value == actual), None)
+    if form is not None:
+        facts["wrap_padding"] = form
+    matches = actual == expected or form is not None
     obs.complete(comparison="match" if matches else "mismatch", facts=facts)
 
 
@@ -120,17 +128,39 @@ def _unwrap(
     *,
     params: PackedMechanism | None = None,
     supply_length: bool = False,
+    other_form: tuple[str, bytes] | None = None,
 ) -> None:
+    """``other_form`` is what to offer if the module refuses the first form of the input."""
     session = objects.session
     attrs = {**_AES_EFFECT}
     if supply_length:
         attrs[ck.CKA_VALUE_LEN] = len(_WRAP_TARGET)
-    try:
-        key = objects.add(
+
+    def unwrap(data: bytes) -> int:
+        return objects.add(
             lambda: unwrap_key(
-                session.raw, session.sh, kek, wrapped, obs.mechanism, attrs, mech_param=params
+                session.raw, session.sh, kek, data, obs.mechanism, attrs, mech_param=params
             )
         )
+
+    try:
+        try:
+            key = unwrap(wrapped)
+        except CkrAssertionError:
+            if other_form is None:
+                raise
+            mode, data = other_form
+            try:
+                key = unwrap(data)
+            except CkrAssertionError:
+                pass
+            else:
+                changed = {**obs.parameters, "mode": mode, "input_length": len(data)}
+                measure_produced_aes_effect(
+                    objects, replace(obs, parameters=changed), key, _WRAP_TARGET
+                )
+                return
+            raise
     except CkrAssertionError as exc:
         if not obs.refusal_if_measured(
             int(exc.rv), "C_UnwrapKey", extra_rejections=_UNWRAP_REFUSALS
@@ -201,10 +231,15 @@ def test_aes_transport_direction(
             session.raw, session.sh, ck.CKK_AES, _WRAP_KEK, {**_OWNED, usage: True}
         ),
     )
+    # PKCS #11 v2.40 calls the legacy PAD mechanism "RFC5649", v3.0 pads with PKCS #7 instead,
+    # and v3.1 only deprecates it. A module with either form follows the standard.
+    rfc5649 = _host_wrapped("kwp", data) if variant == "pad" else None
     if direction == "wrap":
-        _wrap(disposable_objects, obs, kek, wrapped, capacity)
+        forms = {"pkcs7": wrapped, "rfc5649": rfc5649} if rfc5649 is not None else None
+        _wrap(disposable_objects, obs, kek, wrapped, capacity, forms=forms)
     elif direction == "unwrap":
-        _unwrap(disposable_objects, obs, kek, wrapped)
+        other = ("pad-rfc5649", rfc5649) if rfc5649 is not None else None
+        _unwrap(disposable_objects, obs, kek, wrapped, other_form=other)
     else:
         supplied, reference = (data, wrapped) if direction == "encrypt" else (wrapped, data)
         cipher_once(

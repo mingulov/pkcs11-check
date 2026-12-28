@@ -458,7 +458,12 @@ def test_rsa_recovery_finishes_pending_buffer_refusal(
     operation = "C_" + direction.title() + "Recover"
     cleanup_stage = "C_SessionCancel" if cleanup == "cancel" else operation
     pending = ckr == ck.CKR_BUFFER_TOO_SMALL or (cleanup == "cancel" and ckr != ck.CKR_OK)
-    succeeds = ckr in (ck.CKR_OK, ck.CKR_OPERATION_NOT_INITIALIZED)
+    # A module without C_SessionCancel says so; that is no failure of this measurement.
+    succeeds = ckr in (
+        ck.CKR_OK,
+        ck.CKR_OPERATION_NOT_INITIALIZED,
+        ck.CKR_FUNCTION_NOT_SUPPORTED,
+    )
     monkeypatch.setattr(p, "new_key", lambda: host_key)
 
     class PendingRecovery(Module):
@@ -585,7 +590,11 @@ def test_rsa_recovery_finishes_pending_buffer_refusal(
     assert report_main([*args, "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     [attempt] = report["profiles"]["double"]["attempts"]
-    assert attempt["collection"] == status and attempt["observations"] == [receipt]
+    # These records have no close of the session, which would end what is still open.
+    left_open = ckr == ck.CKR_FUNCTION_NOT_SUPPORTED
+    collection = "inconclusive" if left_open else status
+    assert attempt["collection"] == collection
+    assert attempt["observations"] == [receipt]
     if not succeeds:
         assert attempt["measurement_error"] == error
     [comparison] = report["matrix"]
@@ -598,7 +607,7 @@ def test_rsa_recovery_finishes_pending_buffer_refusal(
     assert f'"cleanup_stage": "{operation}"' in text_output
     assert report_main([*args, "--summary"]) == 0
     summary = capsys.readouterr().out
-    assert f"{status}=1" in summary
+    assert f"{collection}=1" in summary
     if not succeeds:
         assert f"at {cleanup_stage} CKR=0x{ckr:x}" in summary
 

@@ -564,7 +564,8 @@ def test_generated_signing_pair_workflow(
         )
         public[ck.CKA_EC_PARAMS] = encode_named_curve_parameters(recipe.curve)
         if edwards:
-            packed = mech_eddsa(recipe.effect)
+            # Ed448 needs the parameter. With one, Ed25519 would be Ed25519ctx.
+            packed = mech_eddsa(recipe.effect) if recipe.curve == "Ed448" else None
         else:
             fields["digest_name"] = "sha256" if recipe.bits == 256 else "sha384"
             packed = None

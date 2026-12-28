@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import functools
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -81,6 +81,10 @@ class CaseChanges:
     """Side to its log, when that log is of another run than the results."""
     run_not_proven: Mapping[str, str] = field(default_factory=dict)
     """Side to the reason why nobody knows that the log it used is of the same run."""
+    no_longer_failing: tuple[CaseChange, ...] = ()
+    """Failed, crashed or xfailed before, and has a better result or is skipped now."""
+    newly_xfailed: tuple[CaseChange, ...] = ()
+    """Xfailed now, and skipped or not in the baseline before."""
 
 
 @dataclass
@@ -336,6 +340,24 @@ def _compare_file(
     return worse, missing, unknown
 
 
+def _better(base: _File, curr: _File) -> Iterator[CaseChange]:
+    """The tests that no longer fail. Those that passed have a name only with the report log."""
+    for case, before in base.named.items():
+        after = curr.named.get(case)
+        if after in ("passed", *_WORSE_THAN_PASSED) and (
+            before in _FAILING or (before == "xfailed" and after != before)
+        ):
+            yield CaseChange(case, before, after)
+
+
+def _first_xfails(base: _File, curr: _File) -> Iterator[CaseChange]:
+    """The xfailed tests that did not run before, for example of a new mechanism."""
+    for case, outcome in curr.named.items():
+        before = base.named.get(case, "" if base.all_named else "unknown")
+        if outcome == "xfailed" and before in ("", "skipped"):
+            yield CaseChange(case, before, "")
+
+
 def _whole_run(data: Mapping[str, Any]) -> _File:
     """The totals of a run as if they were one file."""
     summary = data.get("summary", {})
@@ -370,6 +392,7 @@ def compare_cases(
             strict=True,
         ):
             found.extend(more)
+    pairs = [(base.files[name], curr.files[name]) for name in counted]
     if len(counted) < len(common):
         for side in (base, curr):
             side.problem = side.problem or "the results have files without test counts"
@@ -421,6 +444,8 @@ def compare_cases(
             for label, side in (("baseline", base), ("current", curr))
             if side.not_proven
         },
+        no_longer_failing=tuple(change for pair in pairs for change in _better(*pair)),
+        newly_xfailed=tuple(change for pair in pairs for change in _first_xfails(*pair)),
         fewer_by_number=tuple(
             CaseChange(name, "", "", fewer)
             for name in by_number

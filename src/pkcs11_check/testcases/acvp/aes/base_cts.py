@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Any, NoReturn
 
 import pytest
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
@@ -187,6 +188,28 @@ _CTS_ORACLE_CASES: dict[int, tuple[bytes, dict[str, tuple[bytes, bytes]]]] = {
     ),
 }
 _CTS_ORACLE_PROBE_ORDER = (256, 192, 128)
+
+
+def cts_variants_with(
+    expected_by_variant: dict[str, tuple[bytes, bytes]], index: int, actual: bytes
+) -> set[str]:
+    """The variants that encrypt fixed plaintext number ``index`` to ``actual``."""
+    return {name for name, outputs in expected_by_variant.items() if outputs[index] == actual}
+
+
+def cts_decrypt(key: bytes, variant: str, data: bytes) -> bytes:
+    """What a module with this variant makes of ``data``, whatever variant wrote it.
+
+    The variants differ only in the order of the last two blocks (SP 800-38A Addendum).
+    """
+    partial = len(data) % 16 or 16
+    if variant == "3" or (variant == "2" and partial != 16):
+        data = data[: -(16 + partial)] + data[-partial:] + data[-(16 + partial) : -partial]
+    ecb = Cipher(algorithms.AES(key), modes.ECB()).decryptor()  # nosec B305
+    last = ecb.update(data[-16:])
+    whole = data[:-16] + last[partial:] + data[-16:]
+    cbc = Cipher(algorithms.AES(key), modes.CBC(_CTS_ORACLE_IV)).decryptor()
+    return cbc.update(whole)[: len(data)]
 
 
 def skip_unless_cts_encrypt_decrypt(rs: Any) -> None:
@@ -400,11 +423,7 @@ def _detect_cts_variant(rs: Any) -> CtsDetectionResult:
                 if case == "aligned":
                     actual_aligned = actual
                 viable_candidates = tuple(sorted(candidates))
-                candidates = {
-                    candidate
-                    for candidate in candidates
-                    if expected_by_variant[candidate][output_index] == actual
-                }
+                candidates &= cts_variants_with(expected_by_variant, output_index, actual)
                 if not candidates:
                     detail = _wrong_output_detail(
                         key_bits,

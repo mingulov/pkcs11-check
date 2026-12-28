@@ -116,7 +116,7 @@ class _Native:
                 assert self.active == {self.cipher, self.auth}
                 if self.mode == "device-cipher-update":
                     return int(ck.CKR_DEVICE_ERROR)
-                if self.mode in ("refused", "cancel-interrupted", "cancel-refused", "no-cancel"):
+                if self.mode == "refused" or "cancel" in self.mode:
                     return int(ck.CKR_FUNCTION_NOT_SUPPORTED)
                 if self.mode == "no-output":
                     return int(ck.CKR_OK)
@@ -187,6 +187,8 @@ class _Native:
                     raise TimeoutError("synthetic cancellation interruption")
                 if self.mode in ("cancel-refused", "device-refused"):
                     return int(ck.CKR_OPERATION_CANCEL_FAILED)
+                if self.mode == "cancel-unsupported":
+                    return int(ck.CKR_FUNCTION_NOT_SUPPORTED)
                 self.active.clear()
             else:
                 raise AssertionError(f"Unexpected call {name}")
@@ -298,7 +300,15 @@ def test_dual_update_prerequisites_stop_before_native_operation(tmp_path: Path, 
 
 
 @pytest.mark.parametrize(
-    "mode", ["refused", "init-refused", "cancel-interrupted", "cancel-refused", "no-cancel"]
+    "mode",
+    [
+        "refused",
+        "init-refused",
+        "cancel-interrupted",
+        "cancel-refused",
+        "cancel-unsupported",
+        "no-cancel",
+    ],
 )
 def test_dual_update_retains_refusal_and_cleans_up_only_active_roles(
     tmp_path: Path, mode: str
@@ -308,8 +318,9 @@ def test_dual_update_retains_refusal_and_cleans_up_only_active_roles(
     (row,) = attempt["observations"]
     ctx = row["context"]
     failed_cleanup = mode in ("cancel-interrupted", "cancel-refused")
+    left_open = mode in ("no-cancel", "cancel-unsupported")  # until the session closes
     assert attempt["collection"] == (
-        "failed" if failed_cleanup else "inconclusive" if mode == "no-cancel" else "passed"
+        "failed" if failed_cleanup else "inconclusive" if left_open else "passed"
     )
     assert row["oracle"]["comparison"] == "not_applicable"
     assert ctx["returned_stage"] == ("C_VerifyInit" if mode == "init-refused" else operation)
@@ -317,12 +328,14 @@ def test_dual_update_retains_refusal_and_cleans_up_only_active_roles(
     assert row["ckr"] == (
         ck.CKR_OPERATION_ACTIVE if mode == "init-refused" else ck.CKR_FUNCTION_NOT_SUPPORTED
     )
-    if failed_cleanup or mode == "no-cancel":
+    if failed_cleanup or left_open:
         assert ctx["cleanup_deferred_to_session_close"] is True
         assert "C_DestroyObject" not in native.calls
     else:
         assert ctx["cleanup_cancel_ckr"] == ck.CKR_OK
         assert native.calls[-3:] == ["C_SessionCancel", "C_DestroyObject", "C_DestroyObject"]
+    if mode == "cancel-unsupported":
+        assert ctx["cleanup_cancel_ckr"] == ck.CKR_FUNCTION_NOT_SUPPORTED
     if mode == "cancel-refused":
         assert ctx["cleanup_stage"] == "C_SessionCancel"
         assert ctx["cleanup_cancel_ckr"] == ck.CKR_OPERATION_CANCEL_FAILED
@@ -442,9 +455,12 @@ def test_dual_companion_error_retains_progress(tmp_path: Path, cancel: str) -> N
     assert verify["partial"] == 1 and not verify["passed"] and not verify["recorded"]
 
 
+@pytest.mark.parametrize("mode", ["no-cancel", "cancel-unsupported"])
 @pytest.mark.parametrize("close", ["missing", "ok", "failed", "duplicate", "foreign"])
-def test_dual_deferred_cleanup_requires_bound_clean_close(tmp_path: Path, close: str) -> None:
-    attempt, _, _ = _run(tmp_path, "C_DecryptVerifyUpdate", "no-cancel", close)
+def test_dual_deferred_cleanup_requires_bound_clean_close(
+    tmp_path: Path, close: str, mode: str
+) -> None:
+    attempt, _, _ = _run(tmp_path, "C_DecryptVerifyUpdate", mode, close)
     assert attempt["collection"] == ("passed" if close == "ok" else "inconclusive")
 
 

@@ -47,6 +47,7 @@ from pkcs11_check.core.characterization.mechanisms import comparison_identity
 from pkcs11_check.core.characterization.observation import (
     OBSERVATION_PROPERTY,
     OBSERVED_CONTEXT_FIELDS,
+    comparison_of,
     observed_label,
     signature_cancel_status,
     valid_observation,
@@ -65,6 +66,7 @@ from pkcs11_check.core.report_log import (
     marker_attempt_scope,
     user_property_values,
 )
+from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED
 
 PROFILE_SCHEMA = "pkcs11-check/native-characterization-profile/1"
 # Bound one pathological JSON record, not the evidence stream or case count.
@@ -191,7 +193,9 @@ class _Attempt:
                 stage = context.get("cleanup_stage")
                 rv = context.get("cleanup_cancel_ckr")
                 if context.get("cleanup_deferred_to_session_close"):
-                    if stage is not None or rv is not None:
+                    # The close of the session ends what C_SessionCancel cannot.
+                    unsupported = ("C_SessionCancel", CKR_FUNCTION_NOT_SUPPORTED)
+                    if (stage, rv) not in ((None, None), unsupported):
                         return False
                 elif (stage is not None or rv is not None) and (stage, rv) != (
                     "C_SessionCancel",
@@ -205,7 +209,11 @@ class _Attempt:
 
     def as_record(self) -> dict[str, Any]:
         statuses = set(self.phases.values())
-        if statuses.intersection({"failed", "error", "crashed", "timeout"}):
+        # The common rules can turn an error of the module into an expected failure. For a profile
+        # it stays what it is: the measurement stopped there.
+        if self.measurement_error is not None or statuses.intersection(
+            {"failed", "error", "crashed", "timeout"}
+        ):
             state = "failed"
         elif statuses.intersection({"xfailed", "xpassed", "unknown"}):
             state = "inconclusive"
@@ -543,7 +551,7 @@ def profile_report(
                     kept, bad, dupes, echoes = _unique_claim(
                         [v if valid_error(v) else None for v in errors],
                         current.setup_errors,
-                        accept=status == "failed" and row.get("wasxfail") is None and same_setup,
+                        accept=status in {"failed", "xfailed"} and same_setup,
                     )
                     invalid_observations += bad
                     duplicate_observations += dupes
@@ -793,11 +801,7 @@ def compare_profiles(profiles: Mapping[str, dict[str, Any] | None]) -> list[dict
                 facts = {
                     "ckr": observation["ckr"],
                     "behavior": observation["behavior"],
-                    "comparison": (
-                        observation["oracle"]["comparison"]
-                        if observation["oracle"] is not None
-                        else None
-                    ),
+                    "comparison": comparison_of(observation),
                     "observed_context": {
                         k: v
                         for k, v in observation["context"].items()

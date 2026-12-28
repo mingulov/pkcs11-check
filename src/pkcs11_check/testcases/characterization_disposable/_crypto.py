@@ -10,15 +10,15 @@ from pkcs11_check.core.characterization.admission import mechanism_prerequisite_
 from pkcs11_check.fixtures import RawSession, _record_fixture_cleanup
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.recipes import destroy_quietly
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import REFUSAL_RVS, CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKM,
     CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
-    CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_BUFFER_TOO_SMALL,
+    CKR_CURVE_NOT_SUPPORTED,
     CKR_DATA_LEN_RANGE,
+    CKR_DOMAIN_PARAMS_INVALID,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -27,9 +27,8 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_SESSION_READ_ONLY,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases.characterization._inventory import read_metadata, require_advertisement
@@ -55,18 +54,16 @@ _REFUSALS = EXPLICIT_REFUSALS | {
 _OP_REJECTIONS = {
     int(CKR_ARGUMENTS_BAD),
     int(CKR_BUFFER_TOO_SMALL),
+    int(CKR_CURVE_NOT_SUPPORTED),
     int(CKR_DATA_LEN_RANGE),
+    int(CKR_DOMAIN_PARAMS_INVALID),
     int(CKR_KEY_SIZE_RANGE),
     int(CKR_KEY_TYPE_INCONSISTENT),
     int(CKR_MECHANISM_INVALID),
     int(CKR_MECHANISM_PARAM_INVALID),
+    int(CKR_PARAMETER_SET_NOT_SUPPORTED),
 }
-_IMPORT_REJECTIONS = _OP_REJECTIONS | {
-    int(CKR_ATTRIBUTE_TYPE_INVALID),
-    int(CKR_ATTRIBUTE_VALUE_INVALID),
-    int(CKR_TEMPLATE_INCOMPLETE),
-    int(CKR_TEMPLATE_INCONSISTENT),
-}
+_IMPORT_REJECTIONS = _OP_REJECTIONS | REFUSAL_RVS
 _TEMPLATE_STAGES = {
     "C_CreateObject",
     "C_GenerateKey",
@@ -121,6 +118,10 @@ class OwnedObjects:
             if rv != CKR_OK:
                 errors.append(rv)
         self._handles.clear()
+        if isinstance(raw, SessionObjectGuard) and (closed := raw.close_read_write()) != CKR_OK:
+            raise RuntimeError(
+                f"Cleanup could not close the read/write session: {ckr_name(closed)}"
+            )
         if errors:
             raise RuntimeError(
                 "Cleanup could not confirm destruction of every owned session object"
@@ -132,6 +133,11 @@ def defer_owned_key_destruction(session: RawSession, handle: int) -> None:
     if not isinstance(raw, SessionObjectGuard):
         raise RuntimeError("Pending key cleanup requires the guarded disposable session.")
     raw.defer_destroy_until_session_close(handle)
+
+
+def read_write_fact() -> PublicFields:
+    """What an observation says when the module refused its objects in a read-only session."""
+    return {"observed_rw": True} if SessionObjectGuard.in_read_write else {}
 
 
 @pytest.fixture
@@ -163,6 +169,7 @@ class CryptoObservation:
             "call_shape": self.call_shape,
             "advertised": True,
             "returned_stage": stage,
+            **read_write_fact(),
             **(facts or {}),
         }
 
@@ -254,14 +261,21 @@ class CryptoObservation:
         raise exc
 
     def import_handle(self, objects: OwnedObjects, create: Callable[[], int]) -> int:
+        handle = self.import_or_refusal(objects, create)
+        if handle is None:
+            # The import returned a meaningful CKR. The planned crypto
+            # measurement did not happen, so only the prerequisite has a receipt.
+            pytest.skip("Session-object prerequisite not met; planned operation not attempted")
+        return handle
+
+    def import_or_refusal(self, objects: OwnedObjects, create: Callable[[], int]) -> int | None:
+        """The new key, or None after the refusal was recorded."""
         try:
             return objects.add(create)
         except CkrAssertionError as exc:
             if not self.refusal_if_measured(int(exc.rv), "C_CreateObject"):
                 raise
-            # The import returned a meaningful CKR. The planned crypto
-            # measurement did not happen, so only the prerequisite has a receipt.
-            pytest.skip("Session-object prerequisite not met; planned operation not attempted")
+            return None
 
     def not_attempted(self, reason: str, prerequisite: str | None = None) -> Never:
         not_attempted(

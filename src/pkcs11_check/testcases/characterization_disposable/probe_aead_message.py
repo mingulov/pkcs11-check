@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_GCM,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
 from pkcs11_check.testcases.characterization._inventory import read_metadata
@@ -321,7 +322,7 @@ def _cancel_message(objects: OwnedObjects, key: int, encrypt: bool, facts: Publi
             rv = int(s.raw.C_SessionCancel(s.sh, flag))
             facts["cleanup_cancel_ckr"] = rv
             ended = rv == CKR_OK
-            if not ended:
+            if not ended and rv != CKR_FUNCTION_NOT_SUPPORTED:
                 expect_rv(rv, CKR_OK, operation="C_SessionCancel")
     finally:
         if not ended:

@@ -131,7 +131,7 @@ def test_successful_final_preserves_rejection_as_the_primary_result(
     assert valid["collection"] == "passed" and valid["observations"] == [rejection]
     (row,) = report["mechanism_matrix"]
     operation = row["profiles"]["profile"]["operations"]["CKF_MESSAGE_VERIFY"]
-    assert operation["passed"] == {"rejected": 1}
+    assert operation["passed"] == {"mismatch": 1}  # The signature was a correct one.
     assert operation["message_data"] == {"rejected": 1}
     assert report["coverage"]["profile"]["operation_pairs"]["independently_matched"] == 0
 

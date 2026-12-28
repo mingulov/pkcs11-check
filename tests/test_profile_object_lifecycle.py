@@ -309,3 +309,44 @@ def test_missing_lifecycle_entry_survives_native_replay_without_a_mechanism(tmp_
     [attempt] = profile_report(path)["attempts"]
     assert attempt["collection"] == "skipped" and attempt["admission"] == item
     assert attempt["observations"] == []
+
+
+def test_lifecycle_goes_on_in_a_read_write_session(monkeypatch):
+    """Every call after the refusal uses the new session; the read-only one stays open."""
+    sessions = []
+
+    class Strict(Module):
+        def C_OpenSession(self, slot, flags, _app, _notify, out):  # noqa: N802
+            assert (slot, flags) == (7, ck.CKF_SERIAL_SESSION | ck.CKF_RW_SESSION)
+            ctypes.cast(out, ctypes.POINTER(ctypes.c_ulong))[0] = 4
+            return ck.CKR_OK
+
+        def C_CloseSession(self, sh):  # noqa: N802
+            self.calls.append(("close", sh))
+            return ck.CKR_OK
+
+        def __getattribute__(self, name):
+            member = super().__getattribute__(name)
+            if not name.startswith("C_") or name in (
+                "C_OpenSession",
+                "C_CloseSession",
+                "C_GetMechanismInfo",
+            ):
+                return member
+
+            def call(sh, *args):
+                sessions.append(sh)
+                if name == "C_CreateObject" and sh == 3:
+                    return ck.CKR_SESSION_READ_ONLY
+                assert sh == 4
+                return member(3, *args)
+
+            return call
+
+    monkeypatch.setitem(globals(), "Module", Strict)
+    raw, rows = _exercise()
+    assert sessions[0] == 3 and set(sessions[1:]) == {4}
+    assert (rows[0]["operation"], rows[0]["ckr"]) == ("C_CreateObject", ck.CKR_OK)
+    assert all(row["context"]["observed_rw"] is True for row in rows)
+    assert [row["oracle"]["comparison"] for row in rows[-2:]] == ["match", "match"]
+    assert raw.calls[-1] == ("close", 4)

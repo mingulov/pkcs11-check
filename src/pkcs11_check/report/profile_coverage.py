@@ -7,9 +7,11 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from typing import Any
 
+from pkcs11_check.core.characterization.choices import module_choices
 from pkcs11_check.core.characterization.coverage import Profiles, Records
 from pkcs11_check.core.characterization.fields import describe_fields
 from pkcs11_check.core.nodeids import testcases_tail
+from pkcs11_check.raw.rv import ckr_name
 
 
 def _groups(entries: dict[str, str]) -> Iterator[str]:
@@ -116,8 +118,24 @@ def overview(
                 f"{pairs['partial']} with partial receipts. Categories can overlap."
             )
         reasons = Counter(a["admission"]["reason"] for a in view["attempts"] if a.get("admission"))
+        reasons.update(
+            # The module refused the test key, so the operation itself was never called.
+            # A second try in a read/write session does not make it a second case.
+            f"{a['observations'][-1]['operation']} {ckr_name(a['observations'][-1]['ckr'])}"
+            for a in view["attempts"]
+            if a["collection"] == "skipped" and a["observations"]
+        )
+        silent = sum(
+            a["collection"] == "skipped" and not a["observations"] and not a.get("admission")
+            for a in view["attempts"]
+        )
+        if silent:
+            reasons["no recorded reason"] = silent
         if reasons:
             yield "  Not attempted  " + ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()))
+        if choices := module_choices(view):
+            yield "  Choices where the standard permits more than one"
+            yield from (f"    {name}: {answer}" for name, answer in sorted(choices.items()))
         for attempt in view["attempts"]:
             error = attempt.get("measurement_error")
             if error is not None:

@@ -197,6 +197,9 @@ pkcs11-check-report profile --report my-profile/report.jsonl \
     --selection my-profile/profile-selection.json
 ```
 
+With a profile of two versions of a module, `pkcs11-check-report profile
+--differences --report old=OLD_RUN --report new=NEW_RUN` shows only what changed.
+
 ### Split a run across CI jobs
 
 `pkcs11-check plan-shards` writes a plan, each CI job runs one shard with

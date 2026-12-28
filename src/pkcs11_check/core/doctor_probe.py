@@ -73,7 +73,12 @@ class LoginProbe:
 
 
 def _probe_profile_login(
-    raw: RawPKCS11, slot: int, pin: bytes, expected_slot_id: int | None = None
+    raw: RawPKCS11,
+    slot: int,
+    pin: bytes,
+    expected_slot_id: int | None = None,
+    *,
+    disposable: bool = False,
 ) -> LoginProbe:
     """One strict login on verified public RO state; owned cleanup only."""
     from pkcs11_check.core.characterization.profile_auth import (
@@ -122,10 +127,12 @@ def _probe_profile_login(
     owns_login = False
     result = LoginProbe("error", "Profile USER state was not verified.")
     try:
-        rv = attempt_profile_user_login(raw, sess.value, slot_id, pin)
+        rv = attempt_profile_user_login(raw, sess.value, slot_id, pin, disposable=disposable)
         if rv == CKR_OK:
             owns_login = True
-            require_profile_ro_state(raw, sess.value, slot_id, authenticated=True)
+            require_profile_ro_state(
+                raw, sess.value, slot_id, authenticated=True, disposable=disposable
+            )
             result = LoginProbe("ok")
         else:
             status = {
@@ -139,7 +146,9 @@ def _probe_profile_login(
     except Exception as exc:
         if ctypes_access_violation_code(exc) is not None:
             raise
-        result = LoginProbe("error", "Profile USER preflight could not be verified.")
+        # Only the kind of the error: its text could hold what the module or the call had.
+        kind = type(exc).__name__
+        result = LoginProbe("error", f"Profile USER preflight could not be verified ({kind}).")
     finally:
         try:
             cleanup_profile_session(raw, sess.value, owns_login=owns_login)
@@ -240,6 +249,7 @@ def probe_login(
     *,
     so_pin: bytes = b"",
     fresh_public_session: bool = False,
+    disposable: bool = False,
     expected_slot_id: int | None = None,
     expected_identity: str | None = None,
     answered: Callable[[LoginProbe], None] | None = None,
@@ -248,7 +258,8 @@ def probe_login(
 
     Without a PIN only the session is tried. With ``so_pin`` a single login as security
     officer follows, unless the user PIN was refused. No PIN is sent if the token is not the
-    one of ``expected_identity`` (``fresh_public_session`` does not look at it). ``answered``
+    one of ``expected_identity`` (``fresh_public_session`` does not look at it). ``disposable``
+    lets a Profile accept a session state that the module reports wrongly. ``answered``
     gets the result before C_Finalize, from which the module may not return.
     """
     from pkcs11_check.raw.api import RawPKCS11
@@ -260,7 +271,7 @@ def probe_login(
         if initialized != CKR_OK:
             return LoginProbe("error", f"Fresh C_Initialize returned 0x{initialized:08x}")
         try:
-            result = _probe_profile_login(raw, slot, pin, expected_slot_id)
+            result = _probe_profile_login(raw, slot, pin, expected_slot_id, disposable=disposable)
         finally:
             finalized = raw.C_Finalize(None)
         if finalized != CKR_OK and result.status == "ok":
@@ -470,6 +481,7 @@ def run_login_probe_subprocess(
     timeout: int,
     counters: PreflightCounters | None = None,
     fresh_public_session: bool = False,
+    disposable: bool = False,
     expected_slot_id: int | None = None,
     target_binding: str | None = None,
     expected_identity: str | None = None,
@@ -509,6 +521,8 @@ def run_login_probe_subprocess(
         cmd.extend(["--expected-identity", expected_identity])
     if fresh_public_session:
         cmd.append("--fresh-public-session")
+    if disposable:
+        cmd.append("--disposable")
     # Output goes to files, so a process that the module leaves behind cannot
     # hold back the verdict of a probe that has ended.
     with child_output() as files:
@@ -639,6 +653,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--interface", default="auto")
     parser.add_argument("--slot", type=int, default=0)
     parser.add_argument("--fresh-public-session", action="store_true")
+    parser.add_argument("--disposable", action="store_true")
     parser.add_argument("--expected-slot-id", type=int)
     parser.add_argument("--expected-identity")
     return parser.parse_args()
@@ -658,6 +673,7 @@ def main() -> None:
             slot=args.slot,
             pin=pin,
             fresh_public_session=args.fresh_public_session,
+            disposable=args.disposable,
             expected_slot_id=args.expected_slot_id,
             expected_identity=args.expected_identity,
             so_pin=so_pin,

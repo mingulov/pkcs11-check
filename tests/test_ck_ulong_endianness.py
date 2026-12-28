@@ -51,6 +51,11 @@ SPEC_MANDATED_LITTLE_ENDIAN = {
 # exemption for shared files.
 SPEC_MANDATED_LITTLE_ENDIAN_LINES = [
     (
+        "_ed25519ctx.py",
+        "_number",
+        'return int.from_bytes(encoded, "little")',
+    ),
+    (
         "mechanism_helpers.py",
         "build_params_from_vector",
         'counter_value = int.from_bytes(counter_bytes, "little")',

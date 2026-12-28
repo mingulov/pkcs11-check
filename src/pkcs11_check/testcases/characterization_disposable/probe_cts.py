@@ -20,6 +20,8 @@ from pkcs11_check.testcases.acvp.aes.base_cts import (
     _CTS_ORACLE_IV,
     _CTS_ORACLE_PLAINTEXT_ALIGNED,
     _CTS_ORACLE_PLAINTEXT_UNALIGNED,
+    cts_decrypt,
+    cts_variants_with,
 )
 from pkcs11_check.testcases.characterization._measure import PublicFields, RecordProperty
 from pkcs11_check.testcases.characterization_disposable._cipher import cipher_once
@@ -104,9 +106,7 @@ def test_aes_cts_variant(
             ):
                 raise
             return
-        mask = sum(
-            _BITS[variant] for variant, expected in oracle.items() if expected[index] == actual
-        )
+        mask = sum(_BITS[v] for v in cts_variants_with(oracle, index, actual))
         facts[f"cts_{shape}_mask"] = mask
         facts["completed_steps"] = index + 1
         masks.append(mask)
@@ -161,12 +161,25 @@ def test_aes_cts_decrypt_known_answer(
             },
         ),
     )
+    ciphertext = oracle[variant][index]
+
+    def another_variant(actual: bytes) -> PublicFields:
+        """The standard leaves the variant open, so none of the three is wrong."""
+        mask = sum(
+            bit for name, bit in _BITS.items() if cts_decrypt(key, name, ciphertext) == actual
+        )
+        if not mask:
+            return {}
+        shape = ("aligned", "unaligned")[index]
+        return {"cts_variant": _UNIQUE_VARIANT.get(mask, "unknown"), f"cts_{shape}_mask": mask}
+
     cipher_once(
         s,
         obs,
         obj,
         mech_bytes(CKM_AES_CTS, _CTS_ORACLE_IV),
-        oracle[variant][index],
+        ciphertext,
         len(expected),
         lambda result: result == expected,
+        another_form=another_variant,
     )

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Mapping
-from typing import Any, Literal, cast
+from typing import Any, ClassVar, Literal, cast
 
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.recipes import create_object, import_ec_private_key, import_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
@@ -1108,9 +1109,14 @@ def _bounded_label(attribute: Any) -> bool:
 class SessionObjectGuard:
     """Constrain existing native recipes to only public objects created by this case."""
 
+    #: The running case needed a read/write session. There is one case at a time, and its
+    #: observations do not know the session.
+    in_read_write: ClassVar[bool] = False
+
     def __init__(self, raw: RawPKCS11, *, session: int, slot: int) -> None:
         self._raw = raw
         self._session = session
+        self._read_write: int | None = None
         self._slot = slot
         self._owned: set[int] = set()
         self._tls_masters: set[int] = set()
@@ -1133,6 +1139,35 @@ class SessionObjectGuard:
         self._pkcs_dh_generated_public: set[int] = set()
         self._pkcs_dh_generated_private: set[int] = set()
 
+    @property
+    def _current_session(self) -> int:
+        return self._session if self._read_write is None else self._read_write
+
+    def _continue_read_write(self) -> bool:
+        """Send all further calls of this case to a new read/write session.
+
+        A session object needs no such session, but some modules refuse it in a read-only one.
+        The read-only session stays open and keeps the login. Token objects stay excluded.
+        """
+        if self._read_write is not None:
+            return False
+        try:
+            self._read_write = open_session(
+                self._raw, self._slot, ck.CKF_SERIAL_SESSION | ck.CKF_RW_SESSION, exact=True
+            )
+        except CkrAssertionError:
+            return False
+        SessionObjectGuard.in_read_write = True
+        return True
+
+    def close_read_write(self) -> int:
+        """Close the additional session, if there is one."""
+        if self._read_write is None:
+            return int(CKR_OK)
+        session, self._read_write = self._read_write, None
+        SessionObjectGuard.in_read_write = False
+        return int(self._raw.C_CloseSession(session))
+
     def import_ike1_prf_fixture(self, role: Literal["skeyid", "gxy"]) -> int:
         """Create only the named fixed fixture and tag its actual fresh handle."""
         if role == "skeyid":
@@ -1143,7 +1178,7 @@ class SessionObjectGuard:
             raise AdmissionError("Unknown disposable IKEv1 PRF input role.")
         handle = import_secret_key(
             cast(RawPKCS11, self),
-            self._session,
+            self._current_session,
             key_type,
             data,
             {
@@ -1161,7 +1196,7 @@ class SessionObjectGuard:
         """Create and tag only this one explicitly public CKO_DATA input."""
         handle = create_object(
             cast(RawPKCS11, self),
-            self._session,
+            self._current_session,
             {
                 ck.CKA_CLASS: ck.CKO_DATA,
                 ck.CKA_TOKEN: False,
@@ -1189,7 +1224,9 @@ class SessionObjectGuard:
                     for (kind, _), address, value in zip(identity, addresses, values, strict=True)
                 )
             )
-            rv = int(self._raw.C_GetAttributeValue(self._session, handle, public, len(public)))
+            rv = int(
+                self._raw.C_GetAttributeValue(self._current_session, handle, public, len(public))
+            )
             if rv != CKR_OK:
                 return rv, None
             if any(
@@ -1221,7 +1258,7 @@ class SessionObjectGuard:
         buf = (CK_BYTE * len(answer)).from_buffer_copy(prefill)
         address = ctypes.addressof(buf)
         attrs = (CK_ATTRIBUTE * 1)(CK_ATTRIBUTE(attribute, address, len(answer)))
-        rv = int(self._raw.C_GetAttributeValue(self._session, handle, attrs, 1))
+        rv = int(self._raw.C_GetAttributeValue(self._current_session, handle, attrs, 1))
         if (
             rv != CKR_OK
             or attrs[0].type != attribute
@@ -1250,7 +1287,7 @@ class SessionObjectGuard:
         """Provision the fixed test seed; no native private-key read is authorized."""
         handle = import_ec_private_key(
             cast(RawPKCS11, self),
-            self._session,
+            self._current_session,
             ec_params=ED25519_FIXTURE_OID,
             value=ED25519_FIXTURE_SEED,
             key_type=int(ck.CKK_EC_EDWARDS),
@@ -1331,7 +1368,7 @@ class SessionObjectGuard:
             buf = (CK_BYTE * capacity)(*([sentinel] * capacity))
             address = ctypes.addressof(buf)
             attrs = (CK_ATTRIBUTE * 1)(CK_ATTRIBUTE(ck.CKA_VALUE, address, capacity))
-            rv = int(self._raw.C_GetAttributeValue(self._session, handle, attrs, 1))
+            rv = int(self._raw.C_GetAttributeValue(self._current_session, handle, attrs, 1))
             length = attrs[0].ulValueLen
             if (
                 rv != CKR_OK
@@ -1362,7 +1399,11 @@ class SessionObjectGuard:
                         for kind, address in zip(attributes, addrs, strict=True)
                     )
                 )
-                rv = int(self._raw.C_GetAttributeValue(self._session, handle, public, len(public)))
+                rv = int(
+                    self._raw.C_GetAttributeValue(
+                        self._current_session, handle, public, len(public)
+                    )
+                )
                 if rv != CKR_OK:
                     return rv, None
                 if any(
@@ -1415,7 +1456,7 @@ class SessionObjectGuard:
                 item.type = attribute
                 item.pValue = ctypes.cast(ctypes.byref(value), ctypes.c_void_p)
                 item.ulValueLen = ctypes.sizeof(CK_ULONG)
-            rv = self._raw.C_GetAttributeValue(self._session, handle, attrs, len(attrs))
+            rv = self._raw.C_GetAttributeValue(self._current_session, handle, attrs, len(attrs))
             expect_rv(rv, CKR_OK, operation="C_GetAttributeValue")
             if (
                 any(item.ulValueLen != ctypes.sizeof(CK_ULONG) for item in attrs)
@@ -1436,7 +1477,7 @@ class SessionObjectGuard:
             attrs = (CK_ATTRIBUTE * 1)(
                 CK_ATTRIBUTE(CKA_EC_POINT, ctypes.cast(buf, ctypes.c_void_p), width)
             )
-            rv = self._raw.C_GetAttributeValue(self._session, handle, attrs, 1)
+            rv = self._raw.C_GetAttributeValue(self._current_session, handle, attrs, 1)
             expect_rv(rv, CKR_OK, operation="C_GetAttributeValue")
             if attrs[0].ulValueLen != width or attrs[0].pValue != ctypes.addressof(buf):
                 raise AdmissionError("Generated Montgomery key did not deliver the raw point.")
@@ -1452,6 +1493,7 @@ class SessionObjectGuard:
             return getattr(self._raw, name)(*args)
         if _int(args[0]) != self._session:
             raise AdmissionError("Profile operation attempted to use a different session.")
+        args = (self._current_session, *args[1:])
         handles_in = tuple(_int(args[index]) for index in _KEYS.get(name, ()))
         if any(handle not in self._owned for handle in handles_in):
             raise AdmissionError("Disposable profile object is not owned by this case.")
@@ -1644,6 +1686,8 @@ class SessionObjectGuard:
             else None
         )
         rv = getattr(self._raw, name)(*args)
+        if rv == ck.CKR_SESSION_READ_ONLY and templates and self._continue_read_write():
+            rv = getattr(self._raw, name)(self._current_session, *args[1:])
         if rv == CKR_OK and templates:
             handles = [
                 ctypes.cast(arg, ctypes.POINTER(CK_OBJECT_HANDLE)).contents.value

@@ -13,12 +13,14 @@ from typing import TYPE_CHECKING
 from pkcs11_check.core.characterization.shard_scope import public_profile_credentials
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import iter_report_log_records
+from pkcs11_check.raw import bootstrap
 from pkcs11_check.raw.bootstrap import close_session_quietly, logout_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.session_evidence import read_session_samples
 from pkcs11_check.raw.types_std import (
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKS_RO_PUBLIC_SESSION,
     CKS_RO_USER_FUNCTIONS,
@@ -102,13 +104,34 @@ def profile_user_authenticated() -> bool:
     return _OWNED_USER.get()
 
 
-def require_profile_ro_state(raw: RawPKCS11, sh: int, slot_id: int, *, authenticated: bool) -> None:
+def require_profile_ro_state(
+    raw: RawPKCS11, sh: int, slot_id: int, *, authenticated: bool, disposable: bool = False
+) -> None:
+    """Stop unless the module reports the session that was asked for.
+
+    On a ``disposable`` target only another slot of the module stops the profile: some modules
+    report every session as read/write or as logged in, name a slot that does not exist, or
+    have no C_GetSessionInfo. The session-state probe records that, and the operations can
+    still be measured.
+    """
+    if "C_GetSessionInfo" not in raw.available_function_names():
+        if disposable:
+            return
+        raise ProfileAuthenticationError(
+            "Cannot verify profile RO session: the module has no C_GetSessionInfo."
+        )
     try:
         observed = read_session_samples(raw, sh, required=("slot_id", "state", "flags")).fields
     except CkrAssertionError as exc:
+        if disposable and exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+            return
         raise ProfileAuthenticationError(
             f"Cannot verify profile RO session: C_GetSessionInfo returned 0x{exc.rv:08x}."
         ) from None
+    if disposable:
+        reported = observed["slot_id"]
+        if reported == slot_id or reported not in bootstrap.get_slot_ids(raw, token_present=False):
+            return
     state = CKS_RO_USER_FUNCTIONS if authenticated else CKS_RO_PUBLIC_SESSION
     flags = observed["flags"]
     if (
@@ -124,9 +147,11 @@ def require_profile_ro_state(raw: RawPKCS11, sh: int, slot_id: int, *, authentic
         )
 
 
-def attempt_profile_user_login(raw: RawPKCS11, sh: int, slot_id: int, pin: bytes) -> int:
+def attempt_profile_user_login(
+    raw: RawPKCS11, sh: int, slot_id: int, pin: bytes, *, disposable: bool = False
+) -> int:
     """One attempt on a freshly verified RO public session; no retry or promotion."""
-    require_profile_ro_state(raw, sh, slot_id, authenticated=False)
+    require_profile_ro_state(raw, sh, slot_id, authenticated=False, disposable=disposable)
     if not pin:
         raise ProfileAuthenticationError("Profile USER authentication has no configured PIN.")
     size = len(pin)
@@ -145,7 +170,11 @@ def cleanup_profile_session(
     owns_login: bool,
     record: Callable[[str, int | None], None] | None = None,
 ) -> None:
-    """Always attempt close; only logout after this session's own CKR_OK login."""
+    """Always attempt close; only logout after this session's own CKR_OK login.
+
+    A module without C_Logout keeps nothing open: to close the last session of an application
+    ends its login as well.
+    """
 
     def finish(action: str, operation: Callable[[RawPKCS11, int], int | None]) -> None:
         rv = None
@@ -154,11 +183,11 @@ def cleanup_profile_session(
         finally:
             if record is not None:
                 record(action, rv)
-        if rv != CKR_OK:
+        if rv != CKR_OK and (action, rv) != ("logout", CKR_FUNCTION_NOT_SUPPORTED):
             detail = "no confirmed return" if rv is None else f"return 0x{rv:08x}"
             raise ProfileAuthenticationError(f"Profile session {action}: {detail}.")
 
-    if not owns_login:
+    if not owns_login or "C_Logout" not in raw.available_function_names():
         finish("close_session", close_session_quietly)
         return
     try:

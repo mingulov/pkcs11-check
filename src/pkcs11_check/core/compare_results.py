@@ -974,6 +974,14 @@ def render_text(
             base_s, curr_s = cmp.transitions.get(t, ("?", "?"))
             p(f"  FIXED: {t}: {base_s} -> {curr_s}")
 
+    if better := cmp.cases.no_longer_failing:
+        p(f"\nNO LONGER FAILING OR XFAILED ({total(better)}):")
+        list_cases(better)
+
+    if first := cmp.cases.newly_xfailed:
+        p(f"\nXFAILED NOW, SKIPPED OR ABSENT BEFORE ({total(first)}):")
+        list_cases(first)
+
     if cmp.new_skips:
         p(f"\nNEW SKIPS ({len(cmp.new_skips)}):")
         for t in cmp.new_skips:
@@ -1137,6 +1145,15 @@ def render_json(
         payload["no_longer_passing"] = [
             {"target": c.name, "number": c.number, "baseline": c.before, "current": c.after}
             for c in worse
+        ]
+    if better := cmp.cases.no_longer_failing:
+        payload["no_longer_failing"] = [
+            {"target": c.name, "number": c.number, "baseline": c.before, "current": c.after}
+            for c in better
+        ]
+    if first := cmp.cases.newly_xfailed:
+        payload["newly_xfailed"] = [
+            {"target": c.name, "number": c.number, "baseline": c.before or None} for c in first
         ]
     if missing := cmp.cases.missing:
         payload["missing_tests"] = [

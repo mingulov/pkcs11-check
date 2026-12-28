@@ -265,6 +265,7 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
         "session_state",  # Preserve the legacy 53-bit enum bound alongside uint64 flag bitmasks.
         "expected_session_state",
         "cts_variant",
+        "wrap_padding",
         "completed_steps",
         *_CTS_MASK_FIELDS,
         *_BUFFER_BOOL_FIELDS,
@@ -296,6 +297,8 @@ def _public_metadata(value: object, *, limit: int) -> bool:
         if key == "iv_check" and item in ("unresolved", "changed_buffer", "unchanged_buffer"):
             continue
         if key == "cts_variant" and isinstance(item, str) and item in _CTS_VARIANTS:
+            continue
+        if key == "wrap_padding" and item in ("pkcs7", "rfc5649"):
             continue
         if key == "cleanup_stage" and _token(item, _OPERATION):
             continue
@@ -662,9 +665,37 @@ def valid_observation(value: object) -> bool:
     return behavior == "rejected" or (behavior == "refused" and final_ckr != 0)
 
 
+#: The start of a function name, and its answers that say the input itself is not valid.
+_CALLED_INVALID = {
+    "C_Verify": {types_std.CKR_SIGNATURE_INVALID},
+    "C_Decrypt": {types_std.CKR_ENCRYPTED_DATA_INVALID, types_std.CKR_AEAD_DECRYPT_FAILED},
+    "C_Unwrap": {types_std.CKR_WRAPPED_KEY_INVALID, types_std.CKR_AEAD_DECRYPT_FAILED},
+}
+
+
+def _calls_correct_input_invalid(value: Mapping[str, Any]) -> bool:
+    """Whether the module turned down a correct signature, ciphertext or wrapped key.
+
+    The profile has no other ones. A length that the module does not take is a limit and not in
+    the list. Where the standard permits two forms of the input or of an Edwards key, the module
+    may know only the other one, so its answer does not show a wrong result.
+    """
+    stage = str(value["context"].get("returned_stage") or value["operation"])
+    return (
+        any(stage.startswith(name) and value["ckr"] in c for name, c in _CALLED_INVALID.items())
+        and value["mechanism"] != "CKM_AES_KEY_WRAP_PAD"
+        and not str(value["parameters"].get("curve", "")).startswith("Ed")
+    )
+
+
+def comparison_of(value: Mapping[str, Any]) -> str | None:
+    """How the result compares with the right one; None if the record has no comparison."""
+    if (oracle := value["oracle"]) is None:
+        return None
+    return "mismatch" if _calls_correct_input_invalid(value) else str(oracle["comparison"])
+
+
 def observed_label(value: Mapping[str, Any]) -> str:
     """Short factual label for an already validated receipt, never conformance."""
-    oracle = value["oracle"]
-    if oracle is not None and oracle["comparison"] != "not_applicable":
-        return str(oracle["comparison"])
-    return str(value["behavior"])
+    comparison = comparison_of(value)
+    return str(value["behavior"]) if comparison in (None, "not_applicable") else str(comparison)

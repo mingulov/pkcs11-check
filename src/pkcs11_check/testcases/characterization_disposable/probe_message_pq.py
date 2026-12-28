@@ -32,6 +32,7 @@ from pkcs11_check.testcases.characterization_disposable.probe_pq import (
     _SIGNATURES,
     MESSAGE,
     _generate,
+    _read_public,
     _require,
     _verify,
 )
@@ -93,6 +94,21 @@ def _parts(shape: SignatureShape, message: bytes) -> tuple[bytes, ...]:
 
 def _pack(mechanism: ck.CKM, context: bytes) -> PackedMechanism:
     return mech_sign_context(mechanism, context=context) if context else mech_simple(mechanism)
+
+
+def _pair_observation(parameter_set: str, record_property: RecordProperty) -> CryptoObservation:
+    recipe = _SIGNATURES[parameter_set]
+    return CryptoObservation(
+        "C_GenerateKeyPair",
+        recipe.generator,
+        {
+            "parameter_set": parameter_set,
+            "key_type": str(recipe.key_type),
+            "key_usage": "sign-verify",
+        },
+        "owned-pq-signature-keypair",
+        record_property,
+    )
 
 
 def _parameters(
@@ -186,10 +202,34 @@ def test_mldsa_sign_call_forms(
             return False
         return True
 
+    def acquire() -> int | None:
+        """A generated key, if the module refuses one from its seed alone, as it may."""
+        nonlocal verifier
+        obs.require_functions(s, "C_CreateObject")
+        handle = obs.import_or_refusal(disposable_objects, create)
+        if handle is not None:
+            return handle
+        recipe = _SIGNATURES[vector.parameter_set]
+        pair = _generate(
+            disposable_objects,
+            _pair_observation(vector.parameter_set, record_property),
+            recipe.parameter,
+            ck.CKA_VERIFY,
+            ck.CKA_SIGN,
+        )
+        if pair is None:
+            return None
+        _, public_cls, width = _DSA_HOST[vector.parameter_set]
+        public = _read_public(disposable_objects, obs, pair[0], width)
+        if public is None:
+            return None
+        verifier = public_cls.from_public_bytes(public)
+        return pair[1]
+
     form.sign_checked(
         disposable_objects,
         obs,
-        create,
+        OwnedSignatureKey(acquire),
         _pack(ck.CKM_ML_DSA, vector.context),
         parts,
         key.signature_width,
@@ -299,17 +339,7 @@ def test_slhdsa_sign_call_forms(
         _require(disposable_objects, verify, "C_VerifyInit", "C_Verify")
         pair = _generate(
             disposable_objects,
-            CryptoObservation(
-                "C_GenerateKeyPair",
-                recipe.generator,
-                {
-                    "parameter_set": parameter_set,
-                    "key_type": str(recipe.key_type),
-                    "key_usage": "sign-verify",
-                },
-                "owned-pq-signature-keypair",
-                record_property,
-            ),
+            _pair_observation(parameter_set, record_property),
             recipe.parameter,
             ck.CKA_VERIFY,
             ck.CKA_SIGN,

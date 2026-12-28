@@ -119,20 +119,40 @@ def test_pq_prerequisite_check_precedes_object_creation(
 
 
 @pytest.mark.parametrize(
-    ("mode", "operation"),
-    [("import-refused", "C_CreateObject"), ("gen-refused", "C_GenerateKeyPair")],
+    ("mode", "operations"),
+    [
+        ("import-refused", ["C_CreateObject", "C_GenerateKeyPair"]),
+        ("gen-refused", ["C_GenerateKeyPair"]),
+    ],
 )
 def test_pq_refused_prerequisite_leaves_sign_unmeasured(
-    tmp_path: Path, mode: str, operation: str
+    tmp_path: Path, mode: str, operations: list[str]
 ) -> None:
     report, traces = _report(tmp_path, mode)
     (attempt,) = report["attempts"]
-    assert attempt["collection"] == ("passed" if mode == "gen-refused" else "skipped")
-    (row,) = attempt["observations"]
-    assert row["operation"] == row["context"]["returned_stage"] == operation
-    assert row["ckr"] == ck.CKR_TEMPLATE_INCONSISTENT
+    assert attempt["collection"] == "passed"
+    rows = attempt["observations"]
+    assert [row["operation"] for row in rows] == operations
+    assert [row["context"]["returned_stage"] for row in rows] == operations
+    assert {row["ckr"] for row in rows} == {ck.CKR_TEMPLATE_INCONSISTENT}
     (trace,) = traces.values()
-    assert trace[-2:] == [operation, "C_CloseSession"]
+    assert [name for name in trace if name in operations] == operations
+    assert trace[-1] == "C_CloseSession" and "C_SignInit" not in trace
+
+
+def test_a_module_that_refuses_the_seed_signs_with_a_generated_key(tmp_path: Path) -> None:
+    """PKCS#11 lets a token refuse a key that has only its seed."""
+    report, traces = _report(tmp_path, "seed-refused")
+    (attempt,) = report["attempts"]
+    assert attempt["collection"] == "passed"
+    refused, generated, read, signed = attempt["observations"]
+    assert (refused["operation"], refused["behavior"]) == ("C_CreateObject", "rejected")
+    assert (generated["operation"], generated["ckr"]) == ("C_GenerateKeyPair", ck.CKR_OK)
+    assert (read["operation"], read["ckr"]) == ("C_GetAttributeValue", ck.CKR_OK)
+    assert signed["operation"] == "C_SignMessage" and signed["oracle"]["comparison"] == "match"
+    assert signed["parameters"]["check_method"] == "independent_implementation"
+    (trace,) = traces.values()
+    assert trace.count("C_DestroyObject") == 2 and trace[-1] == "C_CloseSession"
 
 
 @pytest.mark.parametrize("mode", ("mismatch", "cancel-interrupted"))

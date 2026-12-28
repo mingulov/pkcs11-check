@@ -26,6 +26,7 @@ from pkcs11_check.core.characterization.mechanisms import local_id, mechanism_id
 from pkcs11_check.core.characterization.observation import (
     CHECK_METHODS,
     OBSERVED_CONTEXT_FIELDS,
+    comparison_of,
     valid_observation,
 )
 from pkcs11_check.core.characterization.profile_selection import profile_node
@@ -182,11 +183,11 @@ def _evidence(attempt: Mapping[str, Any], result: str, **facts: Any) -> dict[str
 
 
 def _observed(attempt: Mapping[str, Any], observation: Mapping[str, Any]) -> dict[str, Any]:
-    comparison = observation["oracle"]["comparison"]
-    if observation["behavior"] != "returned":
+    comparison = comparison_of(observation)
+    if observation["behavior"] != "returned" and comparison != "mismatch":
         result = "refused"
     else:
-        result = "not-compared" if comparison == "not_applicable" else comparison
+        result = "not-compared" if comparison in (None, "not_applicable") else str(comparison)
     return _evidence(
         attempt,
         result,
