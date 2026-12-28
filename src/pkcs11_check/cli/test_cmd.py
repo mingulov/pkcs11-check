@@ -672,7 +672,7 @@ def _unusable_state_reason(state_file: Path) -> str | None:
     if not state_file.exists():
         return None
     try:
-        load_run_state(state_file)
+        load_run_state(state_file, look_only=True)  # another run may be using it
         raw = json.loads(state_file.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
         return f"cannot be read ({exc.__class__.__name__})"
@@ -3073,9 +3073,9 @@ def _finish_cut_off_run(
                     detail = one_result_per_test(
                         _merge_special_entries_into_detail(detail, [death])
                     )
-                payload = {"summary": detail["counts"], "units": [detail]}
+                counts = detail["counts"]
+                payload = {"summary": counts, "units": [detail]}
                 if output == "junit":
-                    counts = detail["counts"]
                     path = Path(output_file or "pkcs11-check-results.xml")
                     _write_incomplete_none_junit(path, detail, code, not_run)
             written = True
@@ -6491,7 +6491,7 @@ def test_command(
         skip_slow=skip_slow,
         only_slow=only_slow,
     )
-    saved_run = load_run_state(state_file) if resume else None
+    saved_run = load_run_state(state_file, look_only=True) if resume else None
     if saved_run is not None and saved_run.units:
         if other := why_not_the_saved_run(saved_run, choice, tests=Path(_TESTCASES_DIR)):
             console.print(

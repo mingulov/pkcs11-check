@@ -19,6 +19,7 @@ import shlex
 import subprocess
 import tempfile
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -59,7 +60,8 @@ class Liveness(Enum):
 
     UNKNOWN is an unconfirmed child exit (``preflight_unreaped``): the probe
     was killed but never reaped, so nobody observed whether the provider
-    answered. Unknown authorizes neither a death declaration nor a recovery
+    answered. It is also a probe that could not start, as on a full disk.
+    Unknown authorizes neither a death declaration nor a recovery
     confirmation (S128 policy 3, tier-2 R2).
     """
 
@@ -112,6 +114,9 @@ def probe_provider_liveness_detailed(
     try:
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as fh:
             output_path = Path(fh.name)
+    except OSError:
+        return Liveness.UNKNOWN  # nobody asked the provider
+    try:
         manifest = run_preflight_subprocess(
             module,
             interface=interface,
@@ -123,10 +128,8 @@ def probe_provider_liveness_detailed(
     except (OSError, ValueError):
         return Liveness.DEAD
     finally:
-        try:
+        with suppress(OSError):
             output_path.unlink()
-        except (OSError, NameError, UnboundLocalError):
-            pass
     if getattr(manifest, "reason", None) == "preflight_unreaped":
         return Liveness.UNKNOWN
     if getattr(manifest, "status", None) == "ok":

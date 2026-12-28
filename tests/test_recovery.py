@@ -121,6 +121,19 @@ def test_liveness_dead_when_preflight_raises(monkeypatch) -> None:
     )
 
 
+def test_a_full_disk_of_this_machine_is_no_dead_provider(monkeypatch) -> None:
+    def full(*args: object, **kwargs: object) -> object:
+        raise OSError(28, "No space left on device")
+
+    asked: list[object] = []
+    monkeypatch.setattr(rec.tempfile, "NamedTemporaryFile", full)
+    monkeypatch.setattr(rec, "run_preflight_subprocess", lambda *a, **kw: asked.append(a))
+    result = probe_provider_liveness_detailed(
+        Path("m.so"), interface="C_GetFunctionList", slot=0, timeout=5
+    )
+    assert (result, asked) == (Liveness.UNKNOWN, [])
+
+
 def test_recover_cmd_is_no_shell(monkeypatch) -> None:
     seen: dict = {}
 
