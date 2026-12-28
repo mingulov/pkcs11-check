@@ -39,6 +39,7 @@ from pkcs11_check.testcases._probes.several_processes import LIMITS
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases._tagged_objects import TaggedObjects
+from pkcs11_check.testcases._well_formed import token_has_no_generator
 from pkcs11_check.testcases.conftest import (
     is_refusal_without_a_reason,
     skip_if_token_write_protected,
@@ -55,6 +56,7 @@ _ROUNDS = {
     "others-log-in": 5,
     "state-of-others": 1,
     "own-objects": 2,
+    "random-numbers": 1,
     "one-is-killed": 3,
     "changes-stay": 1,
     "changes-seen": 1,
@@ -216,6 +218,17 @@ def _judge(case: str, result: dict[str, Any]) -> None:
             label=label,
             summary=f"{label}: {when}, {'; '.join(sorted(set(result['wrong'])))}",
             detail={"refused": result["refused"]},
+        )
+    drawn = result.get("drawn", [])
+    if len(set(drawn)) < len(drawn):
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation="C_GenerateRandom",
+            summary=f"{label}: the first 32 random bytes are the same in "
+            f"{max(drawn.count(each) for each in drawn)} of {len(drawn)} processes, so keys that "
+            "the module makes there may be the same too",
         )
     if "no_objects" in result:
         # The code that says least about the request comes first.
@@ -414,6 +427,15 @@ class TestSeveralProcesses:
             result = _run(p11_config, "own-objects", left.tag)
             left.all_removed = not _may_leave(result)
         judge("own-objects", result)
+
+    def test_random_numbers_of_each_process_are_its_own(
+        self, p11_public_raw_session: Any, p11_config: Any
+    ) -> None:
+        """A generator that begins at the same place in each process gives the same keys."""
+        rs = p11_public_raw_session
+        if token_has_no_generator(rs):
+            pytest.skip("the token has no random generator (CKF_RNG is not set)")
+        judge("random-numbers", _run(p11_config, "random-numbers"))
 
     def test_a_killed_process_disturbs_nobody(
         self, p11_public_raw_session: Any, p11_config: Any

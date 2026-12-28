@@ -733,6 +733,15 @@ def _look_at_the_pins(group: Group) -> None:
         raise StopError
 
 
+def _random_alone(group: Group, one: Process) -> None:
+    group.found["drawn"] = group.all([one], "random")
+
+
+def _random_numbers(group: Group, _rounds: int, _seconds: float) -> None:
+    """The first numbers of each process, for a generator may begin at the same place in each."""
+    group.found["drawn"] += group.all(group.members[1:], "random")
+
+
 def _one_is_killed(group: Group, rounds: int, seconds: float) -> None:
     victim, witness, *_ = group.members
     group.all([victim, witness], "login")
@@ -757,6 +766,7 @@ CASES: dict[str, tuple[Alone, Together, float, int]] = {
     "others-log-in": (_login_alone, _others_log_in, 2.0, 0),
     "state-of-others": (_login_alone, _state_of_others, 1.0, 0),
     "own-objects": (_keys_alone, _own_objects, 1.6, 1),
+    "random-numbers": (_random_alone, _random_numbers, 1.0, 0),
     "one-is-killed": (_login_alone, _one_is_killed, 1.5, 0),
     "changes-stay": (_try_out, _changes_stay, 1.6, 1),
     "changes-seen": (_try_out, _changes_seen, 1.5, 1),
