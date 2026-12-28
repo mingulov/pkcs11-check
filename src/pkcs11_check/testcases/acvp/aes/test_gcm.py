@@ -23,7 +23,12 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._aes_gmac import expected_gmac, gmac_mechanism
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
-from pkcs11_check.testcases._operability import Operability, OperabilityResult, probe_operability
+from pkcs11_check.testcases._operability import (
+    Operability,
+    OperabilityResult,
+    probe_operability,
+    refused_control,
+)
 from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_acvp_vectors
 from pkcs11_check.testcases.acvp.aes.base import (
     CKM_AES_GCM_SIV,
@@ -195,10 +200,7 @@ def _gcm_siv_operability(rs: Any) -> OperabilityResult:
                     mech_param=param,
                 )
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.NOT_OPERATIONAL,
-                    f"canonical AES-GCM-SIV decrypt rejected: {exc}",
-                )
+                return refused_control(exc, "canonical AES-GCM-SIV decrypt")
             if plaintext != canonical["pt_expected"]:
                 return OperabilityResult(
                     Operability.WRONG_OUTPUT,

@@ -16,15 +16,17 @@ operation per (mechanism, direction) per process and reuse the verdict:
 - ``NOT_OPERATIONAL`` canonical clean CKR error, regardless of which defined
                       code. Advertised but not operational -> vector clean
                       errors xfail. No provider identity, no CKR allowlist.
-                      ("Clean" means a defined CK_RV: ``_canonical_aead_probe``
+                      ("Clean" means a defined CK_RV: ``refused_control``
                       maps an undefined CK_RV to WRONG_OUTPUT, never here, and
                       the central ``classify_kat_clean_error`` gate fails an
                       undefined CK_RV as a metadata self-contradiction before
-                      any xfail route is consulted.)
-- ``WRONG_OUTPUT``    canonical OK but WRONG output: a crypto break. Never
-                      masks anything; vector errors stay findings. Also used
-                      by ``_canonical_aead_probe`` when the canonical op
-                      returns an undefined CK_RV, which must never read as
+                      any xfail route is consulted.) If the module called the
+                      valid data of the control invalid, a refused valid
+                      vector fails: that is a wrong result too.
+- ``WRONG_OUTPUT``    canonical OK but WRONG output: a crypto break. A refused
+                      vector fails with it, because the plain refusal alone
+                      would end as an xfail. Also the result of a canonical op
+                      that returns an undefined CK_RV, which must never read as
                       "not operational".
 - ``INCONCLUSIVE``    the canonical op could not be staged (key import or
                       parameter packing failed). No mechanism evidence (the
@@ -40,22 +42,21 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.recipes import session_reopen_requested
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
-    is_standard_ckr,
-    is_vendor_defined_ckr,
+    is_undefined_ckr,
 )
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
-from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._genuine_data import calls_data_invalid, fail_if_called_invalid
 
 
 class Operability(Enum):
@@ -71,6 +72,24 @@ class OperabilityResult:
     detail: str
     #: The refused request left its operation active, so the refusal of the control shows nothing.
     blocked: bool = False
+    #: The module called the valid data of the control invalid.
+    called_invalid: bool = False
+
+
+def refused_control(exc: CkrAssertionError, what: str) -> OperabilityResult:
+    """The result of a control operation that the module refused with ``exc``.
+
+    A code that nobody defined is no refusal, but a fault of its own.
+    """
+    if is_undefined_ckr(exc.rv):
+        return OperabilityResult(
+            Operability.WRONG_OUTPUT, f"{what} returned undefined CK_RV {ckr_name(exc.rv)}: {exc}"
+        )
+    return OperabilityResult(
+        Operability.NOT_OPERATIONAL,
+        f"{what} rejected: {exc}",
+        called_invalid=calls_data_invalid(exc),
+    )
 
 
 # Request-shape rejects that remain xfail material when the probe is
@@ -94,7 +113,7 @@ def probe_operability(key: str, probe: Callable[[], OperabilityResult]) -> Opera
     """Run ``probe`` once per ``key`` per process and cache the verdict.
 
     ``key`` should name the mechanism, the relevant parameter class and the
-    direction, e.g. ``"AES_CCM:encrypt"`` or ``"RSA_OAEP:sha512_224:decrypt"``.
+    direction, e.g. ``"AES_CCM:encrypt"`` or ``"RSA_OAEP:2048:SHA-256:SHA-1:decrypt"``.
     """
     if key not in _CACHE:
         result = probe()
@@ -141,6 +160,41 @@ def xfail_vacuous_reject(result: OperabilityResult, *, label: str) -> None:
         )
 
 
+def xfail_if_start_refused(exc: CkrAssertionError, *, label: str, **fields: Any) -> None:
+    """An expected failure if ``exc`` came before the module got the invalid ciphertext.
+
+    C_DecryptInit gets a key and parameters. If those are valid, its refusal is no judgment of
+    the data, so the vector shows nothing.
+    """
+    function = exc.called or exc.operation
+    if function != "C_DecryptInit" or is_undefined_ckr(exc.rv):
+        return
+    summary = (
+        f"{label}: {function} refused with {ckr_name(exc.rv)} before it got the ciphertext, "
+        "so nothing shows whether the module finds it wrong"
+    )
+    given = {"kind": "crypto", "label": label, "operation": function, "actual": exc.rv}
+    xfail_as("not_operational", **{**given, "summary": summary, **fields})
+
+
+def fail_if_control_is_wrong(
+    result: OperabilityResult, *, label: str, genuine: bool = True, **fields: Any
+) -> None:
+    """Fail if the control operation itself got a wrong result.
+
+    Call it for a vector that the module refused. The refusal alone would end as an expected
+    failure, and the fault that the control found would be lost. ``genuine`` as in
+    `classify_kat_clean_error`.
+    """
+    if result.status is Operability.WRONG_OUTPUT or (genuine and result.called_invalid):
+        text = (
+            f"{label}: a valid request with the same mechanism got a wrong result ({result.detail})"
+        )
+        if result.called_invalid:
+            text = f"{label}: the module called valid data invalid ({result.detail})"
+        fail_as("wrong_result", **{"kind": "crypto", "label": label, "summary": text, **fields})
+
+
 def classify_kat_clean_error(
     exc: AssertionError,
     *,
@@ -151,15 +205,15 @@ def classify_kat_clean_error(
     """Classify a clean CKR raised by a positive KAT vector operation.
 
     Call from the runner's ``except AssertionError`` with the canonical-probe
-    verdict for the same (mechanism, direction). Either xfails (recorded
-    deviation) or re-raises ``exc`` (the finding stands). ``genuine`` is False for a
-    vector with wrong data: only then may the module call the data invalid.
+    verdict for the same (mechanism, direction). Fails, xfails (recorded
+    deviation) or re-raises ``exc``. ``genuine`` is False for a vector with wrong
+    data: only then may the module call the data invalid.
     """
     if not isinstance(exc, CkrAssertionError):
         # Not a module return code -- a harness/ctypes bug must never be
         # classified as "not operational".
         raise exc
-    if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
+    if is_undefined_ckr(exc.rv):
         # An undefined CK_RV is a return-value-contract violation, never a
         # clean refusal: it fails before any XFAIL route is consulted.
         fail_as(
@@ -171,6 +225,7 @@ def classify_kat_clean_error(
         )
     if genuine:
         fail_if_called_invalid(exc, label=label)
+    fail_if_control_is_wrong(result, label=label, genuine=genuine)
     if result.blocked and result.status is Operability.NOT_OPERATIONAL:
         xfail_as(
             "honest_deviation",
@@ -212,5 +267,5 @@ def classify_kat_clean_error(
             actual=exc.rv,
             summary=f"{label}: this parameter shape rejected ({result.detail}); vector: {exc}",
         )
-    # INCONCLUSIVE with a non-shape code, or canonical WRONG_OUTPUT: surface it.
+    # INCONCLUSIVE with a non-shape code: the common rule for unjudged refusals decides.
     raise exc

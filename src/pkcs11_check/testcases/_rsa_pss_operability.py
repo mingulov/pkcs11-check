@@ -25,6 +25,7 @@ from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,
     probe_operability,
+    refused_control,
 )
 
 # Canned message for the operational probe -- arbitrary content.
@@ -70,17 +71,13 @@ def pss_combo_operability(
                     rs.raw, rs.sh, priv, mechanism, _PSS_PROBE_MESSAGE, mech_param=pss_param
                 )
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.NOT_OPERATIONAL, f"canonical PSS sign rejected: {exc}"
-                )
+                return refused_control(exc, "canonical PSS sign")
             try:
                 ok = verify_single(
                     rs.raw, rs.sh, pub, mechanism, _PSS_PROBE_MESSAGE, sig, mech_param=pss_param
                 )
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.NOT_OPERATIONAL, f"canonical PSS verify rejected: {exc}"
-                )
+                return refused_control(exc, "canonical PSS verify")
             if not ok:
                 return OperabilityResult(
                     Operability.NOT_OPERATIONAL, "own PSS signature verifies False"
@@ -160,17 +157,13 @@ def pss_raw_operability(
                     rs.raw, rs.sh, priv, CKM_RSA_PKCS_PSS, digest, mech_param=pss_param
                 )
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.NOT_OPERATIONAL, f"canonical raw PSS sign rejected: {exc}"
-                )
+                return refused_control(exc, "canonical raw PSS sign")
             try:
                 ok = verify_single(
                     rs.raw, rs.sh, pub, CKM_RSA_PKCS_PSS, digest, sig, mech_param=pss_param
                 )
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.NOT_OPERATIONAL, f"canonical raw PSS verify rejected: {exc}"
-                )
+                return refused_control(exc, "canonical raw PSS verify")
             if not ok:
                 return OperabilityResult(
                     Operability.NOT_OPERATIONAL, "own raw PSS signature verifies False"

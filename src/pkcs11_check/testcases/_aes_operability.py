@@ -43,6 +43,7 @@ from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,
     probe_operability,
+    refused_control,
 )
 from pkcs11_check.testcases.conftest import import_secret_key_negotiated
 
@@ -78,9 +79,7 @@ def xts_encrypt_operability(rs: Any) -> OperabilityResult:
             try:
                 ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_XTS, _PROBE_MSG, mech_param=param)
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.NOT_OPERATIONAL, f"canonical XTS encrypt rejected: {exc}"
-                )
+                return refused_control(exc, "canonical XTS encrypt")
             try:
                 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -144,9 +143,7 @@ def kw_unwrap_operability(rs: Any) -> OperabilityResult:
             try:
                 blob = wrap_key(rs.raw, rs.sh, wrap_key_h, target, CKM_AES_KEY_WRAP)
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.NOT_OPERATIONAL, f"canonical KW wrap rejected: {exc}"
-                )
+                return refused_control(exc, "canonical KW wrap")
             base_attrs: dict[int, Any] = {
                 CKA_CLASS: CKO_SECRET_KEY,
                 CKA_KEY_TYPE: CKK_GENERIC_SECRET,

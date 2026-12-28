@@ -15,9 +15,6 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
-    ckr_name,
-    is_standard_ckr,
-    is_vendor_defined_ckr,
 )
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
@@ -39,6 +36,7 @@ from pkcs11_check.testcases._operability import (
     OperabilityResult,
     classify_kat_clean_error,
     probe_operability,
+    refused_control,
     xfail_vacuous_reject,
 )
 from pkcs11_check.testcases.conftest import (
@@ -119,19 +117,7 @@ def _canonical_aead_probe(rs: Any, mech_name: str, direction: str) -> Operabilit
                 got = decrypt_single(rs.raw, rs.sh, key, mech, expected_ct, mech_param=param)
                 want = PROBE_PT
         except CkrAssertionError as exc:
-            if not (is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv)):
-                # An undefined CK_RV is a contract violation, not evidence the
-                # mechanism is merely unusable: WRONG_OUTPUT never masks
-                # vector findings.
-                return OperabilityResult(
-                    Operability.WRONG_OUTPUT,
-                    f"canonical {mech_name} {direction} returned undefined "
-                    f"CK_RV {ckr_name(exc.rv)}: {exc}",
-                )
-            return OperabilityResult(
-                Operability.NOT_OPERATIONAL,
-                f"canonical {mech_name} {direction} rejected: {exc}",
-            )
+            return refused_control(exc, f"canonical {mech_name} {direction}")
         if got != want:
             return OperabilityResult(
                 Operability.WRONG_OUTPUT,

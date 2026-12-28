@@ -7,6 +7,7 @@ compares against expected plaintext.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, NoReturn
 
 import pytest
@@ -54,8 +55,12 @@ from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,
+    fail_if_control_is_wrong,
     not_operational_reason,
     probe_operability,
+    refused_control,
+    xfail_if_start_refused,
+    xfail_vacuous_reject,
 )
 from pkcs11_check.testcases._provisioning import provision_rsa_private_key
 from pkcs11_check.testcases.conftest import (
@@ -328,10 +333,7 @@ def _oaep_combo_probe(
             rs.raw, rs.sh, priv_key, CKM_RSA_PKCS_OAEP, canonical_ct, mech_param=param
         )
     except CkrAssertionError as exc:
-        return OperabilityResult(
-            Operability.NOT_OPERATIONAL,
-            f"canonical OAEP {sha}/{mgf_sha} decrypt rejected: {exc}",
-        )
+        return refused_control(exc, f"canonical OAEP {sha}/{mgf_sha} decrypt")
     if got != _PROBE_OAEP_MSG:
         return OperabilityResult(
             Operability.WRONG_OUTPUT,
@@ -495,6 +497,19 @@ def test_rsa_oaep(
             mech_param=oaep_param,
         )
     except AssertionError as exc:
+        # The control is one valid decryption with the same key and hashes.
+        control = partial(
+            _oaep_combo_probe,
+            rs,
+            priv_key,
+            modulus=modulus,
+            pub_exponent=pub_exponent,
+            sha=sha,
+            mgf_sha=mgf_sha,
+            hash_mech=hash_mech,
+            mgf=mgf,
+        )
+        control_key = f"RSA_OAEP:{key_bits}:{sha}:{mgf_sha}:decrypt"
         if result == "valid":
             fail_if_called_invalid(
                 exc,
@@ -502,19 +517,14 @@ def test_rsa_oaep(
                 source=vec.get("_source"),
                 vector_id=vec.get("_vector_id"),
             )
-            combo = probe_operability(
-                f"RSA_OAEP:{sha}:{mgf_sha}:decrypt",
-                lambda: _oaep_combo_probe(
-                    rs,
-                    priv_key,
-                    modulus=modulus,
-                    pub_exponent=pub_exponent,
-                    sha=sha,
-                    mgf_sha=mgf_sha,
-                    hash_mech=hash_mech,
-                    mgf=mgf,
-                ),
-            )
+            combo = probe_operability(control_key, control)
+            if isinstance(exc, CkrAssertionError):
+                fail_if_control_is_wrong(
+                    combo,
+                    label=f"RSA-OAEP {vec_id}",
+                    source=vec.get("_source"),
+                    vector_id=vec.get("_vector_id"),
+                )
             if combo.status is Operability.NOT_OPERATIONAL:
                 classify(
                     "not_operational",
@@ -529,11 +539,20 @@ def test_rsa_oaep(
             _xfail_if_rsa_oaep_runtime_reject(exc, vec_id)
         if not isinstance(exc, CkrAssertionError):
             raise
+        xfail_if_start_refused(
+            exc,
+            label=f"RSA-OAEP:{vec_id}",
+            source=vec.get("_source"),
+            vector_id=vec.get("_vector_id"),
+        )
         reject_or_classify(
             exc,
             _RSA_OAEP_NEGATIVE_REJECT_CKRS,
             label=f"RSA-OAEP:{vec_id}",
             kind="crypto",
+        )
+        xfail_vacuous_reject(
+            probe_operability(control_key, control), label=f"RSA-OAEP decrypt {vec_id}"
         )
         return
     finally:

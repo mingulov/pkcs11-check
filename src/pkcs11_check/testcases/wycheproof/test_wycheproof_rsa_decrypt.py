@@ -37,7 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._announced_sizes import classify_refused_before
-from pkcs11_check.testcases._operability import not_operational_reason
+from pkcs11_check.testcases._operability import not_operational_reason, xfail_if_start_refused
 from pkcs11_check.testcases._provisioning import provision_rsa_private_key
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -231,6 +231,12 @@ def test_rsa_pkcs1_decrypt(
             _xfail_if_rsa_pkcs1_decrypt_runtime_reject(exc, vec_id)
         if not isinstance(exc, CkrAssertionError):
             raise
+        xfail_if_start_refused(
+            exc,
+            label=f"RSA-PKCS1:{vec_id}",
+            source=vec.get("_source"),
+            vector_id=vec.get("_vector_id"),
+        )
         # Invalid-padding rejection is correct only with one of the two
         # encrypted-data CKRs; other CKRs remain visible deviations.
         reject_or_classify(

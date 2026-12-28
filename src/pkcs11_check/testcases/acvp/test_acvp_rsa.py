@@ -58,6 +58,7 @@ from pkcs11_check.testcases._operability import (
     OperabilityResult,
     not_operational_reason,
     probe_operability,
+    refused_control,
     xfail_vacuous_reject,
 )
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
@@ -385,9 +386,7 @@ def _pkcs15_sigver_operability(rs: Any, mech_name: str, key_bits: int) -> Operab
                         rs.raw, rs.sh, pub_key, vec["mech_int"], vec["message"], vec["signature"]
                     )
                 except CkrAssertionError as exc:
-                    return OperabilityResult(
-                        Operability.NOT_OPERATIONAL, f"canonical verify rejected: {exc}"
-                    )
+                    return refused_control(exc, "canonical verify")
                 if not ok:
                     return OperabilityResult(
                         Operability.NOT_OPERATIONAL, "canonical known-valid vector verifies False"
