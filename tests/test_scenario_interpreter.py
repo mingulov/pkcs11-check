@@ -411,6 +411,206 @@ def test_one_common_entry_of_a_mechanism_list_is_enough() -> None:
     assert run(ScenarioModule(), listed("DES_ECB"))[-1][1].status == "failed"
 
 
+def mechanism_list(entries: str, length: str = 'length="8"', rv: str = "OK") -> str:
+    return pair(
+        "C_GetMechanismList",
+        f'<SlotID value="7"/><MechanismList {length}/>',
+        f"<MechanismList>{entries}</MechanismList>",
+        rv,
+    )
+
+
+def test_an_exact_comparison_wants_every_mechanism_in_any_order() -> None:
+    both = '<Type value="AES_ECB"/><Type value="SHA256"/>'
+    assert run(ScenarioModule(), mechanism_list(both), exact=True)[-1][1].status == "passed"
+    mixed = mechanism_list(both + '<Type value="DES_ECB"/>')
+    last = run(ScenarioModule(), mixed, exact=True)[-1][1]
+    assert last.status == "failed"
+    assert [row["expected"] for row in last.differences] == ["DES_ECB"]
+
+
+NOT_RETURNED = [("a value", "not returned")]
+
+
+def not_returned(outcome: Outcome) -> bool:
+    found = [(row["expected"], row["observed"]) for row in outcome.differences]
+    return outcome.status == "failed" and set(found) == set(NOT_RETURNED)
+
+
+@pytest.mark.parametrize("entry", ["SHA256", "DES_ECB"])
+@pytest.mark.parametrize(
+    ("length", "rv"),
+    [("", "OK"), ('length="1"', "BUFFER_TOO_SMALL"), ('length="8"', "HOST_MEMORY")],
+)
+def test_an_entry_of_a_list_that_was_not_returned_is_no_match(
+    entry: str, length: str, rv: str
+) -> None:
+    module = ScenarioModule()
+    if rv == "HOST_MEMORY":
+        module.returns["C_GetMechanismList"] = int(std.CKR_HOST_MEMORY)
+    assert not_returned(run(module, mechanism_list(f'<Type value="{entry}"/>', length, rv))[-1][1])
+
+
+def test_a_refused_call_returns_no_structure_and_no_attributes() -> None:
+    module = ScenarioModule()
+    module.returns = dict.fromkeys(
+        ("C_GetSessionInfo", "C_GetAttributeValue"), int(std.CKR_DEVICE_ERROR)
+    )
+    # The buffers of the call hold only zeros, which the module did not write.
+    info = '<SessionInfo><State value="RO_PUBLIC_SESSION"/></SessionInfo>'
+    state = pair("C_GetSessionInfo", SESSION, info, "DEVICE_ERROR")
+    template = '<Template><Attribute type="ID" {}/></Template>'
+    read = pair(
+        "C_GetAttributeValue",
+        SESSION + '<Object value="0"/>' + template.format('length="2"'),
+        template.format('value="0000"'),
+        "DEVICE_ERROR",
+    )
+    done = run(module, OPEN, state, read)
+    assert [not_returned(outcome) for _, outcome in done] == [False, True, True]
+    # The return value alone is still what the file expects.
+    plain = pair("C_GetSessionInfo", SESSION, rv="DEVICE_ERROR")
+    assert statuses(run(module, OPEN, plain)) == {"passed"}
+
+
+def test_the_other_attributes_of_a_refused_read_are_returned() -> None:
+    """The standard: these return codes are no errors, every attribute was processed."""
+    module = ScenarioModule()
+
+    def read(_s: int, _o: int, attributes: Any, _n: int) -> int:
+        attributes[0].ulValueLen = std.CK_UNAVAILABLE_INFORMATION
+        std.ctypes.memmove(attributes[1].pValue, b"public", 6)
+        attributes[1].ulValueLen = 6
+        return int(std.CKR_ATTRIBUTE_SENSITIVE)
+
+    module._GetAttributeValue = read  # type: ignore[assignment, method-assign]
+    names = '<Attribute type="VALUE" length="32"/><Attribute type="LABEL" length="32"/>'
+    ask = SESSION + FIRST + f"<Template>{names}</Template>"
+    answer = '<Template><Attribute type="LABEL" value="{}"/></Template>'
+    make = data_object('<Attribute type="LABEL" value="${Template.Attribute[1]}"/>')
+    for label, status in (("public", "passed"), ("other", "failed")):
+        module.searches = [[1001]]
+        step = pair("C_GetAttributeValue", ask, answer.format(label), "ATTRIBUTE_SENSITIVE")
+        done = run(module, OPEN, search("x"), step, make)
+        assert [outcome.status for _, outcome in done[-2:]] == [status, "passed"]
+
+
+def test_the_length_of_a_refused_call_is_used_in_the_next_one() -> None:
+    small = mechanism_list("", 'length="1"', "BUFFER_TOO_SMALL")
+    again = mechanism_list('<Type value="SHA256"/>', 'length="${MechanismList.length}"')
+    assert statuses(run(ScenarioModule(), small, again)) == {"passed"}
+
+
+def test_a_refused_read_leaves_the_length_that_an_earlier_call_gave() -> None:
+    template = '<Template><Attribute type="VALUE" {}/></Template>'
+    unavailable = int(std.CK_UNAVAILABLE_INFORMATION)
+
+    class Strict(ScenarioModule):
+        def _GetAttributeValue(self, s: int, o: int, attributes: Any, n: int) -> int:  # noqa: N802
+            if attributes[0].pValue and attributes[0].ulValueLen < len(SECRET):
+                attributes[0].ulValueLen = unavailable
+                return int(std.CKR_BUFFER_TOO_SMALL)
+            return super()._GetAttributeValue(s, o, attributes, n)
+
+    def read(length: str, rv: str = "OK") -> str:
+        return pair("C_GetAttributeValue", SESSION + FIRST + template.format(length), rv=rv)
+
+    steps = (read(""), read('length="1"', "BUFFER_TOO_SMALL"))
+    done = run(
+        Strict(), OPEN, search("x"), *steps, read('length="${Template.Attribute[0].length}"')
+    )
+    assert statuses(done) == {"passed"}
+
+
+def test_an_impossible_length_of_an_output_is_a_failure() -> None:
+    module = ScenarioModule()
+    module.claimed_length = int(std.CK_UNAVAILABLE_INFORMATION)
+    last = run(module, OPEN, search("x"), sign())[-1][1]
+    assert "Signature (length)" in [row["item"] for row in last.differences]
+    ask = pair("C_Sign", f'{SESSION}<Data value="00"/><Signature/>')
+    assert run(module, OPEN, search("x"), ask)[-1][1].status == "failed"
+
+
+def test_an_attribute_without_a_value_is_no_impossible_length() -> None:
+    module = ScenarioModule()
+
+    def read(_s: int, _o: int, attributes: Any, _n: int) -> int:
+        attributes[0].ulValueLen = std.CK_UNAVAILABLE_INFORMATION
+        return 0
+
+    module._GetAttributeValue = read  # type: ignore[assignment, method-assign]
+    template = '<Template><Attribute type="VALUE" length="{}"/></Template>'
+    step = pair(
+        "C_GetAttributeValue",
+        SESSION + FIRST + template.format(32),
+        template.format("UnavailableInformation"),
+    )
+    assert run(module, OPEN, search("x"), step)[-1][1].status == "passed"
+
+
+def test_a_search_that_returns_no_valid_handle_is_a_failure() -> None:
+    module = ScenarioModule()
+    module.searches = [[1001, 0]]
+    two = '<Object value="${A}"/><Object value="${B}"/>'
+    found = dict(run(module, OPEN, search("x", two, 2)))["C_FindObjects"]
+    assert found.differences == [
+        {"item": "Object.Object[1]", "expected": "a handle", "observed": "CK_INVALID_HANDLE"}
+    ]
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_the_number_of_objects_can_be_expected_without_their_handles(exact: bool) -> None:
+    steps = search("x", length=3).replace(f"<Object>{FIRST}</Object>", '<Object length="2"/>')
+    for found, status, rows in (
+        ([1001, 1002], "passed", 0),
+        ([1001], "failed" if exact else "passed", 1),
+        ([1001, 1002, 1003], "failed" if exact else "passed", 1),
+        ([], "incomplete", 0),
+    ):
+        module = ScenarioModule()
+        module.searches = [found]
+        last = dict(run(module, OPEN, steps, exact=exact))["C_FindObjects"]
+        assert (last.status, len(last.differences + last.variations)) == (status, rows)
+    # A name takes the number, whatever it is.
+    module = ScenarioModule()
+    named = steps.replace('<Object length="2"/>', '<Object length="${N}"/>')
+    last = dict(run(module, OPEN, named, exact=exact))["C_FindObjects"]
+    assert (last.status, last.variations) == ("passed", [])
+
+
+def test_a_name_of_an_earlier_search_stays_when_the_next_answer_does_not_name_it() -> None:
+    """A search is asked until it finds nothing more, and then its objects are used."""
+    module = ScenarioModule()
+    module.searches = [[1001], []]
+    key = '<Object value="${Key}"/>'
+    parts = search("public", key).split("<C_FindObjectsFinal>")
+    more = pair("C_FindObjects", f'{SESSION}<Object length="1"/>', "<Object/>")
+    steps = f"{parts[0]}{more}<C_FindObjectsFinal>{parts[1]}"
+    assert statuses(run(module, OPEN, steps, read_label("public", key))) == {"passed"}
+
+
+def test_blanks_at_the_end_of_a_label_count_in_an_exact_comparison() -> None:
+    for label, wanted, exact, status in (
+        (b"local", "local ", False, "passed"),
+        (b"local", "local ", True, "failed"),
+        (b"local ", "local", True, "failed"),
+        (b"local ", "local ", True, "passed"),
+        # A file cannot write a zero byte.
+        (b"local\0", "local", True, "passed"),
+    ):
+        module = ScenarioModule()
+        module.labels[1001] = label
+        last = run(module, OPEN, search("x"), read_label(wanted), exact=exact)[-1][1]
+        assert (label, wanted, last.status) == (label, wanted, status)
+    # The standard fills this one with blanks.
+    info = pair(
+        "C_GetTokenInfo",
+        '<SlotID value="7"/>',
+        f'<TokenInfo><Label value="{PIN.decode()}"/></TokenInfo>',
+    )
+    assert statuses(run(ScenarioModule(), info, exact=True)) == {"passed"}
+
+
 def test_token_objects_that_a_scenario_leaves_are_removed() -> None:
     module = ScenarioModule()
     template = '<Template><Attribute type="TOKEN" value="{}"/></Template>'

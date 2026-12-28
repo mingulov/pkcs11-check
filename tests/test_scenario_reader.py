@@ -132,6 +132,15 @@ def test_every_function_of_the_standard_is_known_with_all_its_parameters() -> No
         (
             OPEN
             + pair(
+                "C_FindObjectsInit",
+                SESSION + '<Template><Attribute type="ALLOWED_MECHANISMS">'
+                '<Bogus value="SHA256"/></Attribute></Template>',
+            ),
+            "has only Type elements",
+        ),
+        (
+            OPEN
+            + pair(
                 "C_DigestInit",
                 SESSION + '<Mechanism><Type value="SHA256"/>'
                 '<Parameter><X value="1"/></Parameter></Mechanism>',
@@ -167,6 +176,14 @@ def test_the_options_that_a_scenario_needs_are_known_before_the_run() -> None:
     init = '<SlotID value="7"/><Pin value="${Pin}"/><Label value="x"/>'
     plan = make_plan(document(pair("C_InitToken", init)))
     assert (plan.needs_so_pin, plan.destructive) == (True, ("C_InitToken",))
+
+
+def test_the_mechanisms_of_an_attribute_are_written_like_those_of_a_list() -> None:
+    entries = '<Type value="SHA256"/><Type value="AES_ECB"/>'
+    text = f'<Template><Attribute type="ALLOWED_MECHANISMS">{entries}</Attribute></Template>'
+    plan = make_plan(document(OPEN, pair("C_FindObjectsInit", SESSION + text)))
+    (attribute,) = plan.steps[1].arguments["Template"]  # type: ignore[misc]
+    assert attribute.items == (std.CKM_SHA256, std.CKM_AES_ECB)  # type: ignore[union-attr]
 
 
 MECHANISM = '<Mechanism><Type value="AES_KEY_GEN"/></Mechanism>'
@@ -482,7 +499,7 @@ def test_every_name_that_a_call_writes_is_known_with_its_kind(function: str) -> 
     observed = {}
     for read in interpreter._prepare(step).readers:
         observed |= read(0)
-    interpreter._assign(step, observed)
+    interpreter._assign(step, observed, rv=0)
     written = {
         (re.sub(r"\[\d+\]", "", name), value.kind) for name, value in interpreter._names.items()
     }
