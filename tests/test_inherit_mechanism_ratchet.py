@@ -48,7 +48,7 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # Known answers of derived keys and of a public key: +2 (guarded).
 # A key of a refused request, and an attribute of a derive template: +2 (guarded).
 # HKDF with an HMAC as its hash: +1, the derived value (guarded).
-EXPECTED_ATTR_OR_RECORD_SITES = 519
+EXPECTED_ATTR_OR_RECORD_SITES = 521
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:

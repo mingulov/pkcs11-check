@@ -5088,6 +5088,9 @@ def test_run_isolated_pytest_units_resume_json_streams_partial_existing_report(
                         },
                     }
                 ),
+                json.dumps(_SESSION_ENDED),
+                _unit_marker("test_b.py"),
+                json.dumps({"$report_type": "SessionStart"}),
                 _jsonl_line(nodeid="test_b.py::test_stale", when="call", outcome="failed"),
                 json.dumps(
                     {
