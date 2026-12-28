@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Mapping
-from typing import Any, Literal, cast
+from typing import Any, ClassVar, Literal, cast
 
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError
 from pkcs11_check.raw import types_std as ck
@@ -1109,6 +1109,10 @@ def _bounded_label(attribute: Any) -> bool:
 class SessionObjectGuard:
     """Constrain existing native recipes to only public objects created by this case."""
 
+    #: The running case needed a read/write session. There is one case at a time, and its
+    #: observations do not know the session.
+    in_read_write: ClassVar[bool] = False
+
     def __init__(self, raw: RawPKCS11, *, session: int, slot: int) -> None:
         self._raw = raw
         self._session = session
@@ -1139,7 +1143,7 @@ class SessionObjectGuard:
     def _current_session(self) -> int:
         return self._session if self._read_write is None else self._read_write
 
-    def continue_read_write(self) -> bool:
+    def _continue_read_write(self) -> bool:
         """Send all further calls of this case to a new read/write session.
 
         A session object needs no such session, but some modules refuse it in a read-only one.
@@ -1153,6 +1157,7 @@ class SessionObjectGuard:
             )
         except CkrAssertionError:
             return False
+        SessionObjectGuard.in_read_write = True
         return True
 
     def close_read_write(self) -> int:
@@ -1160,6 +1165,7 @@ class SessionObjectGuard:
         if self._read_write is None:
             return int(CKR_OK)
         session, self._read_write = self._read_write, None
+        SessionObjectGuard.in_read_write = False
         return int(self._raw.C_CloseSession(session))
 
     def import_ike1_prf_fixture(self, role: Literal["skeyid", "gxy"]) -> int:
@@ -1680,6 +1686,8 @@ class SessionObjectGuard:
             else None
         )
         rv = getattr(self._raw, name)(*args)
+        if rv == ck.CKR_SESSION_READ_ONLY and templates and self._continue_read_write():
+            rv = getattr(self._raw, name)(self._current_session, *args[1:])
         if rv == CKR_OK and templates:
             handles = [
                 ctypes.cast(arg, ctypes.POINTER(CK_OBJECT_HANDLE)).contents.value

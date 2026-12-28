@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.core.characterization.observation import valid_observation
-from pkcs11_check.raw.recipes import create_object
+from pkcs11_check.raw.recipes import create_object, gen_aes_key
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_ENCRYPT,
@@ -97,11 +97,9 @@ def test_the_case_goes_on_in_a_read_write_session_and_says_so() -> None:
     assert observation.import_handle(objects, lambda: _create(objects)) == 77
     observation.complete(comparison="match")
     objects.close()
-    refused, measured = values
-    assert refused["operation"] == "C_CreateObject" and refused["ckr"] == CKR_SESSION_READ_ONLY
-    assert "observed_rw" not in refused["context"]
+    [measured] = values
     assert measured["context"]["observed_rw"] is True
-    assert all(map(valid_observation, values))
+    assert valid_observation(measured)
     assert module.calls == [
         ("create", READ_ONLY),
         ("open", CKF_SERIAL_SESSION | CKF_RW_SESSION),
@@ -125,7 +123,33 @@ def test_a_second_refusal_ends_the_case(module: _Module, creations: int) -> None
         observation.import_handle(objects, lambda: _create(objects))
     objects.close()
     assert [name for name, _ in module.calls].count("create") == creations
-    assert [item["operation"] for item in values] == ["C_CreateObject"] * creations
+    [refused] = values
+    assert refused["operation"] == "C_CreateObject"
+    assert refused["context"].get("observed_rw", False) == (creations == 2)
+
+
+def test_generated_keys_too() -> None:
+    class Generator(_Module):
+        def C_GenerateKey(  # noqa: N802
+            self, session: int, _mech: Any, _template: Any, _count: int, out: Any
+        ) -> int:
+            return self.C_CreateObject(session, None, 0, out)
+
+    module = Generator()
+    objects, observation, values = _import(module)
+    template = {CKA_TOKEN: False, CKA_PRIVATE: False, CKA_ENCRYPT: True}
+    raw, session = objects.session.raw, objects.session.sh
+    assert objects.add(lambda: gen_aes_key(raw, session, 128, template)) == 77
+    observation.complete(comparison="match")
+    objects.close()
+    assert values[0]["context"]["observed_rw"] is True
+    assert module.calls[-1] == ("close", READ_WRITE)
+
+
+def test_the_next_case_starts_without_the_fact() -> None:
+    _, observation, values = _import(_Module())
+    observation.complete(comparison="match")
+    assert "observed_rw" not in values[0]["context"]
 
 
 def test_other_refusals_do_not_open_another_session() -> None:

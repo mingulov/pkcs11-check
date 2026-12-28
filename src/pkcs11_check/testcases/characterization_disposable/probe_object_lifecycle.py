@@ -28,6 +28,7 @@ from pkcs11_check.testcases.characterization_disposable._cipher import cipher_on
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
     OwnedObjects,
+    read_write_fact,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     disposable_objects as disposable_objects,  # pytest fixture
@@ -51,6 +52,7 @@ _LIFECYCLE_REFUSALS = EXPLICIT_REFUSALS | {
     int(ck.CKR_ATTRIBUTE_VALUE_INVALID),
     int(ck.CKR_TEMPLATE_INCONSISTENT),
     int(ck.CKR_INFORMATION_SENSITIVE),
+    int(ck.CKR_SESSION_READ_ONLY),
 }
 
 
@@ -81,6 +83,7 @@ def _observe(
             "fixture": "disposable_serial_session",
             "call_shape": "sequence",
             "returned_stage": operation,
+            **read_write_fact(),
             **(facts or {}),
         },
         ckr=rv,

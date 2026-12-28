@@ -97,8 +97,8 @@ scope; exact node targets separately restrict the run. Receipt removal is
 best effort; do not reuse a receipt left by an interrupted run. The added
 cases create and use only case-owned public session objects, and can record
 refusal as measured behavior. If a module answers `CKR_SESSION_READ_ONLY` for
-such a session object, the profile keeps this answer and continues the case in
-an additional read/write session; its measurements then say `observed_rw`. Profiling never provisions a module or token
+such a session object, the case continues in an additional read/write session,
+and its measurements say `observed_rw`. Profiling never provisions a module or token
 or runs external provisioning/recovery.
 
 If no USER PIN is configured, Profile requests a public read-only serial session

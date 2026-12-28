@@ -135,6 +135,11 @@ def defer_owned_key_destruction(session: RawSession, handle: int) -> None:
     raw.defer_destroy_until_session_close(handle)
 
 
+def read_write_fact() -> PublicFields:
+    """What an observation says when the module refused its objects in a read-only session."""
+    return {"observed_rw": True} if SessionObjectGuard.in_read_write else {}
+
+
 @pytest.fixture
 def disposable_objects(
     p11_characterization_disposable_session: RawSession,
@@ -156,7 +161,6 @@ class CryptoObservation:
     record_property: RecordProperty
     call_shape: str = "single"
     import_key_encoding: str | None = None
-    read_write: bool = False
 
     def context(self, stage: str, facts: PublicFields | None = None) -> PublicFields:
         return {
@@ -165,7 +169,7 @@ class CryptoObservation:
             "call_shape": self.call_shape,
             "advertised": True,
             "returned_stage": stage,
-            **({"observed_rw": True} if self.read_write else {}),
+            **read_write_fact(),
             **(facts or {}),
         }
 
@@ -271,14 +275,6 @@ class CryptoObservation:
         except CkrAssertionError as exc:
             if not self.refusal_if_measured(int(exc.rv), "C_CreateObject"):
                 raise
-            raw = objects.session.raw
-            if (
-                int(exc.rv) == CKR_SESSION_READ_ONLY
-                and isinstance(raw, SessionObjectGuard)
-                and raw.continue_read_write()
-            ):
-                self.read_write = True
-                return self.import_or_refusal(objects, create)
             return None
 
     def not_attempted(self, reason: str, prerequisite: str | None = None) -> Never:

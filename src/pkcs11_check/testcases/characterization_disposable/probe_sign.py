@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKO_PRIVATE_KEY,
     CKP_ML_DSA_65,
 )
+from pkcs11_check.testcases._ed25519ctx import valid_ed25519ctx
 from pkcs11_check.testcases.characterization._measure import PublicFields, RecordProperty
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
@@ -75,9 +76,12 @@ def sign_and_check(
     packed: PackedMechanism,
     data: bytes,
     expected_size: int,
-    verify_externally: Callable[[bytes], None],
+    verify_externally: Callable[[bytes], str | None],
 ) -> None:
-    """Apply the external oracle; a native CKR_OK alone is not a verified signature."""
+    """Apply the external oracle; a native CKR_OK alone is not a verified signature.
+
+    The oracle returns the effect to record, if more than one signature is right.
+    """
     s = objects.session
     obs.require_functions(s, "C_CreateObject", "C_DestroyObject", "C_SignInit", "C_Sign")
     obj = obs.import_handle(objects, create)
@@ -101,10 +105,12 @@ def sign_and_check(
         obs.complete(comparison="mismatch", facts=delivery)
         return
     try:
-        verify_externally(actual)
+        effect = verify_externally(actual)
     except InvalidSignature:
         obs.complete(comparison="mismatch", facts=delivery)
     else:
+        if effect is not None:
+            delivery["effect"] = effect
         obs.complete(comparison="match", facts=delivery)
 
 
@@ -385,6 +391,16 @@ def test_eddsa_sign_checked_by_host(
             attrs=_SIGN_ONLY,
         )
 
+    def verify(signature: bytes) -> str | None:
+        """PKCS #11 3.2 table 73: this parameter selects Ed25519ctx, plain Ed25519 has none."""
+        try:
+            public.verify(signature, _MESSAGE)
+        except InvalidSignature:
+            if ed255 and valid_ed25519ctx(public.public_bytes_raw(), _MESSAGE, signature, b""):
+                return "signed-as-ed25519ctx"
+            raise
+        return "signed-as-ed25519" if ed255 else None
+
     sign_and_check(
         disposable_objects,
         obs,
@@ -392,7 +408,7 @@ def test_eddsa_sign_checked_by_host(
         mech_eddsa(CKM_EDDSA),
         _MESSAGE,
         size,
-        lambda signature: public.verify(signature, _MESSAGE),
+        verify,
     )
 
 
