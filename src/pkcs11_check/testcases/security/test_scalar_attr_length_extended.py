@@ -97,6 +97,7 @@ from pkcs11_check.testcases._ec_export import (
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
 from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._probes.free_memory import free_memory
 from pkcs11_check.testcases._probes.honeypot import HoneypotUnavailable, demand_zero_region
 from pkcs11_check.testcases._usable_sizes import AES, RSA, gen_aes_key, normal_size
 from pkcs11_check.testcases._well_formed import (
@@ -125,6 +126,9 @@ pytestmark = pytest.mark.security
 # moderate overlong (CK_ULONG-sized for bool, sizeof+1 for ulong) used by
 # the existing make_bool_attr_overlong / make_ulong_attr_with_length helpers.
 _WILD_OVERSIZED_LENGTH = 0xFFFFFFFF
+#: The zeros of the caller take no memory, but each copy that the module makes does. A call with
+#: such a modulus took 21 GB in one module.
+_MEMORY_FOR_COPIES = 24 << 30
 
 
 @contextmanager
@@ -132,8 +136,15 @@ def _claims_too_much(tmpl: Any, attribute: int) -> Iterator[None]:
     """``attribute`` of ``tmpl`` has 0xFFFFFFFF bytes: its value, and then zeros.
 
     All of them can be read. A module may copy a value before it looks at the size, and with less
-    memory than claimed its crash would be the fault of the test (docs/probe-soundness.md).
+    memory than claimed its crash would be the fault of the test (docs/probe-soundness.md). The
+    same is true if the system ends the process because the copies took all memory.
     """
+    free = free_memory()
+    if free is not None and free < _MEMORY_FOR_COPIES:
+        pytest.skip(
+            f"needs {_MEMORY_FOR_COPIES >> 30} GiB of free memory, because a module may copy a "
+            f"value of 4 GiB several times before it looks at the size. {free >> 30} GiB are free"
+        )
     (each,) = [each for each in tmpl.array if each.type == attribute]
     value = string_at(each.pValue, each.ulValueLen)
     try:

@@ -701,6 +701,17 @@ def test_session_cancel_leaves_nothing_of_the_operation(
     _assert_cancel_leaves_nothing(p11_raw_session, operation, "session-cancel")
 
 
+def _skip_if_a_stub(rs: Any, rv: int, function: str, flag: int) -> None:
+    """A function that the module does not have cannot end the operation.
+
+    v3.2, section 5: it "MUST have a stub in the library which simply returns the value
+    CKR_FUNCTION_NOT_SUPPORTED".
+    """
+    if rv == CKR_FUNCTION_NOT_SUPPORTED:
+        _cancel_operation(rs.raw, rs.sh, flag)
+        pytest.skip(f"{function} is not supported")
+
+
 @pytest.mark.parametrize("operation", ["sign", "verify"])
 def test_final_ends_an_operation_in_one_part(p11_raw_session: Any, operation: str) -> None:
     """A mechanism that signs in one part only may refuse the Final call. The operation has ended.
@@ -721,6 +732,7 @@ def test_final_ends_an_operation_in_one_part(p11_raw_session: Any, operation: st
         out, out_len = (ctypes.c_ubyte * 256)(), ctypes.c_ulong(256)
         size = ctypes.byref(out_len) if operation == "sign" else 256
         rv = int(getattr(rs.raw, final)(rs.sh, out, size))
+        _skip_if_a_stub(rs, rv, final, int(flag))
         again = int(start(rs.sh, mech.byref(), key))
         _cancel_operation(rs.raw, rs.sh, int(flag))
         classify_lifecycle_effect(
@@ -977,6 +989,8 @@ def test_null_argument_rejection_terminates_encrypt_decrypt_operation(
     try:
         expect_rv(_start_aes_cbc_op(rs, operation, key, mech), CKR_OK)
         rv = _call_null_arg_enc_dec(rs, operation, call_kind, null_arg)
+        if call_kind == "update":
+            _skip_if_a_stub(rs, rv, label, _enc_dec_cancel_flag(operation))
         restart_rv = _start_aes_cbc_op(rs, operation, key, mech)
         if restart_rv == CKR_OPERATION_ACTIVE:
             _cancel_operation(rs.raw, rs.sh, _enc_dec_cancel_flag(operation))
@@ -1098,6 +1112,9 @@ def test_refused_data_ends_the_encryption_or_decryption(p11_raw_session: Any, na
 
         judge_valid_start(rs, init(), start, number)
         rv, _ = _finish(rs, case.last_call, bad)
+        if case.parts:
+            both = f"{case.last_call} or {case.last_call.replace('Final', 'Update')}"
+            _skip_if_a_stub(rs, rv, both, int(CKF_DECRYPT if case.decrypts else CKF_ENCRYPT))
         again = init()
         label = f"{case.last_call} ({name})"
         if again == CKR_OPERATION_ACTIVE:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import os
+import sys
 from collections.abc import Callable
 from ctypes import c_ubyte, c_void_p, cast
 from pathlib import Path
@@ -21,7 +22,10 @@ from pkcs11_check.testcases._probes import honeypot
 from pkcs11_check.testcases.security import test_scalar_attr_length_extended as subject
 from tests._scripted_objects import ObjectStore, session
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="needs mmap and a pipe")
+pytestmark = [
+    pytest.mark.skipif(os.name != "posix", reason="needs mmap and a pipe"),
+    pytest.mark.skipif(sys.maxsize < 1 << 32, reason="no process of 32 bits has 4 GiB for it"),
+]
 
 
 def _is_there(address: int) -> bool:
@@ -66,8 +70,11 @@ CASES: dict[str, Callable[[Any], None]] = {
 }
 
 
-def _run(case: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch) -> _Module:
+def _run(
+    case: Callable[[Any], None], monkeypatch: pytest.MonkeyPatch, free: int | None = None
+) -> _Module:
     module = _Module()
+    monkeypatch.setattr(subject, "free_memory", lambda: free)
     monkeypatch.setattr(subject, "require_import", lambda *_args: None)
     monkeypatch.setattr(subject, "fail_if_left_over", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(subject, "skip_unless_create_object_supported", lambda _rs: None)
@@ -90,6 +97,17 @@ def test_without_so_much_memory_there_is_no_call(monkeypatch: pytest.MonkeyPatch
 
     with pytest.raises(pytest.skip.Exception, match="4294967295 bytes of memory.*no room"):
         _run(CASES["modulus"], monkeypatch)
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_a_module_may_copy_the_value_several_times(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Up to 21 GB were measured for one call. Without them the system ends the process."""
+    with pytest.raises(pytest.skip.Exception, match="24 GiB of free memory.*23 GiB are free"):
+        _run(CASES[name], monkeypatch, free=(24 << 30) - 1)
+
+    assert _run(CASES[name], monkeypatch, free=24 << 30).claimed
 
 
 def test_the_next_user_of_the_memory_finds_zeros(monkeypatch: pytest.MonkeyPatch) -> None:

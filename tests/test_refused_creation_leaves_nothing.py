@@ -113,7 +113,10 @@ TESTS: list[Callable[[Any], None]] = [
 
 @pytest.mark.parametrize("test", TESTS)
 @pytest.mark.parametrize("code", [ck.CKR_TEMPLATE_INCONSISTENT, ck.CKR_FUNCTION_FAILED])
-def test_the_object_that_is_left_is_the_finding(test: Callable[[Any], None], code: int) -> None:
+def test_the_object_that_is_left_is_the_finding(
+    test: Callable[[Any], None], code: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lengths, "free_memory", lambda: None)  # this module makes no copy
     known_state.forget_everything()
     clean, leaving = Module(False, int(code)), Module(True, int(code))
     assert outcome(lambda: test(_session(clean))) != "fail"  # type: ignore[arg-type]
