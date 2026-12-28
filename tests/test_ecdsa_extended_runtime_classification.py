@@ -32,7 +32,9 @@ def test_tampered_ecdsa_non_clean_reject_is_xfail(
     monkeypatch.setattr(test_ecdsa_extended, "verify_single", _verify_reject)
     monkeypatch.setattr(test_ecdsa_extended, "destroy_quietly", lambda *_args: None)
 
-    with pytest.raises(pytest.xfail.Exception, match="signature verification rejected"):
+    with pytest.raises(
+        pytest.xfail.Exception, match="C_Verify refused a signature with CKR_DEVICE_ERROR"
+    ):
         test_ecdsa_extended.TestECDSAPrehash().test_tampered_data_fails(
             _session("ECDSA_SHA224", "EC_KEY_PAIR_GEN"),
             "ECDSA_SHA224",

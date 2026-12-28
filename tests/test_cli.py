@@ -3419,7 +3419,7 @@ class TestTestCommand:
         monkeypatch.setattr(
             test_cmd,
             "load_run_state",
-            lambda path: SimpleNamespace(  # type: ignore[arg-type]
+            lambda path, **_kwargs: SimpleNamespace(  # type: ignore[arg-type]
                 units=["saved.py", "saved.py::test_case"], results=[], fingerprint="", choice=None
             ),
         )
@@ -3470,7 +3470,9 @@ class TestTestCommand:
         monkeypatch.setattr(
             test_cmd,
             "load_run_state",
-            lambda path: SimpleNamespace(units=[str(marked_file)], choice=None),  # type: ignore[arg-type]
+            lambda path, **_kwargs: SimpleNamespace(  # type: ignore[arg-type]
+                units=[str(marked_file)], choice=None
+            ),
         )
         monkeypatch.setattr(
             test_cmd,
