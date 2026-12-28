@@ -315,6 +315,12 @@ stays what it was if a flag is set or cannot be read, if the module accepted the
 function earlier in the run, or if the test recorded anything else. A test that notes the refusal
 of one of several mechanisms and goes on keeps that note.
 
+The same goes for the size of a key (`testcases/_announced_sizes.py`). If a module refuses a key with
+a code that can be about its size, and `C_GetMechanismInfo` announces only other sizes for the
+mechanism, the test is a skip that names the range, also if the test itself gives a
+`not_operational` for it. The range alone skips nothing: it is wrong in some modules, so the call
+comes first. A test over several sizes calls `outside` and goes on with the next one.
+
 A module may lack a function as a whole, or only for some objects or sessions. A call that
 creates, copies, changes, destroys or searches objects is therefore known as an `ObjectCall`
 (`raw/rv.py`):

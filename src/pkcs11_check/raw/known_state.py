@@ -13,6 +13,7 @@ import itertools
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
+from .ec import curve_bits
 from .types_std import (
     CKA_ALWAYS_AUTHENTICATE,
     CKA_APPLICATION,
@@ -224,6 +225,16 @@ def is_known_key(facts: object) -> bool:
     return (
         isinstance(facts, tuple) and facts[0] is not None and any(f is not None for f in facts[1:4])
     )
+
+
+def size_in_bits(facts: object) -> int | None:
+    """The size of a key of which `key_facts` has ``facts``, or that of its curve."""
+    if not isinstance(facts, tuple) or not is_known_key(facts):
+        return None
+    if isinstance(facts[1], bytes):
+        return curve_bits(facts[1])
+    size = facts[3] if len(facts) > 3 else None
+    return size if isinstance(size, int) else None
 
 
 def key_for(function: str, handle: int, place: int = 0) -> tuple[object, ...] | None:

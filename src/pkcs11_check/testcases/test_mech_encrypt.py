@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._announced_sizes import NOT_ANNOUNCED, outside
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._named_length import output_after_a_query
 from pkcs11_check.testcases._oaep import with_usable_param
@@ -255,6 +256,9 @@ class TestMechEncryptKAT:
                     attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
                 )
             except AssertionError as exc:
+                if outside(rs, exc, entry.mech_name) is not None:
+                    statuses[i] = NOT_ANNOUNCED
+                    continue
                 findings.append(
                     _record_encrypt_kat_import_not_operational(
                         exc, entry, config.vector_file, vector_id
@@ -286,6 +290,9 @@ class TestMechEncryptKAT:
                     )
                 except CkrAssertionError as exc:
                     label = f"{entry.mech_name}:encrypt"
+                    if exc.operation == "C_EncryptInit" and outside(rs, exc) is not None:
+                        statuses[i] = NOT_ANNOUNCED
+                        continue
                     if exc.rv == CKR_OPERATION_NOT_VALIDATED:
                         claim_refusal_passes(
                             exc,

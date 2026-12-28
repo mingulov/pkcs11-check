@@ -7,8 +7,8 @@ behavior is documented in the README and the rest of `docs/`.
 ## Planned / under consideration
 
 - *Easier scoping-out of unsupported curves and mechanisms.* PKCS#11 has no
-  per-curve or per-key-size capability flag, so the suite finds an unsupported
-  EC curve only by trying it; a clean rejection is recorded as a
+  per-curve capability flag, so the suite finds an unsupported EC curve within
+  the announced range of sizes only by trying it; a clean rejection is recorded as a
   `not_operational` deviation, and across a whole vector file one capability gap
   becomes thousands of `not_operational` xfails (see
   [interpreting-results.md](interpreting-results.md)). Today

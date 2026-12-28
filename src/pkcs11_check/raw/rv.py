@@ -11,7 +11,7 @@ from typing import Any, NamedTuple
 
 from . import metadata_std
 from .extensions import lookup_symbol_name
-from .known_state import is_known_key
+from .known_state import is_known_key, size_in_bits
 from .types_std import (
     CKA_ID,
     CKA_LABEL,
@@ -99,6 +99,17 @@ class Work(NamedTuple):
     size: int
 
 
+class SizeAsked(NamedTuple):
+    """The size of the key that a call was to make or to use."""
+
+    function: str
+    #: None for an import, which names no mechanism.
+    mechanism: int | None
+    #: The type of an imported key. For any other call the mechanism tells it.
+    key_type: int | None
+    bits: int
+
+
 class CkrAssertionError(AssertionError):
     """AssertionError raised by ``expect_rv`` carrying the offending CKR int.
 
@@ -135,6 +146,8 @@ class CkrAssertionError(AssertionError):
     same_object: Kind | None = None
     #: The call of one of `ABOUT_OBJECTS` for which the module says that it has no function.
     missing: ObjectCall | None = None
+    #: The size of the key, if it is known.
+    key_size: SizeAsked | None = None
 
     def __init__(self, message: str, rv: int, operation: str | None = None) -> None:
         super().__init__(message)
@@ -725,6 +738,9 @@ def expect_rv(
         if work is not None and int(rv) == int(CKR_DATA_LEN_RANGE):
             error.of_length = work
         error.called, error.mechanism = seen[0][:2]
+        bits = size_in_bits(seen[0].keys[0]) if seen[0].keys else None
+        if bits is not None and error.mechanism is not None:
+            error.key_size = SizeAsked(seen[0].function, error.mechanism, None, bits)
         error.accepted_before, error.unless_before = _accepted_unless(seen[0], rv)
         if request is None and may_contradict(rv) and _is_operation(seen[0]):
             # The module may dislike an IV, for example because it was used before.
@@ -759,6 +775,7 @@ __all__ = [
     "note_object_call",
     "CkrAssertionError",
     "Asked",
+    "SizeAsked",
     "NO_REASON_RVS",
     "REFUSAL_RVS",
     "share_requests",

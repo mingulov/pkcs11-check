@@ -460,7 +460,7 @@ def _cached_answer(monkeypatch: pytest.MonkeyPatch, cache: str, raw: _Slot3) -> 
         info = {"flags": int(raw.listed == CKM_AES_CBC)}
         monkeypatch.setattr(_capability, "get_mechanism_info", lambda *_args: info)
         rs = SimpleNamespace(raw=raw, slot_id=3)
-        return bool(_capability._cached_info(rs, int(CKM_AES_CBC))["flags"])
+        return bool(_capability.cached_info(rs, int(CKM_AES_CBC))["flags"])
     works = "raw" if raw.listed == CKM_AES_CBC else "der"
     monkeypatch.setattr(
         _eddsa_public_key,

@@ -25,13 +25,14 @@ import re
 import sys
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from typing import Any, Literal, NoReturn, cast
+from typing import Any, Literal, NamedTuple, NoReturn, cast
 
 import pytest
 
 from pkcs11_check.raw.rv import (
     DID_AS_MUCH,
     CkrAssertionError,
+    SizeAsked,
     answer_contradicts,
     ckr_name,
     is_undefined_ckr,
@@ -138,6 +139,18 @@ class Classification:
 REFUSED_USES = "_pkcs11_check_refused_uses"
 #: The same for CKR_FUNCTION_NOT_SUPPORTED: the functions that it may be about.
 MISSING_FUNCTIONS = "_pkcs11_check_missing_functions"
+#: The same for a refusal that may be about the size of a key: a `RefusedSize`.
+REFUSED_SIZE = "_pkcs11_check_refused_size"
+
+
+class RefusedSize(NamedTuple):
+    """A refused call with a key of a known size."""
+
+    asked: SizeAsked
+    rv: int
+    #: What an earlier file of the run must not have had accepted.
+    unless_before: tuple[tuple[object, ...], ...]
+
 
 # Global collector for the current test run.
 _records: list[Classification] = []
@@ -274,7 +287,21 @@ def record(rec: Classification) -> None:
         setattr(rec, REFUSED_USES, refused_uses(sys.exc_info()[1]))
     if rec.outcome == "xfail" and not hasattr(rec, MISSING_FUNCTIONS):
         setattr(rec, MISSING_FUNCTIONS, _missing_functions(rec))
+    if rec.outcome == "xfail" and not hasattr(rec, REFUSED_SIZE):
+        setattr(rec, REFUSED_SIZE, _refused_size(rec))
     _records.append(rec)
+
+
+def _refused_size(rec: Classification) -> RefusedSize | None:
+    """The refusal being handled, if ``rec`` is about it and the size of its key is known."""
+    refused = sys.exc_info()[1]
+    if rec.reason != "not_operational" or not isinstance(refused, CkrAssertionError):
+        return None
+    if refused.key_size is None or refused.seen_accepted:
+        return None
+    if rec.actual_ckr not in (None, ckr_name(refused.rv)):
+        return None
+    return RefusedSize(refused.key_size, int(refused.rv), refused.unless_before)
 
 
 def _is_about_a_mechanism(rec: Classification) -> bool:

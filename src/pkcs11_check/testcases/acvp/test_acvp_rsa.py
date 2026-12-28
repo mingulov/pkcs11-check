@@ -156,6 +156,7 @@ def _skip_rsa_public_import_reject(exc: AssertionError, *, mech_name: str) -> No
             "not_operational",
             kind="crypto",
             label=f"{mech_name}:key-import",
+            mechanism=f"CKM_{mech_name}",
             summary=not_operational_reason(
                 f"{mech_name}:key-import",
                 ckr_name(exc.rv),

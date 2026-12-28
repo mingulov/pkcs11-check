@@ -33,7 +33,7 @@ from . import key_login, types_std
 from .api import RawPKCS11
 from .attr_metadata import ATTR_VALUE_TYPES
 from .bootstrap import get_slot_ids, login_user, open_session
-from .ec import named_curve
+from .ec import curve_bits, named_curve
 from .known_state import (
     KeyRules,
     ObjectFacts,
@@ -62,6 +62,7 @@ from .rng_evidence import observe_rng_flag
 from .rv import (
     NO_REASON_RVS,
     CkrAssertionError,
+    SizeAsked,
     ckr_name,
     expect_rv,
     is_refusal,
@@ -820,6 +821,40 @@ def _describe_template(attrs: Mapping[Any, Any]) -> tuple[object, ...]:
     )
 
 
+def size_asked(
+    function: str, mechanism: int | None, *templates: Mapping[Any, Any] | None
+) -> SizeAsked | None:
+    """The size of the key that ``templates`` describe, or None if they do not tell it."""
+    attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
+    curve, bits = attrs.get(CKA_EC_PARAMS), _length_in_bits(attrs)
+    if curve is not None:
+        bits = curve_bits(curve) if isinstance(curve, bytes) else None
+    elif bits is None:
+        prime, prime_bits = attrs.get(CKA_PRIME), attrs.get(CKA_PRIME_BITS)
+        if isinstance(prime, bytes):
+            bits = len(prime.lstrip(b"\0")) * 8
+        elif isinstance(prime_bits, int):
+            bits = prime_bits
+    key_type = attrs.get(CKA_KEY_TYPE)
+    if bits is None:
+        return None
+    return SizeAsked(function, mechanism, key_type if isinstance(key_type, int) else None, bits)
+
+
+def _length_in_bits(attrs: Mapping[int, object]) -> int | None:
+    for attr, bits in ((CKA_VALUE_LEN, 8), (CKA_MODULUS_BITS, 1)):
+        given = attrs.get(attr)
+        if isinstance(given, bytes):
+            given = int.from_bytes(given, sys.byteorder)
+        if isinstance(given, int):
+            return given * bits
+    for attr in (CKA_MODULUS, CKA_VALUE):
+        given = attrs.get(attr)
+        if isinstance(given, bytes):
+            return len(given) * 8
+    return None
+
+
 def _attribute_text(attr: int, given: Any) -> str:
     """``attr`` with its value, or only its name if the value may be a secret or is long."""
     name = ATTR_NAMES.get(attr, f"0x{attr:08x}")
@@ -846,6 +881,8 @@ def _expect_made(rv: int, templates: Mapping[str, Mapping[Any, Any] | None], **a
             if attrs
         ]
         exc.add_note(ASKED_FOR + "; ".join(parts))
+        function, mechanism = about["request"][:2]
+        exc.key_size = size_asked(function, mechanism, *templates.values())
         raise
 
 
@@ -961,6 +998,7 @@ def _expect_created(rv: int, session: int, attrs: Mapping[Any, Any], sent: Templ
         if was_given(attrs):
             exc.unless_before = ()
         _set_missing(exc, import_call(session, attrs))  # not about this object, but its kind
+        exc.key_size = size_asked(name, None, attrs)
         raise
     note_object(session, attrs)
     note_object_call(import_call(session, attrs))
@@ -1007,19 +1045,8 @@ def _note_key(
     """
     note_given(*templates)
     attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
-    size: object = None
-    for attr, bits in ((CKA_MODULUS_BITS, 1), (CKA_VALUE_LEN, 8)):
-        given = attrs.get(attr)
-        if isinstance(given, bytes):
-            given = int.from_bytes(given, sys.byteorder)
-        if isinstance(given, int):
-            size = given * bits
-    for attr in (CKA_MODULUS, CKA_VALUE):
-        given = attrs.get(attr)
-        if size is None and isinstance(given, bytes):
-            size = len(given) * 8
-    if CKA_EC_PARAMS in attrs:
-        size = None  # the curve says it, for both keys of a pair
+    # The curve says it, for both keys of a pair.
+    size = None if CKA_EC_PARAMS in attrs else _length_in_bits(attrs)
     exponent = attrs.get(CKA_PUBLIC_EXPONENT)
     if isinstance(exponent, bytes):
         exponent = int.from_bytes(exponent, "big")

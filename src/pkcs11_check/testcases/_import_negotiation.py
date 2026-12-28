@@ -512,7 +512,7 @@ def create_object_negotiated(
     full list (same templates at indexes 0..N), and a cached dropped-winner
     index falls outside the preserved range, so the range guard re-learns.
     """
-    from pkcs11_check.raw.recipes import create_object, describe_import
+    from pkcs11_check.raw.recipes import create_object, describe_import, size_asked
     from pkcs11_check.testcases._negotiation import negotiate_request
 
     base = dict(attrs)
@@ -528,6 +528,7 @@ def create_object_negotiated(
             refused = RefusedImportError(rs.refused_imports[sized][0], purpose, remembered=True)
             same = () if base.get(CKA_TOKEN) else (describe_import(rs.sh, base),)
             refused.unless_before = (*same, *_UNLESS_TAKEN.get(sized, ()))
+            refused.key_size = size_asked("C_CreateObject", None, base)
             note_refused_object(rs.sh, base)
             raise refused
         order = [0, *sorted({i for i in _IMPORT_SHAPE_WINNERS.values() if 0 < i < len(forms)})]
@@ -609,6 +610,7 @@ def create_object_negotiated(
                 _remember_refusal(rs, type_key, forms, exc.rv)
         refused = RefusedImportError(exc.rv, purpose, given_up=given_up)
         refused.accepted_before, refused.unless_before = stopped, unless
+        refused.key_size = exc.key_size
         if sized:
             _UNLESS_TAKEN[sized] = unless
         raise refused from exc

@@ -517,7 +517,9 @@ class Refusal:
         """The error for a test that needs the object."""
         if self.sent:
             return self.exc
-        return RefusedImportError(self.rv, f"import of {self.kind}", remembered=True)
+        again = RefusedImportError(self.rv, f"import of {self.kind}", remembered=True)
+        again.key_size = self.exc.key_size
+        return again
 
 
 #: Some mechanisms of each key type: a token that lists none of them has no use for such keys.

@@ -17,8 +17,10 @@ import pytest
 
 from pkcs11_check.classification import (
     MISSING_FUNCTIONS,
+    REFUSED_SIZE,
     REFUSED_USES,
     Classification,
+    RefusedSize,
     record_as,
 )
 from pkcs11_check.core.missing_functions import tag
@@ -27,11 +29,13 @@ from pkcs11_check.raw.api import ckm_name, mechanism_flag_name
 from pkcs11_check.raw.probe_lines import take_only
 from pkcs11_check.raw.rv import (
     ABOUT_OBJECTS,
+    ASSUMED_NEW,
     ASSUMED_UNUSED,
     Asked,
     CkrAssertionError,
     Kind,
     ObjectCall,
+    SizeAsked,
     ckr_name,
     ever_accepted,
     is_refusal,
@@ -68,6 +72,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases import _parameter_sets
+from pkcs11_check.testcases._announced_sizes import may_be_about_the_size
 from pkcs11_check.testcases._import_negotiation import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     RefusedImportError,
@@ -152,6 +157,9 @@ _GENERATES_KEY = frozenset({"C_GenerateKey", "C_GenerateKeyPair"})
 Verdict = tuple[Literal["skip", "xfail"], str]
 #: Whether the token sets a flag for a mechanism, or None if that is not known.
 HasFlag = Callable[[int, int], bool | None]
+#: Why the token never offered a key of this size, for the named mechanism if there is one. None
+#: if it did, or if that is not known. See `_announced_sizes`.
+NeverOffered = Callable[[SizeAsked, str | None], str | None]
 
 
 def is_clean_refusal(exc: BaseException) -> bool:
@@ -319,6 +327,25 @@ def refused_without_flag(record: Classification | None, has_flag: HasFlag) -> st
     return "; ".join(reasons) or None
 
 
+def refused_size_never_offered(
+    record: Classification | None, never_offered: NeverOffered
+) -> str | None:
+    """The reason of a skip after a test gave an expected failure ``record`` for a key size.
+
+    None if the token announces the size. Only for a refusal that the test calls "advertised but
+    not operational": a test that wants a refusal of the size may expect one certain code.
+    """
+    refused: RefusedSize | None = getattr(record, REFUSED_SIZE, None)
+    if record is None or refused is None:
+        return None
+    if not may_be_about_the_size(refused.asked.function, refused.rv):
+        return None
+    text = never_offered(refused.asked, record.mechanism)
+    if text is not None:
+        note_request(ASSUMED_NEW, *refused.unless_before)
+    return text
+
+
 def refused_without_function(record: Classification | None) -> str | None:
     """The reason of a skip after a test gave an expected failure ``record`` for a missing function.
 
@@ -338,6 +365,7 @@ def judge(
     exc: BaseException,
     offers: Callable[[int], bool | None],
     has_flag: HasFlag = lambda _mechanism, _flag: None,
+    never_offered: NeverOffered = lambda _asked, _named: None,
 ) -> Verdict | None:
     """Return the verdict and its text, or None if ``exc`` must stay a failure.
 
@@ -347,6 +375,9 @@ def judge(
         return None
     if (absent := _parameter_sets.skip_reason(exc)) is not None:
         return "skip", absent
+    if exc.key_size is not None and may_be_about_the_size(exc.key_size.function, exc.rv):
+        if (other_sizes := never_offered(exc.key_size, None)) is not None:
+            return "skip", other_sizes
     if exc.operation == "C_CreateObject" and exc.rv != CKR_FUNCTION_NOT_SUPPORTED:
         return _refused_import(exc)
     function, code = exc.called or exc.operation, int(exc.rv)
@@ -470,6 +501,7 @@ def refused_call_line(
         "flagged": flagged,
         "key_made_by": getattr(exc, "key_made_by", None),
         "missing": exc.missing,
+        "key_size": exc.key_size,
     }
     return REFUSED_CALL_MARKER + json.dumps(facts)
 
@@ -489,6 +521,8 @@ def refused_call_from(stdout: str) -> CkrAssertionError | None:
     else:
         # The key of the probe is unknown here, so only a mechanism as a whole can contradict.
         exc.accepted_before = was_accepted(Asked(function, mechanism, (_ANOTHER_PROCESS,)), rv)
+    if isinstance(size := facts.get("key_size"), list) and len(size) == len(SizeAsked._fields):
+        exc.key_size = SizeAsked._make(size)
     setattr(exc, "offered", facts.get("offered"))
     setattr(exc, "flagged", facts.get("flagged"))
     setattr(exc, "key_made_by", facts.get("key_made_by"))
