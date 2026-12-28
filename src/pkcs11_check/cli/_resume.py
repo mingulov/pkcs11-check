@@ -68,6 +68,17 @@ def why_not_the_saved_run(
     )
 
 
+def as_saved(units: Sequence[str], saved: Sequence[str]) -> list[str]:
+    """``units`` in the order and with the spelling of the saved run.
+
+    The state file names each unit as the first command did, for example with a relative path.
+    """
+    spelling = {name: unit for unit in saved for name in _absolute([unit])}
+    place = {unit: number for number, unit in enumerate(saved)}
+    named = [spelling.get(name, unit) for unit in units for name in _absolute([unit])]
+    return sorted(named, key=lambda unit: place.get(unit, len(place)))
+
+
 def _of_another_installation(
     state: FileRunState, now: Mapping[str, Any], tests: Path
 ) -> str | None:

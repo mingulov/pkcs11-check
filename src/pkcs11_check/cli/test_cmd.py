@@ -39,7 +39,7 @@ from pkcs11_check.cli._choices import (
 )
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._first_failure import NoteTests, StopAtFirstFailure, stopped_text
-from pkcs11_check.cli._resume import choice_of_run, why_not_the_saved_run
+from pkcs11_check.cli._resume import as_saved, choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli._second_token import SecondToken
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
@@ -7814,6 +7814,8 @@ def test_command(
                             collected_out=explicit_collected,
                             skips_out=explicit_skips,
                         )
+                    if saved_run is not None:
+                        units = as_saved(units, saved_run.units)
                     if explicit_collected is not None:
                         collected_items = explicit_collected
                         collection_skips = explicit_skips

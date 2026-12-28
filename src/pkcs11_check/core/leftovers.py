@@ -147,9 +147,17 @@ def _remove(
         return replace(
             found, state=State.REFUSED, detail=f"C_DestroyObject returned {ckr_name(rv)}"
         )
-    if result.label_of(raw, session, handle)[0] == label:
+    # Only an invalid handle shows that the object is gone. An object may also hide its label
+    # from now on, and some modules answer with another code; then a search decides.
+    if read_with_code(raw, session, handle, CKA_LABEL)[0] != CKR_OBJECT_HANDLE_INVALID and (
+        handle in _token_objects(raw, session)
+    ):
         return replace(found, state=State.STILL_THERE, detail="C_DestroyObject returned CKR_OK")
     return replace(found, state=State.REMOVED)
+
+
+def _token_objects(raw: Any, session: int) -> list[int]:
+    return find_objects_exhaustive(raw, session, template(attr_bool(CKA_TOKEN, True)))
 
 
 def look(
@@ -165,9 +173,7 @@ def look(
         raise ValueError(f"the prefix must begin with {LABEL_PREFIX}")
     wanted, result = prefix.encode(), Leftovers()
     ours: dict[int, bytes] = {}
-    for handle in dict.fromkeys(
-        find_objects_exhaustive(raw, session, template(attr_bool(CKA_TOKEN, True)))
-    ):
+    for handle in dict.fromkeys(_token_objects(raw, session)):
         label, failure = result.label_of(raw, session, handle)
         if failure:
             continue

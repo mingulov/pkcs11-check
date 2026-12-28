@@ -127,6 +127,17 @@ def test_a_handle_that_names_another_object_now_is_left_alone(label: bytes) -> N
     assert _states(token, remove=True) == [State.CHANGED] and not token.destroyed
 
 
+@pytest.mark.parametrize("keeps", [False, True])
+@pytest.mark.parametrize("code", [ck.CKR_ATTRIBUTE_TYPE_INVALID, ck.CKR_DEVICE_ERROR])
+def test_an_unreadable_label_does_not_show_that_the_object_is_gone(code: int, keeps: bool) -> None:
+    # The questions before are the label twice, the class twice, and the label twice again.
+    token = _Token({1: _OURS}, keeps=keeps, broken_reads=(7, int(code)))
+    (each,) = look(token, 5, remove=True).found
+    assert token.destroyed == [1]
+    assert each.state is (State.STILL_THERE if keeps else State.REMOVED)
+    assert token.searches == 2
+
+
 def test_the_module_is_not_believed() -> None:
     assert _states(_Token({1: _OURS}, keeps=True), remove=True) == [State.STILL_THERE]
     refused = _Token({1: _OURS}, destroy_rv=int(ck.CKR_ACTION_PROHIBITED))
