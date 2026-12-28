@@ -51,10 +51,8 @@ def test_capability_gaps_say_only_what_the_records_say_about_a_call() -> None:
         {"mechanism": "CKM_AES_GCM", "advertised": True, "invoked": False},
         {"mechanism": "CKM_AES_OFB", "advertised": True},
     ]
-    rows = dict(
-        line[2:].split("): ") for line in render_capability_gaps(coverage, [], findings).splitlines()
-        if line.startswith("- ")
-    )  # fmt: skip
+    lines = render_capability_gaps(coverage, [], findings).splitlines()
+    rows = dict(line[2:].split("): ") for line in lines if line.startswith("- "))
     assert rows == {
         "advertised, but no test of this run called it (not a fault of the module) (1": (
             "CKM_AES_CTR"
