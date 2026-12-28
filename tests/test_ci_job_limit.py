@@ -88,3 +88,25 @@ def test_a_failure_does_not_hide_the_result_of_the_job_that_follows() -> None:
     for job, body in waiting.items():
         began = f"needs.{body['needs']}.result != 'skipped'"
         assert body.get("if") == f"${{{{ !cancelled() && {began} }}}}", job
+
+
+def test_macos_starts_only_by_hand_for_a_branch_or_a_pull_request() -> None:
+    """A free macOS machine can take hours, so neither a merge nor a release waits for one."""
+    workflow = _workflow(_WORKFLOWS / "macos.yml")
+    assert set(workflow["on"]) == {"workflow_dispatch"}
+    assert set(workflow["on"]["workflow_dispatch"]["inputs"]) == {"pull_request"}
+    assert workflow["permissions"] == {"contents": "read"}
+    (job,) = workflow["jobs"].values()
+    # Code from a fork must leave nothing behind that a run for `main` uses.
+    with_options = {
+        step.get("uses", "").partition("@")[0]: step.get("with") for step in job["steps"]
+    }
+    assert with_options["astral-sh/setup-uv"] == {"enable-cache": "false"}
+    assert with_options["actions/checkout"]["persist-credentials"] == "false"
+    # The number goes into no command: it only names what is checked out.
+    text = (_WORKFLOWS / "macos.yml").read_text(encoding="utf-8")
+    assert "inputs." not in "".join(step.get("run", "") for step in job["steps"])
+    assert text.count("format('refs/pull/{0}/merge', inputs.pull_request)") == 1
+    for name in _AUTOMATIC:
+        runners = [job.get("runs-on", "") for job in _workflow(_WORKFLOWS / name)["jobs"].values()]
+        assert not [runner for runner in runners if "macos" in runner], name
