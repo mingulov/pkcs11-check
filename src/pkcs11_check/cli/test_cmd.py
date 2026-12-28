@@ -6223,10 +6223,12 @@ def test_command(
         ):
             typer.echo("Error: --expected-failures and run artifacts must be separate", err=True)
             raise typer.Exit(2)
-    from pkcs11_check.cli.fetch_cmd import outdated_data_warning
+    from pkcs11_check.cli.fetch_cmd import missing_data_note, outdated_data_warning
 
     if outdated_data := outdated_data_warning(resolve_data_dir()):
         console.print(f"[yellow]Warning:[/yellow] {escape(outdated_data)}")
+    if missing_data := missing_data_note(resolve_data_dir()):
+        console.print(f"[dim]{escape(missing_data)}[/dim]", soft_wrap=True)
     if _shard_requested:
         from contextlib import closing, nullcontext
 
