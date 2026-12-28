@@ -202,6 +202,9 @@ from pkcs11_check.core._run_units import (
     _TIMEOUT_RETURN_CODE as _TIMEOUT_RETURN_CODE,
 )
 from pkcs11_check.core._run_units import (
+    RECORDS_LOST as RECORDS_LOST,
+)
+from pkcs11_check.core._run_units import (
     UNIT_STATUS_PRIORITY as UNIT_STATUS_PRIORITY,
 )
 from pkcs11_check.core._run_units import (
@@ -1067,9 +1070,10 @@ def mark_cut_records(
     *,
     ran_now: Container[str] = (),
 ) -> list[str]:
-    """Mark the finished units of an earlier run whose saved records are cut or gone.
+    """Mark the units of an earlier run whose saved records are cut or gone.
 
-    What is left of them is reported, but nobody knows what else the tests showed.
+    What is left of them is reported, but nobody knows what else the tests showed. A unit that
+    an interrupt cut off runs again, and it is marked all the same: see `find_lost_records`.
     """
     cut = [
         result.target
@@ -1081,9 +1085,44 @@ def mark_cut_records(
         and result.target not in state.report_records_by_unit
         and not _records_reach_the_end(_report_record_cache_path(state_file, result.target))
     ]
+    lost = [unit for unit, size in state.interrupted.items() if size == RECORDS_LOST]
+    cut = list(dict.fromkeys([*cut, *lost]))
     for unit in cut:
         details[unit] = {**details.get(unit, {}), "incomplete": True}
     return cut
+
+
+def _size_of_records(state_file: Path, unit: str) -> int:
+    try:
+        return _report_record_cache_path(state_file, unit).stat().st_size
+    except OSError:
+        return 0
+
+
+def note_interrupted_units(
+    state: FileRunState, state_file: Path, details: Mapping[str, Mapping[str, Any]]
+) -> None:
+    """Remember how many records there are of each unit that an interrupt cut off.
+
+    Such a unit has no final result, so only its records tell what its tests showed so far.
+    """
+    ended = {result.target for result in state.results if not result.cut_off}
+    state.interrupted = {
+        unit: size
+        for unit, size in state.interrupted.items()
+        if size == RECORDS_LOST or unit not in ended
+    }
+    for unit in state.units:
+        tests_ended = any((details.get(unit, {}).get("counts") or {}).values())
+        if unit not in ended and tests_ended and state.interrupted.get(unit) != RECORDS_LOST:
+            state.interrupted[unit] = _size_of_records(state_file, unit)
+
+
+def find_lost_records(state: FileRunState, state_file: Path) -> None:
+    """At the start of a resumed run: find the units that have fewer records than were saved."""
+    for unit, size in state.interrupted.items():
+        if _size_of_records(state_file, unit) < size:
+            state.interrupted[unit] = RECORDS_LOST
 
 
 def with_interrupted_units(

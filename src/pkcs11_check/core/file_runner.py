@@ -441,7 +441,12 @@ from pkcs11_check.core._unit_details import (
 from pkcs11_check.core._unit_details import (
     _synthetic_file_skip_detail as _synthetic_file_skip_detail,
 )
-from pkcs11_check.core._unit_details import mark_cut_records, with_interrupted_units
+from pkcs11_check.core._unit_details import (
+    find_lost_records,
+    mark_cut_records,
+    note_interrupted_units,
+    with_interrupted_units,
+)
 from pkcs11_check.core._unit_discovery import (
     _collection_args as _collection_args,
 )
@@ -3634,6 +3639,9 @@ def _write_final_reports(
                 cut = mark_cut_records(state, state_file, merged_details, ran_now=executed_units)
                 _say_cut_records(cut, console)
             output_state = with_interrupted_units(output_state, merged_details)
+            note_interrupted_units(state, state_file, merged_details)
+            if state.interrupted:
+                save_run_state(state_file, state)
             if report_config.output_format == "json":
                 _record_output_name(state_file, state, report_config.output_path)
                 results_payload = write_isolated_json_report(
@@ -3716,6 +3724,9 @@ def _write_final_reports(
         if resume:
             cut = mark_cut_records(state, state_file, merged_details, ran_now=executed_units)
             _say_cut_records(cut, console)
+        note_interrupted_units(state, state_file, merged_details)
+        if state.interrupted:
+            save_run_state(state_file, state)
         owner_aliases = _build_report_owner_aliases(
             list(
                 dict.fromkeys(
@@ -4052,6 +4063,8 @@ def _run_isolated_pytest_units_impl(
             and run_module_snapshot is not None
         ):
             state.module_snapshot = run_module_snapshot
+        if previous_state is not None:
+            find_lost_records(state, state_file)
         pending_units = units_remaining_for_resume(units, previous_state)
 
     if on_state_accepted is not None:

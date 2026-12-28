@@ -481,6 +481,44 @@ def test_a_failure_that_was_seen_before_an_interrupt_stays(
     assert after["incomplete"] is False and _named(tmp_path, "failed") == ["test_one"]
 
 
+@pytest.mark.parametrize("damage", ["cut", "gone", "none"])
+@pytest.mark.parametrize("granularity", ["file", "mixed"])
+def test_lost_records_of_a_file_that_an_interrupt_cut_off_are_noticed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, granularity: str, damage: str
+) -> None:
+    """The file runs again and passes, so nothing else would tell that a failure is missing."""
+    first_time = "RAN.read_text().split().count('{}') == 1"
+    _write(
+        tmp_path,
+        "test_a.py",
+        one=f"assert not {first_time.format('one')}, 'seen before the interrupt'",
+        two=f"{first_time.format('two')} and __import__('os')._exit(9)",
+    )
+    real = file_runner._run_outer_tee
+
+    def interrupted(*args: Any, **kwargs: Any) -> Any:
+        real(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(file_runner, "_run_outer_tee", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path, granularity)
+    monkeypatch.setattr(file_runner, "_run_outer_tee", real)
+    cache = _report_record_cache_path(tmp_path / "state.json", str(tmp_path / "suite/test_a.py"))
+    assert cache.exists()
+    if damage == "cut":
+        cache.write_bytes(cache.read_bytes()[: cache.stat().st_size // 4])
+    elif damage == "gone":
+        cache.unlink()
+
+    for _again_and_again in range(2):  # it stays known
+        output = _run(tmp_path, granularity, resume=True)
+        summary = _results(tmp_path)["summary"]
+        assert summary["incomplete"] is (damage != "none"), output
+        assert ("saved test records of test_a.py" in output) is (damage != "none"), output
+        assert summary["failed"] == (damage == "none")
+
+
 def test_an_interrupted_run_does_not_show_results_of_the_run_before_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
