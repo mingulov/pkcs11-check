@@ -295,8 +295,8 @@ def test_a_pin_that_the_module_prints_is_not_shown(
             call()
     else:
         assert call() == ending
-    shown = capfd.readouterr()
-    assert (shown.out, shown.err) == ("module: C_Login(<redacted>)\n", "error: <redacted>\n")
+    shown = [text.replace("\r\n", "\n") for text in capfd.readouterr()]  # Windows adds the \r
+    assert shown == ["module: C_Login(<redacted>)\n", "error: <redacted>\n"]
 
 
 def test_the_command_hides_its_pin(command: Any, monkeypatch: pytest.MonkeyPatch) -> None:
