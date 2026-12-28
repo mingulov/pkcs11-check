@@ -17,8 +17,10 @@ import pytest
 from rich.console import Console
 
 from pkcs11_check.core import file_runner
+from pkcs11_check.core._report_records import _report_record_cache_path
 from pkcs11_check.core._run_state import load_run_state, save_run_state
 from pkcs11_check.core._run_units import FileRunState, IsolatedReportConfig
+from pkcs11_check.core._unit_details import _resume_exit_code
 from pkcs11_check.core._unit_discovery import discover_pytest_units
 from pkcs11_check.core._unit_tests import culprit_entries, remember_dead_tests
 from tests._child_crash import CRASH
@@ -441,3 +443,106 @@ def test_the_test_that_an_interrupt_cut_off_is_listed(
         assert (results["summary"]["passed"], results["summary"]["crashed"]) == (1, 1)
         left = [name.partition("::")[2] for name in results["unfinished_tests"]]
         assert sorted(left) == ["test_four", "test_three"]
+
+
+@pytest.mark.parametrize("granularity", ["file", "mixed"])
+def test_a_failure_that_was_seen_before_an_interrupt_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, granularity: str
+) -> None:
+    """After --resume the whole file runs again, and its first test passes then."""
+    first_time = "RAN.read_text().split().count('{}') == 1"
+    _write(
+        tmp_path,
+        "test_a.py",
+        one=f"assert not {first_time.format('one')}, 'seen before the interrupt'",
+        two=f"{first_time.format('two')} and __import__('os')._exit(9)",
+        three="pass",
+    )
+    real = file_runner._run_outer_tee
+
+    def interrupted(*args: Any, **kwargs: Any) -> Any:
+        real(*args, **kwargs)  # the file ends in its second test, as if it was killed there
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(file_runner, "_run_outer_tee", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path, granularity)
+    (unit,) = _results(tmp_path)["units"]
+    before = _results(tmp_path)["summary"]
+    assert unit["status"] == "failed" and unit["incomplete"] is True
+    assert (before["failed"], before["passed"], before["total"]) == (1, 0, 1), before
+    assert before["incomplete"] is True and _named(tmp_path, "failed") == ["test_one"]
+    assert _resume_exit_code(tmp_path / "state.json", 2) == 1
+    monkeypatch.setattr(file_runner, "_run_outer_tee", real)
+    _run(tmp_path, granularity, resume=True)
+    assert _ran(tmp_path) == ["one", "two", "one", "two", "three"]
+    after = _results(tmp_path)["summary"]
+    assert (after["failed"], after["passed"], after["total"]) == (1, 2, 3), after
+    assert after["incomplete"] is False and _named(tmp_path, "failed") == ["test_one"]
+
+
+def test_an_interrupted_run_does_not_show_results_of_the_run_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path, "test_a.py", one="pass")
+    _write(tmp_path, "test_b.py", two="assert False")
+    _run(tmp_path, "file")
+    assert _named(tmp_path, "failed") == ["test_two"]
+
+    def interrupted(*_args: Any, **_kwargs: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(file_runner, "_run_outer_tee", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path, "file")
+    assert _results(tmp_path)["summary"]["total"] == 0
+    assert _named(tmp_path, "failed") == []
+    assert _resume_exit_code(tmp_path / "state.json", 2) == 2
+
+
+@pytest.mark.parametrize(
+    ("damage", "passed", "incomplete"),
+    [("cut", 0, True), ("no records", 0, True), ("only the cache", 1, False), ("none", 1, False)],
+)
+@pytest.mark.parametrize("rest", [False, True], ids=["nothing-left", "a-file-left"])
+def test_a_resumed_run_with_cut_records_is_incomplete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    damage: str,
+    passed: int,
+    incomplete: bool,
+    rest: bool,
+) -> None:
+    _write(tmp_path, "test_a.py", one="assert False", two="pass")
+    if rest:
+        _write(tmp_path, "test_b.py", three="pass")
+        real, calls = file_runner._run_outer_tee, []
+
+        def interrupted_in_the_second_file(*args: Any, **kwargs: Any) -> Any:
+            if calls:
+                raise KeyboardInterrupt
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(file_runner, "_run_outer_tee", interrupted_in_the_second_file)
+        with pytest.raises(KeyboardInterrupt):
+            _run(tmp_path, "file")
+        monkeypatch.setattr(file_runner, "_run_outer_tee", real)
+    else:
+        _run(tmp_path, "file")
+    state = load_run_state(tmp_path / "state.json")
+    assert state is not None
+    cache = _report_record_cache_path(tmp_path / "state.json", state.units[0])
+    text = cache.read_text(encoding="utf-8")
+    if damage == "cut":
+        cache.write_text(text[: text.index('test_two"') + 30], encoding="utf-8")
+    elif damage != "none":
+        cache.unlink()
+    if damage == "no records":
+        (tmp_path / "report.jsonl").unlink()
+
+    output = _run(tmp_path, "file", resume=True)
+
+    summary = _results(tmp_path)["summary"]
+    assert (summary["passed"], summary["incomplete"]) == (passed + rest, incomplete), output
+    assert ("saved test records" in output and "test_a.py" in output) is incomplete, output

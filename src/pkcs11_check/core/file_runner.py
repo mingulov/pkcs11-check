@@ -441,6 +441,7 @@ from pkcs11_check.core._unit_details import (
 from pkcs11_check.core._unit_details import (
     _synthetic_file_skip_detail as _synthetic_file_skip_detail,
 )
+from pkcs11_check.core._unit_details import mark_cut_records, with_interrupted_units
 from pkcs11_check.core._unit_discovery import (
     _collection_args as _collection_args,
 )
@@ -2077,7 +2078,10 @@ def _run_subprocess_tee(
         # (the branch above). A self-exit 124 is upgraded to a timeout by the
         # caller only with positive watchdog evidence, never here.
         timed_out = False
-        if proc.returncode not in {0, 1, 5}:
+        log = _report_log_of(cmd)
+        if proc.returncode not in {0, 1, 5} or (
+            log is not None and not _finished_with(log, proc.returncode)
+        ):
             # F-022: abnormal exits (crash, abrupt self-exit) contain the group
             # so stragglers cannot hold sessions or token state across units.
             # Clean exits are left alone. Best-effort: the child is reaped.
@@ -2254,6 +2258,12 @@ def _device_gone_file(folder: str, worker: str) -> Path:
     return Path(folder, f"device-gone-{worker}")
 
 
+def _report_log_of(cmd: Sequence[str]) -> Path | None:
+    """The report log that a command of pytest writes."""
+    place = cmd.index("--report-log") + 1 if "--report-log" in cmd else len(cmd)
+    return Path(cmd[place]) if place < len(cmd) else None
+
+
 def _finished_with(log: Path, returncode: int) -> bool:
     """Whether the last session in the log finished with this code: the usual case, and quick."""
     last = b""
@@ -2387,13 +2397,9 @@ def _run_outer_tee(
     if _shard_binding_ctx is not None:
         _apply_shard_allowlist_env(env, _shard_binding_ctx, target, alone=alone)
     # FW2: per-attempt cleanup-evidence sidecar next to the report log.
-    report_path: Path | None = None
-    if "--report-log" in cmd:
-        _rl_index = cmd.index("--report-log") + 1
-        if _rl_index < len(cmd):
-            report_path = Path(cmd[_rl_index])
-            env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(report_path))
-            env[PROGRESS_ENV] = str(progress_file_for(report_path))
+    if (report_path := _report_log_of(cmd)) is not None:
+        env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(report_path))
+        env[PROGRESS_ENV] = str(progress_file_for(report_path))
     else:
         env.pop(CLEANUP_EVIDENCE_ENV, None)
         env.pop(PROGRESS_ENV, None)
@@ -3232,6 +3238,7 @@ def _exit_code_for_no_pending_units(
             inline_records_by_unit=inline_report_records_by_unit,
         )
         restore_deaths(state, merged_details)
+        _say_cut_records(mark_cut_records(state, state_file, merged_details), console)
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details)
         # 039: snapshot the publication set BEFORE the first write below
         # (JSON arms only -- other formats keep today's raw behavior).
@@ -3368,6 +3375,7 @@ def _exit_code_for_no_pending_units(
             inline_records_by_unit=inline_report_records_by_unit,
         )
         restore_deaths(state, merged_details)
+        _say_cut_records(mark_cut_records(state, state_file, merged_details), console)
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details)
         owner_aliases = _build_report_owner_aliases(
             list(
@@ -3405,6 +3413,17 @@ def _exit_code_for_no_pending_units(
         else:
             console.print("[green]Nothing to do[/green] - all isolated units already completed.")
     return resume_exit_code
+
+
+def _say_cut_records(units: Sequence[str], console: Console) -> None:
+    if units:
+        names = ", ".join(escape(Path(unit.partition("::")[0]).name) for unit in units[:5])
+        more = f" and {len(units) - 5} more" if len(units) > 5 else ""
+        console.print(
+            f"[red]INCOMPLETE[/red] the saved test records of {names}{more} are cut or gone, so "
+            "results are missing. Run without --resume to test again.",
+            soft_wrap=True,
+        )
 
 
 def _print_end_of_run(
@@ -3611,6 +3630,10 @@ def _write_final_reports(
                     per_unit_details,
                 )
             restore_deaths(state, merged_details, executed_units)
+            if resume:
+                cut = mark_cut_records(state, state_file, merged_details, ran_now=executed_units)
+                _say_cut_records(cut, console)
+            output_state = with_interrupted_units(output_state, merged_details)
             if report_config.output_format == "json":
                 _record_output_name(state_file, state, report_config.output_path)
                 results_payload = write_isolated_json_report(
@@ -3690,6 +3713,9 @@ def _write_final_reports(
             per_unit_details,
         )
         restore_deaths(state, merged_details, executed_units)
+        if resume:
+            cut = mark_cut_records(state, state_file, merged_details, ran_now=executed_units)
+            _say_cut_records(cut, console)
         owner_aliases = _build_report_owner_aliases(
             list(
                 dict.fromkeys(
@@ -4290,6 +4316,7 @@ def _run_isolated_pytest_units_impl(
             detail: dict[str, Any] | None,
             left_out: set[str],
             *,
+            status: str = "crashed",
             returncode: int,
             duration_s: float,
             verified: bool,
@@ -4302,7 +4329,7 @@ def _run_isolated_pytest_units_impl(
                 state,
                 FileRunResult(
                     target=unit,
-                    status="crashed",
+                    status=status,
                     returncode=returncode,
                     duration_s=duration_s,
                     completion_verified=verified,
@@ -4610,6 +4637,17 @@ def _run_isolated_pytest_units_impl(
                             stdout=captured_stdout,
                             stderr=captured_stderr,
                         )
+                except (KeyboardInterrupt, WorkerStoppedError):
+                    # The unit runs again after --resume, but what its tests showed stays.
+                    if unit_jsonl_path is not None:
+                        earlier = [prior_cache_snapshot] if prior_cache_snapshot is not None else []
+                        _write_unit_report_record_cache_from_jsonl_paths(
+                            state_file, unit, [*earlier, unit_jsonl_path]
+                        )
+                        seen = _analyze_report_jsonl(unit_jsonl_path)[0]
+                        if seen is not None:
+                            per_unit_details[unit] = {**seen, "incomplete": True}
+                    raise
                 except subprocess.TimeoutExpired as exc:
                     duration_s = time.monotonic() - start
                     captured_stdout, captured_stderr = _timeout_output(exc)
@@ -4912,9 +4950,7 @@ def _run_isolated_pytest_units_impl(
                                             )
                                         ],
                                     )
-                                if iter_status == "crashed" and to_crash_count.reached(
-                                    max_crashes_per_file
-                                ):
+                                if to_crash_count.reached(max_crashes_per_file):
                                     if run_rest_alone(unit, to_deselect, to_deaths_alone):
                                         escalate = to_past_limit = True
                                         break
@@ -4922,6 +4958,7 @@ def _run_isolated_pytest_units_impl(
                                         to_crash_count,
                                         _ensure_timeout_recorded(to_accum_detail, unit),
                                         to_deselect,
+                                        status=iter_status,
                                         returncode=iter_returncode,
                                         duration_s=duration_s + total_retry_dur,
                                         verified=all_confirmation_completion_verified,

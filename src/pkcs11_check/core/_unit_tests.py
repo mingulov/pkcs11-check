@@ -77,7 +77,7 @@ class DeathCount:
     def text(self, limit: int) -> str:
         """What reached the limit."""
         if self.own >= limit:
-            return f"{self.own} confirmed crashes"
+            return f"{self.own} confirmed crashes and timeouts"
         return f"{self.killed} processes killed from outside"
 
     def progress(self, limit: int) -> str:
@@ -399,8 +399,9 @@ def name_dead_test(
     a single test that ran alone keeps its result.
     """
     nodeid = running_test(iter_report_log_records(log)) if log is not None else None
-    if (nodeid is None and not closing) or (nodeid is not None and "::" in unit):
-        return
+    alone = nodeid is not None and name_in_file(nodeid) == name_in_file(unit)
+    if alone or (nodeid is None and not closing):
+        return  # the report names the unit itself
     verb, _, cause = death_words(died, returncode)
     entry = {
         "nodeid": nodeid,

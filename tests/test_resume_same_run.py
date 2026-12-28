@@ -88,6 +88,22 @@ def test_without_files_it_continues_the_saved_run(run: Any, tmp_path: Path) -> N
     assert (summary["passed"], summary["failed"], summary["total"]) == (1, 1, 2)
 
 
+@pytest.mark.parametrize("again", [[], ["test_bad.py", "test_good.py"], ["absolute"]])
+@pytest.mark.parametrize("isolation", ["file", "test"])
+def test_it_also_continues_a_run_with_another_isolation(
+    run: Any, tmp_path: Path, isolation: str, again: list[str]
+) -> None:
+    """The saved units have the spelling of the first command, whatever the second one has."""
+    options = ("--isolation", isolation)
+    code, output, _summary = run(*options, "--stop-on-failure", "test_bad.py", "test_good.py")
+    assert code == 1, output
+    if again == ["absolute"]:
+        again = [os.path.join(tmp_path, name) for name in ("test_bad.py", "test_good.py")]
+    code, output, summary = run(*options, "--resume", *again)
+    assert code == 1, output
+    assert (summary["passed"], summary["failed"], summary["total"]) == (1, 1, 2)
+
+
 def test_the_same_files_in_another_order_or_folder_are_the_same_run(
     run: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
