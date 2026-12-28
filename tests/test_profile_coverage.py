@@ -381,6 +381,31 @@ def test_a_wrong_key_is_charged_to_the_function_that_made_it(tmp_path, capsys, e
     assert (said in capsys.readouterr().out) == (ecb == "right")
 
 
+def test_a_run_ends_with_its_result_in_a_few_lines(tmp_path):
+    from pkcs11_check.raw import types_std as ck
+    from pkcs11_check.report.profile_coverage import short_result
+
+    log = tmp_path / "saved.jsonl"
+    ecb, cbc = int(ck.CKM_AES_ECB), int(ck.CKM_AES_CBC)
+    known = _receipt(ecb, "CKM_AES_ECB", operation="C_Encrypt")
+    known["parameters"]["check_method"] = "known_answer"
+    _profile(
+        log,
+        None,
+        known,
+        _with_a_key_of("C_DeriveKey.CKM_TLS_KDF", "mismatch"),
+        _receipt(cbc, "CKM_AES_CBC", operation="C_Encrypt", kind="rejected"),
+    )
+    assert list(short_result(log)) == [
+        "Pairs of a mechanism and an operation: 3 measured, 1 right by an independent check, "
+        "0 right in a round trip only, 1 wrong, 1 refused or rejected",
+        "Wrong results",
+        "  CKM_TLS_KDF CKF_DERIVE: 1 wrong, 0 right, checked through C_Encrypt",
+    ]
+    _profile(log, None, _receipt(int(SHA), "CKM_SHA256", operation="C_GetMechanismInfo"))
+    assert list(short_result(log)) == []
+
+
 def test_an_attribute_can_prove_the_function_that_made_the_object(tmp_path):
     from pkcs11_check.core.characterization.coverage import mechanism_matrix
     from pkcs11_check.raw.types_std import CKM_HKDF_DATA

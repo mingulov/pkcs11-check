@@ -372,6 +372,9 @@ def test_one_process_can_run_a_whole_profile(tmp_path, monkeypatch, crash):
         timeout=240,
     )
     assert done.returncode == int(crash), done.stderr
+    assert done.stdout.splitlines()[-1] == (
+        f"Read all of it: pkcs11-check-report profile --summary --report {run / 'report.jsonl'}"
+    )
     rows = [json.loads(line) for line in (run / "report.jsonl").open(encoding="utf-8")]
     ended = {
         row["nodeid"].rpartition("::")[2]: row

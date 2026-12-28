@@ -5,11 +5,18 @@ from __future__ import annotations
 import json
 from collections import Counter, defaultdict
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core.characterization.choices import module_choices
-from pkcs11_check.core.characterization.coverage import Profiles, Records
+from pkcs11_check.core.characterization.coverage import (
+    Profiles,
+    Records,
+    coverage_summary,
+    mechanism_matrix,
+)
 from pkcs11_check.core.characterization.fields import describe_fields
+from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.core.characterization.validation import mechanism_text
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.raw.rv import ckr_name
@@ -86,6 +93,33 @@ def _summary_cell(cell: dict[str, Any] | None) -> str:
     return ", ".join(entries) + partial
 
 
+def _wrong_results(data: dict[str, Any]) -> Iterator[str]:
+    if data["wrong_results"]:
+        yield "Wrong results"
+    for pair in data["wrong_results"]:
+        through = ", ".join(pair["checked_through"])
+        yield (
+            f"  {mechanism_text(pair['mechanism_id'])} {pair['flag']}: "
+            f"{pair['mismatch']} wrong, {pair['match']} right"
+            + (f", checked through {through}" if through else "")
+        )
+
+
+def short_result(report: Path) -> Iterator[str]:
+    """What a run measured, in a few lines for its end; nothing if it measured no operation."""
+    profiles = {"run": profile_report(report)}
+    data = coverage_summary(profiles, mechanism_matrix(profiles))["run"]
+    pairs = data["operation_pairs"]
+    if pairs["measured"]:
+        yield (
+            f"Pairs of a mechanism and an operation: {pairs['measured']} measured, "
+            f"{pairs['independently_matched']} right by an independent check, "
+            f"{pairs['round_trip_only']} right in a round trip only, "
+            f"{pairs['mismatched']} wrong, {pairs['refused_or_rejected']} refused or rejected"
+        )
+    yield from _wrong_results(data)
+
+
 def overview(
     profiles: Profiles,
     summaries: dict[str, Any],
@@ -122,15 +156,7 @@ def overview(
                 f"{pairs['refused_or_rejected']} refused or rejected, "
                 f"{pairs['partial']} with partial receipts. Categories can overlap."
             )
-        if wrong := data["wrong_results"]:
-            yield "  Wrong results"
-            for pair in wrong:
-                through = ", ".join(pair["checked_through"])
-                yield (
-                    f"    {mechanism_text(pair['mechanism_id'])} {pair['flag']}: "
-                    f"{pair['mismatch']} wrong, {pair['match']} right"
-                    + (f", checked through {through}" if through else "")
-                )
+        yield from (f"  {line}" for line in _wrong_results(data))
         reasons = Counter(a["admission"]["reason"] for a in view["attempts"] if a.get("admission"))
         reasons.update(
             # The module refused the test key, so the operation itself was never called.

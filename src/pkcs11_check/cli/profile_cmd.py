@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -100,9 +101,22 @@ def _end(out: Path, planned: dict[str, Any], cases: list[_Case]) -> bool:
             "Planned selection is unbound; inspect the retained native report directly.",
             err=True,
         )
-    typer.echo(f"Provider Behavior Profile report input: {report}")
     _explain_unseen(report, cases)
+    _show_result(report)
     return bound
+
+
+def _show_result(report: Path) -> None:
+    from pkcs11_check.report.profile_coverage import short_result
+
+    try:
+        for line in short_result(report):
+            typer.echo(line)
+    except (OSError, ValueError):
+        typer.echo("The native report could not be summarized.", err=True)
+    typer.echo(
+        f"Read all of it: pkcs11-check-report profile --summary --report {shlex.quote(str(report))}"
+    )
 
 
 def _cut_off(
