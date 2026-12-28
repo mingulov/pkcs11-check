@@ -243,6 +243,10 @@ Missing shards and unstarted cases are not provider refusals.
   result does not count for the other call as long as the same report shows it to be
   right elsewhere and never wrong. Otherwise it counts for the other call only,
   because the key can be right then.
+- A round trip checks two calls: the module signs and then verifies its own
+  signature, for example. If it is right, it counts for both. If it is wrong, it
+  counts for the signature only when the report shows by an independent check that
+  the module verifies correctly. Otherwise it counts for the verification.
 - `coverage[LABEL].wrong_results` lists each pair with a completed mismatch: the
   mechanism, the operation flag, how many results were wrong and right, and
   `checked_through`. `--summary` shows it under "Wrong results".
