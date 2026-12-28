@@ -145,7 +145,7 @@ class TestCreateObjectErrors:
                 actual=rv,
                 summary="Should have rejected template without CKA_CLASS",
             )
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(rs, rv, own, asked="C_CreateObject without CKA_CLASS")
         assert_no_module_fault(rv, "C_CreateObject:missing-class", of_bad_request=True)
         classify_negative_rv(
             rv, TEMPLATE_ERRORS, label="C_CreateObject:missing-class", operation="C_CreateObject"
@@ -165,7 +165,7 @@ class TestCreateObjectErrors:
         else:
             destroy_quietly(rs.raw, rs.sh, handle)
             rv = int(CKR_OK)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(rs, rv, own, asked="C_CreateObject of a secret key without CKA_KEY_TYPE")
         classify_negative_rv(rv, TEMPLATE_ERRORS, label=label, operation="C_CreateObject")
         require_import(rs, rv, aes_key(rs), "AES key")
 
@@ -189,7 +189,7 @@ class TestCreateObjectErrors:
                 actual=rv,
                 summary="Should have rejected invalid CKA_CLASS value",
             )
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(rs, rv, own, asked="C_CreateObject with CKA_CLASS 0xdeadbeef")
         assert_no_module_fault(rv, "C_CreateObject:invalid-class-value", of_bad_request=True)
         classify_negative_rv(
             rv,
@@ -215,7 +215,9 @@ class TestCreateObjectErrors:
             # Some modules ignore KEY_TYPE on DATA - acceptable
             destroy_quietly(rs.raw, rs.sh, handle.value)
         else:
-            fail_if_left_over(rs, rv, own)
+            fail_if_left_over(
+                rs, rv, own, asked="C_CreateObject of a data object with CKA_KEY_TYPE"
+            )
             assert_no_module_fault(
                 rv, "C_CreateObject:conflicting-class-key-type", of_bad_request=True
             )
@@ -241,7 +243,7 @@ class TestCreateObjectErrors:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(rs, rv, own, asked="C_CreateObject with a CKA_TOKEN of CK_ULONG size")
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -275,7 +277,9 @@ class TestCreateObjectErrors:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(
+            rs, rv, own, asked=f"C_CreateObject with a CKA_CLASS of a wrong length ({case_name})"
+        )
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -311,7 +315,9 @@ class TestCreateObjectErrors:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(
+            rs, rv, own, asked=f"C_CreateObject with a CKA_KEY_TYPE of a wrong length ({case_name})"
+        )
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -340,7 +346,9 @@ class TestCreateObjectErrors:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(
+            rs, rv, own, asked="C_CreateObject with a length but no data for CKA_ALLOWED_MECHANISMS"
+        )
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -370,7 +378,9 @@ class TestCreateObjectErrors:
         handle = CK_OBJECT_HANDLE(0)
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv != CKR_OK:
-            fail_if_left_over(rs, rv, own)
+            fail_if_left_over(
+                rs, rv, own, asked="C_CreateObject with an empty CKA_ALLOWED_MECHANISMS"
+            )
             classify_negative_rv(
                 rv,
                 TEMPLATE_ERRORS,
@@ -445,7 +455,9 @@ class TestCreateObjectErrors:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(
+            rs, rv, own, asked="C_CreateObject of an RSA public key without CKA_MODULUS"
+        )
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -476,7 +488,9 @@ class TestCreateObjectErrors:
         rv = rs.raw.C_CreateObject(rs.sh, tmpl.ptr, tmpl.count, byref(handle))
         if rv == CKR_OK:
             destroy_quietly(rs.raw, rs.sh, handle.value)
-        fail_if_left_over(rs, rv, own)
+        fail_if_left_over(
+            rs, rv, own, asked="C_CreateObject of an RSA public key without CKA_PUBLIC_EXPONENT"
+        )
         classify_negative_rv(
             rv,
             TEMPLATE_ERRORS,
@@ -772,7 +786,13 @@ class TestCopyObjectErrors:
             )
             if rv == CKR_OK:
                 destroy_quietly(rs.raw, rs.sh, new_handle.value)
-            fail_if_left_over(rs, rv, own, function="C_CopyObject")
+            fail_if_left_over(
+                rs,
+                rv,
+                own,
+                asked="C_CopyObject with a CKA_TOKEN of CK_ULONG size",
+                function="C_CopyObject",
+            )
             classify_negative_rv(
                 rv,
                 TEMPLATE_ERRORS,

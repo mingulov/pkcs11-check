@@ -506,11 +506,12 @@ class TestMultipartSign:
                         exc, rs, probe_key=f"{entry.mech_name}:multipart-verify"
                     ):
                         return
-                if not ok_single or not ok_multi:
+                signed = {"in one call": ok_single, "in several parts": ok_multi}
+                if wrong := " and that made ".join(how for how, ok in signed.items() if not ok):
                     fail_as(
                         "wrong_result",
                         kind="crypto",
-                        label="multipart or one-shot signature failed to verify",
+                        label=f"C_Verify refused the signature that C_Sign made {wrong}",
                         operation="C_Sign",
                         mechanism=mech_name,
                     )

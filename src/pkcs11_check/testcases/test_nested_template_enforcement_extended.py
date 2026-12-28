@@ -169,7 +169,7 @@ def _skip_if_template_is_refused(rv: int, attribute: str, operation: str) -> Non
     if rv in _TEMPLATE_ATTR_SETUP_REJECT_RVS:
         skip_refused(
             rv,
-            f"{attribute} not supported by {operation}: {ckr_name(rv)}",
+            f"{operation} refused a template with {attribute}: {ckr_name(rv)}",
             label=f"{operation} with {attribute}",
             operation=operation,
         )

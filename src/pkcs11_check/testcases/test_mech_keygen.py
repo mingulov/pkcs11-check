@@ -325,7 +325,8 @@ class TestGeneratedKeyBytes:
             if rv != CKR_OK and not values:
                 skip_refused(
                     rv,
-                    f"{name} makes no key whose value may be read ({ckr_name(rv)}), {unread}",
+                    f"C_GenerateKey with {name} refused CKA_SENSITIVE false and CKA_EXTRACTABLE "
+                    f"true ({ckr_name(rv)}), {unread}",
                     label=f"{name}: a key whose value may be read",
                     operation="C_GenerateKey",
                     mechanism=name,

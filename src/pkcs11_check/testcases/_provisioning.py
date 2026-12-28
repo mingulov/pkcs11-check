@@ -2570,7 +2570,7 @@ def _stop_without(
         refused = profile.refusals(obj_class)
         answers = dict.fromkeys([str(refusal), *map(str, refused)])
         several = len({each.kind.key_type for each in refused}) > 1
-        what = "Module prohibits plaintext key import via" if several else "Key refused by"
+        what = "Keys of several types refused by" if several else "Key refused by"
         way = "" if why == _NO_CREATE else f"{why}; "
         reason = f"{way}{what} C_CreateObject [{', '.join(answers)}; create_prohibited]"
     reason += more

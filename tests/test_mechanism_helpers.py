@@ -494,7 +494,9 @@ def test_gen_keypair_for_mech_xfails_when_advertised_keypair_rejects_runtime() -
         keygen_recipe=KeygenRecipe("rsa"),
     )
 
-    with pytest.raises(pytest.xfail.Exception, match="RSA_PKCS_KEY_PAIR_GEN keypair rejected"):
+    with pytest.raises(
+        pytest.xfail.Exception, match="C_GenerateKeyPair with CKM_RSA_PKCS_KEY_PAIR_GEN returned"
+    ):
         helpers.gen_keypair_for_mech(rs, entry, config)
 
     assert len(fake_raw.keypair_calls) == 3  # each size once

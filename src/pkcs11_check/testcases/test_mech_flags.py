@@ -492,8 +492,8 @@ def _assert_not_lie(
                 f"{entry.mech_name} advertises {flag_name} in C_GetMechanismInfo "
                 f"(flags=0x{entry.flags:08x}), but {init_name} returned "
                 f"{_lie_rv_name(retry_rv)} with a valid key and parameters "
-                f"(minimal probe also returned {rv_name}). Module is "
-                "advertising a mechanism it does not actually implement."
+                f"(minimal probe also returned {rv_name}): the flag promises a call that the "
+                "module refuses."
             ),
         )
     if retry_rv == CKR_OK:
