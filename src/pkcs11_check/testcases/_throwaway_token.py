@@ -27,6 +27,7 @@ from pkcs11_check.core.operator_command import without_secrets
 from pkcs11_check.core.target_binding import without_target_binding
 from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._probes.shown_tokens import read_answer
 from pkcs11_check.testcases._shellcmd import shell_invocation
 
 THROWAWAY_MODULE_ENV = "PKCS11_CHECK_THROWAWAY_MODULE"
@@ -180,15 +181,41 @@ def throwaway_token(cap: ThrowawayCapability, *, prefix: str) -> Iterator[Minted
         reset_throwaway_token(minted)
 
 
+def shown_tokens(module_path: str) -> list[str] | None:
+    """The tokens that the module shows now, see ``_probes.shown_tokens``."""
+    result = run_probe("shown_tokens", {"module_path": module_path}, coverage="session")
+    return read_answer(result.returncode, result.stdout)
+
+
+def _skip_if_token_of_the_user(usual: list[str] | None, now: list[str] | None) -> None:
+    """``usual`` are the tokens that the module shows with the configuration of the user."""
+    if usual is None or now is None:
+        why = "the module does not say which tokens it shows"
+    elif set(filter(None, usual)) & set(now) or (now and usual == now):
+        why = "the module shows a token that it also shows without the throwaway configuration"
+    else:
+        return
+    pytest.skip(
+        f"{why}, so this may be your own token, and nothing was sent to it. Check the name in "
+        f"{TOKEN_CONF_ENV_NAME} and what {TOKEN_MINT_CMD_ENV} writes"
+    )
+
+
 @contextlib.contextmanager
 def throwaway_conf_env(cap: ThrowawayCapability, conf_path: str) -> Iterator[None]:
-    """Point the module's config env var at ``conf_path`` (config path only, never a PIN)."""
+    """Point the module's config env var at ``conf_path`` (config path only, never a PIN).
+
+    Skips if the module may still show a token of the user: the name of the variable can have a
+    typing error, and the tests in here initialize the first token and lock its PINs.
+    """
     var = cap.conf_env_var
     had_prev = var in os.environ
     prev = os.environ.get(var)
-    os.environ[var] = conf_path
     try:
         with without_target_binding():  # This is deliberately another token.
+            usual = shown_tokens(cap.module_path)
+            os.environ[var] = conf_path
+            _skip_if_token_of_the_user(usual, shown_tokens(cap.module_path))
             yield
     finally:
         if had_prev and prev is not None:

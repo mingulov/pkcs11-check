@@ -22,6 +22,12 @@ def _bound(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(TARGET_BINDING_ENV, "bound")
     monkeypatch.setenv("PKCS11_CHECK_TOKEN_CONF_ENV", _CONF_VAR)
 
+    def shown_tokens(_module_path: str) -> list[str]:
+        assert TARGET_BINDING_ENV not in os.environ
+        return [os.environ.get(_CONF_VAR, "the token of the user")]
+
+    monkeypatch.setattr(_throwaway_token, "shown_tokens", shown_tokens)
+
 
 def test_the_sacrificial_config_scope_suspends_the_selection() -> None:
     capability = _throwaway_token.ThrowawayCapability("m", "mint", _CONF_VAR)

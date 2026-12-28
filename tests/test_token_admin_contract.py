@@ -1349,12 +1349,17 @@ def test_throwaway_token_body_and_reset_failures_chain(
     assert isinstance(exc_info.value.__context__, ValueError)
 
 
+def _one_token_for_each_configuration(_module_path: str) -> list[str]:
+    return [os.environ.get("FAKE_TOKEN_CONF", "the token of the user")]
+
+
 def test_conf_env_sets_and_restores(
     _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _set_capability_env(monkeypatch)
     cap = throwaway.require_throwaway_capability()
     monkeypatch.delenv("FAKE_TOKEN_CONF", raising=False)
+    monkeypatch.setattr(throwaway, "shown_tokens", _one_token_for_each_configuration)
     with throwaway.throwaway_conf_env(cap, "/fake/conf"):
         assert os.environ["FAKE_TOKEN_CONF"] == "/fake/conf"
     assert "FAKE_TOKEN_CONF" not in os.environ
@@ -1370,6 +1375,7 @@ def test_admin_session_points_conf_and_resets(
     _set_capability_env(monkeypatch)
     cap = throwaway.require_throwaway_capability()
     monkeypatch.delenv("FAKE_TOKEN_CONF", raising=False)
+    monkeypatch.setattr(throwaway, "shown_tokens", _one_token_for_each_configuration)
     with throwaway.admin_session(cap, prefix="pkcs11_check_qc11_test_") as minted:
         assert os.path.isdir(minted.token_dir)
         assert os.environ["FAKE_TOKEN_CONF"] == minted.conf_path
