@@ -1,6 +1,7 @@
 """Public Provider Behavior Profile routing; no real providers are used."""
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -189,6 +190,7 @@ def test_disposable_native_receipt_is_private_scoped_and_transient(tmp_path: Pat
         assert args[args.index("--recover-mode") + 1] == "off"
         assert args[args.index("--pin") + 1] == ""
         assert args[args.index("--so-pin") + 1] == ""
+        assert args[args.index("--isolation") + 1] == "auto"
         # Given, so that no variable and no file changes how much is measured.
         assert args[args.index("--max-crashes-per-file") + 1] == "10"
         assert len(args[args.index("--") + 1 :]) == 2
@@ -268,10 +270,8 @@ def _inert_preflight(module, *, interface, slot, output_path, **_kwargs):
     return manifest
 
 
-def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_path, monkeypatch):
-    """Actual native test/child; only the capability probe is a synthetic receipt."""
-    import os
-
+def _inert_run(tmp_path, monkeypatch, content: str) -> tuple[Path, Path]:
+    """A folder with one test file, and a module that nothing may load: (file, module)."""
     from pkcs11_check.cli import profile_cmd, test_cmd
     from pkcs11_check.raw.api import RawPKCS11
 
@@ -279,8 +279,7 @@ def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_pat
     folder = root / "characterization"
     folder.mkdir(parents=True)
     file = folder / "probe_selected.py"
-    file.write_text("def test_selected():\n    assert True\n", encoding="utf-8")
-    unintended = tmp_path / "unintended"
+    file.write_text(content, encoding="utf-8")
     inert = tmp_path / "inert-not-elf"
     inert.write_text("Only a placeholder to bind a synthetic preflight.", encoding="utf-8")
     guard = tmp_path / "audit"
@@ -308,6 +307,40 @@ def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_pat
         "from_lib",
         lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("native load")),
     )
+    return file, inert
+
+
+@pytest.mark.parametrize("options", [[], ["--isolation", "test"]], ids=["usual", "test"])
+def test_a_crash_ends_one_case_and_not_the_rest_of_its_file(tmp_path, monkeypatch, options):
+    content = (
+        "import os\n\n"
+        "def test_a():\n    pass\n\n"
+        "def test_b():\n    os.abort()\n\n"
+        "def test_c():\n    pass\n"
+    )
+    _, inert = _inert_run(tmp_path, monkeypatch, content)
+    run = tmp_path / "output"
+    command = ["profile", "--module", str(inert), "--pin", "", "--run-dir", str(run), *options]
+    result = PlainCliRunner().invoke(app, command)
+    assert result.exit_code == 1, (result.output, result.exception)
+    rows = [json.loads(line) for line in (run / "report.jsonl").open(encoding="utf-8")]
+    ended = {
+        row["nodeid"].rpartition("::")[2]: row["outcome"]
+        for row in rows
+        if row.get("$report_type") == "TestReport" and row["when"] == "call"
+    }
+    assert (ended["test_a"], ended["test_c"]) == ("passed", "passed"), ended
+    assert ended.get("test_b") != "passed"
+    totals = json.loads((run / "results.json").read_text(encoding="utf-8"))["summary"]
+    assert not totals.get("incomplete"), totals
+
+
+def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_path, monkeypatch):
+    """Actual native test/child; only the capability probe is a synthetic receipt."""
+    from pkcs11_check.cli import profile_cmd
+
+    file, inert = _inert_run(tmp_path, monkeypatch, "def test_selected():\n    assert True\n")
+    unintended = tmp_path / "unintended"
     invoke_native = profile_cmd._native
 
     def add_sibling_and_invoke(args):

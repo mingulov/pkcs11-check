@@ -319,7 +319,13 @@ def profile_command(
     run_dir: Annotated[
         Path | None, typer.Option(help="New directory for unchanged native artifacts.")
     ] = None,
-    isolation: Annotated[Literal["auto", "file", "test"], typer.Option()] = "file",
+    isolation: Annotated[
+        Literal["auto", "file", "test"],
+        typer.Option(
+            help="A process for each file, and after a crash for each other case of it (auto); "
+            "a crash ends the file (file); a process for each case (test)."
+        ),
+    ] = "auto",
     timeout: Annotated[int, typer.Option(min=1, help="Native per-test timeout in seconds.")] = 180,
     budget: Annotated[
         int | None,
@@ -400,8 +406,6 @@ def profile_command(
                 "Session-object profiling requires an explicit --slot and an "
                 "already configured, authorized disposable target."
             )
-        if object_count and isolation == "auto":
-            raise typer.BadParameter("Session-object profiling requires --isolation file or test.")
         assert module is not None
         if (remaining := seconds_remaining(deadline)) is not None and remaining <= 0:
             raise ValueError(

@@ -37,6 +37,8 @@ node; `--match` intersects with the native pytest keyword expression. None
 adds unrelated cases. If the selection covers an entire file, one test process
 runs all its cases, each with a session of its own. A case that is not in
 `case-nodeids.txt` does not run, even if the file has changed in the meantime.
+If a case crashes or hangs, the other cases of its file still run, and that case
+runs once more alone. With `--isolation file` they do not.
 Use `--isolation test` for a process of its own for each case; that takes much
 longer. A budget and a part of a file also give each case its own process.
 
@@ -91,8 +93,8 @@ pkcs11-check profile --module /path/to/authorized-disposable-module.so --slot 0 
 ```
 
 Select the verified present-token slot **index**; the directory must not
-exist. A run selecting session-object cases requires explicit `--slot` and
-file/test isolation. The opt-in is the operator's assertion of authorization
+exist. A run selecting session-object cases requires explicit `--slot`.
+The opt-in is the operator's assertion of authorization
 and disposable configuration, not a tool verification of the device, token,
 provider dependencies, configuration or sandbox. A private transient receipt
 pins module path and bytes, slot index, requested interface and session-object
