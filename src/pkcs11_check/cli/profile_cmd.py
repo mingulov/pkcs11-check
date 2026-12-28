@@ -8,12 +8,14 @@ import os
 import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from functools import partial
 from itertools import zip_longest
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import typer
 
+from pkcs11_check.cli import _supervise
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config_layers import load_config
@@ -80,6 +82,46 @@ def _native(args: list[str]) -> int:
 
     result = app(args=args, standalone_mode=False)
     return int(result or 0)
+
+
+def _end(out: Path, planned: dict[str, Any], cases: list[_Case]) -> bool:
+    """Bind the report to the plan and say what it misses; return whether it is bound."""
+    report = out / "report.jsonl"
+    if not report.is_file():
+        typer.echo("No native report was recorded; behavior remains unknown.")
+        return False
+    bound = False
+    try:
+        bind_selection(out / SELECTION_FILE, planned, report)
+        bound = True
+    except (OSError, ValueError):
+        typer.echo(
+            "Planned selection is unbound; inspect the retained native report directly.",
+            err=True,
+        )
+    typer.echo(f"Provider Behavior Profile report input: {report}")
+    _explain_unseen(report, cases)
+    return bound
+
+
+def _cut_off(
+    module: Path, out: Path, cases: list[_Case], facts: dict[str, Any], returncode: int | None
+) -> int:
+    """Write the reports of a profile in one process that did not come to its end."""
+    from pkcs11_check.cli.test_cmd import _finish_cut_off_run
+
+    code = _finish_cut_off_run(
+        facts,
+        returncode,
+        module=module,
+        output="json",
+        output_file=str(out / "results.json"),
+        junit_file=None,
+    )
+    (out / ".profile-disposable-receipt.json").unlink(missing_ok=True)
+    if (selection := out / SELECTION_FILE).is_file():
+        _end(out, json.loads(selection.read_text(encoding="utf-8")), cases)
+    return code
 
 
 @dataclass(frozen=True)
@@ -320,10 +362,11 @@ def profile_command(
         Path | None, typer.Option(help="New directory for unchanged native artifacts.")
     ] = None,
     isolation: Annotated[
-        Literal["auto", "file", "test"],
+        Literal["auto", "file", "test", "none"],
         typer.Option(
             help="A process for each file, and after a crash for each other case of it (auto); "
-            "a crash ends the file (file); a process for each case (test)."
+            "a crash ends the file (file); a process for each case (test); "
+            "one process for everything, which a crash ends (none)."
         ),
     ] = "auto",
     timeout: Annotated[int, typer.Option(min=1, help="Native per-test timeout in seconds.")] = 180,
@@ -341,6 +384,10 @@ def profile_command(
         raise typer.BadParameter("--quick and --full are mutually exclusive.")
     if export is not None and not list_only:
         raise typer.BadParameter("--export-requirements needs --list; it does not run a module.")
+    if isolation == "none" and budget is not None:
+        raise typer.BadParameter("--budget does not work with --isolation none.")
+    if isolation == "none" and run_dir is None and not list_only:
+        raise typer.BadParameter("--isolation none needs a --run-dir.")
     if list_only and all_slots:
         raise typer.BadParameter("--all-slots applies to inventory in a run, not to --list.")
     if list_only and budget is not None:
@@ -436,6 +483,9 @@ def profile_command(
             out = Path(tempfile.mkdtemp(prefix="pkcs11-profile-", dir=Path.cwd()))
         else:
             out = run_dir.resolve()
+            if isolation == "none" and _supervise.can_supervise() and not out.exists():
+                # A crash ends the process with the cases, and this one then writes the reports.
+                raise typer.Exit(_supervise.supervise(partial(_cut_off, module, out, cases)))
             try:
                 out.mkdir(mode=0o700, exist_ok=False)
             except FileExistsError:
@@ -528,20 +578,7 @@ def profile_command(
                     )
             except (OSError, ValueError):
                 typer.echo("Could not fold the private preflight discovery receipt.", err=True)
-        selection_bound = False
-        if report.is_file():
-            try:
-                bind_selection(selection, planned, report)
-                selection_bound = True
-            except (OSError, ValueError):
-                typer.echo(
-                    "Planned selection is unbound; inspect the retained native report directly.",
-                    err=True,
-                )
-            typer.echo(f"Provider Behavior Profile report input: {report}")
-            _explain_unseen(report, cases)
-        else:
-            typer.echo("No native report was recorded; behavior remains unknown.")
+        selection_bound = _end(out, planned, cases)
         raise typer.Exit(code=rc or (0 if selection_bound and results.is_file() else 2))
     except BrokenPipeError:
         raise  # The reader of the output went away, as ``| head`` does: the command ends quietly.

@@ -6172,7 +6172,6 @@ def test_command(
                 _shard_requested
                 or resume
                 or selection_manifest is not None
-                or isolation == "none"
                 or destructive
                 or allow_external_provision
                 or external_provision_cmd is not None
@@ -6187,7 +6186,7 @@ def test_command(
                 or so_pin
             ):
                 raise AdmissionError(
-                    "Disposable profiling only admits isolated, no-login, dedicated native cases."
+                    "Disposable profiling only admits no-login, dedicated native cases."
                 )
             verify_profile_targets(targets or [])
             if (
