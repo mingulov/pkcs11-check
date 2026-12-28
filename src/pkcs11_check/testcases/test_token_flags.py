@@ -47,12 +47,13 @@ def _check_text(info: Any, field: str, *, operation: str, may_end_with_nul: bool
     """The text in a field of fixed size "MUST be padded with the blank character".
 
     A zero byte in the token structure is never right ("MUST NOT be null-terminated"). For the
-    others that is only a "should", so one zero byte before the blanks is allowed. A client that
-    removes the blanks finds the token by this text and does not expect other bytes in it.
+    others that is only a "should", so one zero byte before the blanks or at the very end, as
+    ``snprintf`` writes it, is allowed. A client that removes the blanks finds the token by this
+    text and does not expect other bytes in it.
     """
     value = bytes(getattr(info, field))
     if may_end_with_nul:
-        value = value.replace(b"\0", b" ", 1) if value.endswith(b" ") else value
+        value = value.replace(b"\0", b" ", 1)
     if b"\0" not in value:
         return
     name = f"{type(info).__name__}.{field}"

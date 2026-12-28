@@ -100,7 +100,8 @@ def _run_in_parts(rs: Any, function: str, parts: Sequence[bytes], *, same: bool)
         output += step.output
         if step.rv != CKR_OK:
             return step._replace(output=output)
-    name, target, length = f"{function}Final", to_ubyte_buf(bytes(2 * _MORE)), CK_ULONG(2 * _MORE)
+    room = sum(map(len, parts)) + 2 * _MORE  # a module may return all of its output only here
+    name, target, length = f"{function}Final", to_ubyte_buf(bytes(room)), CK_ULONG(room)
     rv = int(getattr(rs.raw, name)(rs.sh, target, byref(length)))
     if rv == CKR_OK:
         output += output_bytes(name, target, length.value)

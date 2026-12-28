@@ -78,13 +78,21 @@ def test_a_field_of_the_token(field: str, text: bytes, right: bool) -> None:
 
 @pytest.mark.parametrize(("structure", "field"), OTHERS)
 @pytest.mark.parametrize(
-    ("text", "ends"), [(b"name", "pass"), (b"name\0", "pass"), (b"n".ljust(64, b"\0"), "fail")]
+    ("text", "ends"),
+    [
+        (b"name", "pass"),
+        (b"name\0", "pass"),
+        (b"n".ljust(64, b"\0"), "fail"),
+        ("full", "pass"),
+    ],
 )
 def test_a_field_of_the_slot_or_the_library(
-    structure: type, field: str, text: bytes, ends: str
+    structure: type, field: str, text: bytes | str, ends: str
 ) -> None:
     """Here the standard says only: should not be null-terminated. The blanks are a must too."""
     size = ctypes.sizeof(dict(structure._fields_)[field])  # type: ignore[attr-defined]
+    if isinstance(text, str):  # blanks up to the end, and there the zero byte of snprintf
+        text = b"name".ljust(size - 1) + b"\0"
     rs = _module(structure, field, text[:size])
     assert outcome(lambda: OTHERS[structure, field](None, rs)) == ends
 

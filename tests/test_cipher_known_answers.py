@@ -170,9 +170,10 @@ def _sealed(case: CipherCase, wrong: Callable[[list[bytes]], bool]) -> Callable[
 
     def call(*args: Any, final_size_hint: int, **_kwargs: Any) -> bytes:
         # Without a buffer the last call asks for a size, and some modules then end the operation.
-        assert final_size_hint >= 16
+        # A module may keep all of the text until then, and a block of padding or a tag more.
         parts = args[4]
         data = b"".join(parts)
+        assert final_size_hint >= len(data) + 16
         assert data in (case.plaintext, case.ciphertext)
         right = case.ciphertext if data == case.plaintext else case.plaintext
         return bytes([right[0] ^ wrong(parts)]) + right[1:]

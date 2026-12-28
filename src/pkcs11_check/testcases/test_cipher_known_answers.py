@@ -518,9 +518,10 @@ def test_cipher_in_parts(p11_raw_session: Any, case: CipherCase, size: int) -> N
     _check(
         p11_raw_session,
         case,
-        # A buffer for the last call too: other tests ask for its size.
-        _in_parts(encrypt_multipart, size, final_size_hint=32),
-        _in_parts(decrypt_multipart, size, final_size_hint=32),
+        # A buffer for the last call too: other tests ask for its size. A module may return all
+        # of its output only there.
+        _in_parts(encrypt_multipart, size, final_size_hint=len(case.ciphertext) + 32),
+        _in_parts(decrypt_multipart, size, final_size_hint=len(case.ciphertext) + 32),
         CKR_DATA_LEN_RANGE,
         CKR_ENCRYPTED_DATA_LEN_RANGE,
     )

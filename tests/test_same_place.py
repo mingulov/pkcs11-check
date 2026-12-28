@@ -11,7 +11,12 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
-from pkcs11_check.raw.types_std import CKR_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_INVALID, CKR_OK
+from pkcs11_check.raw.types_std import (
+    CKR_BUFFER_TOO_SMALL,
+    CKR_DATA_LEN_RANGE,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_OK,
+)
 from pkcs11_check.testcases import test_in_place as in_place
 from tests.test_unnamed_refusals import outcome
 
@@ -48,7 +53,11 @@ class Module:
         return self._answer(data, size, out, length, result, 32)
 
     def _run(self, data: Any, size: int, out: Any, length: Any, *, held: int) -> int:
+        held = min(held, len(self.rest) + size)
         room = len(self.rest) + size - held
+        if length._obj.value < room:
+            length._obj.value = room
+            return int(CKR_BUFFER_TOO_SMALL)
 
         def result(value: bytes) -> bytes:
             text = self.rest + value
@@ -116,7 +125,7 @@ CALLS = {
 }
 
 
-@pytest.mark.parametrize("held", [0, 16])
+@pytest.mark.parametrize("held", [0, 16, 5000])  # the last: all of it comes at the end
 @pytest.mark.parametrize("call", CALLS)
 def test_a_module_that_reads_before_it_writes_passes(call: str, held: int) -> None:
     module = Module("", held)
