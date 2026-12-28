@@ -1,12 +1,20 @@
 """Non-attempt explanations and failed collections are separate from receipts."""
 
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from pkcs11_check.core.characterization.native_profile import compare_profiles, profile_report
-from pkcs11_check.raw.types_std import CKM_AES_ECB, CKM_AES_GCM
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKM_AES_ECB,
+    CKM_AES_GCM,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OK,
+)
 from pkcs11_check.testcases.characterization_disposable._crypto import CryptoObservation
 from tests.test_characterization_digest_admission import Scripted, Step, listing, session
 from tests.test_characterization_native_profile import capture, phase
@@ -97,13 +105,40 @@ def test_missing_mechanism_and_companion_require_proven_absence(tmp_path: Path):
             _obs(values).require_mechanism(case, missing)
         claim = _report(tmp_path, values)["admission"]
         assert claim["prerequisite"] == str(missing) and raw.calls == 3
-    for raw in [Scripted(Step(count=1), Step(count=1), Step(count=1)), SimpleNamespace()]:
+    values = []
+    with pytest.raises(pytest.skip.Exception):
+        _obs(values).no_operation_if_unadvertised(
+            SimpleNamespace(raw=SimpleNamespace(), slot_id=7, has_mechanism=lambda _: False)
+        )
+    assert not values
+
+
+def test_without_a_usable_mechanism_list_the_operation_is_attempted():
+    """Neither absence nor presence is known, so the answer to the attempt is the measurement."""
+    unwritten = Scripted(Step(count=1), Step(count=1), Step(count=1))
+    for raw in (unwritten, Scripted(Step(rv=int(CKR_FUNCTION_NOT_SUPPORTED)))):
         values = []
-        with pytest.raises(pytest.skip.Exception):
-            _obs(values).no_operation_if_unadvertised(
-                SimpleNamespace(raw=raw, slot_id=7, has_mechanism=lambda _: False)
-            )
+        _obs(values).no_operation_if_unadvertised(
+            SimpleNamespace(raw=raw, slot_id=7, has_mechanism=lambda _: False)
+        )
         assert not values
+
+
+@pytest.mark.parametrize(
+    ("answer", "stops"),
+    [(CKR_FUNCTION_NOT_SUPPORTED, False), (CKR_OK, False), (CKR_DEVICE_ERROR, True)],
+    ids=["no function", "flags not written", "error"],
+)
+def test_without_known_flags_the_operation_is_attempted(answer, stops):
+    values = []
+    raw = SimpleNamespace(
+        available_function_names=lambda: {"C_EncryptInit"},
+        C_GetMechanismInfo=lambda *_args: int(answer),
+    )
+    case = SimpleNamespace(raw=raw, slot_id=7)
+    with pytest.raises(CkrAssertionError) if stops else nullcontext():
+        _obs(values).require_functions(case, "C_EncryptInit", check_flag=True)
+    assert bool(values) is stops
 
 
 def test_disagreement_and_setup_copies_do_not_become_nonattempts(tmp_path):
@@ -157,8 +192,8 @@ def test_message_flag_requires_consistent_written_flags(filled, expected):
         raw=SimpleNamespace(available_function_names=lambda: set(stages), C_GetMechanismInfo=info),
         slot_id=4,
     )
-    with pytest.raises(pytest.skip.Exception):
-        _require_message_api(case, stages, True, obs)
+    with nullcontext() if expected is None else pytest.raises(pytest.skip.Exception):
+        _require_message_api(case, stages, True, obs)  # Unknown flags: the attempt tells.
     if expected is None:
         assert not values
     else:

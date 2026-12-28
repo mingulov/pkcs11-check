@@ -26,6 +26,7 @@ from pkcs11_check.raw.rv import Asked, last_call, note_accepted
 from pkcs11_check.testcases import (
     _block_cipher,
     _own_objects,
+    _provisioning,
     test_conflicting_attributes,
     test_object_handles,
     test_operations_after_close,
@@ -125,6 +126,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, mode: str | HandleModule, case: Case) 
     wants = inspect.signature(getattr(cls, name)).parameters
     classification.clear()
     clear_notes()
+    _provisioning._PROFILE_CACHE.clear()  # The session of an earlier module had the same number.
     try:
         getattr(cls(), name)(**{each: known[each] for each in wants if each in known}, **given)
     except (Failed, XFailed, Skipped) as error:
@@ -151,6 +153,7 @@ def test_a_correct_module_passes_every_test(
 
 _OLD = "test_an_old_handle_reaches_no_new_object"
 _LIVE = "test_a_new_object_never_gets_the_handle_of_a_live_one"
+_NEW = "test_the_handle_names_the_object_of_the_template"
 TWICE_TEST = "test_the_object_does_not_contradict_itself"
 _REPLACED = "test_an_old_handle_does_not_reach_the_object_in_its_place"
 _NO_NEW = "and no new object has this handle"
@@ -162,6 +165,18 @@ _FUNCTIONS = (
 #: (fault, the test that has to find it, a part of its text)
 FAULTS = [
     ("the count is the handle", HANDLES, _LIVE, "still has that nobody destroyed"),
+    (
+        "C_CreateObject gives the handle of the other half",
+        HANDLES,
+        f"{_NEW}[private-EC]",
+        "is the handle of an object with CKA_CLASS CKO_PUBLIC_KEY, not CKO_PRIVATE_KEY",
+    ),
+    (
+        "C_CreateObject makes another type of key",
+        HANDLES,
+        f"{_NEW}[secret-AES]",
+        "with CKA_KEY_TYPE CKK_DES3, not CKK_AES",
+    ),
     *(
         ("only the place counts", HANDLES, f"{_OLD}[{how}]", f"{_NO_NEW}")
         for how in ("destroy", "logout", "close", "close-all")

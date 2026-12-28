@@ -539,7 +539,7 @@ _ED25519 = bytes.fromhex("06032b6570")
 #: The private value of the usual EC and Edwards keys: small enough for the curve.
 _USUAL_SCALAR = b"\x01" * 32
 #: Objects that a module should know, by class.
-_USUAL_OBJECTS: dict[str, tuple[KeyKind, ...]] = {
+USUAL_OBJECTS: dict[str, tuple[KeyKind, ...]] = {
     "secret": (KeyKind("secret", CKK_AES, 128), KeyKind("secret", CKK_GENERIC_SECRET, 256)),
     "cert": (KeyKind("cert"),),
     "data": (KeyKind("data"),),
@@ -669,14 +669,23 @@ class ProvisioningProfile:
 
     def usual_refusal(self, obj_class: str) -> Refusal | None:
         """How the module refuses the usual object of ``obj_class``, or None if it takes it."""
-        kind = _USUAL_OBJECTS[obj_class][0]
+        kind = USUAL_OBJECTS[obj_class][0]
         if (kind, session_state(self.rs.sh)) in self._taken:
             return None
         return self._try(kind)
 
     def _try(self, kind: KeyKind) -> Refusal | None:
+        from pkcs11_check.raw.recipes import destroy_quietly
+
+        made = self.create_usual(kind)
+        if isinstance(made, Refusal):
+            return made
+        destroy_quietly(self.rs.raw, self.rs.sh, made)
+        return None
+
+    def create_usual(self, kind: KeyKind) -> int | Refusal:
         """Create an object that nobody needs, in the way in which `provision_*` does it."""
-        from pkcs11_check.raw.recipes import create_object, destroy_quietly, import_secret_key
+        from pkcs11_check.raw.recipes import create_object, import_secret_key
 
         raw, sh = self.rs.raw, self.rs.sh
         attrs = _usual_attributes(kind)
@@ -689,11 +698,7 @@ class ProvisioningProfile:
                 return create_object(raw, sh, attrs)
             return create_object_negotiated(self.rs, attrs, purpose=f"import of {kind}")
 
-        made = self.create(kind, send)
-        if isinstance(made, Refusal):
-            return made
-        destroy_quietly(raw, sh, made)
-        return None
+        return self.create(kind, send)
 
     def create_verdict(self, obj_class: str, refused_type: int | None = None) -> str:
         """Return a cached verdict ∈ {create_available, create_absent, create_prohibited}.
@@ -726,7 +731,7 @@ class ProvisioningProfile:
         The type of the refused key comes first, and only types that the token has a mechanism
         for. An ordinary key that was refused before is not sent again.
         """
-        usual = _USUAL_OBJECTS[obj_class]
+        usual = USUAL_OBJECTS[obj_class]
         listed = [each for each in usual if self.lists(each.key_type)] or list(usual)
         listed.sort(key=lambda each: each.key_type != refused_type)
         for kind in listed[:2]:
@@ -770,7 +775,7 @@ def _refusal_in(kind: KeyKind, exc: BaseException) -> Refusal | None:
 
 
 def _usual_attributes(kind: KeyKind) -> dict[Any, Any]:
-    """The attributes of an object in `_USUAL_OBJECTS`. A secret key has no CKA_VALUE here."""
+    """The attributes of an object in `USUAL_OBJECTS`. A secret key has no CKA_VALUE here."""
     if kind.obj_class == "secret":
         attrs = {CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
         if kind.key_type == CKK_GENERIC_SECRET:

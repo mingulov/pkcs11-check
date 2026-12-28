@@ -1168,3 +1168,23 @@ def test_profile_delivery_predicate_rejects_a_sentinel_marked_value() -> None:
     refused = AttrReadResult()
     refused.unavailable_without_ckr.add(CKA_TOKEN)
     assert not profile_attr_is_delivered(refused, CKA_TOKEN)
+
+
+def test_a_refused_destruction_names_the_answers_of_the_module() -> None:
+    """The reader sees what C_DestroyObject returned, each answer once."""
+    from pkcs11_check.raw.types_std import CKR_FUNCTION_FAILED, CKR_KEY_HANDLE_INVALID, CKR_OK
+    from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
+
+    answers = {
+        4: int(CKR_FUNCTION_FAILED),
+        5: int(CKR_OK),
+        6: int(CKR_KEY_HANDLE_INVALID),
+        7: int(CKR_FUNCTION_FAILED),
+    }
+    raw = SimpleNamespace(C_DestroyObject=lambda _session, handle: answers[int(handle)])
+    objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3))
+    for handle in answers:
+        objects.add(lambda handle=handle: handle)
+    with pytest.raises(RuntimeError, match="C_DestroyObject refused 3 of 4 own objects") as error:
+        objects.close()
+    assert str(error.value).endswith(": CKR_FUNCTION_FAILED, CKR_KEY_HANDLE_INVALID")

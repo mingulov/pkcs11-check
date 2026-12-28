@@ -45,7 +45,7 @@ def read_inventory_evidence(session: RawSession | InventoryTarget) -> MechanismL
 
 
 def proven_ids(evidence: MechanismListEvidence) -> list[int] | None:
-    if evidence.status != "returned":
+    if not evidence.is_delivered:
         return None
     ids = sorted(value for value in evidence.entries if value is not None)
     if _UNWRITTEN_A in ids or _UNWRITTEN_B in ids:

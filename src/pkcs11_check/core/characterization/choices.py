@@ -7,7 +7,8 @@ a verdict. A choice that the profile did not see is not in the result.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from itertools import chain
 from typing import Any
 
 from pkcs11_check.raw.rv import ckr_name
@@ -18,26 +19,49 @@ _EFFECTS = {
 }
 _PADDINGS = {"rfc5649": "pads as RFC 5649", "pkcs7": "pads as PKCS #7"}
 _POINTS = {"raw": "raw", "der": "DER"}
+_REFUSED = "refused with "
 _SESSION_OBJECTS = "Session objects"
 _NEEDS_READ_WRITE = "only in a read/write session"
 
 
-def _named_curve(item: Mapping[str, Any]) -> Iterator[str]:
-    operation, parameters = item["operation"], item["parameters"]
-    if operation == "C_GenerateKeyPair":
-        made = item["behavior"] == "returned"
-        yield "generates key pairs" if made else "refuses to generate key pairs"
-    elif operation == "C_CreateObject" and parameters.get("key_usage") == "verify":
-        yield "refuses to import public keys"
-    elif operation == "C_Verify" and parameters["key_encoding"].startswith("edwards-public-point"):
-        yield "imports public keys"  # Whatever the answer about the signature is.
+def _curves_by_name(items: Iterable[Mapping[str, Any]]) -> Iterator[tuple[str, str]]:
+    """Whether a module takes the name of an Edwards curve in place of its OID.
+
+    A refusal is a choice only if the module can do the same with the same curve in another form.
+    """
+    seen: dict[tuple[str, str, bool], set[bool]] = {}
+    for item in items:
+        operation, parameters = item["operation"], item["parameters"]
+        curve, form = (str(parameters.get(key, "")) for key in ("curve", "key_encoding"))
+        if operation == "C_GenerateKeyPair":
+            action, done = "generate key pairs", item["behavior"] == "returned"
+        elif parameters.get("key_usage") != "verify":
+            continue
+        elif operation == "C_CreateObject":
+            action, done = "import public keys", item["behavior"] == "returned"
+        elif operation == "C_Verify" and (
+            form.startswith("edwards-public-point")
+            or (parameters.get("point_encoding") and not form.endswith("-curve-name"))
+        ):
+            action, done = "import public keys", True  # Whatever the answer on the signature is.
+        else:
+            continue
+        if curve.startswith("Ed"):
+            seen.setdefault((curve, action, form.endswith("-curve-name")), set()).add(done)
+    for (curve, action, by_name), answers in seen.items():
+        if by_name and True in answers:
+            verb, _, rest = action.partition(" ")
+            yield f"{curve} given by its name", f"{verb}s {rest}"
+        if by_name and False in answers and True in seen.get((curve, action, False), ()):
+            yield f"{curve} given by its name", f"refuses to {action}"
 
 
 def _of(item: Mapping[str, Any]) -> Iterator[tuple[str, str]]:
     context, parameters = item["context"], item["parameters"]
     returned = item["behavior"] == "returned"
     if (variant := context.get("cts_variant")) is not None:
-        yield "CKM_AES_CTS", variant
+        refused = variant == "unknown" and not returned and item["ckr"] is not None
+        yield "CKM_AES_CTS", f"{_REFUSED}{ckr_name(item['ckr'])}" if refused else variant
     if (padding := context.get("wrap_padding")) in _PADDINGS:
         yield "CKM_AES_KEY_WRAP_PAD", _PADDINGS[padding]
     if (effect := context.get("effect")) in _EFFECTS:
@@ -46,10 +70,8 @@ def _of(item: Mapping[str, Any]) -> Iterator[tuple[str, str]]:
     if returned and str(parameters.get("curve", "")).startswith("Ed"):
         if (point := parameters.get("point_encoding")) in _POINTS:
             yield "Edwards public keys", _POINTS[point]
-    if encoding.endswith("-curve-name"):
-        yield from (("Edwards curve given by its name", text) for text in _named_curve(item))
     if encoding == "mldsa-seed":
-        answer = "accepted" if returned else f"refused with {ckr_name(item['ckr'])}"
+        answer = "accepted" if returned else f"{_REFUSED}{ckr_name(item['ckr'])}"
         if returned or item["operation"] == "C_CreateObject":
             yield "ML-DSA private key from its seed alone", answer
     if item["operation"] == "C_GetSessionInfo" and parameters.get("requested_rw") is False:
@@ -64,14 +86,16 @@ def _of(item: Mapping[str, Any]) -> Iterator[tuple[str, str]]:
 def module_choices(profile: Mapping[str, Any] | None) -> dict[str, str]:
     """The name of each choice with the answer; several answers are joined with a comma."""
     found: dict[str, set[str]] = {}
-    for attempt in () if profile is None else profile["attempts"]:
-        for item in attempt["observations"]:
-            for name, answer in _of(item):
-                found.setdefault(name, set()).add(answer)
+    attempts = () if profile is None else profile["attempts"]
+    items = [item for attempt in attempts for item in attempt["observations"]]
+    for name, answer in (*chain.from_iterable(map(_of, items)), *_curves_by_name(items)):
+        found.setdefault(name, set()).add(answer)
     if _NEEDS_READ_WRITE in found.get(_SESSION_OBJECTS, ()):
         # Some cases make no object of their own, so they work in every session.
         found[_SESSION_OBJECTS] = {_NEEDS_READ_WRITE}
     for answers in found.values():
         if len(answers) > 1:  # An input of one block more fits two variants.
             answers.discard("unknown")
+    if variants := {each for each in found.get("CKM_AES_CTS", ()) if not each.startswith(_REFUSED)}:
+        found["CKM_AES_CTS"] = variants
     return {name: ", ".join(sorted(answers, key=str.lower)) for name, answers in found.items()}

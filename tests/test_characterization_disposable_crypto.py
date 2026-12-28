@@ -555,14 +555,14 @@ def test_digest_key_gate_records_why_the_operation_was_not_attempted(
     [
         ("entry-missing-shrinks", "skipped", "C_DigestKey is unavailable"),
         ("entry-missing-shortfill", "skipped", "C_DigestKey is unavailable"),
-        ("shrink-present", "skipped", "unproven"),
-        ("available-complementary", "skipped", "unproven"),
-        ("available-shrink-present", "skipped", "unproven"),
+        ("shrink-present", "skipped", "C_DigestKey is unavailable"),
+        ("available-complementary", "failed", "a new session-object handle"),
+        ("available-shrink-present", "failed", "a new session-object handle"),
         ("entry-missing-complementary", "skipped", "C_DigestKey is unavailable"),
         ("entry-missing-refused", "failed", "CKR_DEVICE_ERROR"),
     ],
 )
-def test_digest_key_entry_point_record_needs_a_proven_stable_inventory(
+def test_digest_key_entry_point_record_needs_a_proven_inventory(
     tmp_path: Path, case: str, outcome: str, message: str
 ) -> None:
     log, config, counts = tmp_path / "report.jsonl", tmp_path / "pytest.ini", tmp_path / "c.json"
@@ -586,8 +586,11 @@ def test_digest_key_entry_point_record_needs_a_proven_stable_inventory(
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     calls = [r for r in rows if r.get("$report_type") == "TestReport" and r.get("when") == "call"]
     assert [c["outcome"] for c in calls] == [outcome, outcome]
+    # Two reads that agree are a list, also if both are shorter than announced.
+    listed = case in ("entry-missing-shrinks", "shrink-present")
     for call in calls:
-        assert not [k for k, _ in call["user_properties"] if k == "pkcs11_admission_v1"]
+        claims = [k for k, _ in call["user_properties"] if k == "pkcs11_admission_v1"]
+        assert len(claims) == listed
         assert message in json.dumps(call["longrepr"])
     if outcome == "skipped":
         assert json.loads(counts.read_text(encoding="utf-8")) == {

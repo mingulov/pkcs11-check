@@ -10,7 +10,12 @@ from pkcs11_check.core.characterization.fields import (
 )
 from pkcs11_check.core.loader import P11Module
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKM, CKR_MECHANISM_INVALID, CKR_OK
+from pkcs11_check.raw.types_std import (
+    CKM,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_INVALID,
+    CKR_OK,
+)
 from pkcs11_check.testcases.characterization._field_reads import selected_slot
 from pkcs11_check.testcases.characterization._inventory import (
     InventoryTarget,
@@ -55,8 +60,12 @@ def test_advertised_digest_metadata(
     try:
         ids = read_inventory(s)
     except CkrAssertionError as exc:
-        record_error(record_property, "C_GetMechanismList", "C_GetMechanismList", None, int(exc.rv))
-        raise
+        if exc.rv != CKR_FUNCTION_NOT_SUPPORTED:
+            record_error(
+                record_property, "C_GetMechanismList", "C_GetMechanismList", None, int(exc.rv)
+            )
+            raise
+        ids = None
     if ids is None:
         not_attempted(
             record_property, operation, mechanism, "single", "mechanism_inventory_unproven"

@@ -979,6 +979,16 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         except AdmissionError as exc:
             raise pytest.UsageError(str(exc)) from exc
 
+    from pkcs11_check.core.characterization.profile_selection import outside_profile_roster
+
+    try:
+        unplanned = outside_profile_roster(item.nodeid for item in items)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise pytest.UsageError(f"The plan of the profile cannot be read: {exc}") from exc
+    if unplanned:
+        config.hook.pytest_deselected(items=[each for each in items if each.nodeid in unplanned])
+        items[:] = [each for each in items if each.nodeid not in unplanned]
+
     selection_manifest = os.environ.get("PKCS11_CHECK_SELECTION_MANIFEST")
     deselect_file = os.environ.get("PKCS11_CHECK_DESELECT_FILE")
     deselect_nodeids: set[str] = set()

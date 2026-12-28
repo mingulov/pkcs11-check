@@ -8,7 +8,7 @@ import os
 import re
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path, PurePath
@@ -80,6 +80,35 @@ def profile_slot_scope(all_slots: bool) -> Iterator[None]:
             os.environ.pop(_WIDE_SLOT_SCOPE_ENV, None)
         else:
             os.environ[_WIDE_SLOT_SCOPE_ENV] = previous
+
+
+_ROSTER_ENV = "PKCS11_CHECK_PROFILE_ROSTER"
+
+
+@contextmanager
+def profile_roster_scope(roster: Path) -> Iterator[None]:
+    """Let the test processes of this invocation run no case that ``roster`` does not name."""
+    previous = os.environ.get(_ROSTER_ENV)
+    os.environ[_ROSTER_ENV] = str(roster)
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(_ROSTER_ENV, None)
+        else:
+            os.environ[_ROSTER_ENV] = previous
+
+
+def outside_profile_roster(nodeids: Iterable[str]) -> set[str]:
+    """The collected cases that the plan of this Profile does not have; none without a plan.
+
+    A test process gets a file by its name. Its collection can find more cases than the plan,
+    for example if the file has changed since then.
+    """
+    if (roster := os.environ.get(_ROSTER_ENV)) is None:
+        return set()
+    planned = set(Path(roster).read_text(encoding="utf-8").splitlines())
+    return {nodeid for nodeid in nodeids if profile_node(nodeid) not in planned}
 
 
 def wider_slot_inventory_requested() -> bool:

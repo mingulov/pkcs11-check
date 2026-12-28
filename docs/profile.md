@@ -34,8 +34,13 @@ budget apply; early dispatch is not a guarantee of how many cases fit.
 `--target` accepts exact dedicated files or node IDs, including those printed
 by `--list`. Repeat it to select several. `--ignore` subtracts an exact file or
 node; `--match` intersects with the native pytest keyword expression. None
-adds unrelated cases. Every selected case is sent as an exact node ID, even
-when the selection covers an entire file.
+adds unrelated cases. If the selection covers an entire file, one test process
+runs all its cases, each with a session of its own. A case that is not in
+`case-nodeids.txt` does not run, even if the file has changed in the meantime.
+If a case crashes or hangs, the other cases of its file still run, and that case
+runs once more alone. With `--isolation file` they do not.
+Use `--isolation test` for a process of its own for each case; that takes much
+longer. A budget and a part of a file also give each case its own process.
 
 `pkcs11-check profile --disposable --list` adds session-object candidates to
 the listing. It does not admit them or measure anything. `--quick` selects a
@@ -88,17 +93,19 @@ pkcs11-check profile --module /path/to/authorized-disposable-module.so --slot 0 
 ```
 
 Select the verified present-token slot **index**; the directory must not
-exist. A run selecting session-object cases requires explicit `--slot` and
-file/test isolation. The opt-in is the operator's assertion of authorization
+exist. A run selecting session-object cases requires explicit `--slot`.
+The opt-in is the operator's assertion of authorization
 and disposable configuration, not a tool verification of the device, token,
 provider dependencies, configuration or sandbox. A private transient receipt
 pins module path and bytes, slot index, requested interface and session-object
-scope; exact node targets separately restrict the run. Receipt removal is
+scope; the list of planned cases separately restricts the run. Receipt removal is
 best effort; do not reuse a receipt left by an interrupted run. The added
 cases create and use only case-owned public session objects, and can record
 refusal as measured behavior. If a module answers `CKR_SESSION_READ_ONLY` for
 such a session object, the case continues in an additional read/write session,
-and its measurements say `observed_rw`. Profiling never provisions a module or token
+and its measurements say `observed_rw`. If a module has no usable mechanism list or no
+`C_GetMechanismInfo`, a case tries its operation, and the answer of the module is the
+measurement. Profiling never provisions a module or token
 or runs external provisioning/recovery.
 
 If no USER PIN is configured, Profile requests a public read-only serial session
@@ -110,7 +117,8 @@ configuration to putting a PIN on your shell command line. The selected
 cases then use fresh read-only serial USER sessions; a verified USER state
 is identified in their observations. SO PIN is never used. A refused login
 preflight starts no cases. A failed or unverified setup in an authenticated
-native worker stops later units without assigning them a behavior result.
+native worker stops later units without assigning them a behavior result, and
+the later cases of the same worker do not try the login again.
 With `--disposable`, a module that reports the session wrongly (as read/write, as
 logged in or not logged in, with a slot that does not exist, or without
 `C_GetSessionInfo`) is measured all the same; only another slot of the module than the

@@ -777,9 +777,16 @@ class RawSession:
                 from pkcs11_check.raw.extensions import lookup_symbol_name
                 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
                 from pkcs11_check.raw.recipes import get_mechanism_list
+                from pkcs11_check.raw.rv import CkrAssertionError
+                from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED
 
                 _ts = _importlib.import_module("pkcs11_check.raw.types_std")
-                mechs = get_mechanism_list(self.raw, self.slot_id)
+                try:
+                    mechs = get_mechanism_list(self.raw, self.slot_id)
+                except CkrAssertionError as exc:
+                    if exc.rv != CKR_FUNCTION_NOT_SUPPORTED:
+                        raise
+                    mechs = []  # A module without the function lists nothing.
                 names: set[str] = set()
                 for m in mechs:
                     # Vendor-registered names (e.g. --p11-vendor-mechanism) advertise

@@ -100,7 +100,7 @@ def _pin_verdict(monkeypatch: pytest.MonkeyPatch, rs: Any, verdict: str) -> None
         prof._verdicts[cls] = verdict
         if verdict == "create_absent":
             answer = CkrAssertionError("C_CreateObject", int(CKR_FUNCTION_NOT_SUPPORTED))
-            prof._absent[cls] = _prov.Refusal(_prov._USUAL_OBJECTS[cls][0], answer)
+            prof._absent[cls] = _prov.Refusal(_prov.USUAL_OBJECTS[cls][0], answer)
 
 
 def _der_octet_string(value: bytes) -> bytes:

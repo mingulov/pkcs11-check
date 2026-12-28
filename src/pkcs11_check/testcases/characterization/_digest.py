@@ -15,7 +15,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
-from pkcs11_check.testcases.characterization._inventory import read_inventory
+from pkcs11_check.testcases.characterization._inventory import is_listed
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
     Behavior,
@@ -33,16 +33,6 @@ _EXPLICIT_REJECTIONS = frozenset(
 type DigestOperation = Literal["C_Digest", "C_DigestFinal", "C_DigestKey"]
 
 
-type Inventory = Literal["present", "absent", "unproven"]
-
-
-def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
-    ids = read_inventory(session)
-    if ids is None:
-        return "unproven"
-    return "present" if int(mechanism) in ids else "absent"
-
-
 def _require_digest_mechanism(
     session: RawSession,
     mechanism: CKM,
@@ -53,10 +43,9 @@ def _require_digest_mechanism(
     """Skip when the slot's inventory lacks the mechanism, recording why first.
 
     The cached inventory settles the advertised path with no further provider call.
-    Only when it lacks the mechanism does one strict read decide: a refusal or an
-    impossible reply raises, an unproven list skips without claiming anything, a
-    proven list holding the mechanism proceeds to the attempt, and a proven list
-    without it records absence before the skip.
+    Only when it lacks the mechanism does one strict read decide: an error or an
+    impossible reply raises, and a proven list without it records absence before the
+    skip. Without a usable list the attempt gives the answer.
     """
     name = str(mechanism)
     if session.has_mechanism(name):
@@ -64,17 +53,7 @@ def _require_digest_mechanism(
     ids = getattr(session, "_mechanism_ids", None)
     if isinstance(ids, frozenset) and int(mechanism) in ids:
         return  # advertised by id under a name no table resolves; never claim absence
-    try:
-        state = _strict_inventory(session, mechanism)
-    except CkrAssertionError as exc:
-        record_error(record_property, "C_GetMechanismList", "C_GetMechanismList", None, int(exc.rv))
-        raise
-    if state == "unproven":
-        pytest.skip(
-            f"{name}: mechanism inventory unproven (the reads did not show one complete, "
-            "consistent list); neither absence nor presence established; operation not attempted"
-        )
-    if state == "present":
+    if is_listed(session, mechanism, record_property) is not False:
         return
     record_admission(
         record_property,

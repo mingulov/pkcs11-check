@@ -535,6 +535,20 @@ def test_stable_list_evidence_must_match_the_advertised_multiset():
     assert valid_inventory(snapshot)
 
 
+def test_a_list_that_is_twice_shorter_than_announced_is_a_list():
+    """A client in front of a module announces more than it can pass on."""
+    from pkcs11_check.core.characterization.inventory import valid_inventory
+
+    announced, short = Step(count=3), Step(writes=(ALIAS, SHA), count=2)
+    snapshot = collect(Module(announced, short, short), [])
+    assert snapshot["list_evidence"]["status"] == "partial"
+    assert snapshot["mechanism_ids"] == sorted([SHA, ALIAS]) and valid_inventory(snapshot)
+    snapshot["list_evidence"]["samples"][1] = [SHA, SHA]
+    assert not valid_inventory(snapshot)
+    other = collect(Module(announced, short, Step(writes=(SHA,), count=1)), [])
+    assert other["mechanism_ids"] is None and valid_inventory(other)
+
+
 def test_limited_samples_must_fit_the_complete_inventory():
     from pkcs11_check.core.characterization.inventory import valid_inventory
 

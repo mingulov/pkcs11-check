@@ -1055,7 +1055,7 @@ class Raw:
             count_ref._obj.value = 2
             return 0
         if case == "list_shrinks":
-            # Announces two entries, then delivers one: the answer is incomplete.
+            # Announces two entries, then twice delivers the same one.
             if arr is None:
                 count_ref._obj.value = 2
                 return 0
@@ -1176,7 +1176,7 @@ def call_rows(log: Path) -> dict[str, dict]:
     }
 
 
-@pytest.mark.parametrize("case", ["absent", "empty"])
+@pytest.mark.parametrize("case", ["absent", "empty", "list_shrinks"])
 def test_real_probes_record_confirmed_absence_before_the_native_skip(tmp_path: Path, case: str):
     log, counts = run_absent_fixture(tmp_path, case)
     calls = call_rows(log)
@@ -1214,17 +1214,14 @@ def test_failed_or_truncated_inventory_is_an_error_without_an_admission(tmp_path
     assert all(a["admission"] is None for a in profile_report(log)["attempts"])
 
 
-@pytest.mark.parametrize("case", ["list_shrinks", "list_short_fill"])
-def test_inventory_that_shrinks_or_short_fills_proves_nothing(tmp_path: Path, case: str):
-    """The skip stays native, but an unproven list is read as neither absence nor presence."""
-    log, counts = run_absent_fixture(tmp_path, case)
+def test_an_inventory_that_proves_nothing_leaves_the_answer_to_the_attempt(tmp_path: Path):
+    log, counts = run_absent_fixture(tmp_path, "list_short_fill")
     calls = call_rows(log)
-    assert {r["outcome"] for r in calls.values()} == {"skipped"}
+    assert {r["outcome"] for r in calls.values()} == {"passed"}
     for row in calls.values():
         assert not [v for k, v in row["user_properties"] if k == ADMISSION]
-        text = json.dumps(row["longrepr"])
-        assert "unproven" in text and "not advertised" not in text
-    assert counts["digest_calls"] == counts["create_object"] == 0
+        assert [v for k, v in row["user_properties"] if k == PROPERTY]
+    assert counts["digest_calls"] > 0 and counts["create_object"] == 0
     assert all(a["admission"] is None for a in profile_report(log)["attempts"])
 
 

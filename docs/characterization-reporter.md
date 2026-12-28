@@ -95,7 +95,7 @@ ones that the profile measured:
     CKM_AES_CTS: CS1
     CKM_AES_KEY_WRAP_PAD: pads as RFC 5649
     Ed25519 with a parameter but no context: signs as Ed25519ctx
-    Edwards curve given by its name: generates key pairs, refuses to import public keys
+    Ed25519 given by its name: generates key pairs, refuses to import public keys
     Edwards public keys: DER, raw
     ML-DSA private key from its seed alone: refused with CKR_TEMPLATE_INCOMPLETE
     Session objects: only in a read/write session

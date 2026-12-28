@@ -254,8 +254,20 @@ class HandleModule:
         return hashlib.sha256(b"key %d" % next(self._count)).digest()
 
     def C_CreateObject(self, sh: int, wanted: Any, count: int, made: Any) -> int:  # noqa: N802
-        classes = int(ck.CKO_DATA), int(ck.CKO_SECRET_KEY)
-        return self._store(sh, wanted, count, made, {}, classes=classes)
+        classes = [ck.CKO_DATA, ck.CKO_SECRET_KEY, ck.CKO_PRIVATE_KEY, ck.CKO_PUBLIC_KEY]
+        if self.mode != "C_CreateObject refuses certificates":
+            classes.append(ck.CKO_CERTIFICATE)
+        rv = self._store(sh, wanted, count, made, {}, classes=tuple(map(int, classes)))
+        private = _number(int(ck.CKO_PRIVATE_KEY))
+        if rv == 0 and self.mode == "C_CreateObject gives the handle of the other half":
+            if (new := self.objects[made._obj.value]).attributes[_CLASS] == private:
+                half = {_CLASS: _number(int(ck.CKO_PUBLIC_KEY))}
+                new.attributes = new.attributes | half
+        if rv == 0 and self.mode == "C_CreateObject makes another type of key":
+            new = self.objects[made._obj.value]
+            if int(ck.CKA_KEY_TYPE) in new.attributes:
+                new.attributes[int(ck.CKA_KEY_TYPE)] = _number(int(ck.CKK_DES3))
+        return rv
 
     def C_GenerateKey(  # noqa: N802
         self, sh: int, _m: Any, wanted: Any, count: int, made: Any

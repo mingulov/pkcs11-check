@@ -10,16 +10,21 @@ import pytest
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKM,
     CKM_AES_ECB,
     CKM_SHA256,
     CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
 )
 from pkcs11_check.testcases.characterization._digest import (
     _require_digest_mechanism,
-    _strict_inventory,
 )
-from pkcs11_check.testcases.characterization._inventory import _UNWRITTEN_A, _UNWRITTEN_B
+from pkcs11_check.testcases.characterization._inventory import (
+    _UNWRITTEN_A,
+    _UNWRITTEN_B,
+    is_listed,
+)
 
 ADMISSION = "pkcs11_admission_v1"
 AES, SHA = int(CKM_AES_ECB), int(CKM_SHA256)
@@ -59,6 +64,11 @@ class Scripted:
         return 0
 
 
+def _strict_inventory(session: RawSession, mechanism: CKM) -> str:
+    listed = is_listed(session, mechanism, lambda _name, _value: None)
+    return {True: "present", False: "absent", None: "unproven"}[listed]
+
+
 def listing(*mechs: int) -> tuple[Step, Step, Step]:
     n = len(mechs)
     return Step(count=n), Step(writes=mechs, count=n), Step(writes=mechs, count=n)
@@ -93,15 +103,16 @@ PROVEN_OR_NOT = [
         (Step(count=2), Step(writes=(SHA,), count=2), Step(writes=(SHA,), count=2)),
         "unproven",
     ),
+    # A client in front of a module leaves out what it cannot pass on, and says so twice.
     (
         "shrinks-absent",
         (Step(count=2), Step(writes=(AES,), count=1), Step(writes=(AES,), count=1)),
-        "unproven",
+        "absent",
     ),
     (
         "shrinks-present",
         (Step(count=2), Step(writes=(SHA,), count=1), Step(writes=(SHA,), count=1)),
-        "unproven",
+        "present",
     ),
     (
         "fills-disagree",
@@ -250,20 +261,17 @@ def test_gate_proven_present_proceeds_without_a_record():
     assert run_gate(Scripted(*listing(AES, SHA))) == []
 
 
-@pytest.mark.parametrize("name", ["short-fill-count-stable", "shrinks-present", "fills-disagree"])
-def test_gate_unproven_skips_claiming_neither_absence_nor_presence(name):
-    steps = dict((p[0], p[1]) for p in PROVEN_OR_NOT)[name]
-    properties: list[tuple[str, Any]] = []
-    with pytest.raises(pytest.skip.Exception) as skipped:
-        _require_digest_mechanism(
-            session(Scripted(*steps)),
-            CKM_SHA256,
-            record_property=lambda k, v: properties.append((k, v)),
-            operation="C_Digest",
-        )
-    text = str(skipped.value)
-    assert "unproven" in text and "not advertised" not in text and "is advertised" not in text
-    assert properties == []
+@pytest.mark.parametrize("name", ["short-fill-count-stable", "fills-disagree", "no-function"])
+def test_without_a_usable_list_the_attempt_gives_the_answer(name):
+    """The gate records nothing: neither absence nor presence is known."""
+    steps = dict((p[0], p[1]) for p in PROVEN_OR_NOT)
+    steps["no-function"] = (Step(rv=int(CKR_FUNCTION_NOT_SUPPORTED)),)
+    assert run_gate(Scripted(*steps[name])) == []
+
+
+def test_a_list_that_an_error_stopped_stops_the_case():
+    with pytest.raises(CkrAssertionError):
+        run_gate(Scripted(Step(rv=DEVICE_ERROR)))
 
 
 def test_advertised_in_cache_adds_no_provider_call():

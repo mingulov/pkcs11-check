@@ -74,6 +74,20 @@ def test_the_text_gives_the_counts_and_the_names(
     assert "no test was running" in text
 
 
+def test_a_test_that_ended_more_processes_has_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A crash is confirmed with the test alone, so the test ends two processes."""
+    crash, hang = (session(_lost(k), closed=False) for k in ("ProcessCutOff", "TimeoutExpired"))
+    log = capture(tmp_path / "report.jsonl", [*crash, *hang, *crash])
+    assert main(["--report", str(log)]) == 0
+    text = capsys.readouterr().out
+    assert "3 test process(es) ended early" in text
+    assert text.count("probe_sha2.py::test_sha2_common_abc") == 2
+    assert 'test_sha2_common_abc" (2 times)\n' in text
+    assert 'test_sha2_common_abc" (timeout)\n' in text
+
+
 def test_nothing_is_said_when_no_process_was_lost(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

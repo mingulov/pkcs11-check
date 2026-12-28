@@ -41,12 +41,10 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
-from pkcs11_check.testcases.characterization._inventory import read_metadata
 from pkcs11_check.testcases.characterization._measure import (
     Comparison,
     PublicFields,
     RecordProperty,
-    fail_measurement,
     public_vector_or_skip,
 )
 from pkcs11_check.testcases.characterization_disposable._cipher import defined_output_length
@@ -81,17 +79,7 @@ def _require_message_api(
     for entry in stages:
         if entry not in available:
             obs.not_attempted("function_entry_point_unavailable", entry)
-    info = read_metadata(s, CKM_AES_GCM)
-    if info["ckrs"][-1] != CKR_OK:
-        rv = info["ckrs"][-1]
-        fail_measurement(obs.record_property, "C_GetMechanismInfo", rv, CKM_AES_GCM)
-    if "flags" not in info:
-        pytest.skip("Message flags unproven. Operation not attempted.")
-    if not info["flags"] & (CKF_MESSAGE_ENCRYPT if encrypt else CKF_MESSAGE_DECRYPT):
-        obs.not_attempted(
-            "mechanism_flag_not_advertised",
-            "CKF_MESSAGE_ENCRYPT" if encrypt else "CKF_MESSAGE_DECRYPT",
-        )
+    obs.require_flags(s, "CKF_MESSAGE_ENCRYPT" if encrypt else "CKF_MESSAGE_DECRYPT")
 
 
 def _multipart(
