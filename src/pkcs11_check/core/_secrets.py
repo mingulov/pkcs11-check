@@ -296,8 +296,10 @@ class HideInParts:
     of a dump. All else is shown at once.
     """
 
+    #: Three bytes, alone or in groups as ``xxd`` shows them.
     _DUMP_LINE = re.compile(
-        rb"(?:[0-9A-Fa-f]{2}[ \t:,;|-]{1,6}(?:0x|\\x)?){3}|(?:\\x[0-9A-Fa-f]{2}){3}"
+        rb"(?<![0-9A-Za-z])(?:[0-9A-Fa-f]{2}[ \t:,;|-]{0,6}(?:0x|\\x)?){3}"
+        rb"|(?:\\x[0-9A-Fa-f]{2}){3}"
     )
     _IN_A_DUMP = b"0123456789abcdefABCDEFxX\\ \t,:;|-"
     _MOST = 8192  # of a long dump; a PIN is much shorter

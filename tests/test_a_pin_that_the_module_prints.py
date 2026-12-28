@@ -371,6 +371,24 @@ def test_a_dump_in_parts_of_the_output(pin: str, size: int) -> None:
     assert shown.endswith(b"Returned\npin=<redacted> end <redacted>!\n....")
 
 
+@pytest.mark.parametrize("size", [1, 2, 7, 16, 50, 71])
+@pytest.mark.parametrize("group", [2, 4, 8])
+def test_a_dump_in_groups_of_bytes_in_parts_of_the_output(group: int, size: int) -> None:
+    """A PIN that begins on one line of ``xxd`` and ends on the next."""
+    data = b"\x00" * 11 + _PIN.encode() + b"\x00" * 12
+    lines = [data[at : at + 16].hex() for at in range(0, len(data), 16)]
+    dump = "".join(
+        " ".join(line[at : at + 2 * group] for at in range(0, len(line), 2 * group)) + "\n"
+        for line in lines
+    )
+    text = f"dots\n{dump}end\n".encode()
+    live = HideInParts(_pins(_PIN))
+    parts = [live.feed(text[at : at + size]) for at in range(0, len(text), size)]
+    shown = b"".join([*parts, live.finish()])
+    assert shown == hide_pins(text.decode(), _pins(_PIN)).encode()
+    assert b"<redacted>" in shown
+
+
 def test_a_lot_of_output_is_not_kept_back() -> None:
     live = HideInParts(_pins(_LONG))
     dump = _dump(b"\xaa" * 100_000).encode()
