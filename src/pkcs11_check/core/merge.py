@@ -68,7 +68,7 @@ from pkcs11_check.core.file_runner import (
     write_quality_json_report,
 )
 from pkcs11_check.core.merge_input import snapshot_stream
-from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.nodeids import name_across_runs, named_by, normalize_nodeid
 from pkcs11_check.core.plan_shape import expected_pool
 from pkcs11_check.core.report_log import (
     _ISOLATED_UNIT_REPORT_TYPE as _ISOLATED_UNIT_REPORT_TYPE,
@@ -479,12 +479,12 @@ def _unit_coverage_selectors(payload: dict[str, Any]) -> set[str]:
 
 
 def _coverage_file_part(selector: str) -> str:
-    """Normalized file part of a coverage selector (bare file or node)."""
-    return normalize_nodeid(selector).partition("::")[0]
+    """File part of a coverage selector (bare file or node), the same in every checkout."""
+    return name_across_runs(selector).partition("::")[0]
 
 
 def _executed_nodeids(shard_dir: Path) -> set[str] | None:
-    """Normalized ``::``-bearing TestReport nodeids executed by one shard.
+    """``::``-bearing TestReport nodeids executed by one shard, the same in every checkout.
 
     Returns None when the sidecar is missing, unreadable, or holds a
     malformed line: disjointness is then unprovable and the caller must
@@ -511,7 +511,7 @@ def _executed_nodeids(shard_dir: Path) -> set[str] | None:
                 nodeid = record.get("nodeid")
                 if not isinstance(nodeid, str) or "::" not in nodeid:
                     continue
-                executed.add(normalize_nodeid(nodeid))
+                executed.add(name_across_runs(nodeid))
     except (OSError, UnicodeDecodeError):
         return None
     return executed
@@ -538,6 +538,7 @@ def _executed_coverage_excuses_overlap(
     if shard_dirs is None or len(shard_dirs) != len(payloads):
         return False
     overlap_files = {_coverage_file_part(s) for s in overlap}
+    basenames = {file.rpartition("/")[2] for file in overlap_files}
     for manifest in payload_selections:
         if manifest is None:
             continue
@@ -563,7 +564,14 @@ def _executed_coverage_excuses_overlap(
         return False
     union: set[str] = set()
     for executed in executed_sets:
+        # The path begins at the root folder of pytest, which can differ between the shards.
         if executed & union:
+            return False
+        ours, others = (
+            [name for name in names if any(f"{base}::" in name for base in basenames)]
+            for names in (executed, union)
+        )
+        if named_by(ours, others) or named_by(others, ours):
             return False
         union |= executed
     return True
@@ -638,7 +646,7 @@ def _validate_selection_payloads(
         else:
             selectors = _unit_coverage_selectors(payload)
         for sel in selectors:
-            file_part, node_part = _split_coverage_selector(normalize_nodeid(sel))
+            file_part, node_part = _split_coverage_selector(name_across_runs(sel))
             if node_part is None:
                 bare_owners.setdefault(file_part, set()).add(idx)
                 raw_selector.setdefault((file_part, ""), sel)
@@ -1223,8 +1231,8 @@ def _unlogged_failures(units: Any, report_path: Path) -> list[str]:
     return sorted(named.values())
 
 
-def _lost_records(data: Mapping[str, Any], report_path: Path) -> str | None:
-    """Say which results of a shard the report log has no record of, or ``None``."""
+def _log_problem(data: Mapping[str, Any], report_path: Path) -> str | None:
+    """Say how the report log and the results of a shard contradict each other, or ``None``."""
     summary = data["summary"]
     with tempfile.TemporaryDirectory() as tmp:
         logged = postprocess_jsonl_to_unified(report_path, Path(tmp) / "results.json")["summary"]
@@ -1236,9 +1244,17 @@ def _lost_records(data: Mapping[str, Any], report_path: Path) -> str | None:
     if failed := _unlogged_failures(data.get("units"), report_path):
         more = f" and {len(failed) - 3} more" if len(failed) > 3 else ""
         short.append(f"none of the failed {', '.join(failed[:3])}{more}")
-    if not short:
-        return None
-    return f"report.jsonl has records for {', '.join(short)}: it is cut or damaged"
+    if short:
+        return (
+            f"report.jsonl has records for {', '.join(short)}: it is cut or damaged; merged "
+            "JSONL, coverage, and quality evidence will be short"
+        )
+    if (more_failed := _failures(logged)) > (counted := _failures(summary)):
+        return (
+            f"report.jsonl has {more_failed} tests that failed, results.json counts {counted}; "
+            "the two files do not belong together or one is damaged"
+        )
+    return None
 
 
 def _load_shard_payload(
@@ -1412,16 +1428,16 @@ def _load_shard_payload(
                 # F-013: valid results but no report stream — the merged JSONL and
                 # the coverage extracted from it will be short. Say so loudly and
                 # mark the payload incomplete (flows into the merged summary).
-                lost = None
+                problem = None
                 if not report_path.exists():
-                    lost = "report.jsonl missing"
-                elif planned_payload is None and not salvaged:  # planned: bytes are hashed
-                    lost = _lost_records(data, report_path)
-                if lost is not None:
-                    warnings.append(
-                        f"{shard_dir.name}: {lost}; merged JSONL, coverage, "
+                    problem = (
+                        "report.jsonl missing; merged JSONL, coverage, "
                         "and quality evidence will be short"
                     )
+                elif planned_payload is None and not salvaged:  # planned: bytes are hashed
+                    problem = _log_problem(data, report_path)
+                if problem is not None:
+                    warnings.append(f"{shard_dir.name}: {problem}")
                     summary = data.setdefault("summary", {})
                     if isinstance(summary, dict):
                         summary["incomplete"] = True
@@ -2115,34 +2131,27 @@ def _planned_name(raw: str, admitted: Collection[str]) -> str:
     raise PlannedMergeRefusedError(f"a shard reports a test that is not in the plan: {raw!r:.160}")
 
 
-def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str]) -> set[str]:
-    """Distinct assigned winners with passing-call evidence, never bare test names.
+def _assigned_owners(raw: str, ledger: Collection[str]) -> list[str]:
+    """The assigned tests that a report can mean by ``raw``, never by a bare test name.
 
     Prefer exact portable IDs. A prefixed worker path can be attributed only
     when one whole file suffix plus the entire parameter tail is unique.
     An ambiguous suffix does not prove either assignment.
     """
-    owners: set[str] = set()
-    for raw, outcome in winners.items():
-        if outcome != "passed":
-            continue
-        nodeid = normalize_nodeid(raw)
-        if nodeid in ledger:
-            owners.add(nodeid)
-            continue
-        head, sep, tail = nodeid.partition("::")
-        match: str | None = None
-        while "/" in head:
-            head = head.partition("/")[2]
-            candidate = head + sep + tail
-            if candidate in ledger:
-                if match is not None:
-                    match = None
-                    break
-                match = candidate
-        if match is not None:
-            owners.add(match)
+    nodeid = normalize_nodeid(raw)
+    if nodeid in ledger:
+        return [nodeid]
+    head, sep, tail = nodeid.partition("::")
+    owners: list[str] = []
+    while "/" in head:
+        head = head.partition("/")[2]
+        if (candidate := head + sep + tail) in ledger:
+            owners.append(candidate)
     return owners
+
+
+def _failures(counts: Mapping[str, Any]) -> int:
+    return sum(int(counts.get(outcome, 0) or 0) for outcome in MERGE_FAILURE_OUTCOMES)
 
 
 def _recompute_planned_shard(
@@ -2243,6 +2252,7 @@ def _recompute_planned_shard(
     # ledger + diagnostics + raw TestReport records in the bound
     # report stream -- gross overcount (passed=99 for 2 nodes) refuses.
     report_counts: dict[str, int] = {}
+    unnamed_failures = 0
     # Winning outcome per node, builder-faithful (tier-2 R20/R21):
     # records are MAPPED through the builder outcome mapping
     # (xfail/xpass, crash classification -> crashed; non-call passed
@@ -2269,6 +2279,11 @@ def _recompute_planned_shard(
             continue
         nodeid_value = row.get("nodeid")
         if not isinstance(nodeid_value, str) or not nodeid_value:
+            if receipt.state == "completed":
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: a test report has no test name"
+                )
+            unnamed_failures += row.get("outcome") == "failed"
             continue
         mapped = _map_record_outcome(row)
         when = row.get("when")
@@ -2283,11 +2298,41 @@ def _recompute_planned_shard(
             _winning[nodeid_value] = effective
     for outcome_name in _winning.values():
         report_counts[outcome_name] = report_counts.get(outcome_name, 0) + 1
+    # The other direction for a shard that is not completed: its summary may differ from
+    # the evidence, but a failure that only the evidence has must not end in a clean merge.
+    if receipt.state != "completed" and max(
+        _failures(outcome_counts), _failures(report_counts) + unnamed_failures
+    ) > _failures(summary):
+        summary["incomplete"] = True
+        print(
+            f"[merge] warning: shard {receipt.shard_id}: outcomes.jsonl or report.jsonl has a "
+            "failure that results.json does not count",
+            file=sys.stderr,
+        )
+    pass_owners: set[str] = set()
+    for raw, winner in _winning.items() if receipt.state == "completed" else ():
+        owners = _assigned_owners(raw, _ledger_outcome_by_node)
+        if not owners and "::" in raw:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: report.jsonl has a test that is not assigned "
+                f"to it: {raw!r:.160}"
+            )
+        if len(owners) != 1:
+            continue
+        # The worker can know of a crash or a failure that no report has, but not of
+        # another ordinary result than the report.
+        recorded = _ledger_outcome_by_node[owners[0]]
+        if recorded != winner and recorded in _RECORDED_OUTCOMES:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: {owners[0]!r:.160} is {recorded} in "
+                f"outcomes.jsonl and {winner} in report.jsonl"
+            )
+        if winner == "passed":
+            pass_owners.add(owners[0])
     if receipt.state == "completed" and summary.get("passed", 0):
         # A skip may have no report; a crash may be followed by a
         # passing confirmation. Neither a ledger entry alone nor a
         # diagnostic can manufacture an ordinary passing call.
-        pass_owners = _assigned_pass_owners(_winning, _ledger_outcome_by_node)
         for ledger_id, ledger_result in _ledger_outcome_by_node.items():
             if ledger_result == "passed" and ledger_id not in pass_owners:
                 raise PlannedMergeRefusedError(

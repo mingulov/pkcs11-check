@@ -690,7 +690,9 @@ that shard and retains the other findings under the exits above.
 For completed attempts, nonblank records in `report.jsonl` must also
 be unambiguous JSON objects. An interrupted attempt may end mid-line:
 the ordinary report reader retains parseable records and marks the
-bundle incomplete. This does not turn partial data into completed vector
+bundle incomplete. The bundle is also incomplete if `report.jsonl` or
+`outcomes.jsonl` of such an attempt has a failure that its `results.json`
+does not count. This does not turn partial data into completed vector
 proof. Vector evidence still requires its original exact framing.
 
 The per-shard disposition (state, terminal reason, public exit
@@ -753,7 +755,9 @@ Legacy `merge-shards` without `--plan` keeps working for legacy
 shard directories and refuses receipt-bearing planned directories
 with exit 2 -- planned evidence must go through the strict path.
 Such a merge also warns, marks the run incomplete and exits 1 when a shard's `report.jsonl` lacks
-results that its `results.json` counts.
+results that its `results.json` counts, or has more failures than it counts. Two shards that ran
+the same shipped test are refused with exit 2, also when they ran in different folders. For tests of
+your own from two folders the merge cannot know that they are the same.
 
 In legacy jobs, pass `--expect N` to detect a directory omitted from the
 argument list. For example, `merge-shards --expect 2 -o merged job-a`

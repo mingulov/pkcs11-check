@@ -24,7 +24,8 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -419,6 +420,26 @@ def name_across_runs(nodeid: str) -> str:
     name = normalize_nodeid(nodeid)
     shipped = "/pkcs11_check/testcases/" in f"/{name.partition('::')[0]}"
     return testcases_tail(name) if shipped else name
+
+
+def named_by(names: Iterable[str], others: Iterable[str]) -> set[str]:
+    """Those of ``names`` that ``others`` has too, perhaps with a shorter path.
+
+    The path of a test can begin at the root folder of pytest, and that depends on the
+    current folder. The longest path chooses first, so that each finds its own test.
+    """
+    candidates: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+    for name in names:
+        path, _, test = normalize_nodeid(name).partition("::")
+        candidates[path.rpartition("/")[2], test].append((f"/{path}", name))
+    found: set[str] = set()
+    for nodeid in sorted(map(normalize_nodeid, others), key=len, reverse=True):
+        path, _, test = nodeid.partition("::")
+        for whole, name in candidates.get((path.rpartition("/")[2], test), ()):
+            if name not in found and whole.endswith(f"/{path}"):
+                found.add(name)
+                break
+    return found
 
 
 def files_without_collected_ids(collected: set[str], testcases_root: Path) -> list[Path]:

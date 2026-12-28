@@ -60,7 +60,7 @@ def test_completed_pass_needs_its_own_winning_call(tmp_path: Path, shape: str) -
     out = tmp_path / "merged"
     result = _merge_cli(["--plan", str(plan_file), str(left), str(right), "--output", str(out)])
     assert result.exit_code == 2, result.output
-    assert "pass" in result.output
+    assert ("not assigned" if shape == "foreign" else "pass") in " ".join(result.output.split())
     assert not out.exists()
 
 
@@ -94,14 +94,14 @@ def test_repeated_confirmation_is_not_a_second_pass(tmp_path: Path) -> None:
 
 
 def test_pass_owner_requires_a_unique_path_and_unchanged_parameter_tail() -> None:
-    from pkcs11_check.core.merge import _assigned_pass_owners
+    from pkcs11_check.core.merge import _assigned_owners
 
     tail = r"::test_one[a\b::c/d]"
     short = "test_one.py" + tail
     nested = "pkg/" + short
     ledger = {short: "passed", nested: "passed"}
-    assert _assigned_pass_owners({nested: "passed"}, ledger) == {nested}
-    assert _assigned_pass_owners({"/work/" + nested: "passed"}, ledger) == set()
-    assert _assigned_pass_owners({r"D:\work\test_one.py" + tail: "passed"}, ledger) == {short}
+    assert _assigned_owners(nested, ledger) == [nested]
+    assert len(_assigned_owners("/work/" + nested, ledger)) == 2
+    assert _assigned_owners(r"D:\work\test_one.py" + tail, ledger) == [short]
     changed = short.replace(chr(92), "/")
-    assert _assigned_pass_owners({changed: "passed"}, ledger) == set()
+    assert _assigned_owners(changed, ledger) == []

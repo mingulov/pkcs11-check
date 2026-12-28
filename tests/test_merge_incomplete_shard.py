@@ -14,7 +14,7 @@ import json
 import re
 from io import StringIO
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 from rich.console import Console
@@ -802,6 +802,30 @@ def test_outcomes_that_need_no_report_record_do_not_make_a_shard_incomplete(
     merged = merge_shard_dirs([s0], tmp_path / "out")
 
     assert merged["summary"]["incomplete"] is False
+
+
+@pytest.mark.parametrize(
+    ("row", "incomplete"),
+    [
+        (_call("test_ok.py::test_b", "failed"), True),
+        ({**_call("test_ok.py::test_b", "failed"), "when": "setup"}, True),
+        (_call("test_ok.py::test_b", "passed"), False),
+    ],
+    ids=["failed-call", "failed-setup", "passed"],
+)
+def test_a_failure_that_only_the_report_log_has_is_not_a_clean_merge(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], row: dict[str, Any], incomplete: bool
+) -> None:
+    """A test that passed and then crashed has a record that the summary does not count."""
+    rows = [_call("test_ok.py::test_a", "passed"), row]
+    s0 = _make_shard(tmp_path, "shard-0", results=True, jsonl=rows)
+    assert json.loads((s0 / "results.json").read_text(encoding="utf-8"))["summary"]["passed"] == 1
+
+    merged = merge_shard_dirs([s0], tmp_path / "out")
+
+    assert merged["summary"]["incomplete"] is incomplete
+    says = "report.jsonl has 1 tests that failed, results.json counts 0"
+    assert (says in capsys.readouterr().err) is incomplete
 
 
 _FINALIZE_EXITS = """
