@@ -44,19 +44,19 @@ def _failure(module: Path, monkeypatch: pytest.MonkeyPatch, mode: str, *, idle: 
 
 @pytest.mark.parametrize("idle", [False, True])
 def test_a_module_that_leaves_nothing_behind_passes(
-    contract_fixture_so: Path, monkeypatch: pytest.MonkeyPatch, idle: bool
+    leaves_the_memory: Path, monkeypatch: pytest.MonkeyPatch, idle: bool
 ) -> None:
-    _run(contract_fixture_so, monkeypatch, "random", idle=idle)
+    _run(leaves_the_memory, monkeypatch, "random", idle=idle)
     assert classification.get_records() == []
 
 
 @only_posix
 def test_a_thread_that_ends_after_the_unload_calls_into_the_module(
-    contract_fixture_so: Path, monkeypatch: pytest.MonkeyPatch
+    leaves_the_memory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The control leg has no such thread any more and passes."""
-    _run(contract_fixture_so, monkeypatch, "random-thread-data", idle=False)
-    found = _failure(contract_fixture_so, monkeypatch, "random-thread-data", idle=True)
+    _run(leaves_the_memory, monkeypatch, "random-thread-data", idle=False)
+    found = _failure(leaves_the_memory, monkeypatch, "random-thread-data", idle=True)
     assert (found.reason, found.kind) == ("crash", "lifecycle")
     assert "after the module was unloaded" in found.summary
 
@@ -64,10 +64,10 @@ def test_a_thread_that_ends_after_the_unload_calls_into_the_module(
 @only_posix
 @pytest.mark.parametrize("idle", [False, True])
 def test_a_thread_of_the_module_itself_that_goes_on(
-    contract_fixture_so: Path, monkeypatch: pytest.MonkeyPatch, idle: bool
+    leaves_the_memory: Path, monkeypatch: pytest.MonkeyPatch, idle: bool
 ) -> None:
     """The thread can hit the missing memory before the unload returns, or later."""
-    found = _failure(contract_fixture_so, monkeypatch, "random-own-thread", idle=idle)
+    found = _failure(leaves_the_memory, monkeypatch, "random-own-thread", idle=idle)
     assert found.reason == "crash"
     assert re.search("(while|after) the module was unloaded", found.summary), found.summary
 
@@ -83,10 +83,10 @@ def test_a_crash_of_the_unload_itself(
 
 
 def test_an_error_that_the_module_deals_with_itself_is_no_crash(
-    contract_fixture_so: Path, monkeypatch: pytest.MonkeyPatch
+    leaves_the_memory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only a module on Windows raises one here, as its loader does for a library on demand."""
-    _run(contract_fixture_so, monkeypatch, "random-own-error-exit", idle=False)
+    _run(leaves_the_memory, monkeypatch, "random-own-error-exit", idle=False)
 
 
 @pytest.mark.parametrize(

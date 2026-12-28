@@ -67,7 +67,7 @@ def test_no_file_of_a_run_has_a_pin(
     assert done.returncode == exit_code, done.stdout + done.stderr
 
     texts = {"console": done.stdout + done.stderr} | {
-        str(path.relative_to(tmp_path)): path.read_bytes().decode("utf-8", "replace")
+        path.relative_to(tmp_path).as_posix(): path.read_bytes().decode("utf-8", "replace")
         for path in tmp_path.rglob("*")
         if path.is_file() and path.name not in ("test_a.py", "pkcs11_check.toml")
     }
