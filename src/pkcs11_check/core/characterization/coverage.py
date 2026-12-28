@@ -21,6 +21,7 @@ from pkcs11_check.core.characterization.observation import (
     dual_cipher_direction,
     observed_label,
 )
+from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.raw.api import OPTIONAL_XOF_EXPORTS
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
 from pkcs11_check.raw.types_std import CKM_VENDOR_DEFINED
@@ -141,6 +142,8 @@ def _operations(
             if label == "match":
                 method = item["parameters"].get("check_method", "unspecified")
                 op["passed_matches_by_method"][method] += 1
+            elif label == "mismatch":
+                op.setdefault("mismatch_cases", []).append(testcases_tail(attempt["node"]))
         else:
             op["partial"] += 1
 
@@ -364,6 +367,26 @@ def _operation_pairs(cells: dict[int, Any]) -> dict[str, int]:
     return counts
 
 
+def _refusals(profile: dict[str, Any]) -> Records:
+    """What the module refused, by function and answer. A skipped case is not part of it."""
+    found: dict[tuple[str, int], Counter[str | None]] = defaultdict(Counter)
+    for attempt in profile["attempts"]:
+        if attempt["collection"] != "skipped":
+            for item in attempt["observations"]:
+                if observed_label(item) in ("refused", "rejected"):
+                    stage = item["context"].get("returned_stage", item["operation"])
+                    found[stage, item["ckr"]][item["mechanism"]] += 1
+    return [
+        {
+            "stage": stage,
+            "ckr": ckr,
+            "count": sum(names.values()),
+            "mechanisms": {name: names[name] for name in sorted(filter(None, names))},
+        }
+        for (stage, ckr), names in sorted(found.items())
+    ]
+
+
 def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, Any]:
     cells = {r["id"]: r["profiles"][label] for r in rows if r["profiles"][label] is not None}
     recorded, measured, matched = set(), set(), set()
@@ -448,11 +471,13 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
                 "mismatch": op["passed"]["mismatch"],
                 "match": op["passed"]["match"],
                 "checked_through": sorted(op.get("checked_through", ())),
+                "cases": op["mismatch_cases"],
             }
             for mid, cell in cells.items()
             for flag, op in sorted(cell["operations"].items())
             if op["passed"]["mismatch"]
         ],
+        "refusals": _refusals(profile),
         "workflow_follow_up_receipts": sum(
             sum(cell["workflow_follow_ups"].values()) for cell in cells.values()
         ),

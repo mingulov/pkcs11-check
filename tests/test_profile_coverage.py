@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from pkcs11_check.core.characterization.native_profile import compare_profiles, profile_report
-from tests.test_characterization_native_profile import capture, observation, phase, session
+from tests.test_characterization_native_profile import CASE, capture, observation, phase, session
 from tests.test_profile_inventory import ALIAS, SHA, VENDOR, Module, collect, listing
 
 
@@ -422,6 +422,96 @@ def test_a_round_trip_checks_both_of_its_calls(tmp_path, answer):
     assert sign.get("checked_through") == (None if answer == "unproved" else {"C_Verify": 1})
 
 
+def test_the_summary_groups_refusals_and_has_no_raw_rows(tmp_path, capsys):
+    """BouncyHSM had 170 lines of JSON here, for what 12 lines can say."""
+    from pkcs11_check.raw import types_std as ck
+    from pkcs11_check.report.profile import main
+
+    def refused(name, stage, rv, behavior="refused"):
+        item = _receipt(int(getattr(ck, name)), name, operation="C_Verify", kind="not_applicable")
+        item.update(behavior=behavior, ckr=int(rv))
+        item["context"]["returned_stage"] = stage
+        return item
+
+    missing, wrong = ck.CKR_FUNCTION_NOT_SUPPORTED, ck.CKR_MECHANISM_PARAM_INVALID
+    log = tmp_path / "saved.jsonl"
+    rows = [
+        refused("CKM_SHA256_HMAC", "C_VerifyInit", missing),
+        refused("CKM_AES_CMAC", "C_VerifyInit", missing),
+        refused("CKM_AES_CMAC", "C_VerifyInit", missing),
+        refused("CKM_AES_GMAC", "C_VerifyInit", wrong, "rejected"),
+        _with_a_key_of("C_DeriveKey.CKM_TLS_KDF", "mismatch"),
+    ]
+    _profile(log, None, *rows)
+    assert main(["--report", f"A={log}", "--json"]) == 0
+    coverage = json.loads(capsys.readouterr().out)["coverage"]["A"]
+    assert coverage["refusals"] == [
+        {
+            "stage": "C_VerifyInit",
+            "ckr": int(missing),
+            "count": 3,
+            "mechanisms": {"CKM_AES_CMAC": 2, "CKM_SHA256_HMAC": 1},
+        },
+        {
+            "stage": "C_VerifyInit",
+            "ckr": int(wrong),
+            "count": 1,
+            "mechanisms": {"CKM_AES_GMAC": 1},
+        },
+    ]
+    [bad] = coverage["wrong_results"]
+    assert bad["cases"] == [CASE]
+    assert main(["--report", f"A={log}", "--summary"]) == 0
+    text = capsys.readouterr().out
+    assert (
+        "  Refused or rejected\n"
+        "    C_VerifyInit CKR_FUNCTION_NOT_SUPPORTED: CKM_AES_CMAC ×2, CKM_SHA256_HMAC\n"
+        "    C_VerifyInit CKR_MECHANISM_PARAM_INVALID: CKM_AES_GMAC\n"
+    ) in text
+    assert f"1 wrong, 0 right\n      {CASE}\n" in text
+    assert "{" not in text
+    # The full view still has every parameter of every call.
+    assert main(["--report", f"A={log}"]) == 0
+    assert '"mechanism": "CKM_AES_CMAC"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("others", [0, 1])
+def test_a_case_without_a_test_key_is_named_once_in_the_summary(tmp_path, capsys, others):
+    """The line "Not attempted" has it. With a second report it can be a difference."""
+    from pkcs11_check.raw.types_std import CKR_ATTRIBUTE_VALUE_INVALID
+    from pkcs11_check.report.profile import main
+
+    refusal = observation(None, mechanism=None, ckr=int(CKR_ATTRIBUTE_VALUE_INVALID))
+    refusal.update(
+        operation="C_CreateObject",
+        behavior="rejected",
+        parameters={"parameter_set": "ML-KEM-768", "key_encoding": "raw-public-value"},
+    )
+    del refusal["context"]["advertised"]
+    refusal["context"].update(
+        profile="disposable",
+        fixture="disposable_serial_session",
+        returned_stage="C_CreateObject",
+    )
+    log = tmp_path / "A"
+    node = "testcases/characterization_disposable/probe_pq.py::test_case"
+    outcomes = {"setup": "passed", "call": "skipped", "teardown": "passed"}
+    skipped = [
+        phase(when, outcome, node=node, facts=[refusal] * (when == "call"))
+        for when, outcome in outcomes.items()
+    ]
+    capture(log, session(*skipped))
+    args = ["--report", f"A={log}", "--summary"]
+    if others:
+        _profile(tmp_path / "B", None, _receipt(int(SHA), "CKM_SHA256"))
+        args += ["--report", f"B={tmp_path / 'B'}"]
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "  Not attempted  C_CreateObject CKR_ATTRIBUTE_VALUE_INVALID=1\n" in text
+    assert "Refused or rejected" not in text
+    assert ("{" in text) == bool(others)
+
+
 def test_a_run_ends_with_its_result_in_a_few_lines(tmp_path):
     from pkcs11_check.raw import types_std as ck
     from pkcs11_check.report.profile_coverage import short_result
@@ -442,6 +532,7 @@ def test_a_run_ends_with_its_result_in_a_few_lines(tmp_path):
         "0 right in a round trip only, 1 wrong, 1 refused or rejected",
         "Wrong results",
         "  CKM_TLS_KDF CKF_DERIVE: 1 wrong, 0 right, checked through C_Encrypt",
+        f"    {CASE}",
     ]
     _profile(log, None, _receipt(int(SHA), "CKM_SHA256", operation="C_GetMechanismInfo"))
     assert list(short_result(log)) == []

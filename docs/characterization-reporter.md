@@ -171,10 +171,13 @@ pkcs11-check-report profile --summary \
 
 The summary counts numeric IDs with operation receipts, including measured
 refusals. A separate count requires at least one match. A match for one
-operation says nothing about other parameters or directions. The compact
-text groups identical outcomes and shows the stages, CKRs and observed facts
-behind differences. Omit `--summary` for the detailed inventory and every
-parameter tuple. Use `--json` for all evidence and comparison indexes.
+operation says nothing about other parameters or directions. "Wrong results"
+names the cases that show each wrong result, so that you can run them again with
+`--target`. "Refused or rejected" lists each function and return code with its
+mechanisms. With several reports, the compact text also shows the calls that
+differ, with their stages, CKRs and observed facts. Omit `--summary` for the
+detailed inventory and every parameter tuple. Use `--json` for all evidence and
+comparison indexes.
 
 With `--results-json LABEL=PATH`, the compact view also discloses a companion
 that reports incomplete execution, even if the surviving raw log has a complete
@@ -248,8 +251,11 @@ Missing shards and unstarted cases are not provider refusals.
   counts for the signature only when the report shows by an independent check that
   the module verifies correctly. Otherwise it counts for the verification.
 - `coverage[LABEL].wrong_results` lists each pair with a completed mismatch: the
-  mechanism, the operation flag, how many results were wrong and right, and
-  `checked_through`. `--summary` shows it under "Wrong results".
+  mechanism, the operation flag, how many results were wrong and right,
+  `checked_through`, and the `cases` that show it.
+- `coverage[LABEL].refusals` lists what the module refused: the function
+  (`stage`), the return code, how often, and the mechanisms. A case that was
+  skipped because the module refused its test key is not part of it.
 - `coverage[LABEL].operation_pairs` counts distinct (numeric mechanism ID,
   operation flag) pairs represented in the supplied report, including operations
   outside the earlier advertised flags. It is not a count of retries or

@@ -93,6 +93,9 @@ def _summary_cell(cell: dict[str, Any] | None) -> str:
     return ", ".join(entries) + partial
 
 
+_SHOWN_CASES = 3
+
+
 def _wrong_results(data: dict[str, Any]) -> Iterator[str]:
     if data["wrong_results"]:
         yield "Wrong results"
@@ -103,6 +106,26 @@ def _wrong_results(data: dict[str, Any]) -> Iterator[str]:
             f"{pair['mismatch']} wrong, {pair['match']} right"
             + (f", checked through {through}" if through else "")
         )
+        shown, more = pair["cases"][:_SHOWN_CASES], len(pair["cases"]) - _SHOWN_CASES
+        yield from (f"    {json.dumps(case, ensure_ascii=True)[1:-1]}" for case in shown)
+        if more > 0:
+            yield f"    and {more} more"
+
+
+def _refusals(data: dict[str, Any]) -> Iterator[str]:
+    if data["refusals"]:
+        yield "Refused or rejected"
+    for refusal in data["refusals"]:
+        what = f"  {refusal['stage']} {ckr_name(refusal['ckr'])}"
+        names = [
+            name if number == 1 else f"{name} ×{number}"
+            for name, number in refusal["mechanisms"].items()
+        ]
+        if names:
+            what += f": {', '.join(names)}"
+        elif refusal["count"] > 1:
+            what += f" ×{refusal['count']}"
+        yield what
 
 
 def short_result(report: Path) -> Iterator[str]:
@@ -157,6 +180,8 @@ def overview(
                 f"{pairs['partial']} with partial receipts. Categories can overlap."
             )
         yield from (f"  {line}" for line in _wrong_results(data))
+        if compact:
+            yield from (f"  {line}" for line in _refusals(data))
         reasons = Counter(a["admission"]["reason"] for a in view["attempts"] if a.get("admission"))
         reasons.update(
             # The module refused the test key, so the operation itself was never called.
@@ -193,8 +218,13 @@ def overview(
             yield "  No numeric inventory snapshot. Advertisement unknown."
         for item in data["inventories"]:
             yield f"  {_inventory_text(item)}"
+            exports = item["optional_xof_exports"]
+            if compact:
+                there = ", ".join(name for name, available in exports.items() if available)
+                yield f"    Optional XOF export availability in this snapshot: {there or 'none'}"
+                continue
             yield "    Optional XOF export availability in this snapshot"
-            for name, available in item["optional_xof_exports"].items():
+            for name, available in exports.items():
                 state = "resolved" if available else "unavailable"
                 yield f"      {name}={state}"
         if compact:
@@ -230,19 +260,18 @@ def overview(
         selected = {
             index: kind.replace("_", " ")
             for kind in ("missing", "different", "conflicting_attempts")
+            if kind != "missing" or len(profiles) > 1
             for index in comparisons[kind]
         }
         for index, row in enumerate(matrix):
-            partial = any(cell and cell["partial"] for cell in row["profiles"].values())
-            noteworthy = any(
-                result["behavior"] != "returned" or result["comparison"] == "mismatch"
+            # "Not attempted" names what a skipped case met.
+            partial = any(
+                cell and cell["partial"] > cell.get("skipped", 0)
                 for cell in row["profiles"].values()
-                if cell
-                for result in cell["outcomes"]
             )
-            if index not in selected and not partial and not noteworthy:
+            if index not in selected and not partial:
                 continue
-            kind = selected.get(index, "partial evidence" if partial else "observed")
+            kind = selected.get(index, "partial evidence")
             yield f"{kind}  " + json.dumps(row["scope"], sort_keys=True)
             yield from _groups(
                 {label: _summary_cell(cell) for label, cell in row["profiles"].items()}

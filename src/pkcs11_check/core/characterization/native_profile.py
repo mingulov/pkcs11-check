@@ -814,6 +814,8 @@ def compare_profiles(profiles: Mapping[str, dict[str, Any] | None]) -> list[dict
                 if attempt["collection"] != "passed":
                     cell["partial"] += 1
                     outcome["partial"] = outcome.get("partial", 0) + 1
+                if attempt["collection"] == "skipped":
+                    cell["skipped"] = cell.get("skipped", 0) + 1
     return [
         {
             "scope": row["scope"],
