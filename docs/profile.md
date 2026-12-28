@@ -110,8 +110,9 @@ is identified in their observations. SO PIN is never used. A refused login
 preflight starts no cases. A failed or unverified setup in an authenticated
 native worker stops later units without assigning them a behavior result.
 With `--disposable`, a module that reports the session wrongly (as read/write, as
-logged in or not logged in, or without `C_GetSessionInfo`) is measured all the same;
-only another slot than the selected one stops the profile. The session-state probe
+logged in or not logged in, with a slot that does not exist, or without
+`C_GetSessionInfo`) is measured all the same; only another slot of the module than the
+selected one stops the profile. The session-state probe
 records what the module reported.
 Login may be token-wide; use an authorized test token without unrelated
 concurrent sessions. Planned read-only shards remain public-only.

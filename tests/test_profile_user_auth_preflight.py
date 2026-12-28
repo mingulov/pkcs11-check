@@ -135,6 +135,8 @@ _READ_WRITE = int(ck.CKF_SERIAL_SESSION | ck.CKF_RW_SESSION)
         ((0, 44, _READ_ONLY, ck.CKS_RO_PUBLIC_SESSION, ck.CKS_RO_PUBLIC_SESSION), True),
         # no such function
         ((ck.CKR_FUNCTION_NOT_SUPPORTED, 44, 0, 0, 0), True),
+        # a slot number that no slot has
+        ((0, 11, _READ_ONLY, ck.CKS_RO_PUBLIC_SESSION, ck.CKS_RO_USER_FUNCTIONS), True),
         # any other failure, and another slot, stop it on every target
         ((ck.CKR_DEVICE_ERROR, 44, 0, 0, 0), False),
         ((0, 45, _READ_ONLY, ck.CKS_RO_PUBLIC_SESSION, ck.CKS_RO_USER_FUNCTIONS), False),
@@ -144,7 +146,7 @@ def test_an_odd_session_state_stops_only_a_profile_of_a_target_that_is_not_dispo
     monkeypatch, info, measured, disposable
 ):
     raw = _Fake(info=info)
-    monkeypatch.setattr(bootstrap, "get_slot_ids", lambda *_a, **_kw: [44])
+    monkeypatch.setattr(bootstrap, "get_slot_ids", lambda *_a, **_kw: [44, 45])
     monkeypatch.setattr(RawPKCS11, "from_lib", lambda *_a, **_kw: raw)
     probe = probe_login(
         Path("nonexistent-inert"),

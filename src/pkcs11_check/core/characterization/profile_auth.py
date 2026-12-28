@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from pkcs11_check.core.characterization.shard_scope import public_profile_credentials
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import iter_report_log_records
+from pkcs11_check.raw import bootstrap
 from pkcs11_check.raw.bootstrap import close_session_quietly, logout_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.session_evidence import read_session_samples
@@ -108,9 +109,10 @@ def require_profile_ro_state(
 ) -> None:
     """Stop unless the module reports the session that was asked for.
 
-    On a ``disposable`` target only another slot stops the profile: some modules report every
-    session as read/write or as logged in, or have no C_GetSessionInfo. The session-state
-    probe records that, and the operations can still be measured.
+    On a ``disposable`` target only another slot of the module stops the profile: some modules
+    report every session as read/write or as logged in, name a slot that does not exist, or
+    have no C_GetSessionInfo. The session-state probe records that, and the operations can
+    still be measured.
     """
     try:
         observed = read_session_samples(raw, sh, required=("slot_id", "state", "flags")).fields
@@ -120,8 +122,10 @@ def require_profile_ro_state(
         raise ProfileAuthenticationError(
             f"Cannot verify profile RO session: C_GetSessionInfo returned 0x{exc.rv:08x}."
         ) from None
-    if disposable and observed["slot_id"] == slot_id:
-        return
+    if disposable:
+        reported = observed["slot_id"]
+        if reported == slot_id or reported not in bootstrap.get_slot_ids(raw, token_present=False):
+            return
     state = CKS_RO_USER_FUNCTIONS if authenticated else CKS_RO_PUBLIC_SESSION
     flags = observed["flags"]
     if (
