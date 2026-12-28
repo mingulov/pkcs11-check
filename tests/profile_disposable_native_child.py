@@ -762,7 +762,7 @@ class InertRaw(RawPKCS11):
             elif name == "C_GetSessionInfo":
                 assert args[0] in _OPEN
                 info = args[1]._obj
-                info.slotID = 27
+                info.slotID = 28 if _MODE == "other-slot" else 27
                 info.flags = ck.CKF_SERIAL_SESSION
                 info.state = (
                     ck.CKS_RO_USER_FUNCTIONS if _MODE == "logged-in" else ck.CKS_RO_PUBLIC_SESSION
@@ -1337,7 +1337,7 @@ argv = [
 ]
 if _MODE != "hold":
     argv.extend(["--p11-profile-disposable-receipt", str(_RECEIPT)])
-if _MODE in {"logged-in", "close-failed", "unadvertised"}:
+if _MODE in {"logged-in", "other-slot", "close-failed", "unadvertised"}:
     argv.append(str(_ROOT / "probe_cts.py") + "::test_aes_cts_variant[128]")
 elif _MODE.startswith("digest-"):
     argv.append(str(_ROOT / "probe_digest_key.py"))

@@ -139,7 +139,8 @@ def _cancel_active(
             rv = int(session.raw.C_SessionCancel(session.sh, flags))
             facts["cleanup_cancel_ckr"] = rv
             ended = rv == ck.CKR_OK
-            if not ended:
+            # Every module of version 3 has this entry; it says so if there is nothing behind it.
+            if not ended and rv != ck.CKR_FUNCTION_NOT_SUPPORTED:
                 raise unexpected_return("C_SessionCancel", rv)
     finally:
         if not ended:

@@ -4,19 +4,30 @@
 # ruff: noqa: N802
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from pkcs11_check.config import P11TestConfig
+from pkcs11_check.core.characterization.profile_auth import ProfileAuthenticationError
 from pkcs11_check.core.doctor_probe import probe_login
 from pkcs11_check.raw import bootstrap
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.testcases.characterization import _profile_session
 
 
 class _Fake:
     def __init__(
-        self, *, initialized=ck.CKR_OK, login=ck.CKR_OK, public_after_login=False, cleanup=ck.CKR_OK
+        self,
+        *,
+        initialized=ck.CKR_OK,
+        login=ck.CKR_OK,
+        public_after_login=False,
+        cleanup=ck.CKR_OK,
+        info=None,
     ):
+        self.info = info
         self.calls = []
         self.initialized = initialized
         self.login = login
@@ -36,6 +47,11 @@ class _Fake:
     def C_GetSessionInfo(self, sh, info):
         assert sh == 11
         self.calls.append("info")
+        if self.info is not None:
+            answer, slot, flags, before, after = self.info
+            info._obj.slotID, info._obj.flags = slot, flags
+            info._obj.state = after if "login" in self.calls else before
+            return answer
         state = (
             ck.CKS_RO_USER_FUNCTIONS
             if "login" in self.calls and not self.public_after_login
@@ -103,6 +119,46 @@ def test_strict_profile_preflight_preserves_auth_ownership_and_cleanup(
     assert "fixture" not in probe.detail
 
 
+_READ_ONLY = int(ck.CKF_SERIAL_SESSION)
+_READ_WRITE = int(ck.CKF_SERIAL_SESSION | ck.CKF_RW_SESSION)
+
+
+@pytest.mark.parametrize("disposable", [False, True])
+@pytest.mark.parametrize(
+    ("info", "measured"),
+    [
+        # read/write although read-only was asked for
+        ((0, 44, _READ_WRITE, ck.CKS_RW_PUBLIC_SESSION, ck.CKS_RW_USER_FUNCTIONS), True),
+        # logged in before any login
+        ((0, 44, _READ_ONLY, ck.CKS_RO_USER_FUNCTIONS, ck.CKS_RO_USER_FUNCTIONS), True),
+        # still public after a login that worked
+        ((0, 44, _READ_ONLY, ck.CKS_RO_PUBLIC_SESSION, ck.CKS_RO_PUBLIC_SESSION), True),
+        # no such function
+        ((ck.CKR_FUNCTION_NOT_SUPPORTED, 44, 0, 0, 0), True),
+        # any other failure, and another slot, stop it on every target
+        ((ck.CKR_DEVICE_ERROR, 44, 0, 0, 0), False),
+        ((0, 45, _READ_ONLY, ck.CKS_RO_PUBLIC_SESSION, ck.CKS_RO_USER_FUNCTIONS), False),
+    ],
+)
+def test_an_odd_session_state_stops_only_a_profile_of_a_target_that_is_not_disposable(
+    monkeypatch, info, measured, disposable
+):
+    raw = _Fake(info=info)
+    monkeypatch.setattr(bootstrap, "get_slot_ids", lambda *_a, **_kw: [44])
+    monkeypatch.setattr(RawPKCS11, "from_lib", lambda *_a, **_kw: raw)
+    probe = probe_login(
+        Path("nonexistent-inert"),
+        "2.40",
+        0,
+        b"fixture",
+        fresh_public_session=True,
+        disposable=disposable,
+    )
+    assert probe.status == ("ok" if measured and disposable else "error")
+    assert ("login" in raw.calls) >= (probe.status == "ok")
+    assert raw.calls[-2:] == ["close", "finalize"]
+
+
 def test_a_failed_login_says_what_to_check(monkeypatch):
     raw = _Fake(login=ck.CKR_FUNCTION_FAILED)
     monkeypatch.setattr(bootstrap, "get_slot_ids", lambda *_a, **_kw: [44])
@@ -110,3 +166,31 @@ def test_a_failed_login_says_what_to_check(monkeypatch):
     probe = probe_login(Path("nonexistent-inert"), "2.40", 0, b"fixture", fresh_public_session=True)
     assert probe.status == "error"
     assert "CKR_FUNCTION_FAILED" in probe.detail and "the PIN may be wrong" in probe.detail
+
+
+@pytest.mark.parametrize("disposable", [False, True])
+def test_the_session_of_a_case_follows_the_same_rule(monkeypatch, disposable):
+    raw = _Fake(info=(0, 44, _READ_WRITE, ck.CKS_RW_PUBLIC_SESSION, ck.CKS_RW_USER_FUNCTIONS))
+    raw.call_log = {}
+    raw.reset_call_log = raw.reset_used_mechanisms = lambda: None
+    monkeypatch.setattr(
+        _profile_session, "_open_raw_session", lambda *_a, **_k: (raw, 11, 44, False)
+    )
+    monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
+    request = SimpleNamespace(node=SimpleNamespace(user_properties=[]))
+    session = _profile_session.profile_ro_session(
+        None,
+        P11TestConfig(module=Path("nonexistent-inert"), pin="fixture"),
+        authenticated=True,
+        disposable=disposable,
+        fixture_name="fixture",
+        request=request,
+    )
+    if disposable:
+        with session as opened:
+            assert opened.sh == 11
+        assert raw.calls == ["info", "login", "info", "logout", "close"]
+    else:
+        with pytest.raises(ProfileAuthenticationError, match="public RO serial"), session:
+            pass
+        assert raw.calls == ["info", "close"]

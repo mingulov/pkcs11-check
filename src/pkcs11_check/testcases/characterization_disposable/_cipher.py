@@ -12,11 +12,13 @@ from pkcs11_check.raw.types_std import (
     CKF_DECRYPT,
     CKF_ENCRYPT,
     CKR_BUFFER_TOO_SMALL,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_PENDING,
 )
 from pkcs11_check.testcases.characterization._measure import (
+    Comparison,
     PublicFields,
     fail_measurement,
     unexpected_return,
@@ -75,7 +77,7 @@ def record_output_rejection(
             cancel = int(s.raw.C_SessionCancel(s.sh, CKF_ENCRYPT if encrypt else CKF_DECRYPT))
             facts["cleanup_cancel_ckr"] = cancel
             ended = cancel == CKR_OK
-            if not ended:
+            if not ended and cancel != CKR_FUNCTION_NOT_SUPPORTED:
                 fail_measurement(obs.record_property, "C_SessionCancel", cancel, obs.mechanism)
             return
         if cleanup not in (CKR_OK, CKR_OPERATION_NOT_INITIALIZED):
@@ -95,8 +97,13 @@ def cipher_once(
     data: bytes,
     capacity: int,
     check: Callable[[bytes], bool],
+    *,
+    another_form: Callable[[bytes], PublicFields] | None = None,
 ) -> None:
-    """Compare only the output of this exact data call. Keep cleanup separate."""
+    """Compare only the output of this exact data call. Keep cleanup separate.
+
+    ``another_form`` says which other form that the standard allows made this output, if any.
+    """
     encrypt = obs.operation == "C_Encrypt"
     assert encrypt or obs.operation == "C_Decrypt"
     assert obs.parameters["output_capacity"] == capacity
@@ -122,5 +129,11 @@ def cipher_once(
             s, encrypt, data, obs, rv, facts, key=key, cleanup_capacity=max(64, capacity + 16)
         )
         return
-    matches = size.value <= capacity and check(bytes(output[: size.value]))
-    obs.complete(comparison="match" if matches else "mismatch", facts=facts)
+    actual = bytes(output[: size.value]) if size.value <= capacity else None
+    comparison: Comparison = "match" if actual is not None and check(actual) else "mismatch"
+    if comparison == "mismatch" and actual is not None and another_form is not None:
+        form = another_form(actual)
+        if form:
+            facts.update(form)
+            comparison = "not_applicable"
+    obs.complete(comparison=comparison, facts=facts)

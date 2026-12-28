@@ -265,6 +265,7 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
         "session_state",  # Preserve the legacy 53-bit enum bound alongside uint64 flag bitmasks.
         "expected_session_state",
         "cts_variant",
+        "wrap_padding",
         "completed_steps",
         *_CTS_MASK_FIELDS,
         *_BUFFER_BOOL_FIELDS,
@@ -296,6 +297,8 @@ def _public_metadata(value: object, *, limit: int) -> bool:
         if key == "iv_check" and item in ("unresolved", "changed_buffer", "unchanged_buffer"):
             continue
         if key == "cts_variant" and isinstance(item, str) and item in _CTS_VARIANTS:
+            continue
+        if key == "wrap_padding" and item in ("pkcs7", "rfc5649"):
             continue
         if key == "cleanup_stage" and _token(item, _OPERATION):
             continue

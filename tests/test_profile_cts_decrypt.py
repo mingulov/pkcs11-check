@@ -10,7 +10,12 @@ from pkcs11_check.core.characterization.admission import PREREQUISITE_PROPERTY, 
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.core.characterization.observation import OBSERVATION_PROPERTY, valid_observation
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.testcases.acvp.aes.base_cts import _CTS_ORACLE_CASES
+from pkcs11_check.testcases.acvp.aes.base_cts import (
+    _CTS_ORACLE_CASES,
+    _CTS_ORACLE_PLAINTEXT_ALIGNED,
+    _CTS_ORACLE_PLAINTEXT_UNALIGNED,
+    cts_decrypt,
+)
 from pkcs11_check.testcases.characterization_disposable import probe_cts
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
@@ -97,6 +102,34 @@ def test_guarded_known_answer(bits, layout, index, variant):
     assert row["parameters"]["check_method"] == "known_answer"
     assert row["oracle"]["comparison"] == "match"
     assert all(v.hex() not in json.dumps(row) for v in (module.key, module.cipher, module.plain))
+
+
+@pytest.mark.parametrize("bits", (128, 192, 256))
+@pytest.mark.parametrize("variant", ("1", "2", "3"))
+def test_the_host_decrypts_the_published_answers_of_each_variant(bits, variant):
+    key, oracle = _CTS_ORACLE_CASES[bits]
+    plaintexts = (_CTS_ORACLE_PLAINTEXT_ALIGNED, _CTS_ORACLE_PLAINTEXT_UNALIGNED)
+    for index, plaintext in enumerate(plaintexts):
+        assert cts_decrypt(key, variant, oracle[variant][index]) == plaintext
+
+
+@pytest.mark.parametrize("bits", (128, 192, 256))
+@pytest.mark.parametrize(("layout", "index", "variant"), _PLANS)
+@pytest.mark.parametrize("own", ("1", "2", "3"))
+def test_a_module_with_another_variant_is_not_wrong(bits, layout, index, variant, own):
+    """The standard leaves CS1, CS2 and CS3 open, so a module may have any one of them."""
+    module = _Cipher(bits, index, variant)
+    module.plain = cts_decrypt(module.key, own, module.cipher)
+    properties = []
+    _run(module, bits, layout, properties)
+    [(_, row)] = properties
+    assert valid_observation(row)
+    if module.plain == bytes(range(32 + index)):
+        assert row["oracle"]["comparison"] == "match"
+        assert "cts_variant" not in row["context"]
+    else:
+        assert row["oracle"]["comparison"] == "not_applicable"
+        assert row["context"]["cts_variant"] in (f"CS{own}", "unknown")
 
 
 def test_offline_outcome_keeps_recipe_identity_for_refused_and_wrong_output(tmp_path):

@@ -109,6 +109,10 @@ cases then use fresh read-only serial USER sessions; a verified USER state
 is identified in their observations. SO PIN is never used. A refused login
 preflight starts no cases. A failed or unverified setup in an authenticated
 native worker stops later units without assigning them a behavior result.
+With `--disposable`, a module that reports the session wrongly (as read/write, as
+logged in or not logged in, or without `C_GetSessionInfo`) is measured all the same;
+only another slot than the selected one stops the profile. The session-state probe
+records what the module reported.
 Login may be token-wide; use an authorized test token without unrelated
 concurrent sessions. Planned read-only shards remain public-only.
 
@@ -344,11 +348,11 @@ pkcs11-check profile --disposable --full --list \
 | `probe_encrypt_data_derivations.py` | On a fixed public ECB or CBC input, check the derived key through a separate AES operation. Keep the primary derive return if the follow-up cannot run. |
 | `probe_ordinary_aead_transport.py` | On a confirmed PKCS #11 3.2 interface, measure ordinary AES-GCM/CCM `C_WrapKey` and `C_UnwrapKey` with the published appended-tag layout. An unproved wrap buffer is not a mismatch. A successful unwrap return and the separate AES check on its opaque output are not the same observation. |
 | `probe_authenticated_transport.py` | Select the actual PKCS #11 3.2 interface to exercise the separate GCM/CCM authenticated wrap and unwrap entries. Compare the returned ciphertext **and separate tag** on wrap; use an independently prepared ciphertext/tag and check the new opaque key on unwrap. These are not ordinary wrap/unwrap results. |
-| `probe_key_transport.py` | Compare wrap with an independently produced result. Unwrap starts from an external positive input and checks whether the new key works. Where offered, encrypt and decrypt are separate calls, not substitutes for wrap and unwrap. |
+| `probe_key_transport.py` | Compare wrap with an independently produced result. Unwrap starts from an external positive input and checks whether the new key works. Where offered, encrypt and decrypt are separate calls, not substitutes for wrap and unwrap. `CKM_AES_KEY_WRAP_PAD` may use the padding of RFC 5649 (PKCS #11 2.40) or of PKCS #7 (3.0): both match, and `wrap_padding` or the mode of the unwrap names the one that the module uses. |
 | `probe_rsa_transport.py` | Wrap a known session key and check the returned ciphertext against an independent host reference. Unwrap an externally generated positive input and check the returned key with AES. These cases are separate from RSA message encryption. |
 | `probe_classical_signatures.py` | DSA, ECDSA and EdDSA: separate signature creation from verification on the exact curve, digest and input form. A host library that cannot perform the reference control leaves that case unmeasured. |
 | `probe_classical_roundtrip.py` | Generated EdDSA and XEdDSA check the actual one-shot signature with the matching owned public key. An accepted signature is a same-provider result; separate fixed public vectors supply independent Verify controls. |
-| `probe_cts.py` | The encryption classifier and fixed-ciphertext decryption checks report separate operations. Test distinct aligned and unaligned variant layouts for each key width; neither direction implies wrapping support. |
+| `probe_cts.py` | The encryption classifier and fixed-ciphertext decryption checks report separate operations. Test distinct aligned and unaligned variant layouts for each key width; neither direction implies wrapping support. PKCS #11 allows CS1, CS2 and CS3, so the correct result of another variant than the one of a decryption case is `not_applicable`, and `cts_variant` names it. |
 | `probe_pq.py`, `probe_pq_vectors.py` | Compare a generated-key round trip with an independent host check where available. Fixed public NIST vectors cover verification on every standardized SLH-DSA parameter set and representative prehash inputs. The named prehash receives the message; the generic form receives its digest. |
 
 The PBKDF2 generation recipe uses the documented Params2 structure only on a

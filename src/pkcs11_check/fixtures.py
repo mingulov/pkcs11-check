@@ -1068,6 +1068,7 @@ def p11_public_raw_session(
     from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
 
     if profile_user_fixture_enabled(request.config):
+        from pkcs11_check.core.characterization.disposable_admission import config_admission
         from pkcs11_check.core.test_selection import get_testcases_root
         from pkcs11_check.testcases.characterization import probe_files
 
@@ -1080,6 +1081,7 @@ def p11_public_raw_session(
                 p11_module,
                 p11_config,
                 authenticated=True,
+                disposable=config_admission(request.config) is not None,
                 fixture_name="p11_public_raw_session",
                 request=request,
             ) as session:

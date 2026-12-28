@@ -65,6 +65,7 @@ from pkcs11_check.core.report_log import (
     marker_attempt_scope,
     user_property_values,
 )
+from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED
 
 PROFILE_SCHEMA = "pkcs11-check/native-characterization-profile/1"
 # Bound one pathological JSON record, not the evidence stream or case count.
@@ -191,7 +192,9 @@ class _Attempt:
                 stage = context.get("cleanup_stage")
                 rv = context.get("cleanup_cancel_ckr")
                 if context.get("cleanup_deferred_to_session_close"):
-                    if stage is not None or rv is not None:
+                    # The close of the session ends what C_SessionCancel cannot.
+                    unsupported = ("C_SessionCancel", CKR_FUNCTION_NOT_SUPPORTED)
+                    if (stage, rv) not in ((None, None), unsupported):
                         return False
                 elif (stage is not None or rv is not None) and (stage, rv) != (
                     "C_SessionCancel",

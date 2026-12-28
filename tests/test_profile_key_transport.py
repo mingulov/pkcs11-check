@@ -35,8 +35,9 @@ def _wrapped(variant, data):
 
 
 class Module:
-    def __init__(self, variant, direction, mode="ok"):
+    def __init__(self, variant, direction, mode="ok", form=None):
         self.variant = variant
+        self.form = form or variant  # what CKM_AES_KEY_WRAP_PAD means to this module
         self.direction = direction
         self.handles = {}
         self.calls = []
@@ -123,13 +124,17 @@ class Module:
         if self.mode == "over-count":
             length._obj.value += 1
             return ck.CKR_OK
-        return self._write(_wrapped(self.variant, _TARGET), out, length)
+        return self._write(_wrapped(self.form, _TARGET), out, length)
 
     def C_UnwrapKey(self, sh, packed, kek, data, n, ptr, count, handle):  # noqa: N802
         assert (sh, kek) == (3, 19)
         self.calls.append("unwrap")
         self._parameter(packed)
-        assert bytes(data[:n]) == _wrapped(self.variant, _TARGET)
+        if self.mode == "refusal":
+            return ck.CKR_WRAPPED_KEY_INVALID
+        if self.form != self.variant and bytes(data[:n]) != _wrapped(self.form, _TARGET):
+            return ck.CKR_GENERAL_ERROR
+        assert bytes(data[:n]) == _wrapped(self.form, _TARGET)
         fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:count]}
         assert ck.CKA_VALUE not in fields
         assert fields[ck.CKA_EXTRACTABLE] == b"\0"
@@ -240,6 +245,42 @@ def test_independent_transport_direction(variant, direction):
         "decrypt": ["create", "init", "decrypt"],
     }[direction]
     assert raw.calls == [*expected_prefix, ("destroy", 19)]
+
+
+@pytest.mark.parametrize("form", ["pad", "kwp"])
+def test_both_readings_of_the_legacy_padding_are_right(form):
+    """v2.40 names RFC 5649 for CKM_AES_KEY_WRAP_PAD, v3.0 names PKCS #7."""
+    _, item = _measure(Module("pad", "wrap", form=form))
+    assert item["oracle"]["comparison"] == "match"
+    assert item["context"]["wrap_padding"] == {"pad": "pkcs7", "kwp": "rfc5649"}[form]
+    _, wrong = _measure(Module("pad", "wrap", "wrong", form=form))
+    assert wrong["oracle"]["comparison"] == "mismatch"
+    assert "wrap_padding" not in wrong["context"]
+
+
+def test_unwrap_offers_the_other_reading_of_the_legacy_padding():
+    raw = Module("pad", "unwrap", form="kwp")
+    _, item = _measure(raw)
+    assert raw.calls[:4] == ["create", "unwrap", "unwrap", "init"]
+    assert item["operation"] == "C_Encrypt" and item["oracle"]["comparison"] == "match"
+    assert item["parameters"]["mode"] == "pad-rfc5649"
+
+
+def test_unwrap_that_refuses_both_readings_reports_the_first_answer():
+    raw = Module("pad", "unwrap", "refusal")
+    _, item = _measure(raw)
+    assert raw.calls[:3] == ["create", "unwrap", "unwrap"]
+    assert item["operation"] == "C_UnwrapKey" and item["ckr"] == ck.CKR_WRAPPED_KEY_INVALID
+    assert item["parameters"]["mode"] == "pad"
+
+
+def test_other_mechanisms_have_one_reading_only():
+    raw = Module("kwp", "wrap", form="pkcs7")
+    _, item = _measure(raw)
+    assert item["oracle"]["comparison"] == "mismatch"
+    raw = Module("kwp", "unwrap", "refusal")
+    _measure(raw)
+    assert raw.calls.count("unwrap") == 1
 
 
 @pytest.mark.parametrize("direction", ["wrap", "unwrap", "encrypt", "decrypt"])

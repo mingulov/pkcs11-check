@@ -420,7 +420,7 @@ def _finish_small_recovery(
             cancel = int(s.raw.C_SessionCancel(s.sh, flag))
             facts["cleanup_cancel_ckr"] = cancel
             ended = cancel == ck.CKR_OK
-            if not ended:
+            if not ended and cancel != ck.CKR_FUNCTION_NOT_SUPPORTED:
                 fail_measurement(obs.record_property, stage, cancel, obs.mechanism)
             return
     finally:

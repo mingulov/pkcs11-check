@@ -30,6 +30,7 @@ def profile_ro_session(
     cfg: P11TestConfig,
     *,
     authenticated: bool,
+    disposable: bool,
     fixture_name: str,
     request: pytest.FixtureRequest,
 ) -> Iterator[RawSession]:
@@ -50,11 +51,12 @@ def profile_ro_session(
                 cfg.pin.get_secret_value().encode("utf-8", "surrogateescape")
                 if cfg.pin is not None
                 else b"",
+                disposable=disposable,
             )
             if rv != CKR_OK:
                 raise ProfileAuthenticationError(f"Profile USER login returned 0x{rv:08x}.")
             owns_login = True
-        require_profile_ro_state(raw, sh, slot_id, authenticated=owns_login)
+        require_profile_ro_state(raw, sh, slot_id, authenticated=owns_login, disposable=disposable)
         bootstrap = dict(raw.call_log)
         raw.reset_call_log()
         raw.reset_used_mechanisms()

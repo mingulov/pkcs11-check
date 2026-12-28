@@ -7443,6 +7443,7 @@ def test_command(
                         timeout=_login_timeout_seconds(timeout),
                         counters=probe_counters,
                         fresh_public_session=profile_user,
+                        disposable=profile_disposable_receipt is not None,
                         **selected,
                     )
                     if try_tested

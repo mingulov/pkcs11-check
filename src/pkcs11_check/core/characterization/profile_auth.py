@@ -19,6 +19,7 @@ from pkcs11_check.raw.session_evidence import read_session_samples
 from pkcs11_check.raw.types_std import (
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKS_RO_PUBLIC_SESSION,
     CKS_RO_USER_FUNCTIONS,
@@ -102,13 +103,25 @@ def profile_user_authenticated() -> bool:
     return _OWNED_USER.get()
 
 
-def require_profile_ro_state(raw: RawPKCS11, sh: int, slot_id: int, *, authenticated: bool) -> None:
+def require_profile_ro_state(
+    raw: RawPKCS11, sh: int, slot_id: int, *, authenticated: bool, disposable: bool = False
+) -> None:
+    """Stop unless the module reports the session that was asked for.
+
+    On a ``disposable`` target only another slot stops the profile: some modules report every
+    session as read/write or as logged in, or have no C_GetSessionInfo. The session-state
+    probe records that, and the operations can still be measured.
+    """
     try:
         observed = read_session_samples(raw, sh, required=("slot_id", "state", "flags")).fields
     except CkrAssertionError as exc:
+        if disposable and exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+            return
         raise ProfileAuthenticationError(
             f"Cannot verify profile RO session: C_GetSessionInfo returned 0x{exc.rv:08x}."
         ) from None
+    if disposable and observed["slot_id"] == slot_id:
+        return
     state = CKS_RO_USER_FUNCTIONS if authenticated else CKS_RO_PUBLIC_SESSION
     flags = observed["flags"]
     if (
@@ -124,9 +137,11 @@ def require_profile_ro_state(raw: RawPKCS11, sh: int, slot_id: int, *, authentic
         )
 
 
-def attempt_profile_user_login(raw: RawPKCS11, sh: int, slot_id: int, pin: bytes) -> int:
+def attempt_profile_user_login(
+    raw: RawPKCS11, sh: int, slot_id: int, pin: bytes, *, disposable: bool = False
+) -> int:
     """One attempt on a freshly verified RO public session; no retry or promotion."""
-    require_profile_ro_state(raw, sh, slot_id, authenticated=False)
+    require_profile_ro_state(raw, sh, slot_id, authenticated=False, disposable=disposable)
     if not pin:
         raise ProfileAuthenticationError("Profile USER authentication has no configured PIN.")
     size = len(pin)
