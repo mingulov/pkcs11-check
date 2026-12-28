@@ -319,7 +319,9 @@ def _unwritten(size: int) -> ctypes.Array[ctypes.c_ubyte]:
     return buffer
 
 
-def _alloc_module_output(size: int, *, what: str) -> ctypes.Array[ctypes.c_ubyte]:
+def _alloc_module_output(
+    size: int, *, what: str, zeros: bool = False
+) -> ctypes.Array[ctypes.c_ubyte]:
     """Allocate a ``CK_BYTE * size`` output buffer sized from a module-reported length.
 
     A conformant module reports its real output length; a module that reports an absurd
@@ -338,7 +340,7 @@ def _alloc_module_output(size: int, *, what: str) -> ctypes.Array[ctypes.c_ubyte
             f"cap is {cap} bytes, override with {MAX_MODULE_OUTPUT_BYTES_ENV})"
         )
     try:
-        return _unwritten(size)
+        return (ctypes.c_ubyte * size)() if zeros else _unwritten(size)
     except (OverflowError, MemoryError) as exc:
         raise ImplausibleModuleLengthError(
             f"{what}: module reported an implausible output length ({size} bytes)"
@@ -2724,7 +2726,8 @@ def read_attributes(
             buffers.append(None)
             filled_flags.append(False)
             continue
-        buf = _alloc_module_output(size, what="C_GetAttributeValue")
+        # Zeros, since this may be the array of a template: a pattern there would be pointers.
+        buf = _alloc_module_output(size, what="C_GetAttributeValue", zeros=True)
         # R13-3: take the address, never ctypes.cast: cast() plants a
         # self-cycle in the buffer's _objects keep-alive dict, which pins
         # the allocation until the cyclic GC runs. The plain address keeps
