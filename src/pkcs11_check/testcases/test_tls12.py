@@ -1354,6 +1354,20 @@ class TestTLS12KeyAndMacDerive:
             destroy_quietly(rs.raw, rs.sh, master_secret)
 
 
+def _check_tls12_mac(mac: bytes, mechanism: str) -> None:
+    """32 bytes of the TLS 1.2 PRF for the label "server finished", which 1 asks for."""
+    seed = b"server finished" + b"TLS record data"
+    wrong = _validate_output(
+        mac,
+        label=f"{mechanism}:C_Sign known answer",
+        mechanism=mechanism,
+        operation="C_Sign",
+        expected=_p_hash(bytes(range(32)), seed, 32, hashlib.sha256),
+    )
+    if wrong is not None:
+        _raise_strongest([wrong])
+
+
 class TestTLS12Mac:
     """CKM_TLS12_MAC and CKM_TLS_MAC - TLS MAC computation mechanisms."""
 
@@ -1374,7 +1388,7 @@ class TestTLS12Mac:
                 b"TLS record data",
                 mech_param=mech,
             )
-            assert len(result) > 0
+            _check_tls12_mac(result, "CKM_TLS12_MAC")
         except AssertionError as exc:
             if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
@@ -1406,7 +1420,7 @@ class TestTLS12Mac:
                 b"TLS record data",
                 mech_param=mech,
             )
-            assert len(result) > 0
+            _check_tls12_mac(result, "CKM_TLS_MAC")
         except AssertionError as exc:
             if is_known_refusal(exc, _TLS_ERROR_RVS):
                 classify(
@@ -1647,10 +1661,12 @@ class TestTLS12KDF:
                     )
                 mismatch = _validate_output(
                     value,
-                    label="CKM_TLS_KDF:CKA_VALUE readback",
+                    label="CKM_TLS_KDF:C_DeriveKey KAT",
                     mechanism="CKM_TLS_KDF",
                     operation="C_DeriveKey",
-                    expected_len=32,
+                    expected=_tls12_prf_sha256(
+                        _PRE_MASTER_SECRET, b"key expansion", _CLIENT_RANDOM, _SERVER_RANDOM, 32
+                    ),
                 )
                 if mismatch is not None:
                     hard_results.append(mismatch)
