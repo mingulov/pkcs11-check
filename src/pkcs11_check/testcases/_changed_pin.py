@@ -418,7 +418,8 @@ def run_null_pin_probe(which: str, p11_config: Any, *, so: bool) -> ProbeResult:
         )
     else:
         changed_pins.clear()
-    if (flags_rv := printed_number(result.stdout, "flags_rv")) is not None:
+    flags_rv = printed_number(result.stdout, "flags_rv")
+    if result.returncode == 0 and flags_rv is not None:
         if flags_rv != CKR_OK:
             end_without_flags(flags_rv)
         role = "SO" if so else "user"
