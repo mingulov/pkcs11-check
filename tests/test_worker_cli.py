@@ -44,6 +44,7 @@ class _Demo:
         self.runs: list[dict[str, Any]] = []
         self.failing: dict[str, dict[str, Any]] = {}
         self.login_status: dict[str, str] = {}
+        self.login_ends: dict[str, str] = {}
         self.officers: list[bytes | None] = []
 
     def preflight(self, module: Path, **options: Any) -> CapabilityManifest:
@@ -67,7 +68,8 @@ class _Demo:
         conf = os.environ["DEMO_CONF"]
         self.logins.append((conf, options["pin"]))
         self.officers.append(options.get("so_pin"))
-        return LoginProbe(status=self.login_status.get(conf, "ok"), detail="demo")
+        ended = self.login_ends.get(conf)
+        return LoginProbe(self.login_status.get(conf, "ok"), "demo", died_at_end=ended)
 
     def run(self, _units: Any, pytest_args: list[str], **options: Any) -> int:
         self.runs.append({"pytest_args": pytest_args, "env": dict(os.environ), **options})
@@ -164,6 +166,42 @@ def test_a_refused_login_on_a_second_target_stops_the_run(
     assert result.exit_code == code, result.output
     assert [conf for conf, _ in demo.logins] == ["one", "two"] and not demo.runs
     assert "worker b" in result.output
+
+
+@pytest.mark.parametrize("stage", ["preflight", "login"])
+@pytest.mark.parametrize("status", ["crashed", "timeout"])
+def test_a_first_target_that_stops_the_run_has_its_name_in_the_results(
+    demo: _Demo, stage: str, status: str
+) -> None:
+    if stage == "preflight":
+        demo.failing["one"] = {"status": status, "error": "demo"}
+    else:
+        demo.login_status["one"] = status
+    result = _test("--output", "json", "--output-file", "results.json")
+    assert result.exit_code == 1, result.output
+    saved = json.loads(Path("results.json").read_text(encoding="utf-8"))
+    assert saved["run"]["selection"]["failed_worker"] == "a"
+
+
+@pytest.mark.parametrize("stage", ["preflight", "login"])
+def test_a_later_target_whose_process_dies_at_its_end_is_named(demo: _Demo, stage: str) -> None:
+    ended = "died with SIGSEGV while the process ended"
+    if stage == "preflight":
+        demo.failing["two"] = {"died_at_end": ended}
+    demo.login_ends["two"] = ended
+    result = _test()
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert text.count("SIGSEGV") == 1 and "worker b: " in text
+
+
+def test_a_refused_pin_of_a_later_target_is_not_the_one_of_a_second_token(demo: _Demo) -> None:
+    listed = _LIST.replace('id = "b"\nslot = 0', 'id = "b"\nslot = 1')
+    Path("workers.toml").write_text(listed, encoding="utf-8")
+    demo.login_status["two"] = "pin_incorrect"
+    result = _test()
+    assert result.exit_code == 2, result.output
+    assert "slot 1" in result.output and "P11TEST_OTHER_PIN" not in result.output
 
 
 _OFFICERS = """

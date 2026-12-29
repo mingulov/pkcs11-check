@@ -116,6 +116,8 @@ class WorkerSet:
         self.targets = tuple(targets)
         self.unused = tuple(unused)
         self.failed: str | None = None
+        self._endings: dict[str, str] = {}
+        self._told: set[str] = set()
         self._prepared: list[PreparedTarget] = []
         self._folder: Path | None = None
         self._saved: dict[str, str | None] = {}
@@ -262,6 +264,16 @@ class WorkerSet:
         finally:
             _second_token.put(before)
 
+    def endings(self) -> list[tuple[str, str]]:
+        """The targets whose module died after its answer, each of them once."""
+        new = [(name, died) for name, died in self._endings.items() if name not in self._told]
+        self._told.update(self._endings)
+        return new
+
+    def _note_ending(self, name: str, answer: CapabilityManifest | LoginProbe) -> None:
+        if answer.died_at_end is not None:
+            self._endings.setdefault(name, answer.died_at_end)
+
     # -- checks before the run -----------------------------------------------------
 
     def preflight_others(
@@ -274,6 +286,7 @@ class WorkerSet:
             own_path = self._folder / f"{position}.json"
             with self._as(target):
                 own = probe(target, own_path, position)
+            self._note_ending(target.id, own)
             if own.status != "ok":
                 self.failed = target.id
                 return own
@@ -301,6 +314,7 @@ class WorkerSet:
             path = self._folder / f"{position}.json"
             with self._as(ready.target):
                 own = probe(second.target, path, position)
+            self._note_ending(second.target.id, own)
             if own.status != "ok":
                 self.failed = second.target.id
                 return own
@@ -362,6 +376,7 @@ class WorkerSet:
                 continue
             with self._as(ready.target):
                 result = login(ready, pin or "", position)
+            self._note_ending(ready.target.id, result)
             if result.status in LOGIN_REFUSALS:
                 self.failed = ready.target.id
                 return result
@@ -384,6 +399,7 @@ class WorkerSet:
             other = PreparedTarget(second.target, second.manifest, Path(), second.slot, None)
             with self._as(ready.target), _second_token.only_its_pins(second):
                 result = login(other, second.pin or "", position)
+            self._note_ending(second.target.id, result)
             if result.status in LOGIN_REFUSALS:
                 self.failed = second.target.id
                 return result
