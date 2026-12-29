@@ -443,6 +443,41 @@ def test_only_the_option_chooses_the_slot(
     assert "only --slot applies" in result.stderr
 
 
+def _case_and_module(tmp_path: Path) -> list[str]:
+    case, module = tmp_path / "case.xml", tmp_path / "module.so"
+    case.write_bytes(document(*INFO))
+    module.write_bytes(b"module")
+    return [str(case), "--module", str(module)]
+
+
+def test_a_report_that_cannot_be_written_is_noticed_before_the_first_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_: Any, **__: Any) -> Any:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(scenario_cmd, "run", lambda *_, **__: pytest.fail("the module was used"))
+    monkeypatch.setattr(scenario_cmd.tempfile, "NamedTemporaryFile", refuse)
+    result = command(*_case_and_module(tmp_path), "--output-file", str(tmp_path / "report.json"))
+    assert result.exit_code == 2
+    assert "Permission denied" in result.stderr
+
+
+def test_the_verdict_is_shown_although_the_report_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(scenario_cmd, "run", lambda *_, **__: {"the": "report"})
+    monkeypatch.setattr(scenario_cmd, "_show", lambda report, _: scenario_cmd.typer.echo(report))
+    monkeypatch.setattr(scenario_cmd.os, "replace", refuse)
+    result = command(*_case_and_module(tmp_path), "--output-file", str(tmp_path / "report.json"))
+    assert result.exit_code == 1
+    assert "report" in result.stdout and "No space left on device" in result.stderr
+    assert sorted(each.name for each in tmp_path.iterdir()) == ["case.xml", "module.so"]
+
+
 # ---- the archive --------------------------------------------------------------------------------
 
 

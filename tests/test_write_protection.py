@@ -42,9 +42,12 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import create_object, set_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, last_call
 from pkcs11_check.report.render import render_provider
+from pkcs11_check.testcases import mechanism_helpers
 from pkcs11_check.testcases._probes import runner
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases.conftest import classify_negative_rv
+from pkcs11_check.testcases.mechanism_catalog import MechEntry
+from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY
 from pkcs11_check.testcases.test_sp800_108_kdf import _additional_derived_keys
 
 SLOT = 5
@@ -471,6 +474,25 @@ def test_a_token_may_be_protected_against_any_object() -> None:
     for on_token in (True, False):
         assert _skipped(_run(lambda: create_object(token.raw, sh, _data(on_token))))
         write_protection.end_of_test()
+
+
+@pytest.mark.parametrize("make", ["generator", "recipe", "xts"])
+def test_the_generators_of_the_registry_tell_the_refusal(
+    monkeypatch: pytest.MonkeyPatch, make: str
+) -> None:
+    token = Token()
+    monkeypatch.setitem(token.raw._funcs, "C_GenerateKey", lambda *_: PROTECTED)
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    rs = SimpleNamespace(raw=token.raw, sh=sh, slot_id=SLOT, has_mechanism=lambda *_: True)
+    name = {"generator": "AES_KEY_GEN", "recipe": "AES_ECB", "xts": "AES_XTS"}[make]
+    config = MECHANISM_REGISTRY[int(getattr(ck, f"CKM_{name}"))]
+    entry = MechEntry(int(getattr(ck, f"CKM_{name}")), name, 0, 16, 64, config)
+    ask = {
+        "generator": mechanism_helpers.gen_symmetric_key,
+        "recipe": mechanism_helpers.generate_key_from_recipe,
+        "xts": mechanism_helpers.generate_key_for_encrypt,
+    }[make]
+    assert _skipped(_run(lambda: ask(rs, entry, config)))
 
 
 def test_a_token_that_made_a_session_object_must_make_the_next_one() -> None:

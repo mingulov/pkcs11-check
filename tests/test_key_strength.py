@@ -213,6 +213,23 @@ def test_an_aes_key_of_the_requested_length_passes(hides: tuple[int, ...]) -> No
     assert _reasons() == [] and len(compliance.get_notes()) == (len(hides) == 2)
 
 
+def test_the_tests_of_key_sizes_check_each_key() -> None:
+    """A module may make the right size once, and later fall back to its usual one."""
+    module = _Module()
+    rs = session(module)
+    key_sizes = test_key_sizes.TestAESKeySizes()
+    recipes._KEY_OBSERVER = conftest._KEY_STRENGTH
+    for instead, found in ((None, 0), (16, 1)):
+        module.instead = instead
+        running = test_key_sizes._each_key_is_checked.__wrapped__()  # type: ignore[attr-defined]
+        next(running)
+        key_sizes.test_aes_generate(rs, 256)
+        with pytest.raises(StopIteration):
+            next(running)
+        assert _reasons() == ["wrong_result"] * found
+    assert recipes._KEY_OBSERVER is conftest._KEY_STRENGTH
+
+
 def test_without_an_observer_a_recipe_reads_nothing() -> None:
     """A probe process counts its calls and does not judge."""
     module = _Module(instead=16)

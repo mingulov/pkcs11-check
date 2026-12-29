@@ -329,7 +329,7 @@ class TestOperationAfterLogout:
         if work is None:
             pytest.skip(f"no mechanism to {name.lower()} with a secret key")
         made = OwnObjects(rs, private=True, work=work).make((SECRET,))
-        if not made or read_or_none(rs.raw, rs.sh, made[0].handle, CKA_PRIVATE) != b"\x01":
+        if not made or read_or_none(rs.raw, rs.sh, made[0].handle, CKA_PRIVATE) in (None, b"\0"):
             pytest.skip("the module makes no private secret key for this test")
         key, parts = made[0].handle, InParts(rs, name)
         if not (expected := parts.whole(work, key)):

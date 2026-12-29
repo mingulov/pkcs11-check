@@ -18,6 +18,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     find_objects,
+    read_attributes,
     sign_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -295,6 +296,15 @@ class TestBulkOperations:
                 template_from_dict({CKA_CLASS: CKO_SECRET_KEY}),
             )
             assert len(found) >= len(keys)
+            # Other objects count too, so a lost one shows only by its name. The module may give
+            # it another handle in a search.
+            if lost := {f"{prefix}-{i:03d}" for i, key in enumerate(keys) if key not in found}:
+                others = [handle for handle in found if handle not in keys]
+                told = {
+                    read_attributes(rs.raw, rs.sh, handle, [CKA_LABEL]).get(CKA_LABEL)
+                    for handle in others
+                }
+                assert None in told or not lost - told, f"not found: {sorted(lost - told)}"
 
         # Verify cleanup
         found = find_objects(

@@ -8,6 +8,7 @@ Uses the raw PKCS#11 API via pkcs11_check.raw.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     import_secret_key,
+    observe_keys,
     read_attributes,
     sign_single,
     verify_single,
@@ -52,6 +54,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_strength import KeyStrength
 from pkcs11_check.testcases._oaep import oaep_decrypt, oaep_encrypt
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
 from pkcs11_check.testcases._unwrapped_key import unwrapped_aes_key
@@ -65,6 +68,14 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = pytest.mark.keymgmt
+
+
+@pytest.fixture(autouse=True)
+def _each_key_is_checked() -> Iterator[None]:
+    """Elsewhere a size that was right once is not read again. Here the size is the subject."""
+    with observe_keys(KeyStrength()):
+        yield
+
 
 _SIGN_RUNTIME_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
