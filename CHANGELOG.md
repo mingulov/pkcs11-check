@@ -5,15 +5,17 @@ publication dates. Follow the links for compatibility notes and technical detail
 
 ## [0.5.0] - 2026-12-29
 
-- **Use disposable tokens for `--destructive`, also as the second token.** Such a run can change PINs, use up PIN attempts and erase a token.
-- **Start a new run and review it before you replace a baseline.** Many tests are new or stricter, so the same module can give other totals and verdicts. Some exit codes changed too.
-- A list of known failures (`--expected-failures`) separates them from new ones. The exit code stays 1 while a listed test fails. `compare-results` shows what changed between two runs, also tests without a result.
-- `--workers` shares a run across several tokens, and planned shards share it across CI jobs.
-- `profile` measures what a module does with each mechanism and lists the wrong results. `scenario` replays sequences of calls.
-- New tests find wrong results in several parts, in the same buffer, in wrapped and copied keys, and between processes. Reports name the function, the key and the request.
-- A module that crashes in `C_Finalize` or while it is unloaded is tested, and the report names that step.
-- PINs are hidden in reports and in the output of the module.
-- `psutil` is no longer needed.
+See what your PKCS#11 module really does, and catch its memory errors.
+
+- **Behavior profile:** `pkcs11-check profile` tries the mechanisms of your module and shows what is right, wrong or refused. Compare two versions and see only the differences.
+- **Memory guards:** tests now notice when a module writes outside a buffer or changes your data. On Linux they also notice reads outside a buffer.
+- **Many more tests:** post-quantum mechanisms, wrapped and copied keys, data in many parts, several processes.
+- **Fewer false alarms:** many fixes, so that correct modules are not blamed.
+- **Clearer reports:** a failure names the function, the key and the request. PINs are hidden.
+- **Faster runs:** `--workers` uses several tokens at once.
+- **Known failures:** list them with `--expected-failures`, and new ones stand out.
+
+**Upgrading:** tests are stricter, so the same module can show new failures. Use `--destructive` only with throwaway tokens.
 
 [Release notes](docs/releases/0.5.0.md)
 
