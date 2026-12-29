@@ -49,7 +49,11 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._dh_fixture import DH_GEN, DH_PRIME_2048, GROUP14_ALICE_PUBLIC
-from pkcs11_check.testcases._import_negotiation import next_label
+from pkcs11_check.testcases._import_negotiation import (
+    ABOUT_THE_SESSION,
+    IMPORT_STORAGE_SHAPE_REJECTS,
+    next_label,
+)
 from pkcs11_check.testcases._x942_positive_fixture import (
     X942_APPENDIX_A3_BOB,
     X942_GEN,
@@ -1206,8 +1210,11 @@ class SessionObjectGuard:
             entries.append(label.ptr[0])
             labelled[index] = (CK_ATTRIBUTE * len(entries))(*entries)
             labelled[count] = len(entries)
-        if ask(tuple(labelled[1:])) != CKR_OK:
+        answer = ask(tuple(labelled[1:]))
+        if answer in IMPORT_STORAGE_SHAPE_REJECTS or answer in ABOUT_THE_SESSION:
             return rv
+        if answer != CKR_OK:
+            return answer  # the module met something else
         SessionObjectGuard.unlabelled_ckr = rv
         return int(CKR_OK)
 

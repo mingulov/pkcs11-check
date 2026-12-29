@@ -170,7 +170,7 @@ such a session object, the case continues in an additional read/write session,
 and its measurements say `observed_rw`. If a module refuses the template of such an object
 with `CKR_ARGUMENTS_BAD` or `CKR_TEMPLATE_INCOMPLETE`, it gets the same one with a label. If it takes that,
 its measurements have the first answer as `unlabelled_ckr`. No case makes an object on the
-token. If a module takes no session object from a call at all, the choices say "Session objects
+token. If a module makes no session object at all, the choices say for each call "Session objects
 from C_GenerateKeyPair: refused with ...". If a module has no usable mechanism list or no
 `C_GetMechanismInfo`, a case tries its operation, and the answer of the module is the
 measurement. Profiling never provisions a module or token

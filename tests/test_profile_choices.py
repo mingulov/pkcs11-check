@@ -202,7 +202,7 @@ def _made(operation: str, ckr: int) -> dict[str, Any]:
     return {**_seen(operation, ckr=ckr), "operation": operation, "behavior": behavior}
 
 
-def test_a_module_without_session_objects_says_so_for_each_call() -> None:
+def test_a_module_that_makes_no_session_object_says_so_for_each_call() -> None:
     """The profile asks for session objects only, so it cannot show that token objects work."""
     name = "Session objects from C_GenerateKeyPair"
     refused = _made("C_GenerateKeyPair", 0x13)
@@ -212,7 +212,10 @@ def test_a_module_without_session_objects_says_so_for_each_call() -> None:
         "refused with CKR_ATTRIBUTE_VALUE_INVALID, refused with CKR_TEMPLATE_INCONSISTENT"
     )
     assert name not in _choices(refused, _made("C_GenerateKeyPair", 0))
-    assert name in _choices(refused, _made("C_CreateObject", 0))
+    # A case records what it did with its object, and that says not which call made it.
+    assert name not in _choices(refused, _seen("C_Sign"))
+    assert name not in _choices(refused, _made("C_CreateObject", 0))
+    assert name in _choices(refused, _seen("C_Digest", profile="common"))
     # These say nothing about the kind of the object.
     for ckr in (0x54, 0x30, 0x70, 0x62):
         assert name not in _choices(_made("C_GenerateKeyPair", ckr))

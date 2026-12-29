@@ -138,3 +138,10 @@ def test_a_label_of_the_case_stays() -> None:
     with pytest.raises(AssertionError):
         objects.add(lambda: create_object(objects.session.raw, 3, {**_KEY, ck.CKA_LABEL: b"mine"}))
     assert len(module.asked) == 1
+
+
+def test_a_device_error_of_the_second_call_is_not_lost() -> None:
+    module = _Module(ck.CKR_ARGUMENTS_BAD, ck.CKR_DEVICE_ERROR)
+    objects, _, _ = _case(module)
+    with pytest.raises(AssertionError, match="CKR_DEVICE_ERROR"):
+        _made(objects, "import")

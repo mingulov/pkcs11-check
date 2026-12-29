@@ -20,7 +20,11 @@ from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.rv import CkrAssertionError, refusal_name
 from pkcs11_check.raw.types_std import CKA_LABEL, CKA_TOKEN, CKK_AES, CKR_OK
 from pkcs11_check.testcases._announced_sizes import outside
-from pkcs11_check.testcases._import_negotiation import IMPORT_STORAGE_SHAPE_REJECTS, next_label
+from pkcs11_check.testcases._import_negotiation import (
+    ABOUT_THE_SESSION,
+    IMPORT_STORAGE_SHAPE_REJECTS,
+    next_label,
+)
 from pkcs11_check.testcases._usable_sizes import AES, RSA, with_usable_size
 
 pytestmark = pytest.mark.provisioning
@@ -72,25 +76,40 @@ WAYS = {
 }
 
 
-def _forms() -> list[tuple[str, dict[Any, Any]]]:
-    """The other forms, those with the fewest changes first."""
-    return [
-        ("without CKA_TOKEN", {}),
-        ("with CKA_LABEL", {CKA_TOKEN: False, CKA_LABEL: next_label()}),
-        ("with CKA_TOKEN=TRUE", {CKA_TOKEN: True}),
-        ("with CKA_TOKEN=TRUE and CKA_LABEL", {CKA_TOKEN: True, CKA_LABEL: next_label()}),
-    ]
+# What to say of CKA_TOKEN, and words for that with and without a label.
+_PLACES: tuple[tuple[dict[Any, Any], str, str], ...] = (
+    ({CKA_TOKEN: False}, "with CKA_LABEL", ""),
+    ({}, "without CKA_TOKEN and with CKA_LABEL", "without CKA_TOKEN"),
+    ({CKA_TOKEN: True}, "with CKA_TOKEN=TRUE and CKA_LABEL", "with CKA_TOKEN=TRUE"),
+)
 
 
-def _refusal(rs: Any, way: _Way, attrs: Attrs) -> CkrAssertionError | None:
-    """What the module says to ``attrs``; a key that it makes is destroyed at once."""
+def _takes(rs: Any, way: _Way, attrs: Attrs) -> tuple[bool, bool]:
+    """Whether the module takes ``attrs``, and whether it destroyed what it made."""
     try:
         handles = way.make(rs, attrs)
     except CkrAssertionError as exc:
-        return exc
-    for handle in handles:
-        recipes.destroy_quietly(rs.raw, rs.sh, handle)
-    return None
+        if exc.rv in IMPORT_STORAGE_SHAPE_REJECTS or exc.rv in ABOUT_THE_SESSION:
+            return False, True
+        raise  # the module met something else
+    gone = [recipes.destroy_quietly(rs.raw, rs.sh, handle) == CKR_OK for handle in handles]
+    return True, all(gone)
+
+
+def _taken_forms(rs: Any, way: _Way) -> list[str]:
+    """Words for each other form that the module takes, with a label only if it needs one.
+
+    The label goes first: if the module then keeps the object, ``cleanup`` finds it by that.
+    """
+    found = []
+    for place, labelled, plain in _PLACES:
+        taken, gone = _takes(rs, way, {**place, CKA_LABEL: next_label()})
+        if not taken:
+            continue
+        if not plain:
+            return [labelled]  # still a session key, so the label is all that it wants
+        found.append(plain if gone and _takes(rs, way, place)[0] else labelled)
+    return found
 
 
 @pytest.mark.parametrize("name", list(WAYS))
@@ -99,19 +118,19 @@ def test_a_key_needs_no_label_and_no_token_object(p11_raw_session: Any, name: st
     rs, way = p11_raw_session, WAYS[name]
     if way.mechanism is not None and not rs.has_mechanism(way.mechanism):
         pytest.skip(f"CKM_{way.mechanism} not supported by module")
-    refused = _refusal(rs, way, {CKA_TOKEN: False})
-    if refused is None:
+    try:
+        handles = way.make(rs, {CKA_TOKEN: False})
+    except CkrAssertionError as exc:
+        if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
+            raise
+        refused = exc
+    else:
+        for handle in handles:
+            recipes.destroy_quietly(rs.raw, rs.sh, handle)
         return
-    if refused.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
-        raise refused
     if (never := outside(rs, refused)) is not None:
         pytest.skip(str(never))
-    taken: list[str] = []
-    for words, attrs in _forms():
-        if taken and len(attrs) > 1 and attrs[CKA_TOKEN]:
-            continue  # less was enough
-        if _refusal(rs, way, attrs) is None:
-            taken.append(words)
+    taken = _taken_forms(rs, way)
     facts: dict[str, Any] = {
         "label": f"template of {way.request}",
         "operation": way.function,

@@ -75,7 +75,11 @@ def _curves_by_name(items: Iterable[Mapping[str, Any]]) -> Iterator[tuple[str, s
 
 
 def _no_session_objects(items: Iterable[Mapping[str, Any]]) -> Iterator[tuple[str, str]]:
-    """Calls whose template was refused each time. The profile asks for session objects only."""
+    """Calls whose template was refused each time, for a module that made no session object.
+
+    The profile asks for session objects only. A case that has its object records what it did
+    with it, and that does not say which call made it.
+    """
     seen: dict[str, set[str | None]] = {}
     for item in items:
         if item["operation"] in _MAKES_OBJECTS and item["ckr"] is not None:
@@ -123,11 +127,11 @@ def module_choices(profile: Mapping[str, Any] | None) -> dict[str, str]:
     found: dict[str, set[str]] = {}
     attempts = () if profile is None else profile["attempts"]
     items = [item for attempt in attempts for item in attempt["observations"]]
-    seen = chain(
-        chain.from_iterable(map(_of, items)), _curves_by_name(items), _no_session_objects(items)
-    )
-    for name, answer in seen:
+    for name, answer in chain(chain.from_iterable(map(_of, items)), _curves_by_name(items)):
         found.setdefault(name, set()).add(answer)
+    if _SESSION_OBJECTS not in found:
+        for name, answer in _no_session_objects(items):
+            found.setdefault(name, set()).add(answer)
     if _NEEDS_READ_WRITE in found.get(_SESSION_OBJECTS, ()):
         # Some cases make no object of their own, so they work in every session.
         found[_SESSION_OBJECTS] = {_NEEDS_READ_WRITE}
