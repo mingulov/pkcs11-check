@@ -56,9 +56,15 @@ from cryptography.hazmat.primitives import hashes
 from pkcs11_check import classification as C  # noqa: N812 - classification alias convention
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.core.process_observation import termination_from_returncode
-from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    ckr_name,
+    is_standard_ckr,
+    is_undefined_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS,
+    CKR_ACTION_PROHIBITED,
     CKR_AEAD_DECRYPT_FAILED,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
@@ -85,6 +91,7 @@ from pkcs11_check.testcases._subprocess_result import (
 )
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
+    classify_refusal,
     skip_if_token_write_protected,
 )
 from pkcs11_check.testcases.security.conftest import (
@@ -145,6 +152,25 @@ def _parse_line(output: str, prefix: str) -> str | None:
         if line.startswith(prefix):
             return line.removeprefix(prefix)
     return None
+
+
+_DESTROY_LABEL = "C_DestroyObject on the key of an active operation"
+
+
+def _destroy_answer(out: str) -> int | None:
+    """What C_DestroyObject returned. An undefined code fails before all other checks."""
+    rv = _parse_rv(out, "DESTROY_RV:")
+    if rv is not None and is_undefined_ckr(rv):
+        classify_refusal(rv, label=_DESTROY_LABEL, operation="C_DestroyObject")
+    return rv
+
+
+def _judge_refused_destroy(rv: int | None) -> None:
+    """A module may keep a key that is in use. An error of the module is no such refusal."""
+    if rv is not None and rv != CKR_OK:
+        classify_refusal(
+            rv, (CKR_ACTION_PROHIBITED,), label=_DESTROY_LABEL, operation="C_DestroyObject"
+        )
 
 
 def _fail_wrong_output(label: str, wrong: str, operation: str, mechanism: str) -> None:
@@ -245,6 +271,7 @@ class TestSignOperationStateUAF:
             err,
             context="C_Sign after C_DestroyObject (operation-state UAF)",
         )
+        destroy_rv = _destroy_answer(out)
         sign_rv = _parse_rv(out, "SIGN_RV:")
         if sign_rv is not None:
             classify_negative_rv(
@@ -268,6 +295,7 @@ class TestSignOperationStateUAF:
             operation="C_Sign",
             mechanism="CKM_SHA256_HMAC",
         )
+        _judge_refused_destroy(destroy_rv)
 
 
 # ---------------------------------------------------------------------------
@@ -330,6 +358,7 @@ class TestAesEncryptDestroyUAF:
             err,
             context=f"C_Encrypt({ckm}) after C_DestroyObject (operation-state UAF)",
         )
+        destroy_rv = _destroy_answer(out)
         enc_rv = _parse_rv(out, "ENCRYPT_RV:")
         if enc_rv is not None:
             classify_negative_rv(
@@ -349,6 +378,7 @@ class TestAesEncryptDestroyUAF:
         _check_output(
             out, "ENCRYPT_CT:", label=f"{label} C_Encrypt", operation="C_Encrypt", mechanism=ckm
         )
+        _judge_refused_destroy(destroy_rv)
 
 
 @pytest.mark.parametrize("label,mech_name,ckm", _AES_UAF_CASES)
@@ -395,6 +425,7 @@ class TestAesDecryptDestroyUAF:
             err,
             context=f"C_Decrypt({ckm}) after C_DestroyObject (operation-state UAF)",
         )
+        destroy_rv = _destroy_answer(out)
         reject_rvs = (
             _AES_GCM_DECRYPT_REJECT_RVS if mech_name == "AES_GCM" else _AES_DECRYPT_REJECT_RVS
         )
@@ -421,6 +452,7 @@ class TestAesDecryptDestroyUAF:
         _check_output(
             out, "DECRYPT_OUT:", label=f"{label} C_Decrypt", operation="C_Decrypt", mechanism=ckm
         )
+        _judge_refused_destroy(destroy_rv)
 
 
 # ---------------------------------------------------------------------------
@@ -514,6 +546,7 @@ class TestVerifyOperationStateUAF:
             err,
             context="C_Verify after C_DestroyObject (operation-state UAF)",
         )
+        destroy_rv = _destroy_answer(out)
         verify_rv = _parse_rv(out, "VERIFY_RV:")
         if verify_rv is not None and _parse_line(out, "VERIFY_INPUT:") == "right":
             label = "C_Verify of the right HMAC after destroy of the active key"
@@ -549,6 +582,7 @@ class TestVerifyOperationStateUAF:
                 operation="C_Verify",
                 mechanism="CKM_SHA256_HMAC",
             )
+        _judge_refused_destroy(destroy_rv)
 
 
 # ---------------------------------------------------------------------------
@@ -1288,6 +1322,7 @@ class TestCrossSessionOperationStateUAF:
             err,
             context="C_Sign in session A after C_DestroyObject from session B (cross-session UAF)",
         )
+        destroy_rv = _destroy_answer(out)
         check_probe_refusal(rs, out)
         xsession_rv = _parse_rv(out, "XSESSION_SIGN_RV:")
         if xsession_rv is not None:
@@ -1312,6 +1347,7 @@ class TestCrossSessionOperationStateUAF:
             operation="C_Sign",
             mechanism="CKM_SHA256_HMAC",
         )
+        _judge_refused_destroy(destroy_rv)
 
 
 # ---------------------------------------------------------------------------
@@ -1365,6 +1401,7 @@ class TestSignEcdsaOperationStateUAF:
             err,
             context="C_Sign(ECDSA) after C_DestroyObject (operation-state UAF)",
         )
+        destroy_rv = _destroy_answer(out)
         sign_rv = _parse_rv(out, "SIGN_RV:")
         if sign_rv is not None:
             classify_negative_rv(
@@ -1382,6 +1419,7 @@ class TestSignEcdsaOperationStateUAF:
                 allow_ok=True,
             )
         _check_ecdsa_signature(out)
+        _judge_refused_destroy(destroy_rv)
 
 
 # ---------------------------------------------------------------------------
@@ -1436,6 +1474,7 @@ class TestDecryptRsaOperationStateUAF:
                 rs, result, init_rv, "C_DecryptInit", int(CKM_RSA_PKCS), context=context
             )
         assert_subprocess_no_crash(rc, out, err, context=context)
+        destroy_rv = _destroy_answer(out)
         genuine = _parse_line(out, "EXPECTED:") is not None
         reject_rvs = _COMPLETION_REJECT_RVS if genuine else _RSA_DECRYPT_REJECT_RVS
         dec_rv = _parse_rv(out, "DECRYPT_RV:")
@@ -1461,3 +1500,4 @@ class TestDecryptRsaOperationStateUAF:
             operation="C_Decrypt",
             mechanism="CKM_RSA_PKCS",
         )
+        _judge_refused_destroy(destroy_rv)

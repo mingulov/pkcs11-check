@@ -17,6 +17,7 @@ from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_ID,
     CKA_LABEL,
+    CKA_PRIVATE,
     CKA_TOKEN,
     CKA_VALUE,
     CKO_DATA,
@@ -32,6 +33,7 @@ from pkcs11_check.testcases.security.test_public_session_private_creation import
 )
 from pkcs11_check.testcases.test_ro_session_restrictions import _find_ours
 from pkcs11_check.testcases.test_session_edge_cases import _staged_among
+from tests.test_unnamed_refusals import outcome
 
 
 def _number(value: int) -> bytes:
@@ -213,6 +215,21 @@ def test_a_read_only_session_finds_our_object_under_a_new_number() -> None:
 def test_the_sweep_knows_the_objects_from_before() -> None:
     module = _Module({5: _key(b"old"), 9: _key(b"old")}, [[9]])
     _qc10a_sweep_restored_user(SimpleNamespace(raw=module), 1, [], before=[5], label="x")
+
+
+@pytest.mark.parametrize(
+    ("private", "wanted"), [(b"\x01", "pass"), (b"\x00", "xfail"), (None, "xfail")]
+)
+def test_the_sweep_does_not_blame_a_module_for_private_objects(
+    private: bytes | None, wanted: str
+) -> None:
+    """The SO did not see object 9, and the user does: that is right if it is a private one."""
+    told = _key(b"payroll") | ({} if private is None else {CKA_PRIVATE: private})
+    module = _Module({5: _key(b"old"), 9: told}, [[5, 9]])
+    session = SimpleNamespace(raw=module)
+    assert outcome(lambda: _qc10a_sweep_restored_user(session, 1, [], before=[5], label="x")) == (
+        wanted
+    )
 
 
 _SEARCHES = ("find_objects", "find_objects_exhaustive", "find_object_witnesses")

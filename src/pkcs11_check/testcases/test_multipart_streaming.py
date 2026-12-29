@@ -63,6 +63,7 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_for_mechanism,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._typed_key import typed_key_fault
@@ -252,15 +253,13 @@ class TestMultipartEncrypt:
             except AssertionError as exc:
                 _xfail_streaming_reject(exc, "AES_ECB", "encrypt")
 
-        try:
-            ct_p11 = large_request(encrypt, size, "C_Encrypt", mechanism=CKM_AES_ECB)
-
+        def compare(ciphertext: bytes, length: int) -> None:
             # Intentional CKM_AES_ECB reference vector for PKCS#11 interoperability.
-            cipher = Cipher(algorithms.AES(key_bytes), modes.ECB())  # nosec B305
-            enc = cipher.encryptor()
-            ct_crypto = enc.update(data) + enc.finalize()
+            enc = Cipher(algorithms.AES(key_bytes), modes.ECB()).encryptor()  # nosec B305
+            assert ciphertext == enc.update(data[:length]) + enc.finalize()
 
-            assert ct_p11 == ct_crypto
+        try:
+            large_request(encrypt, size, "C_Encrypt", mechanism=CKM_AES_ECB, check=compare)
         finally:
             destroy_quietly(rs.raw, rs.sh, p11_key)
 
@@ -300,8 +299,8 @@ class TestMultipartEncrypt:
             destroy_quietly(rs.raw, rs.sh, key)
 
 
-def _digest(rs: Any, mechanism: CKM, name: str, data: bytes) -> bytes:
-    """The digest of ``data``, which may be more than the module takes in one call."""
+def _compare_digest(rs: Any, mechanism: CKM, name: str, data: bytes) -> None:
+    """Digest ``data``, which may be more than the module takes in one call."""
 
     def digest(size: int) -> bytes:
         try:
@@ -309,7 +308,13 @@ def _digest(rs: Any, mechanism: CKM, name: str, data: bytes) -> bytes:
         except AssertionError as exc:
             _xfail_streaming_reject(exc, name, "digest")
 
-    return large_request(digest, len(data), "C_Digest", mechanism=mechanism)
+    large_request(
+        digest,
+        len(data),
+        "C_Digest",
+        mechanism=mechanism,
+        check=lambda answer, size: require_digest(answer, data[:size], mechanism),
+    )
 
 
 class TestMultipartDigest:
@@ -321,18 +326,14 @@ class TestMultipartDigest:
         rs = p11_raw_session
         _require_mechanism(rs, "SHA256")
         data = b"\xcd" * size
-        p11_digest = _digest(rs, CKM_SHA256, "SHA256", data)
-        expected = hashlib.sha256(data).digest()
-        assert p11_digest == expected
+        _compare_digest(rs, CKM_SHA256, "SHA256", data)
 
     def test_sha512_1mb_crossverify(self, p11_raw_session: Any) -> None:
         """SHA-512 of 1MB data matches hashlib."""
         rs = p11_raw_session
         _require_mechanism(rs, "SHA512")
         data = b"\xef" * (1024 * 1024)
-        p11_digest = _digest(rs, CKM_SHA512, "SHA512", data)
-        expected = hashlib.sha512(data).digest()
-        assert p11_digest == expected
+        _compare_digest(rs, CKM_SHA512, "SHA512", data)
 
 
 class TestMultipartSign:
@@ -381,9 +382,10 @@ class TestMultipartSign:
             except AssertionError as exc:
                 _xfail_streaming_reject(exc, "SHA256_HMAC", "sign")
 
+        def compare(mac: bytes, size: int) -> None:
+            assert mac == hmac_mod.new(key_bytes, data[:size], hashlib.sha256).digest()
+
         try:
-            p11_mac = large_request(sign, len(data), "C_Sign", mechanism=CKM_SHA256_HMAC)
-            expected = hmac_mod.new(key_bytes, data, hashlib.sha256).digest()
-            assert p11_mac == expected
+            large_request(sign, len(data), "C_Sign", mechanism=CKM_SHA256_HMAC, check=compare)
         finally:
             destroy_quietly(rs.raw, rs.sh, p11_key)

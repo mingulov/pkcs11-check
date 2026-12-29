@@ -14,6 +14,7 @@ import hashlib
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
@@ -27,7 +28,14 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKM_ECDSA,
 )
-from pkcs11_check.testcases._ec_export import nist_curve, parse_raw_dss_or_classify
+from pkcs11_check.testcases._ec_export import (
+    MalformedSignature,
+    judge_wrong_width,
+    nist_curve,
+    parse_raw_dss_or_classify,
+    read_ec_public_key_or_xfail,
+)
+from pkcs11_check.testcases._local_verify import ecdsa_local_prehashed
 from pkcs11_check.testcases.conftest import gen_nist_keypair_or_xfail
 
 pytestmark = pytest.mark.security
@@ -37,6 +45,33 @@ _NONCE_REUSE_SAMPLES = 50
 
 # Public-r sample size for the distribution diagnostic below.
 _DISTRIBUTION_SAMPLES = 200
+
+
+def _verify_all(rs: Any, pub: int, signed: list[tuple[bytes, bytes]]) -> None:
+    """The public key has to verify each signature: a wrong one says nothing about a nonce."""
+    label = "CKM_ECDSA:sign with a generated key"
+    curve = nist_curve(pub)
+    public_key = read_ec_public_key_or_xfail(rs, pub, curve.host, label=label)
+    for number, (digest, signature) in enumerate(signed):
+        try:
+            valid = ecdsa_local_prehashed(
+                public_key, digest, signature, hashes.SHA256(), curve.size
+            )
+        except MalformedSignature as exc:
+            judge_wrong_width(
+                exc, signature, label=label, operation="C_Sign", mechanism="CKM_ECDSA"
+            )
+        if not valid:
+            fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=label,
+                operation="C_Sign",
+                mechanism="CKM_ECDSA",
+                actual=signature.hex(),
+                summary=f"{label}: the public key does not verify signature {number + 1} "
+                f"of {len(signed)}",
+            )
 
 
 class TestECDSANonceReuse:
@@ -61,9 +96,11 @@ class TestECDSANonceReuse:
 
         try:
             seen_r: dict[int, int] = {}
+            signed: list[tuple[bytes, bytes]] = []
             for i in range(_NONCE_REUSE_SAMPLES):
                 digest = hashlib.sha256(f"nonce-reuse distinct digest {i}".encode()).digest()
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
+                signed.append((digest, sig))
                 r, _ = parse_raw_dss_or_classify(
                     sig,
                     half_len=nist_curve(pub).size,
@@ -92,6 +129,7 @@ class TestECDSANonceReuse:
                         },
                     )
                 seen_r[r] = i
+            _verify_all(rs, pub, signed)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -109,9 +147,11 @@ class TestECDSANonceReuse:
 
         try:
             seen_r: dict[int, int] = {}
+            signed: list[tuple[bytes, bytes]] = []
             for i in range(20):
                 digest = hashlib.sha256(f"message {i}".encode()).digest()
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
+                signed.append((digest, sig))
                 r, _ = parse_raw_dss_or_classify(
                     sig,
                     half_len=nist_curve(pub).size,
@@ -140,6 +180,7 @@ class TestECDSANonceReuse:
                         },
                     )
                 seen_r[r] = i
+            _verify_all(rs, pub, signed)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -168,6 +209,7 @@ class TestECDSADeterminism:
             digest = hashlib.sha256(b"determinism check").digest()
             sig1 = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
             sig2 = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
+            _verify_all(rs, pub, [(digest, sig1), (digest, sig2)])
 
             if sig1 == sig2:
                 note(
@@ -209,9 +251,11 @@ class TestECDSAPublicRDistribution:
 
         try:
             r_values: list[int] = []
+            signed: list[tuple[bytes, bytes]] = []
             for i in range(_DISTRIBUTION_SAMPLES):
                 digest = hashlib.sha256(f"r-distribution diagnostic {i}".encode()).digest()
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
+                signed.append((digest, sig))
                 r, _ = parse_raw_dss_or_classify(
                     sig,
                     half_len=nist_curve(pub).size,
@@ -222,6 +266,7 @@ class TestECDSAPublicRDistribution:
                 )
                 r_values.append(r)
 
+            _verify_all(rs, pub, signed)
             curve = nist_curve(pub)
             bits = curve.order.bit_length()
             msb_set = sum(1 for r in r_values if r >> (bits - 1))

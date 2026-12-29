@@ -171,10 +171,10 @@ class TestCreateObjectErrors:
         require_import(rs, rv, aes_key(rs), "AES key")
 
     def test_invalid_class_value(self, p11_raw_session: Any) -> None:
-        """CKA_CLASS=0xDEADBEEF -> CKR_ATTRIBUTE_VALUE_INVALID."""
+        """CKA_CLASS=0x7EADBEEF -> CKR_ATTRIBUTE_VALUE_INVALID."""
         rs = p11_raw_session
         tmpl = template(
-            attr_ulong(CKA_CLASS, 0xDEADBEEF),
+            attr_ulong(CKA_CLASS, 0x7EADBEEF),  # below the numbers of the vendors
             attr_bool(CKA_TOKEN, False),
             attr_bytes(CKA_LABEL, own := new_label()),
         )
@@ -190,7 +190,7 @@ class TestCreateObjectErrors:
                 actual=rv,
                 summary="Should have rejected invalid CKA_CLASS value",
             )
-        fail_if_left_over(rs, rv, own, asked="C_CreateObject with CKA_CLASS 0xdeadbeef")
+        fail_if_left_over(rs, rv, own, asked="C_CreateObject with CKA_CLASS 0x7eadbeef")
         assert_no_module_fault(rv, "C_CreateObject:invalid-class-value", of_bad_request=True)
         classify_negative_rv(
             rv,

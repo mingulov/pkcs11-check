@@ -254,7 +254,7 @@ class SignatureForm:
                 return "mismatch"
             actual = bytes(output[: length.value])
             if not any(actual):
-                return "not_applicable"  # An unchanged zero buffer cannot prove delivery.
+                return "mismatch"  # A check of the width alone would take an unwritten buffer.
             return "match" if check(addressof(output), actual) else "mismatch"
 
         result = self._execute(

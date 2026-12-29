@@ -592,19 +592,18 @@ class TestBlake2bProperties:
         if not rs.has_mechanism("BLAKE2B_256"):
             pytest.skip("CKM_BLAKE2B_256 not supported")
         data = b"\xab" * (1024 * 1024)
-        p11_digest = large_request(
+        large_request(
             lambda size: digest_single(rs.raw, rs.sh, CKM_BLAKE2B_256, data[:size]),
             len(data),
             "C_Digest",
             mechanism=CKM_BLAKE2B_256,
-        )
-        expected = hashlib.blake2b(data, digest_size=32).digest()
-        assert_correct(
-            actual=p11_digest,
-            expected=expected,
-            label="CKM_BLAKE2B_256:C_Digest KAT (1MiB)",
-            operation="C_Digest",
-            mechanism="CKM_BLAKE2B_256",
+            check=lambda digest, size: assert_correct(
+                actual=digest,
+                expected=hashlib.blake2b(data[:size], digest_size=32).digest(),
+                label=f"CKM_BLAKE2B_256:C_Digest KAT ({size} bytes)",
+                operation="C_Digest",
+                mechanism="CKM_BLAKE2B_256",
+            ),
         )
 
 

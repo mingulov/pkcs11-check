@@ -176,7 +176,8 @@ class TestEcdsaLowSPosture:
                 )
             else:
                 note(
-                    "ECDSA produced a low-s signature (s ≤ n/2; low-s normalisation enforced)",
+                    "ECDSA produced a low-s signature (s ≤ n/2; half of the signatures of a module"
+                    " without a low-s rule have it too)",
                     ComplianceLevel.STANDARD,
                     reference="FIPS 186-5 §6.4; SEC1 §4.1.3",
                     test_id=test_id,

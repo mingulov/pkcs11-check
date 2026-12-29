@@ -41,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKO_DATA,
     CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
@@ -70,7 +71,10 @@ from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
     pin_from_config,
 )
-from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._subprocess_result import (
+    assert_subprocess_completed,
+    took_the_memory,
+)
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     destroy_returned_handles,
@@ -692,14 +696,37 @@ class TestTemplateCountOverflowValidHandles:
                 "test_template_count_overflow_with_valid_object_handle",
             )
             return
+        reads = op == "C_GetAttributeValue"
+        if reads and took_the_memory(result.stderr):
+            # Each attribute gets a length or a value, so our own template needs all that memory.
+            note(
+                f"{context}: the module filled one attribute after the other, as it has to, until "
+                "the probe was ended for its use of memory",
+                ComplianceLevel.EXTENDED,
+                test_id="TestTemplateCountOverflowValidHandles",
+            )
+            return
         _judge_answer(
             result,
             op,
             _TEMPLATE_RVS,
             context=context,
             # An attribute without a buffer asks for the length.
-            may_accept=op == "C_GetAttributeValue",
+            may_accept=reads,
         )
+        value = printed_number(result.stdout, "class_of_the_object")
+        accepted = printed_number(result.stdout, "rv") == CKR_OK
+        if reads and accepted and value not in (None, int(CKO_DATA)):
+            fail_as(
+                "self_contradiction",
+                kind="policy",
+                label=context,
+                operation=op,
+                expected=int(CKO_DATA),
+                actual=value,
+                summary=f"{context}: CKR_OK, but the first attribute was not read. A count that "
+                "is cut to 32 bits looks like that",
+            )
 
 
 # ---------------------------------------------------------------------------

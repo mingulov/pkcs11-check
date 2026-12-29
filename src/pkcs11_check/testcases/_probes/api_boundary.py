@@ -92,6 +92,10 @@ _CK_ULONG_MAX: int = ctypes.c_ulong(-1).value
 _SECP256R1_OID: bytes = encode_named_curve_parameters("secp256r1")
 
 
+#: The module gave the number under test to the open session, so it is a valid one.
+HANDLE_IN_USE = "HANDLE_IN_USE"
+
+
 # ---------------------------------------------------------------------------
 # Session-handle boundary probes
 # ---------------------------------------------------------------------------
@@ -106,6 +110,9 @@ def _run_session_handle(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
     func_name: str = extra["func_name"]
     handle: int = int(extra["handle"])
+    if handle == ctx.sh:
+        print(HANDLE_IN_USE)
+        return
 
     if func_name == "C_GetSessionInfo":
         info = CK_SESSION_INFO()

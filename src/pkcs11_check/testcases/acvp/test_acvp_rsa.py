@@ -59,6 +59,7 @@ from pkcs11_check.testcases._operability import (
     not_operational_reason,
     probe_operability,
     refused_control,
+    refused_staging,
     xfail_vacuous_reject,
 )
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
@@ -378,9 +379,7 @@ def _pkcs15_sigver_operability(rs: Any, mech_name: str, key_bits: int) -> Operab
                         rs, n=vec["n"], e=vec["e"], attrs={CKA_VERIFY: True}
                     )
                 except CkrAssertionError as exc:
-                    return OperabilityResult(
-                        Operability.INCONCLUSIVE, f"canonical public-key import failed: {exc}"
-                    )
+                    return refused_staging(exc, "canonical public-key import")
                 try:
                     ok = verify_single(
                         rs.raw, rs.sh, pub_key, vec["mech_int"], vec["message"], vec["signature"]

@@ -77,7 +77,7 @@ def _run_seed_random(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     """
     length = int(extra["length"])
     try:
-        buf = demand_zero_buffer()
+        buf = demand_zero_buffer(min_size=length)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return

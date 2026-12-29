@@ -17,6 +17,7 @@ from pkcs11_check.core.subprocess_trace import (
     RV_TRACE_MARKER,
     record_subprocess_rv_trace,
 )
+from pkcs11_check.core.time_factor import MEMORY_NOTE
 from pkcs11_check.testcases._probes._emit import (
     HARNESS_ERROR_MARKER,
     PROBE_LIMIT_MARKER,
@@ -224,6 +225,11 @@ def _report_killed_from_outside(
         ),
         detail=detail,
     )
+
+
+def took_the_memory(stderr: str) -> bool:
+    """Whether the runner ended the probe because its process had taken too much memory."""
+    return MEMORY_NOTE in (_last_note(stderr, PROBE_LIMIT_MARKER) or "")
 
 
 def _probe_limit_note(stderr: str) -> str:

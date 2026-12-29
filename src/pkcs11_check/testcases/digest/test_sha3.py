@@ -138,18 +138,16 @@ class TestSHA3Digest:
             pytest.skip(f"{name} not supported by this module")
 
         data = b"X" * 10240
-        p11_digest = large_request(
+        large_request(
             lambda size: _digest_or_xfail(rs, mechanism, data[:size], name),
             len(data),
             "C_Digest",
             mechanism=mechanism,
-        )
-        py_digest = hash_fn(data).digest()
-
-        assert_correct(
-            actual=p11_digest,
-            expected=py_digest,
-            label=f"{name}:C_Digest KAT (10KB)",
-            operation="C_Digest",
-            mechanism=name,
+            check=lambda digest, size: assert_correct(
+                actual=digest,
+                expected=hash_fn(data[:size]).digest(),
+                label=f"{name}:C_Digest KAT ({size} bytes)",
+                operation="C_Digest",
+                mechanism=name,
+            ),
         )

@@ -38,6 +38,7 @@ from pkcs11_check.testcases._operability import (
     not_operational_reason,
     probe_operability,
     refused_control,
+    refused_staging,
 )
 from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases.conftest import (
@@ -126,10 +127,10 @@ def _chacha_decrypt_operability(rs: Any) -> OperabilityResult:
 
     try:
         return probe_operability("CHACHA20_POLY1305:decrypt", probe)
-    except CkrAssertionError:  # audit-ok: caller records this as not_operational
+    except CkrAssertionError as exc:  # audit-ok: caller records this as not_operational
         # Key-import failure gives no mechanism evidence. The vector's own
         # import path still reports the advertised operation as non-operational.
-        return OperabilityResult(Operability.INCONCLUSIVE, "canonical key import unavailable")
+        return refused_staging(exc, "canonical key import")
 
 
 def _require_chacha_decrypt_operational(rs: Any, vec_id: str, rv: int) -> None:

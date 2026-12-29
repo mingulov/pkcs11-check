@@ -23,12 +23,15 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError, note_works
 from pkcs11_check.testcases import _changed_pin, _usable_sizes, _well_formed
 from pkcs11_check.testcases._probes import api_boundary as boundary_probe
+from pkcs11_check.testcases._probes.runner import ProbeResult
+from pkcs11_check.testcases._probes.session import ProbeContext
 from pkcs11_check.testcases.security import _normal_keys as normal_keys
 from pkcs11_check.testcases.security import conftest as security_conftest
 from pkcs11_check.testcases.security import test_api_boundary as boundary
 from pkcs11_check.testcases.security import test_ffi_null_pointer as null_pointer
 from pkcs11_check.testcases.security import test_parameter_validation as parameters
 from tests._skip_assert import assert_runs, assert_skips, assert_xfails
+from tests.test_unnamed_refusals import outcome as outcome_of
 
 #: Tests whose request the standard allows, so that CKR_OK is right.
 VALID = {"test_null_output_final", "test_null_mechanism_init", "test_zero_length_data"}
@@ -594,3 +597,26 @@ def _weak_exponent(
     except Failed:
         got = "fail"
     return got, sent
+
+
+@pytest.mark.parametrize(("session", "wanted"), [(5, "fail"), (2**64 - 1, "skip")])
+def test_the_number_of_the_open_session_is_no_invalid_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], session: int, wanted: str
+) -> None:
+    raw = SimpleNamespace(C_GetSessionInfo=lambda *_a: 0)
+
+    def run(_probe: str, extra: dict[str, Any], **_options: Any) -> ProbeResult:
+        context = ProbeContext(
+            raw=raw,  # type: ignore[arg-type]
+            sh=session,
+            slot_id=0,
+            cleanup=lambda: None,
+            module_path="",
+        )
+        boundary_probe._run_session_handle(context, extra)
+        return ProbeResult(0, capsys.readouterr().out, "")
+
+    monkeypatch.setattr(boundary, "run_probe", run)
+    test = boundary.TestSessionHandleBoundary().test_session_handle_boundary
+    config = SimpleNamespace(module="module", slot=0, pin=None)
+    assert outcome_of(lambda: test(config, "C_GetSessionInfo", 2**64 - 1)) == wanted

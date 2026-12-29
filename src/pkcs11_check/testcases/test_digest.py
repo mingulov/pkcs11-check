@@ -275,19 +275,18 @@ class TestDigestProperties:
         """Digest of 1 MiB data succeeds and matches hashlib."""
         rs = p11_raw_session
         data = b"\xab" * (1024 * 1024)
-        p11_digest = large_request(
+        large_request(
             lambda size: _digest_or_xfail(rs, CKM_SHA256, data[:size]),
             len(data),
             "C_Digest",
             mechanism=CKM_SHA256,
-        )
-        expected = hashlib.sha256(data).digest()
-        assert_correct(
-            actual=p11_digest,
-            expected=expected,
-            label="CKM_SHA256:C_Digest KAT (1 MiB)",
-            operation="C_Digest",
-            mechanism="CKM_SHA256",
+            check=lambda digest, size: assert_correct(
+                actual=digest,
+                expected=hashlib.sha256(data[:size]).digest(),
+                label=f"CKM_SHA256:C_Digest KAT ({size} bytes)",
+                operation="C_Digest",
+                mechanism="CKM_SHA256",
+            ),
         )
 
 

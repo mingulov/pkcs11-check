@@ -30,9 +30,12 @@ from pkcs11_check.core.crash_codes import (
 )
 from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.types_std import CKR_CRYPTOKI_NOT_INITIALIZED
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._well_formed import judge_valid_request
+from pkcs11_check.testcases.conftest import classify_refusal
 
 pytestmark = [pytest.mark.security, pytest.mark.stress]
 
@@ -1136,17 +1139,39 @@ def _fork_observation_message(parsed: _ParsedSafetyProtocol, stdout: str) -> str
     return None
 
 
+def _judge_steps(stdout: str, *, may_be_refused: str = "") -> None:
+    """Each step of the life of the module has to work, and no code may be an undefined one."""
+    for line in stdout.splitlines():
+        if not line.startswith("STEP:"):
+            continue
+        _marker, what, told = line.split(":")
+        rv = int(told, 16)
+        if what == may_be_refused:
+            classify_refusal(
+                rv,
+                (CKR_CRYPTOKI_NOT_INITIALIZED,),
+                label=f"{what} after C_Finalize",
+                allow_ok=True,
+                operation=what,
+            )
+            continue
+        judge_valid_request(rv, what, what.rpartition(" ")[2])
+
+
 class TestPostFinalize:
     """Test behavior after C_Finalize - must not crash (task 7.3)."""
 
     def test_post_finalize_get_slot_list(self, p11_config: Any) -> None:
         """C_GetSlotList after C_Finalize must not crash."""
         rc, stdout, stderr = _run_probe(p11_config, "post_finalize_get_slot_list")
-        _assert_probe_completed(rc, stdout, stderr, context="post-finalize C_GetSlotList")
+        if _assert_probe_completed(rc, stdout, stderr, context="post-finalize C_GetSlotList"):
+            _judge_steps(stdout, may_be_refused="C_GetSlotList")
 
     def test_reinitialize_after_finalize(self, p11_config: Any) -> None:
         """C_Initialize after C_Finalize must work."""
         rc, stdout, stderr = _run_probe(p11_config, "reinitialize_after_finalize")
+        # A refused step may leave the module without slots: the codes say more than that.
+        _judge_steps(stdout)
         _assert_probe_completed(rc, stdout, stderr, context="reinitialize after C_Finalize")
 
 

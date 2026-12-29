@@ -26,6 +26,7 @@ from pkcs11_check.testcases._operability import (
     OperabilityResult,
     probe_operability,
     refused_control,
+    refused_staging,
 )
 
 # Canned message for the operational probe -- arbitrary content.
@@ -62,9 +63,7 @@ def pss_combo_operability(
                     public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
                 )
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.INCONCLUSIVE, f"RSA-2048 keypair staging failed: {exc}"
-                )
+                return refused_staging(exc, "RSA-2048 keypair staging")
             pss_param = mech_pss(mechanism, hash_mech=hash_mech, mgf=mgf, salt_len=salt_len)
             try:
                 sig = sign_single(
@@ -147,9 +146,7 @@ def pss_raw_operability(
                     public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
                 )
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.INCONCLUSIVE, f"RSA-2048 keypair staging failed: {exc}"
-                )
+                return refused_staging(exc, "RSA-2048 keypair staging")
             digest = raw_pss_digest(sha_name, _PSS_PROBE_MESSAGE)
             pss_param = mech_pss(CKM_RSA_PKCS_PSS, hash_mech=hash_mech, mgf=mgf, salt_len=salt_len)
             try:

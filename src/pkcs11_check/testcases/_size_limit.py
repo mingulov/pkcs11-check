@@ -26,6 +26,7 @@ from pkcs11_check.raw.recipes import generate_random
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
+    is_refusal,
     note_kind_accepted,
     same_was_accepted,
 )
@@ -42,7 +43,23 @@ _TOO_LONG = (CKR_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_LEN_RANGE, *NO_ROOM_RVS)
 #: C_GenerateRandom has no data, and no code for a length that it does not like.
 _TOO_MUCH_RANDOM = (CKR_ARGUMENTS_BAD, *_TOO_LONG)
 
-_NOT_SENT = (AssertionError, pytest.fail.Exception, pytest.xfail.Exception, pytest.skip.Exception)
+
+def _works(send: Callable[[int], object], size: int) -> bool:
+    """Whether the control works. If not, it says nothing about the length.
+
+    A wrong answer and an error of the module are raised: they say more than the refusal of the
+    large request, and this is the only place that sees them.
+    """
+    try:
+        send(size)
+    except (pytest.xfail.Exception, pytest.skip.Exception):
+        return False
+    except CkrAssertionError as exc:
+        if not is_refusal(exc.rv):
+            raise
+        return False
+    return True
+
 
 #: The largest length that this process saw accepted, by function and mechanism.
 _accepted: dict[tuple[str, int | None], int] = {}
@@ -53,8 +70,9 @@ def reset_accepted_lengths() -> None:
     _accepted.clear()
 
 
-#: Whether `large_request` sends the data now: it finds the limit itself, and says more about it.
-_measuring: ContextVar[bool] = ContextVar("_measuring", default=False)
+#: The calls that get the data of a `large_request` now: it finds the limit itself, and says
+#: more about it.
+_measuring: ContextVar[frozenset[str]] = ContextVar("_measuring", default=frozenset())
 
 #: The calls of a signature that see the message, or its length.
 _SIGNS = frozenset(
@@ -76,6 +94,17 @@ def signs_no_such_length(exc: BaseException) -> bool:
         and exc.rv == CKR_DATA_LEN_RANGE
         and (exc.called or exc.operation) in _SIGNS
     )
+
+
+def is_judged_by_its_size(exc: BaseException) -> bool:
+    """Whether `large_request` waits for this refusal, to look for a limit on the length.
+
+    A helper that excuses the code for another reason must let it pass.
+    """
+    if not isinstance(exc, CkrAssertionError):
+        return False
+    function = exc.called or exc.operation
+    return function in _measuring.get() and _is_about_the_length(str(function), exc.rv)
 
 
 def _kind(function: str, mechanism: int | None, size: int) -> tuple[object, ...]:
@@ -137,15 +166,7 @@ def _judge_refused_few_bytes(send: Callable[[int], object], size: int, rv: int) 
             actual=rv,
             summary=f"{refused} after it accepted this length",
         )
-    try:
-        send(_ENOUGH_RANDOM)
-    except _NOT_SENT:
-        return
-    try:
-        send(size)
-    except _NOT_SENT:
-        pass
-    else:
+    if not _works(send, _ENOUGH_RANDOM) or _works(send, size):
         return
     xfail_as(
         "not_operational",
@@ -179,9 +200,7 @@ def judge_refused_length(
             _judge_refused_few_bytes(send, size, rv)
         return
     _fail_if_accepted_before(function, mechanism, size, rv)
-    try:
-        send(small)
-    except _NOT_SENT:
+    if not _works(send, small):
         return
     about = function if mechanism is None else f"{function} ({ckm_name(mechanism)})"
     before = _accepted.get((function, mechanism), 0)
@@ -208,19 +227,32 @@ def large_request[T](
     *functions: str,
     mechanism: int | None = None,
     small: int = 16,
+    check: Callable[[T, int], object] | None = None,
 ) -> T:
     """Return ``send(size)``, a valid request with ``size`` bytes of data.
+
+    ``check(answer, size)`` judges each answer, also that to the request with little data: a
+    caller that compares only what this function returns never sees that one.
 
     ``functions`` are the calls of ``send`` that get the data. Everything that ``send`` raises
     keeps its verdict, but for a refusal by one of them that `judge_refused_length` explains.
     """
-    measured = _measuring.set(True)
+
+    def judged(length: int) -> T:
+        answer = send(length)
+        if check is not None:
+            check(answer, length)
+        return answer
+
+    measured = _measuring.set(frozenset(functions))
     try:
-        result = send(size)
+        result = judged(size)
     except CkrAssertionError as refused:
         function = refused.called or refused.operation
         if function in functions:
-            judge_refused_length(send, size, refused.rv, function, mechanism=mechanism, small=small)
+            judge_refused_length(
+                judged, size, refused.rv, function, mechanism=mechanism, small=small
+            )
         raise
     finally:
         _measuring.reset(measured)

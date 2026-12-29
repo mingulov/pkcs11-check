@@ -617,3 +617,45 @@ def test_recover_guard_overflow_emits_provider_finding(
     assert payload["operation"] == operation
     assert payload["mechanism"] == "CKM_RSA_X_509"
     assert "guard" in payload["detail"]
+
+
+@pytest.mark.parametrize("size", [0, 1])
+@pytest.mark.parametrize(
+    ("which", "operation"),
+    [
+        ("verify_one_byte_guard", "C_VerifyRecover"),
+        ("sign_one_byte_guard", "C_SignRecover"),
+    ],
+)
+def test_a_result_of_raw_rsa_has_more_than_one_byte(
+    which: str, operation: str, size: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A successful size query with 0 or 1 is a wrong answer, and no refused preparation."""
+    from pkcs11_check.testcases._probes import recover_length
+    from pkcs11_check.testcases._probes.session import ProbeContext
+
+    class Raw(_GuardOverwriteRaw):
+        def _recover_call(self, _sh: int, _in: Any, _len: int, out: Any, out_len: Any) -> int:
+            ctypes.cast(out_len, ctypes.POINTER(CK_ULONG)).contents.value = (
+                size if out is None and self.asked == operation else 256
+            )
+            return 0
+
+        asked = ""
+
+        def C_SignRecover(self, *args: Any) -> int:  # noqa: N802
+            self.asked = "C_SignRecover"
+            return super().C_SignRecover(*args)
+
+        def C_VerifyRecover(self, *args: Any) -> int:  # noqa: N802
+            self.asked = "C_VerifyRecover"
+            return super().C_VerifyRecover(*args)
+
+    probe_context = ProbeContext(
+        raw=cast(Any, Raw()), sh=1, slot_id=1, cleanup=lambda: None, module_path="test-module"
+    )
+    with pytest.raises(AssertionError, match=f"a size of {size} for a result of raw RSA"):
+        recover_length._DISPATCH[which](probe_context, {})
+
+    payload, error = parse_provider_finding(capsys.readouterr().out)
+    assert (error, payload and payload["operation"]) == (None, operation)

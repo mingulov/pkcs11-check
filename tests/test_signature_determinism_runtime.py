@@ -93,6 +93,8 @@ def _patch_common(
     monkeypatch.setattr(module, "sign_single", signer)
     monkeypatch.setattr(module, keygen_name, lambda *_a, **_k: (2, 3))
     monkeypatch.setattr(module, "destroy_quietly", lambda *_a: None)
+    if module is tnq:  # invented numbers: test_nonce_tests_verify_the_signatures checks this part
+        monkeypatch.setattr(tnq, "_verify_all", lambda *_a: None)
 
 
 def test_prehash_same_message_identical_passes_as_deterministic(

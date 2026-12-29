@@ -9,10 +9,12 @@ Skips gracefully if test vectors not available or mechanism unavailable.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, cast
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.fixtures import RawSession
@@ -59,6 +61,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import (
+    ConventionalECPoint,
     InvalidProviderECPointError,
     ProviderECPointEncodingError,
     parse_provider_ec_point,
@@ -415,16 +418,113 @@ def test_acvp_ecdh_shared_secret(
         destroy_quietly(rs.raw, rs.sh, priv_key)
 
 
+def _generated_point(
+    rs: RawSession, pub: int, curve: str, crypto_curve: ec.EllipticCurve
+) -> ConventionalECPoint:
+    """The public point of a pair that the module made.
+
+    This path intentionally keeps a stronger post-keygen lifecycle oracle than the classified
+    conventional reader: missing, empty, or non-bytes CKA_EC_POINT means the module
+    contradicted its successful key-generation claim.
+    """
+    attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_EC_POINT])
+    if CKA_EC_POINT not in attrs:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"Curve {curve} EC keygen claimed success but CKA_EC_POINT is missing",
+            operation="C_GetAttributeValue",
+            mechanism="CKM_EC_KEY_PAIR_GEN",
+        )
+    point = attrs[CKA_EC_POINT]
+    if not isinstance(point, bytes) or not point:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=(
+                f"Curve {curve} EC keygen claimed success but CKA_EC_POINT is "
+                f"not a non-empty byte string: {point!r}"
+            ),
+            operation="C_GetAttributeValue",
+            mechanism="CKM_EC_KEY_PAIR_GEN",
+        )
+    # What follows is a plain C_GetAttributeValue readback of a keygen-produced CKA_EC_POINT,
+    # not a CKM_EC_KEY_PAIR_GEN outcome record (F6). The producer mechanism belongs in the label,
+    # as in read_conventional_ec_point_or_xfail.
+    label = f"ECDH1_DERIVE:{curve} (producer_mechanism=CKM_EC_KEY_PAIR_GEN)"
+    try:
+        return parse_provider_ec_point(
+            point, crypto_curve, label=f"ECDH1_DERIVE:{curve} generated peer public key"
+        )
+    except ProviderECPointEncodingError as exc:
+        xfail_as(
+            "not_operational",
+            kind="metadata",
+            label=label,
+            operation="C_GetAttributeValue",
+            inherit_mechanism=False,
+            summary=f"Curve {curve} generated public key has malformed CKA_EC_POINT: {exc}",
+        )
+    except InvalidProviderECPointError as exc:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"ECDH1_DERIVE:{curve} (producer_mechanism=CKM_EC_KEY_PAIR_GEN)",
+            operation="C_GetAttributeValue",
+            inherit_mechanism=False,
+            summary=(
+                f"Curve {curve} generated public key has an off-curve or wrong-curve "
+                f"CKA_EC_POINT: {exc}"
+            ),
+        )
+
+
+def _agreed_secret(rs: RawSession, private: int, peer: bytes, curve: str) -> bytes | None:
+    """The secret of ``private`` and the raw point ``peer``; None if it cannot be read."""
+    secret = 0
+    try:
+        try:
+            secret = derive_key(
+                rs.raw,
+                rs.sh,
+                base_key=private,
+                mechanism=CKM_ECDH1_DERIVE,
+                attrs={
+                    CKA_CLASS: CKO_SECRET_KEY,
+                    CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                    CKA_SENSITIVE: False,
+                    CKA_EXTRACTABLE: True,
+                },
+                mech_param=mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=peer),
+            )
+        except AssertionError as exc:
+            _xfail_if_ecdh_runtime_reject(exc, f"Curve {curve} ECDH derive")
+
+        # Any provider error here must retain its C_GetAttributeValue evidence; it is not an
+        # ECDH derive rejection.
+        value = attr_or_record(
+            read_attributes(rs.raw, rs.sh, secret, [CKA_VALUE]),
+            CKA_VALUE,
+            label=f"Curve {curve} ECDH derived shared-secret readback",
+            reason="not_operational",
+            inherit_mechanism=False,
+        )
+        if value is MISSING_ATTRIBUTE:
+            return None
+        return cast(bytes, value)
+    finally:
+        destroy_quietly(rs.raw, rs.sh, secret)
+
+
 class TestEcdhKeyAgreement:
     """ECDH key agreement tests by curve."""
 
     @pytest.mark.parametrize("curve", ["P-256", "P-384", "P-521"])
     def test_ecdh_key_agreement_basic(self, p11_module_session: RawSession, curve: str) -> None:
-        """ECDH round trip with module-generated keys (no stored vector).
+        """Both sides get the same secret, and a peer outside the module gets it too.
 
-        This exercise checks agreement between two module-generated
-        keypairs; it does not compare against stored expected bytes,
-        unlike the parametrized shared-secret vectors above.
+        The module makes both key pairs, so this works for modules that import no private keys
+        and cannot run the stored vectors above.
         """
         rs = p11_module_session
 
@@ -434,158 +534,64 @@ class TestEcdhKeyAgreement:
         if curve not in _CURVE_MAP:
             pytest.skip(f"Curve {curve} not in test map")
 
-        ec_curve_name, coord_len, _ = _CURVE_MAP[curve]
+        ec_curve_name, _coord_len, _ = _CURVE_MAP[curve]
         ec_params = encode_named_curve_parameters(ec_curve_name)
+        crypto_curve = {
+            "secp256r1": ec.SECP256R1(),
+            "secp384r1": ec.SECP384R1(),
+            "secp521r1": ec.SECP521R1(),
+        }[ec_curve_name]
 
-        # Generate two keypairs for ECDH
         from pkcs11_check.raw.recipes import gen_ec_keypair
 
-        alice_priv = alice_pub = bob_priv = bob_pub = 0
-        alice_secret = 0
-
+        handles: list[int] = []
         try:
-            try:
-                alice_pub, alice_priv = gen_ec_keypair(
-                    rs.raw,
-                    rs.sh,
-                    curve_oid=ec_params,
-                    private_attrs={CKA_DERIVE: True},
-                )
-            except AssertionError as exc:
-                _skip_if_ec_capability_reject(exc, f"Curve {curve} key generation")
+            for _ in ("Alice", "Bob"):
+                try:
+                    handles += gen_ec_keypair(
+                        rs.raw,
+                        rs.sh,
+                        curve_oid=ec_params,
+                        private_attrs={CKA_DERIVE: True},
+                    )
+                except AssertionError as exc:
+                    _skip_if_ec_capability_reject(exc, f"Curve {curve} key generation")
+            alice_pub, alice_priv, bob_pub, bob_priv = handles
 
-            try:
-                bob_pub, bob_priv = gen_ec_keypair(
-                    rs.raw,
-                    rs.sh,
-                    curve_oid=ec_params,
-                    private_attrs={CKA_DERIVE: True},
-                )
-            except AssertionError as exc:
-                _skip_if_ec_capability_reject(exc, f"Curve {curve} key generation")
-
-            # Alice derives secret with Bob's public key.  This path intentionally
-            # keeps a stronger post-keygen lifecycle oracle than the classified
-            # conventional reader: missing, empty, or non-bytes CKA_EC_POINT means
-            # the module contradicted its successful key-generation claim.
-            bob_point_attrs = read_attributes(rs.raw, rs.sh, bob_pub, [CKA_EC_POINT])
-            if CKA_EC_POINT not in bob_point_attrs:
-                fail_as(
-                    "self_contradiction",
-                    kind="lifecycle",
-                    label=f"Curve {curve} EC keygen claimed success but CKA_EC_POINT is missing",
-                    operation="C_GetAttributeValue",
-                    mechanism="CKM_EC_KEY_PAIR_GEN",
-                )
-            bob_ec_point = bob_point_attrs[CKA_EC_POINT]
-            if not isinstance(bob_ec_point, bytes) or not bob_ec_point:
-                fail_as(
-                    "self_contradiction",
-                    kind="lifecycle",
-                    label=(
-                        f"Curve {curve} EC keygen claimed success but CKA_EC_POINT is "
-                        f"not a non-empty byte string: {bob_ec_point!r}"
-                    ),
-                    operation="C_GetAttributeValue",
-                    mechanism="CKM_EC_KEY_PAIR_GEN",
-                )
-
-            crypto_curve = {
-                "secp256r1": ec.SECP256R1(),
-                "secp384r1": ec.SECP384R1(),
-                "secp521r1": ec.SECP521R1(),
-            }[ec_curve_name]
-            try:
-                bob_point = parse_provider_ec_point(
-                    bob_ec_point,
-                    crypto_curve,
-                    label=f"ECDH1_DERIVE:{curve} generated peer public key",
-                )
-            except ProviderECPointEncodingError as exc:
-                # Twin of the InvalidProviderECPointError branch below: a plain
-                # C_GetAttributeValue readback of a keygen-produced CKA_EC_POINT, not a
-                # CKM_EC_KEY_PAIR_GEN outcome record (F6). The producer mechanism belongs
-                # in the label.
-                xfail_as(
-                    "not_operational",
-                    kind="metadata",
-                    label=f"ECDH1_DERIVE:{curve} (producer_mechanism=CKM_EC_KEY_PAIR_GEN)",
-                    operation="C_GetAttributeValue",
-                    inherit_mechanism=False,
-                    summary=(
-                        f"Curve {curve} generated public key has malformed CKA_EC_POINT: {exc}"
-                    ),
-                )
-            except InvalidProviderECPointError as exc:
-                # This is a plain C_GetAttributeValue readback of a keygen-produced
-                # CKA_EC_POINT, not a CKM_EC_KEY_PAIR_GEN outcome record (F6); the
-                # producer mechanism belongs in the label, matching the established
-                # read_conventional_ec_point_or_xfail precedent for this same finding
-                # shape.
-                fail_as(
-                    "wrong_result",
-                    kind="crypto",
-                    label=f"ECDH1_DERIVE:{curve} (producer_mechanism=CKM_EC_KEY_PAIR_GEN)",
-                    operation="C_GetAttributeValue",
-                    inherit_mechanism=False,
-                    summary=(
-                        f"Curve {curve} generated public key has an off-curve or wrong-curve "
-                        f"CKA_EC_POINT: {exc}"
-                    ),
-                )
-
-            bob_point_raw = select_ecdh_point_form(
-                bob_point,
-                supports_compressed=rs.has_mechanism_flag(CKM_ECDH1_DERIVE, int(CKF_EC_COMPRESS)),
-                supports_uncompressed=rs.has_mechanism_flag(
-                    CKM_ECDH1_DERIVE, int(CKF_EC_UNCOMPRESS)
-                ),
+            compressed, uncompressed = (
+                rs.has_mechanism_flag(CKM_ECDH1_DERIVE, int(flag))
+                for flag in (CKF_EC_COMPRESS, CKF_EC_UNCOMPRESS)
             )
 
-            # Derive shared secrets
-            mech_param_alice = mech_ecdh(
-                CKM_ECDH1_DERIVE,
-                kdf=CKD_NULL,
-                public_data=bob_point_raw,
-            )
-
-            try:
-                alice_secret = derive_key(
-                    rs.raw,
-                    rs.sh,
-                    base_key=alice_priv,
-                    mechanism=CKM_ECDH1_DERIVE,
-                    attrs={
-                        CKA_CLASS: CKO_SECRET_KEY,
-                        CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                        CKA_SENSITIVE: False,
-                        CKA_EXTRACTABLE: True,
-                    },
-                    mech_param=mech_param_alice,
+            def sent(point: ConventionalECPoint) -> bytes:
+                return select_ecdh_point_form(
+                    point, supports_compressed=compressed, supports_uncompressed=uncompressed
                 )
-            except AssertionError as exc:
-                _xfail_if_ecdh_runtime_reject(exc, f"Curve {curve} ECDH derive")
 
-            # Read Alice's shared secret. Any provider error here must retain its
-            # C_GetAttributeValue evidence; it is not an ECDH derive rejection.
-            alice_attrs = read_attributes(rs.raw, rs.sh, alice_secret, [CKA_VALUE])
-            alice_shared_raw = attr_or_record(
-                alice_attrs,
-                CKA_VALUE,
-                label=f"Curve {curve} ECDH derived shared-secret readback",
-                reason="not_operational",
-                inherit_mechanism=False,
-            )
-            if alice_shared_raw is MISSING_ATTRIBUTE:
-                # Cannot assess the derived secret; the oracle below is
-                # disabled, not passed. Independent cleanup still runs below.
+            bob = _generated_point(rs, bob_pub, curve, crypto_curve)
+            secret = _agreed_secret(rs, alice_priv, sent(bob), curve)
+            if secret is None:
+                return  # recorded; nothing can be compared
+            alice = _generated_point(rs, alice_pub, curve, crypto_curve)
+            other = _agreed_secret(rs, bob_priv, sent(alice), curve)
+            if other is None:
                 return
-            alice_shared = cast(bytes, alice_shared_raw)
-
-            assert len(alice_shared) > 0, f"{curve}: Failed to derive shared secret"
+            must_be = partial(assert_correct, operation="C_DeriveKey", mechanism="CKM_ECDH1_DERIVE")
+            must_be(actual=other, expected=secret, label=f"{curve}: ECDH of the other side")
+            host = ec.generate_private_key(crypto_curve)
+            peer = parse_provider_ec_point(
+                host.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint),
+                crypto_curve,
+                label="host key",
+            )
+            secret = _agreed_secret(rs, alice_priv, sent(peer), curve)
+            if secret is None:
+                return
+            must_be(
+                actual=secret,
+                expected=host.exchange(ec.ECDH(), alice.public_key),
+                label=f"{curve}: ECDH with a peer outside the module",
+            )
         finally:
-            destroy_quietly(rs.raw, rs.sh, alice_secret)
-            destroy_quietly(rs.raw, rs.sh, bob_pub)
-            destroy_quietly(rs.raw, rs.sh, bob_priv)
-            destroy_quietly(rs.raw, rs.sh, alice_pub)
-            destroy_quietly(rs.raw, rs.sh, alice_priv)
+            for handle in reversed(handles):
+                destroy_quietly(rs.raw, rs.sh, handle)

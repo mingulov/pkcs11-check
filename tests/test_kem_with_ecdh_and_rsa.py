@@ -136,6 +136,10 @@ class _KemToken(FakeToken):
             )
             key = ec.generate_private_key(_CURVE)
             secret, ciphertext = key.exchange(ec.ECDH(), peer), _raw(key.public_key())
+            if "compressed_point" in self.bugs:
+                ciphertext = key.public_key().public_bytes(
+                    serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint
+                )
             if "der_point" in self.bugs:
                 ciphertext = bytes([4, len(ciphertext)]) + ciphertext
         else:
@@ -207,8 +211,20 @@ def test_correct_module_passes(name: str) -> None:
     assert token.objects == {}
 
 
-def test_der_form_of_the_point_is_taken_too() -> None:
-    _TESTS.test_host_opens_a_ciphertext_of_the_module(_KemToken("der_point"), _KEMS["ECDH1_DERIVE"])
+@pytest.mark.parametrize(
+    "form", [("der_point",), ("compressed_point",), ("compressed_point", "der_point")], ids="-".join
+)
+def test_each_form_of_the_point_is_taken(form: tuple[str, ...]) -> None:
+    """Sections 6.3.16 and 6.3.17: a raw point or one in DER, compressed or not."""
+    token = _KemToken(*form)
+    _TESTS.test_host_opens_a_ciphertext_of_the_module(token, _KEMS["ECDH1_DERIVE"])
+    assert C.get_records() == []
+    record = _fails(
+        _TESTS.test_host_opens_a_ciphertext_of_the_module,
+        _KemToken(*form, "another_secret"),
+        _KEMS["ECDH1_DERIVE"],
+    )
+    assert (record.reason, record.operation) == ("wrong_result", "C_EncapsulateKey")
 
 
 @_BY_NAME

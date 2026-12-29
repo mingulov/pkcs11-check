@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.compliance import clear_notes, get_notes
@@ -16,13 +19,19 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import (
     _size_limit,
     test_async_sessions,
+    test_blake2,
     test_buffers,
+    test_digest,
     test_eddsa,
+    test_fuzz,
     test_multipart,
+    test_multipart_streaming,
     test_resource,
     test_rng,
 )
 from pkcs11_check.testcases._size_limit import large_request, random_data
+from pkcs11_check.testcases.ckr import test_ckr_spec_compliance
+from pkcs11_check.testcases.digest import test_sha3
 from tests.test_vendor_code_sites import gives, replace
 
 OK, TOO_LONG = int(ck.CKR_OK), int(ck.CKR_DATA_LEN_RANGE)
@@ -108,7 +117,7 @@ def test_without_a_request_that_works_the_refusal_keeps_its_verdict(most: int) -
     assert raised.value.rv == TOO_LONG and not C.get_records()
 
 
-@pytest.mark.parametrize("ends", [pytest.skip, pytest.xfail, pytest.fail])
+@pytest.mark.parametrize("ends", [pytest.skip, pytest.xfail])
 def test_a_control_that_ends_the_test_is_no_proof(ends: Callable[[str], Any]) -> None:
     def send(size: int) -> None:
         if size < 100:
@@ -117,6 +126,34 @@ def test_a_control_that_ends_the_test_is_no_proof(ends: Callable[[str], Any]) ->
 
     with pytest.raises(CkrAssertionError, match="CKR_DATA_LEN_RANGE"):
         large_request(send, 100, "C_Sign")
+
+
+@pytest.mark.parametrize("function", ["C_Digest", "C_GenerateRandom"])
+def test_a_wrong_answer_to_the_small_request_is_not_lost(function: str) -> None:
+    def check(answer: int, size: int) -> None:
+        asked.append(size)
+        assert answer == size + (size < 100), "a wrong answer"
+
+    asked: list[int] = []
+    module = _Module(64, function=function)
+    with pytest.raises(AssertionError, match="a wrong answer"):
+        large_request(module.send, 100, function, check=check)
+    assert asked == [16]
+    asked.clear()
+    assert large_request(_Module(200, function=function).send, 100, function, check=check) == 100
+    assert asked == [100]
+
+
+@pytest.mark.parametrize("code", [0x1234, FAILED, int(ck.CKR_DEVICE_ERROR)])
+def test_an_error_in_the_small_request_is_not_lost(code: int) -> None:
+    """No refusal: it says more about the module than the answer about the length."""
+
+    def send(size: int) -> None:
+        rv.expect_rv(TOO_LONG if size == 100 else code, ck.CKR_OK, operation="C_Sign")
+
+    with pytest.raises(CkrAssertionError) as raised:
+        large_request(send, 100, "C_Sign")
+    assert raised.value.rv == code
 
 
 @pytest.mark.parametrize(
@@ -408,3 +445,83 @@ def test_asynchronous_operations_need_little_data() -> None:
     assert first != second
     assert len(first) == len(second) <= 256
     assert len(first) % 16 == 0
+
+
+def _wrong_for_little_data(name: str, monkeypatch: pytest.MonkeyPatch, right: bool) -> None:
+    """Run the test ``name`` with a module that takes 512 bytes and digests or signs them."""
+    module = _Module(512, function="C_Sign" if name == "HMAC" else "C_Digest")
+    if name == "AES":
+        module.function = "C_Encrypt"
+
+    def answer(data: bytes, compute: Callable[[bytes], bytes]) -> bytes:
+        module.send(len(data))
+        return compute(data) if right else bytes(len(compute(data)))
+
+    def digest(_raw: Any, _sh: int, mechanism: int, data: bytes) -> bytes:
+        return answer(data, _HASHES[int(mechanism)])
+
+    def sign(_raw: Any, _sh: int, _key: int, _mech: int, data: bytes) -> bytes:
+        return answer(data, lambda each: hmac.digest(bytes(range(32)), each, "sha256"))
+
+    def encrypt(_raw: Any, _sh: int, _key: int, _mech: int, data: bytes) -> bytes:
+        ecb = Cipher(algorithms.AES(bytes(range(32))), modes.ECB()).encryptor()  # nosec B305
+        return answer(data, ecb.update)
+
+    for file in (test_digest, test_blake2, test_sha3, test_multipart_streaming):
+        monkeypatch.setattr(file, "digest_single", digest)
+    monkeypatch.setattr(test_ckr_spec_compliance, "digest_single", digest)
+    monkeypatch.setattr(test_fuzz, "digest_single", digest)
+    replace(
+        monkeypatch,
+        test_multipart_streaming,
+        sign_single=sign,
+        encrypt_single=encrypt,
+        destroy_quietly=gives(None),
+        _import_aes_key=gives((1, bytes(range(32)))),
+        _import_hmac_key=gives((1, bytes(range(32)))),
+    )
+    rs: Any = SimpleNamespace(raw=None, sh=1, has_mechanism=gives(True))
+    streamed = test_multipart_streaming.TestMultipartDigest()
+    sha3 = next(each for each in test_sha3._SHA3_KATS if each[0] == "SHA3_256")
+    {
+        "SHA-256": lambda: test_digest.TestDigestProperties().test_digest_large_data(rs),
+        "streamed SHA-256": lambda: streamed.test_sha256_large_data_crossverify(rs, 1024),
+        "streamed SHA-512": lambda: streamed.test_sha512_1mb_crossverify(rs),
+        "BLAKE2": lambda: test_blake2.TestBlake2bProperties().test_large_data(rs),
+        "SHA-3": lambda: test_sha3.TestSHA3Digest().test_sha3_large(rs, *sha3),
+        "compliance": lambda: (
+            test_ckr_spec_compliance.TestCKRMultipartCompliance().test_sha256_multipart_digest(rs)
+        ),
+        "AES": lambda: (
+            test_multipart_streaming.TestMultipartEncrypt().test_aes_ecb_crossverify_large(rs, 4096)
+        ),
+        "HMAC": lambda: (
+            test_multipart_streaming.TestMultipartSign().test_hmac_large_data_crossverify(rs)
+        ),
+    }[name]()
+
+
+_HASHES: dict[int, Callable[[bytes], bytes]] = {
+    int(ck.CKM_SHA256): lambda data: hashlib.sha256(data).digest(),
+    int(ck.CKM_SHA512): lambda data: hashlib.sha512(data).digest(),
+    int(ck.CKM_SHA3_256): lambda data: hashlib.sha3_256(data).digest(),
+    int(ck.CKM_BLAKE2B_256): lambda data: hashlib.blake2b(data, digest_size=32).digest(),
+}
+_KNOWN_ANSWERS = pytest.mark.parametrize(
+    "name",
+    ["SHA-256", "streamed SHA-256", "streamed SHA-512", "BLAKE2", "SHA-3"]
+    + ["compliance", "AES", "HMAC"],
+)
+
+
+@_KNOWN_ANSWERS
+def test_a_known_answer_test_also_judges_the_little_data(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    with pytest.raises(pytest.xfail.Exception, match="but accepts"):
+        _wrong_for_little_data(name, monkeypatch, right=True)
+    C.clear()
+    with pytest.raises((AssertionError, pytest.fail.Exception)) as raised:
+        _wrong_for_little_data(name, monkeypatch, right=False)
+    assert not isinstance(raised.value, CkrAssertionError)
+    assert "not_operational" not in {record.reason for record in C.get_records()}

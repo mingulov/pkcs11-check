@@ -31,7 +31,9 @@ parents grouping their lettered children.
 ## QC2 - KDF protection inheritance ([#52](https://github.com/mingulov/pkcs11-check/issues/52), normative part of [#54](https://github.com/mingulov/pkcs11-check/issues/54) `.3`)
 
 - **QC2** (`#52.2`): §6.43 byte-operation inheritance. Downgrade
-  requests refuse with `CKR_TEMPLATE_INCONSISTENT` and create no object;
+  requests refuse with `CKR_TEMPLATE_INCONSISTENT` and create no object.
+  A module that takes the request and protects the key all the same is an
+  expected failure (§4.1.1 says "should fail"), a weaker key is a failure;
   two-key history/protection derives from BOTH sources via the
   mechanism's own rule; short-child and HKDF scope legs included.
   Production: `testcases/test_misc_kdf.py`. Contracts:

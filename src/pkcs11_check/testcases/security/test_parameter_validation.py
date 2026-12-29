@@ -14,15 +14,17 @@ Tests invalid parameters and records allowed-but-risky choices:
 from __future__ import annotations
 
 import ctypes
+import hashlib
 from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import (
     PackedMechanism,
@@ -709,6 +711,26 @@ class TestGcmIvWeakness:
 # ---------------------------------------------------------------------------
 
 
+def _require_plaintext(
+    rs: Any,
+    key: int,
+    mechanism: int,
+    ciphertext: bytes,
+    plaintext: bytes,
+    param: PackedMechanism,
+    label: str,
+) -> None:
+    """The module took a weak parameter, so its own ciphertext must give the data back."""
+    back = decrypt_single(rs.raw, rs.sh, key, mechanism, ciphertext, mech_param=param)
+    assert_correct(
+        actual=back,
+        expected=plaintext,
+        label=label,
+        operation="C_Decrypt",
+        mechanism=ckm_name(mechanism),
+    )
+
+
 class TestGcmIvReuse:
     """Record module posture when the caller reuses an IV with the same key.
 
@@ -750,7 +772,6 @@ class TestGcmIvReuse:
                     mech_param=mech2,
                     output_overhead=16,
                 )
-                _ = ct1, ct2  # suppress unused warnings
             except AssertionError as exc:
                 reject_exc = exc
             if reject_exc is not None:
@@ -760,6 +781,10 @@ class TestGcmIvReuse:
                     label="AES-GCM caller-supplied IV reuse with the same key",
                 )
             else:
+                for mech, ciphertext, plaintext in ((mech1, ct1, pt1), (mech2, ct2, pt2)):
+                    _require_plaintext(
+                        rs, key, CKM_AES_GCM, ciphertext, plaintext, mech, "AES-GCM with a used IV"
+                    )
                 note(
                     "The caller reused an AES-GCM IV with the same key; PKCS#11 does not "
                     "require the module to track caller-supplied IV history",
@@ -1634,7 +1659,7 @@ class TestRsaOaepSha1Mgf:
                     kind="crypto",
                 )
                 return
-            _ = ct
+            _require_plaintext(rs, priv, CKM_RSA_PKCS_OAEP, ct, pt, oaep, "RSA-OAEP with SHA-1 MGF")
             note(
                 "RSA-OAEP accepts SHA-1 as MGF hash function",
                 ComplianceLevel.VENDOR,
@@ -1676,7 +1701,8 @@ class TestRsaPssMd5Hash:
                 mgf=CKG_MGF1_SHA256,
                 salt_len=16,  # MD5 digest length
             )
-            data = b"PSS MD5 hash test"
+            # CKM_RSA_PKCS_PSS signs a hash value: other data is refused for its length alone.
+            data = hashlib.md5(b"PSS MD5 hash test", usedforsecurity=False).digest()
             try:
                 sig = sign_single(
                     rs.raw,
@@ -1694,7 +1720,19 @@ class TestRsaPssMd5Hash:
                     kind="crypto",
                 )
                 return
-            _ = sig
+            label = "RSA-PSS with MD5 hash"
+            public_key = read_rsa_public_key_or_xfail(rs, pub, label=label)
+            md5 = utils.Prehashed(hashes.MD5())  # nosec B303
+            if not rsa_pss_local(public_key, data, sig, md5, hashes.SHA256(), 16):
+                fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label=label,
+                    operation="C_Sign",
+                    mechanism="CKM_RSA_PKCS_PSS",
+                    actual=sig.hex(),
+                    summary=f"{label} gave a signature that the public key does not verify",
+                )
             note(
                 "RSA-PSS accepts MD5 as hash algorithm",
                 ComplianceLevel.VENDOR,
@@ -1710,12 +1748,7 @@ class TestCbcIvAllZeros:
     """Probe whether AES-CBC accepts an all-zero IV."""
 
     def test_cbc_iv_all_zeros(self, p11_raw_session: Any) -> None:
-        """AES-CBC with all-zero IV -- weakness report.
-
-        An all-zero IV makes the first block encryption equivalent to ECB
-        for the first block. While not always a vulnerability, it indicates
-        weak IV generation practices.
-        """
+        """AES-CBC with an all-zero IV of the caller: the first block is then the one of ECB."""
         rs = p11_raw_session
         if not rs.has_mechanism("AES_CBC"):
             pytest.skip("AES_CBC not supported")
@@ -1740,9 +1773,19 @@ class TestCbcIvAllZeros:
                     kind="crypto",
                 )
                 return
-            _ = ct
+            label = "AES-CBC with an all-zero IV"
+            iv_param = mech_bytes(CKM_AES_CBC, zero_iv)
+            _require_plaintext(rs, key, CKM_AES_CBC, ct, pt, iv_param, label)
+            if rs.has_mechanism_flag("AES_ECB", CKF_ENCRYPT):
+                assert_correct(
+                    actual=ct,
+                    expected=encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, pt),
+                    label=label,
+                    operation="C_Encrypt",
+                    mechanism="CKM_AES_CBC",
+                )
             note(
-                "AES-CBC accepts all-zero IV -- weak IV generation indicator",
+                "AES-CBC takes an all-zero IV from the caller",
                 ComplianceLevel.VENDOR,
                 reference="CWE-329: not using a random IV for CBC makes "
                 "the first block equivalent to ECB",
@@ -1771,15 +1814,20 @@ class TestEcbPatternLeakage:
             pt = block + block  # 32 bytes = 2 identical blocks
             ct = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, pt)
             ct_block1 = ct[:16]
-            ct_block2 = ct[16:32]
-            if ct_block1 == ct_block2:
-                note(
-                    "AES-ECB produces identical ciphertext for identical plaintext blocks "
-                    "-- expected pattern leakage confirmed",
-                    ComplianceLevel.VENDOR,
-                    reference="NIST SP 800-38A: ECB mode does not provide "
-                    "semantic security; avoid for multi-block data",
-                )
+            assert_correct(
+                actual=ct,
+                expected=ct_block1 + ct_block1,
+                label="AES-ECB of two equal blocks",
+                operation="C_Encrypt",
+                mechanism="CKM_AES_ECB",
+            )
+            note(
+                "AES-ECB produces identical ciphertext for identical plaintext blocks "
+                "-- expected pattern leakage confirmed",
+                ComplianceLevel.VENDOR,
+                reference="NIST SP 800-38A: ECB mode does not provide "
+                "semantic security; avoid for multi-block data",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

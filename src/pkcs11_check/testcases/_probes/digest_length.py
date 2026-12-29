@@ -66,7 +66,7 @@ def _run_digest(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     mech_id = int(extra["mech_id"])
 
     try:
-        buf = demand_zero_buffer()
+        buf = demand_zero_buffer(min_size=_OVERSIZE_LEN)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -152,7 +152,7 @@ def _run_hmac_sha256(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
 
     try:
         try:
-            buf = demand_zero_buffer()
+            buf = demand_zero_buffer(min_size=_OVERSIZE_LEN)
         except HoneypotUnavailable as exc:
             print(f"{SETUP_XFAIL_PREFIX}{exc}")
             return
