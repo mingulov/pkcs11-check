@@ -20,7 +20,8 @@ class _InBatches:
         self.size = size
 
     def C_EncryptInit(self, *_: Any) -> int:  # noqa: N802
-        self.kept, self.cipher = b"", Cipher(algorithms.AES(bytes(16)), modes.ECB()).encryptor()
+        self.kept = b""
+        self.cipher = Cipher(algorithms.AES(bytes(16)), modes.ECB()).encryptor()  # nosec B305
         return int(CKR_OK)
 
     def C_EncryptUpdate(self, _: int, source: Any, count: int, target: Any, size: Any) -> int:  # noqa: N802

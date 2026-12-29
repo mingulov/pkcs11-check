@@ -270,8 +270,9 @@ objects, a read/write session, a PIN change or `C_InitToken` are skipped; the re
 "the token is write-protected" and names the refused call. `doctor` says so
 before a run. The end of a run, the JUnit file and `pkcs11-check-report` give the number of skipped
 tests. Use a writable token to test the rest. The standard also allows a token to be protected against
-any new object. If it refuses session objects with `CKR_TOKEN_WRITE_PROTECTED` from the start, the tests
-that need one are skipped as well.
+any new object. If it refuses session objects with `CKR_TOKEN_WRITE_PROTECTED` from the start, most tests
+that need one are skipped as well. Some tests that generate a key, and `profile --disposable`, still
+report this refusal as a failure.
 
 Only that code has this effect. Any other refusal of a read/write session is a finding, as on every
 token. These stay findings on a write-protected token as well: a write that is accepted in a
