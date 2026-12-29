@@ -207,6 +207,8 @@ _SYMBOL_FIELDS = {
 }
 _LENGTH_LIST_FIELDS = {"chunk_lengths", "tag_lengths", "cts_lengths"}
 _CTS_MASK_FIELDS = {"cts_aligned_mask", "cts_unaligned_mask"}
+WRAP_STRUCTURES = ("CK_GCM_WRAP_PARAMS", "CK_CCM_WRAP_PARAMS")
+OLDER_WRAP_STRUCTURES = ("CK_GCM_PARAMS", "CK_CCM_PARAMS")
 _CTS_VARIANTS = {"CS1", "CS2", "CS3", "unknown"}
 _UINT64_FIELDS = {
     *_BUFFER_UINT_FIELDS,
@@ -217,6 +219,7 @@ _UINT64_FIELDS = {
     "aead_data_length",
     "aead_final_ckr",
     *_MESSAGE_LENGTH_FACTS,
+    "other_parameters_ckr",
     "mechanism_id",
     "mechanism_count",
     "metadata_confirmation_ckr",
@@ -266,6 +269,7 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
         "expected_session_state",
         "cts_variant",
         "wrap_padding",
+        "wrap_parameters",
         "completed_steps",
         *_CTS_MASK_FIELDS,
         *_BUFFER_BOOL_FIELDS,
@@ -299,6 +303,8 @@ def _public_metadata(value: object, *, limit: int) -> bool:
         if key == "cts_variant" and isinstance(item, str) and item in _CTS_VARIANTS:
             continue
         if key == "wrap_padding" and item in ("pkcs7", "pkcs7-16", "rfc5649"):
+            continue
+        if key == "wrap_parameters" and item in (*WRAP_STRUCTURES, *OLDER_WRAP_STRUCTURES):
             continue
         if key == "cleanup_stage" and _token(item, _OPERATION):
             continue

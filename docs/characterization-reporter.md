@@ -93,6 +93,7 @@ ones that the profile measured:
 ```text
   Choices where the standard permits more than one
     CKM_AES_CTS: CS1
+    CKM_AES_GCM parameters for wrapping: CK_GCM_PARAMS as before version 3.2
     CKM_AES_KEY_WRAP_PAD: pads as RFC 5649
     Ed25519 with a parameter but no context: signs as Ed25519ctx
     Ed25519 given by its name: generates key pairs, refuses to import public keys

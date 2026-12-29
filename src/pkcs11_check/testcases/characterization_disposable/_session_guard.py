@@ -471,9 +471,21 @@ def _ordinary_aead_transport_shape(
         raise AdmissionError("Ordinary AEAD transport requires the confirmed PKCS #11 3.2 slot.")
     gcm = mechanism.mechanism == ck.CKM_AES_GCM
     p_type = ck.CK_GCM_WRAP_PARAMS if gcm else ck.CK_CCM_WRAP_PARAMS
-    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(p_type):
+    older_type = ck.CK_GCM_PARAMS if gcm else ck.CK_CCM_PARAMS
+    size = mechanism.ulParameterLen
+    if not mechanism.pParameter or size not in map(ctypes.sizeof, (p_type, older_type)):
         raise AdmissionError("Unexpected ordinary AEAD wrap ABI.")
-    if gcm:
+    if size == ctypes.sizeof(older_type) and gcm:
+        old_gcm = ck.CK_GCM_PARAMS.from_address(mechanism.pParameter)
+        nonce, nonce_width = old_gcm.pIv, old_gcm.ulIvLen
+        aad, aad_width = old_gcm.pAAD, old_gcm.ulAADLen
+        valid = old_gcm.ulIvBits == 8 * nonce_width and old_gcm.ulTagBits == 128
+    elif size == ctypes.sizeof(older_type):
+        old_ccm = ck.CK_CCM_PARAMS.from_address(mechanism.pParameter)
+        nonce, nonce_width = old_ccm.pNonce, old_ccm.ulNonceLen
+        aad, aad_width = old_ccm.pAAD, old_ccm.ulAADLen
+        valid = old_ccm.ulDataLen == len(fixture.target) and old_ccm.ulMACLen == 16
+    elif gcm:
         gcm_p = ck.CK_GCM_WRAP_PARAMS.from_address(mechanism.pParameter)
         nonce, nonce_width = gcm_p.pIv, gcm_p.ulIvLen
         aad, aad_width = gcm_p.pAAD, gcm_p.ulAADLen

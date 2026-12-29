@@ -11,6 +11,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from itertools import chain
 from typing import Any
 
+from pkcs11_check.core.characterization.observation import OLDER_WRAP_STRUCTURES
 from pkcs11_check.raw.rv import ckr_name
 
 _EFFECTS = {
@@ -68,6 +69,9 @@ def _of(item: Mapping[str, Any]) -> Iterator[tuple[str, str]]:
         yield "CKM_AES_CTS", f"{_REFUSED}{ckr_name(item['ckr'])}" if refused else variant
     if (padding := context.get("wrap_padding")) in _PADDINGS:
         yield "CKM_AES_KEY_WRAP_PAD", _PADDINGS[padding]
+    if returned and (structure := context.get("wrap_parameters")) is not None:
+        older = " as before version 3.2" if structure in OLDER_WRAP_STRUCTURES else ""
+        yield f"{item['mechanism']} parameters for wrapping", f"{structure}{older}"
     if (effect := context.get("effect")) in _EFFECTS:
         yield "Ed25519 with a parameter but no context", _EFFECTS[effect]
     encoding = str(parameters.get("key_encoding", ""))

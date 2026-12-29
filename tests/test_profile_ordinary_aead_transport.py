@@ -9,8 +9,10 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
 
 from pkcs11_check.core.characterization.admission import valid_prerequisite
+from pkcs11_check.core.characterization.choices import module_choices
 from pkcs11_check.core.characterization.observation import valid_observation
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
 
@@ -22,7 +24,7 @@ _CHECKED = {
 
 
 class _SelectedDouble:
-    def __init__(self, mode, direction, status):
+    def __init__(self, mode, direction, status, older=None):
         from pkcs11_check.testcases.characterization_disposable._ordinary_aead_fixture import (
             ORDINARY_AEAD_VECTORS,
         )
@@ -36,6 +38,7 @@ class _SelectedDouble:
         self.interface_version = "3.1" if status == "wrong-version" else "3.2"
         self.calls = []
         self.keys = {}
+        self.older = older  # the answer to the older structure, if only that is known
 
     def available_function_names(self):
         names = {name for name in dir(self) if name.startswith("C_")}
@@ -77,7 +80,34 @@ class _SelectedDouble:
         self.calls.append("create")
         return ck.CKR_OK
 
+    def _older_params(self, packed):
+        """Nonce and AAD from the structure before version 3.2; None if it is another one."""
+        gcm = self.kind == ck.CKM_AES_GCM
+        struct = ck.CK_GCM_PARAMS if gcm else ck.CK_CCM_PARAMS
+        mechanism = packed._obj
+        if mechanism.ulParameterLen != ctypes.sizeof(struct):
+            return None
+        params = struct.from_address(mechanism.pParameter)
+        if gcm:
+            assert params.ulIvBits == 96 and params.ulTagBits == 128
+            nonce = ctypes.string_at(params.pIv, params.ulIvLen)
+        else:
+            assert params.ulDataLen == 16 and params.ulMACLen == 16
+            nonce = ctypes.string_at(params.pNonce, params.ulNonceLen)
+        aad = ctypes.string_at(params.pAAD, params.ulAADLen)
+        assert nonce == self.fixture.nonce and aad == self.fixture.aad
+        return nonce, aad
+
+    def _older_answer(self, packed):
+        """What a module says that knows only the older structure; None if it takes it."""
+        self.calls.append("transport")
+        if self._older_params(packed) is None:
+            return ck.CKR_MECHANISM_PARAM_INVALID
+        return self.older
+
     def _checked_params(self, packed):
+        if self.older is not None:
+            return self._older_params(packed)
         mechanism = packed._obj
         assert mechanism.mechanism == self.kind
         if self.kind == ck.CKM_AES_GCM:
@@ -99,6 +129,8 @@ class _SelectedDouble:
 
     def C_WrapKey(self, sh, mech, kek, target, out, length):  # noqa: N802
         assert (sh, kek, target, len(out), length._obj.value) == (3, 19, 20, 32, 32)
+        if self.older is not None and (rv := self._older_answer(mech)):
+            return rv
         nonce, aad = self._checked_params(mech)
         self.calls.append("wrap")
         if self.status == "refused":
@@ -121,6 +153,8 @@ class _SelectedDouble:
         assert ck.CKA_VALUE not in attrs and ck.CKA_VALUE_LEN not in attrs
         assert attrs[ck.CKA_TOKEN] == attrs[ck.CKA_PRIVATE] == attrs[ck.CKA_EXTRACTABLE] == b"\0"
         assert attrs[ck.CKA_SENSITIVE] == attrs[ck.CKA_ENCRYPT] == b"\1"
+        if self.older is not None and (rv := self._older_answer(mech)):
+            return rv
         nonce, aad = self._checked_params(mech)
         self.calls.append("unwrap")
         if self.status == "refused":
@@ -148,10 +182,10 @@ class _SelectedDouble:
         return ck.CKR_OK
 
 
-def _run(mode, direction, status="ok"):
+def _run(mode, direction, status="ok", older=None, receipts=None):
     from pkcs11_check.testcases.characterization_disposable import probe_ordinary_aead_transport
 
-    raw = _SelectedDouble(mode, direction, status)
+    raw = _SelectedDouble(mode, direction, status, older)
     objects = OwnedObjects(
         SimpleNamespace(
             raw=SessionObjectGuard(raw, session=3, slot=7),
@@ -160,7 +194,7 @@ def _run(mode, direction, status="ok"):
             has_mechanism=lambda _: True,
         )
     )
-    receipts = []
+    receipts = [] if receipts is None else receipts
     try:
         if status in {"legacy", "wrong-version", "null", "absent", "off-flag"}:
             with pytest.raises(pytest.skip.Exception):
@@ -225,6 +259,63 @@ def test_known_public_vector_uses_ordinary_ct_and_appended_tag(mode, direction):
             raw.expected,
         )
     )
+
+
+_NAMES = {"gcm": "CK_GCM_PARAMS", "ccm": "CK_CCM_PARAMS"}
+
+
+@pytest.mark.parametrize("mode", ("gcm", "ccm"))
+@pytest.mark.parametrize("direction", ("wrap", "unwrap"))
+def test_the_structure_before_version_3_2_is_tried_after_a_refusal(mode, direction):
+    raw, rows = _run(mode, direction, older=ck.CKR_OK)
+    assert raw.calls.count("transport") == 2
+    assert all(map(valid_observation, rows))
+    assert rows[0]["operation"] == _OPS[direction] and rows[0]["ckr"] == ck.CKR_OK
+    assert rows[0]["context"]["wrap_parameters"] == _NAMES[mode]
+    assert rows[0]["context"]["other_parameters_ckr"] == ck.CKR_MECHANISM_PARAM_INVALID
+    assert rows[-1]["oracle"]["comparison"] == "match"
+    _, [wrong] = _run(mode, "wrap", "wrong-bytes", older=ck.CKR_OK)
+    assert wrong["oracle"]["comparison"] == "mismatch"
+    profile = {"attempts": [{"observations": rows}]}
+    name = f"CKM_AES_{mode.upper()} parameters for wrapping"
+    assert module_choices(profile)[name] == f"{_NAMES[mode]} as before version 3.2"
+
+
+def test_the_structure_of_version_3_2_is_named_as_well():
+    _, rows = _run("gcm", "wrap")
+    assert rows[0]["context"]["wrap_parameters"] == "CK_GCM_WRAP_PARAMS"
+    assert "other_parameters_ckr" not in rows[0]["context"]
+    name = "CKM_AES_GCM parameters for wrapping"
+    assert module_choices({"attempts": [{"observations": rows}]})[name] == "CK_GCM_WRAP_PARAMS"
+
+
+@pytest.mark.parametrize("direction", ("wrap", "unwrap"))
+def test_a_module_that_refuses_both_structures_reports_the_first_answer(direction):
+    raw, [row] = _run("gcm", direction, older=ck.CKR_ARGUMENTS_BAD)
+    assert valid_observation(row) and raw.calls.count("transport") == 2
+    assert row["ckr"] == ck.CKR_MECHANISM_PARAM_INVALID
+    assert row["context"]["wrap_parameters"] == "CK_GCM_WRAP_PARAMS"
+    assert row["context"]["other_parameters_ckr"] == ck.CKR_ARGUMENTS_BAD
+    assert "CKM_AES_GCM parameters for wrapping" not in module_choices(
+        {"attempts": [{"observations": [row]}]}
+    )
+
+
+def test_another_refusal_of_the_older_structure_is_the_result():
+    """The module took the structure then, so its answer is about the keys."""
+    _, [row] = _run("gcm", "wrap", older=ck.CKR_KEY_NOT_WRAPPABLE)
+    assert row["ckr"] == ck.CKR_KEY_NOT_WRAPPABLE and row["behavior"] == "rejected"
+    assert row["context"]["wrap_parameters"] == "CK_GCM_PARAMS"
+    assert row["context"]["other_parameters_ckr"] == ck.CKR_MECHANISM_PARAM_INVALID
+
+
+@pytest.mark.parametrize("direction", ("wrap", "unwrap"))
+def test_an_unexpected_answer_to_the_older_structure_is_not_lost(direction):
+    rows = []
+    with pytest.raises(CkrAssertionError) as failed:
+        _run("gcm", direction, older=ck.CKR_DEVICE_ERROR, receipts=rows)
+    assert failed.value.rv == ck.CKR_DEVICE_ERROR
+    assert [row["ckr"] for row in rows] == [ck.CKR_DEVICE_ERROR]
 
 
 @pytest.mark.parametrize("status", ("legacy", "wrong-version", "absent", "null", "off-flag"))
