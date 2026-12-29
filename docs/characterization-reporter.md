@@ -129,7 +129,8 @@ that differ and, in this order:
 3. refused or rejected requests, including a refused test key
 4. different public information, and the same result with different details
 5. operations that one report did not attempt, with the reason
-6. mechanisms that only one module lists, or with other key sizes or flags
+6. mechanisms that only one module lists, or with other key sizes or flags; a report without a
+   list is named and left out here
 
 ```text
 Behavior differences

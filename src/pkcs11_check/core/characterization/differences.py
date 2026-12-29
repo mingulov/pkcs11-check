@@ -241,10 +241,13 @@ def module_versions(profile: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _compare_mechanisms(profiles: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Mechanisms that not every module lists, or whose key sizes or flags differ."""
+    """Mechanisms that not every module lists, or whose key sizes or flags differ.
+
+    A report without a list has no part in it.
+    """
     inventories = {label: _inventory(profile)[:2] for label, profile in profiles.items()}
     known = {label: ids for label, (ids, _) in inventories.items() if ids is not None}
-    if len(known) < len(profiles):
+    if len(known) < 2:
         return []
     rows = []
     for mid in sorted(set().union(*known.values())):
@@ -252,11 +255,11 @@ def _compare_mechanisms(profiles: Mapping[str, Mapping[str, Any]]) -> list[dict[
         details = {
             label: {name: info[mid].get(name) for name in _SIZES}
             for label, (_, info) in inventories.items()
-            if mid in info
+            if label in known and mid in info
         }
         row: dict[str, Any] = {"id": mid, "name": _name(mid), "listed": listed}
         if all(listed.values()):
-            if len(details) < len(profiles) or len({canonical(v) for v in details.values()}) == 1:
+            if len({canonical(v) for v in details.values()}) <= 1:
                 continue
             row["details"] = details
         rows.append(row)
@@ -289,5 +292,8 @@ def profile_differences(
         ],
         "cases": _compare_cases(readable),
         "mechanisms": _compare_mechanisms(readable),
+        "without_mechanisms": [
+            label for label, each in readable.items() if _inventory(each)[0] is None
+        ],
         "choices": _compare_choices(readable),
     }

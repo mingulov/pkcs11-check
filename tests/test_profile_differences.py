@@ -336,6 +336,34 @@ def test_listed_mechanisms_and_their_sizes(tmp_path: Path) -> None:
     }
 
 
+def test_a_report_without_a_list_does_not_hide_the_others(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lists = {"one": [SHA, VENDOR], "two": [SHA, int(CKM_AES_CBC)], "three": None}
+    paths = {
+        name: _report(tmp_path / name, _case(WRAP, _wrap("match")), ids=ids)
+        for name, ids in lists.items()
+    }
+    result = profile_differences({name: profile_report(path) for name, path in paths.items()})
+    assert result is not None
+    assert {row["name"]: row["listed"] for row in result["mechanisms"]} == {
+        "CKM_AES_CBC": {"one": False, "two": True},
+        hex(VENDOR): {"one": True, "two": False},
+    }
+    assert result["without_mechanisms"] == ["three"]
+    main(["profile", "--differences", *(f"--report={n}={p.parent}" for n, p in paths.items())])
+    assert "The report three has no list of mechanisms." in capsys.readouterr().out
+
+
+def test_a_vendor_number_is_perhaps_not_the_same_operation(tmp_path: Path) -> None:
+    result = _differences(tmp_path, (), (), ids=([VENDOR], [VENDOR]))
+    row = {"id": VENDOR, "name": hex(VENDOR), "listed": {"old": True, "new": True}}
+    info = {"min_key_size": 0, "max_key_size": 0, "flag_names": [], "unknown_flags": 0}
+    row["details"] = {"old": info, "new": {**info, "max_key_size": 8}}
+    text = "\n".join(difference_lines({**result, "mechanisms": [row]}))
+    assert f"{hex(VENDOR)}, not a standard number: it can be another operation in each" in text
+
+
 def test_one_report_has_nothing_to_compare(tmp_path: Path) -> None:
     path = _report(tmp_path / "one", _case(WRAP, _wrap("match")))
     assert profile_differences({"one": profile_report(path), "lost": None}) is None
