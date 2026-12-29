@@ -293,3 +293,40 @@ def test_the_saved_run_has_the_calls_of_the_first_look(
         for bucket in module["buckets"].values():
             calls.update({name: row["calls"] for name, row in bucket["by_fn"].items()})
     assert calls["C_Finalize"] == calls["C_Initialize"] >= 3, done.stdout
+
+
+@pytest.mark.parametrize(
+    ("mode", "code"), [("exit0-login", 0), ("exit7-login", 7), ("exit0-close", 0)]
+)
+def test_a_module_that_ends_the_process_of_the_login_check_stops_the_run(
+    contract_fixture_so: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    code: int,
+) -> None:
+    """Without this the run goes on, and nothing in its result tells of the lost process."""
+    monkeypatch.setenv(_MODE, mode)
+    answer = run_login_probe_subprocess(
+        contract_fixture_so, interface="auto", slot=0, pin=b"1234", timeout=200
+    )
+    assert (answer.status, answer.returncode) == ("crashed", code)
+    assert answer.detail == f"the module ended the process of the login check with exit code {code}"
+    file = tmp_path / "test_one.py"
+    file.write_text("def test_it(p11_raw_session): pass\n", encoding="utf-8")
+    results = tmp_path / "results.json"
+    words = ("--slot", "0", "--pin", "1234", "--state-file", str(tmp_path / "state"))
+    report = ("--output", "json", "--output-file", str(results))
+    done = _command(contract_fixture_so, "test", *words, *report, str(file))
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert answer.detail in " ".join((done.stdout + done.stderr).split())
+    assert json.loads(results.read_text(encoding="utf-8"))["summary"]["crashed"] == 1
+
+
+def test_a_mistake_in_the_login_check_is_not_the_module(
+    contract_fixture_so: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = run_login_probe_subprocess(
+        contract_fixture_so.with_name("missing.so"), interface="auto", slot=0, pin=b"1", timeout=200
+    )
+    assert answer.status == "error"
