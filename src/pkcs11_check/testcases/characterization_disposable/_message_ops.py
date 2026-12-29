@@ -253,8 +253,6 @@ class SignatureForm:
             if not 0 < length.value <= capacity:
                 return "mismatch"
             actual = bytes(output[: length.value])
-            if not any(actual):
-                return "not_applicable"  # An unchanged zero buffer cannot prove delivery.
             return "match" if check(addressof(output), actual) else "mismatch"
 
         result = self._execute(

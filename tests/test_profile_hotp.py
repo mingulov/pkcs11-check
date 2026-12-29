@@ -33,7 +33,7 @@ def _receipt(tmp_path: Path, mode: str) -> tuple[dict[str, Any], list[str]]:
         ("outside-params", "mismatch"),
         ("outside-value", "mismatch"),
         ("duplicate", "mismatch"),
-        ("no-output", "not_applicable"),
+        ("no-output", "mismatch"),
     ],
 )
 def test_hotp_sign_checks_only_bounded_otp_output(
