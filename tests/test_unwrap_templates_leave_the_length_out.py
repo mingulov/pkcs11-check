@@ -32,6 +32,7 @@ _ALLOWED = {
     ("security/test_tookan.py", "test_unwrap_aes_as_des3_rejected"),
     ("test_access_levels.py", "_key_maker"),
     ("test_key_sizes.py", "test_unwrapped_key_tells_its_length"),
+    ("test_misused_keys.py", "send"),
 }
 
 

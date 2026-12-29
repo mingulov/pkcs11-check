@@ -226,7 +226,7 @@ def test_a_message_signature_with_the_asked_parameters_passes(
 @pytest.mark.parametrize("scheme", _PSS, ids=lambda scheme: Scheme(int(scheme)).name)
 @pytest.mark.parametrize(
     "parameters",
-    [{"salt": 0}, {"salt": 20}, {"mgf": hashes.SHA1()}],
+    [{"salt": 0}, {"salt": 20}, {"mgf": hashes.SHA1()}],  # nosec B303
     ids=["no-salt", "short-salt", "mgf1-sha1"],
 )
 def test_a_message_signature_with_other_parameters_is_a_deviation(
@@ -250,7 +250,7 @@ def test_a_message_signature_with_other_parameters_is_a_deviation(
     [
         ({}, None),
         ({"salt": 0}, "honest_deviation"),
-        ({"mgf": hashes.SHA1()}, "honest_deviation"),
+        ({"mgf": hashes.SHA1()}, "honest_deviation"),  # nosec B303
         ({"other": True}, "wrong_result"),
     ],
     ids=["asked", "no-salt", "mgf1-sha1", "other-data"],

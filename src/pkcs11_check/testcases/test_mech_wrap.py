@@ -743,9 +743,19 @@ def _raw_rsa_diagnosis(
         block = decrypt_single(
             rs.raw, rs.sh, unwrapping, CKM(entry.mech_id), wrapped, mech_param=mech_param
         )
-        value = read_attributes(rs.raw, rs.sh, key, [CKA_VALUE]).get(CKA_VALUE)
+        told = read_attributes(rs.raw, rs.sh, key, [CKA_VALUE])
     except CkrAssertionError as exc:
         return f" There is no hint for raw RSA: {exc}"
+    value = attr_or_record(
+        told,
+        CKA_VALUE,
+        label=f"{entry.mech_name}: unwrapped key CKA_VALUE readback",
+        reason="honest_deviation",
+        kind="metadata",
+        inherit_mechanism=False,
+    )
+    if value is MISSING_ATTRIBUTE:
+        return _raw_rsa_unwrap_hint(original, block, None)
     return _raw_rsa_unwrap_hint(original, block, value if isinstance(value, bytes) else None)
 
 
@@ -913,8 +923,8 @@ class TestMechWrapRoundtrip:
                     label=f"{entry.mech_name}: decryption with the unwrapped key",
                     operation="C_UnwrapKey",
                     mechanism=ckm_name(mech_id),
-                    expected=plaintext,
-                    actual=recovered,
+                    expected=plaintext.hex(),
+                    actual=recovered.hex(),
                     summary=f"{entry.mech_name}: the unwrapped key does not decrypt what the "
                     f"original key encrypted.{hint}",
                 )

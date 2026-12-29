@@ -833,9 +833,8 @@ class TestEmptyInputs:
                     byref(out_len),
                 )
                 if rv == CKR_OK:
-                    _judge_signature_of_nothing(
-                        rs, pub, bytes(out_buf[: min(out_len.value, len(out_buf))]), needed
-                    )
+                    signature = output_bytes("C_Sign", out_buf, out_len.value)
+                    _judge_signature_of_nothing(rs, pub, signature, needed)
                     judge_named_length(
                         named,
                         needed,

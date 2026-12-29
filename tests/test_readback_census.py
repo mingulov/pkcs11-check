@@ -165,35 +165,37 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The unit of the ChaCha20-Poly1305 nonce, a refused counter length of AES-CTR and the other
 # findings of the last repairs before 0.5.0 name their operation. No unsafe state.
 # The template that a module wants for a key adds five sites with their own operation.
+# Known answers and results that are compared now, the table of misused keys and the forms of an
+# HKDF base key name their operation. No unsafe state is added or lost.
 _PINNED = CensusDigest(
-    total=3439,
-    candidate_total=2767,
-    file_total=415,
+    total=3451,
+    candidate_total=2790,
+    file_total=419,
     statuses=(
-        ("explicit_mechanism_grouping", 856),
+        ("explicit_mechanism_grouping", 854),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 672),
+        ("non_readback", 661),
         ("safe_mechanism_free_readback", 343),
-        ("unresolved", 1512),
+        ("unresolved", 1537),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6523),
+        ("explicit_mechanism_grouping", 6531),
         ("explicit_mechanism_readback", 385),
-        ("non_readback", 2631),
+        ("non_readback", 2615),
         ("safe_mechanism_free_readback", 4266),
-        ("unresolved", 5594),
+        ("unresolved", 5658),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="0447ce0ad2bc8a6f64267d87028fa8f42ba205be6d782e5bf3fc747d52f4b485",
-    candidate_digest="95b05565764ae3ee46ef917c0bd9177a297ee250e74ee5b931969bc57978882d",
+    digest="4b69cdbf2f6f458ea44ca7f04cdb26318b6db0caf743232625666dae116a5146",
+    candidate_digest="b78977025b537a41c54b8d51f1f625816ece72359cdc2f6cc047be4c04095b77",
     direct_emitter_census=(
-        ("assert_correct", 378),
-        ("classify", 620),
-        ("fail_as", 769),
+        ("assert_correct", 382),
+        ("classify", 621),
+        ("fail_as", 771),
         ("record_as", 575),
-        ("xfail_as", 531),
+        ("xfail_as", 534),
     ),
 )
 

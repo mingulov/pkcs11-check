@@ -73,6 +73,14 @@ def _trace(name: str, patch: pytest.MonkeyPatch) -> Counter[str]:
     patch.setattr(sign, "sign_single", sign_one)
     patch.setattr(sign, "verify_single", verify)
     patch.setattr(sign, "assert_correct", check)
+    judge = sign.judge_signature
+
+    def judged(*args: Any, **kw: Any) -> bool:
+        told = judge(*args, **kw)
+        events["compare"] += told
+        return told
+
+    patch.setattr(sign, "judge_signature", judged)
     sign.TestMechSignKAT().test_kat_vector(rs, entry, None)
     return events
 
