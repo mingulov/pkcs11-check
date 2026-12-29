@@ -401,7 +401,8 @@ def test_the_login_probe_child_reports_an_unconfirmed_target(
     monkeypatch.setattr(doctor_probe, "probe_login", refuse)
     monkeypatch.setattr(sys, "argv", ["probe", "--module", "m"])
     doctor_probe.main()
-    assert json.loads(capsys.readouterr().out) == {
+    # The lines before say who runs now; the last one is the answer.
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {
         "status": "target_unconfirmed",
         "detail": "changed",
         "returncode": None,

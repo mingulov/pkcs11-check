@@ -6443,12 +6443,10 @@ class TestTestCommand:
         )
         assert (admitted, refused) == (None, True)
 
-    def test_test_resume_manifest_crash_colliding_output_keeps_valid_summary(
+    def test_test_resume_refuses_a_summary_in_the_place_of_the_report_log(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """B1/R2-F5/R3-5: under a results/JSONL collision the summary wins, counters stay honest."""
-        from pkcs11_check.core.preflight import preflight_evidence_path_for_state
-
+        """The saved log of the first part of the run is not replaced by the summary."""
         module = tmp_path / "dummy.so"
         module.write_text("", encoding="utf-8")
         state_file = tmp_path / "state.json"
@@ -6461,16 +6459,8 @@ class TestTestCommand:
             ),
         )
         collided = tmp_path / "report.jsonl"
-        # Parseable stale counters: 5 in the summary proves the writers
-        # skipped the collided path (an append-then-overwrite would fold 15).
-        collided.write_text(
-            self._b1_counter_line(111, 10, run_id="run-1", worker_uuid="aa" * 16) + "\n",
-            encoding="utf-8",
-        )
-        preflight_evidence_path_for_state(state_file).write_text(
-            self._b1_counter_line(222, 5, run_id="run-2", worker_uuid="bb" * 16) + "\n",
-            encoding="utf-8",
-        )
+        saved = self._b1_counter_line(111, 10, run_id="run-1", worker_uuid="aa" * 16) + "\n"
+        collided.write_text(saved, encoding="utf-8")
         monkeypatch.setattr(
             test_cmd,
             "run_preflight_subprocess",
@@ -6494,14 +6484,9 @@ class TestTestCommand:
                 str(state_file),
             ],
         )
-        assert result.exit_code == 1, result.output
-        # The merge still lands (prior results preserved); the file holds a
-        # valid summary whose counters come from the current sidecar only —
-        # the stale same-path bytes are neither retained nor folded.
-        payload = json.loads(collided.read_text(encoding="utf-8"))
-        rows = sorted((unit["target"], unit["status"]) for unit in payload["units"])
-        assert rows == sorted([("a.py", "passed"), (str(module), "crashed")])
-        assert payload["call_counters"]["total_calls"] == 5
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite the run's report log" in " ".join(result.output.split())
+        assert collided.read_text(encoding="utf-8") == saved
 
     def test_quarantine_refused_evidence_branches(self, tmp_path: Path) -> None:
         """B1/R3-1/R4-1: quarantine returns the tail and restores the shared file."""
@@ -10106,29 +10091,17 @@ def test_cli_none_denied_summary_write_restores_sibling_artifacts(
     assert all("test_beta" not in nodeid for nodeid in nodeids)
 
 
-def test_cli_none_output_at_report_stream_path_keeps_summary(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("isolation", ["none", "auto"])
+def test_cli_refuses_a_summary_in_the_place_of_the_report_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolation: str
 ) -> None:
-    """A none+JSON summary requested AT report.jsonl is not clobbered (LX1).
-
-    With ``--output-file <dir>/report.jsonl`` the summary path and the
-    raw-stream path are the same file: the KX3 reorder (stream replaces
-    the prior report only after the summary lands) regressed this argv
-    into exit 0 with the raw JSONL stream clobbering the requested
-    summary. The replace must skip the same-file target so the
-    requested file holds the valid summary (pre-reorder behavior).
-    """
-    from pkcs11_check.core.test_selection import get_testcases_root
-
+    """The log has what the other reports are made of, so a run without it is of little use."""
     shard = tmp_path / "shard"
-    shard.mkdir(parents=True, exist_ok=True)
+    shard.mkdir()
+    (shard / "report.jsonl").write_text("the log of the run before\n", encoding="utf-8")
     module = tmp_path / "dummy.so"
     module.write_bytes(b"provider-bytes")
-    state_file = shard / "state.json"
-
-    monkeypatch.setattr("pkcs11_check.cli.test_cmd.pytest.main", _passing_pytest_main())
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
-    target = str(get_testcases_root() / "test_encrypt.py")
     result = runner.invoke(
         app,
         [
@@ -10140,18 +10113,15 @@ def test_cli_none_output_at_report_stream_path_keeps_summary(
             "--output-file",
             str(shard / "report.jsonl"),
             "--state-file",
-            str(state_file),
+            str(shard / "state.json"),
             "--isolation",
-            "none",
+            isolation,
             "--ignore-disabled-tests",
-            target,
         ],
     )
-
-    assert result.exit_code == 0, result.output
-    payload = json.loads((shard / "report.jsonl").read_text(encoding="utf-8"))
-    assert payload["summary"]["passed"] == 1
-    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    assert result.exit_code == 2, result.output
+    assert "must not overwrite the run's report log" in " ".join(result.output.split())
+    assert (shard / "report.jsonl").read_text(encoding="utf-8") == "the log of the run before\n"
 
 
 @pytest.mark.parametrize("sibling", ["coverage.json", "provisioning.json"])

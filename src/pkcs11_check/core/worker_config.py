@@ -183,4 +183,18 @@ def read_worker_config(path: Path) -> tuple[WorkerTarget, ...]:
     for target in targets:
         if names.count(target.id.casefold()) > 1:
             raise WorkerConfigError(f"worker {target.id}: id is used more than once")
+    _require_one_spelling(targets)
     return targets
+
+
+def _require_one_spelling(targets: tuple[WorkerTarget, ...]) -> None:
+    """On Windows two spellings are one variable, and a worker would get the value of another."""
+    first: dict[str, tuple[str, str]] = {}
+    for target in targets:
+        for name in (*target.env, *target.pin_variables):
+            spelling, owner = first.setdefault(name.upper(), (name, target.id))
+            if name != spelling:
+                raise WorkerConfigError(
+                    f"worker {target.id}: {name} is written {spelling} in worker {owner}; "
+                    "use one spelling"
+                )

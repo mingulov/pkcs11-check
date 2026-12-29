@@ -1087,9 +1087,10 @@ def _refuse_output_sibling_collision(
     skip. The state file and the state-derived journals (DX1 family)
     are likewise clobbered by the summary write itself, as is the
     adaptive isolation policy file (a summary over it reads back as
-    ``backends = {}``: the learned promotions silently gone). The
-    remaining output-dir aliases stay legal: report.jsonl keeps its
-    LX1 skip and coverage/provisioning/selection keep their
+    ``backends = {}``: the learned promotions silently gone), and
+    the report log, which the comparison and the profile are made
+    from. The remaining output-dir aliases stay legal:
+    coverage/provisioning/selection keep their
     summary-wins write order (KX2), all pinned. Only a PROVEN alias
     refuses (KX2/IX1 precedent): an unresolvable compare is not
     same-path, and the writer then faults loudly itself.
@@ -1160,7 +1161,12 @@ def _refuse_output_sibling_collision(
         # writers), so the name is pinned here with the writers cited
         # (EX1 precedent); the journals come from their owning helper.
         quality: list[tuple[Path, str]] = [
-            (results_path.parent / name, name) for name in ("quality.json", process_log.FILE_NAME)
+            (results_path.parent / name, label)
+            for name, label in (
+                ("quality.json", "quality.json"),
+                (process_log.FILE_NAME, process_log.FILE_NAME),
+                ("report.jsonl", "report log"),
+            )
         ]
     elif output == "junit":
         # GX1 precedent: the JUnit default name, not the JSON one.

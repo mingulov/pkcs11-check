@@ -758,6 +758,8 @@ Such a merge also warns, marks the run incomplete and exits 1 when a shard's `re
 results that its `results.json` counts, or has more failures than it counts. Two shards that ran
 the same shipped test are refused with exit 2, also when they ran in different folders. For tests of
 your own from two folders the merge cannot know that they are the same.
+The merge replaces all its files in the output folder or none, and exits 2 while another run or
+merge writes there.
 
 In legacy jobs, pass `--expect N` to detect a directory omitted from the
 argument list. For example, `merge-shards --expect 2 -o merged job-a`
@@ -805,8 +807,9 @@ tail only.
 - The plan binds the module SHA-256, corpus receipt, product tree,
   and the full node roster; a merge against a different plan than
   the workers executed refuses.
-- Merge output aliasing a shard dir or the plan dir is refused, as
-  is publishing over a populated non-bundle directory.
+- Merge output aliasing a shard dir or the plan dir is refused. A merge
+  with `--plan` replaces the whole output folder, so it takes only a new or
+  empty folder, or one that holds nothing but an earlier planned merge.
 
 ## Examples
 

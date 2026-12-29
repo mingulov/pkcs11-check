@@ -154,6 +154,11 @@ def difference_lines(data: dict[str, Any]) -> Iterator[str]:
     yield "Behavior differences"
     for label, info in data["modules"].items():
         yield f"{label}  {module_line(info)}"
+    for label in data["incomplete"]:
+        yield (
+            f"The report {label} is not complete: a test process ended early, or the file is cut "
+            "off. What is missing there cannot show a difference."
+        )
     yield (
         f"{cases['same'] + len(different)} cases in all reports: "
         f"{cases['same']} same, {len(different)} different."
@@ -163,9 +168,13 @@ def difference_lines(data: dict[str, Any]) -> Iterator[str]:
     for label, nodes in cases["only_in"].items():
         if nodes:
             yield f"{len(nodes)} more cases in {label} that another report does not have."
-    if not different and not data["mechanisms"]:
-        partly = any(cases["only_in"].values())
-        yield f"No difference{' in the cases that all reports have' if partly else ''}."
+    if not different and not data["mechanisms"] and not data["choices"]:
+        where = ""
+        if any(cases["only_in"].values()):
+            where = " in the cases that all reports have"
+        elif data["incomplete"]:
+            where = " in what the reports have"
+        yield f"No difference{where}."
         return
     yield "A difference is a fact, no verdict. A refusal can be the policy of a module."
     if data["choices"]:

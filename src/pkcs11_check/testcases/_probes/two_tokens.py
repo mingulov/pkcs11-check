@@ -16,6 +16,7 @@ from ctypes import byref
 from typing import Any
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.core.second_token import confirm_again
 from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.bootstrap import get_slot_ids, resolve_slot_id
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
@@ -112,6 +113,12 @@ def _run(works: list[_Work], rounds: int) -> dict[str, Any]:
     }
 
 
+def _slots(ctx: ProbeContext, second: int) -> tuple[int, int]:
+    """The slot IDs of both tokens. Another token than the selected ones is never opened."""
+    tested = resolve_slot_id(get_slot_ids(ctx.raw), ctx.slot_id)
+    return tested, confirm_again(ctx.raw, second, os.environ)
+
+
 def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     raw = ctx.raw
     args = CK_C_INITIALIZE_ARGS()
@@ -120,7 +127,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         _print({"alone": [TESTED, "C_Initialize", rv]})
         return
     pins = [value.encode() if value else None for value in map(os.environ.get, _PIN_NAMES)]
-    slots = resolve_slot_id(get_slot_ids(raw), ctx.slot_id), int(extra["second_slot_id"])
+    slots = _slots(ctx, int(extra["second_slot_id"]))
     workload, mechanism = str(extra["workload"]), int(extra["mechanism"])
     try:
         sides = [

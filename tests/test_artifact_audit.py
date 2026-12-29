@@ -316,6 +316,24 @@ def test_audit_requires_explicit_producer_stopped_snapshot(
         audit_artifacts(artifact_dir)
 
 
+@pytest.mark.parametrize(("other", "refused"), [("a" * 32, False), ("b" * 32, True)])
+def test_audit_refuses_files_of_different_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other: str, refused: bool
+) -> None:
+    artifact_dir = _artifact_dir(tmp_path)
+    import pkcs11_check.artifact_audit as module
+
+    monkeypatch.setattr(module, "build_installation_receipt", lambda **_: _receipt())
+    _write_json(artifact_dir / "results.json", {**_results(), "run_ids": ["a" * 32]})
+    with (artifact_dir / "report.jsonl").open("a", encoding="utf-8") as log:
+        log.write(json.dumps({"$report_type": "ProvenanceReport", "run_ids": [other]}) + "\n")
+    if refused:
+        with pytest.raises(ArtifactAuditError, match="from different runs"):
+            audit_artifacts(artifact_dir, producer_stopped=True)
+    else:
+        audit_artifacts(artifact_dir, producer_stopped=True)
+
+
 def test_static_skip_marker_is_counted_without_fabricating_a_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

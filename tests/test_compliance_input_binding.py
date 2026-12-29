@@ -1375,6 +1375,27 @@ def test_report_jsonl_invalid_utf8_line_skipped_neighbors_kept(tmp_path: Path) -
     assert descriptions == ["n1", "n2"]
 
 
+@pytest.mark.parametrize(
+    ("run_of_the_log", "used"), [("a" * 32, True), ("b" * 32, False), (None, True)]
+)
+def test_a_log_of_another_run_beside_the_results_is_not_used(
+    tmp_path: Path, run_of_the_log: str | None, used: bool
+) -> None:
+    """The tests have the same names in every run, so only the run IDs tell them apart."""
+    payload = _versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")
+    summary = _write_run(tmp_path, {**payload, "run_ids": ["a" * 32]})
+    lines = [_note_line("only in the log")]
+    if run_of_the_log is not None:
+        provenance = {"$report_type": "ProvenanceReport", "run_ids": [run_of_the_log]}
+        lines.insert(0, json.dumps(provenance))
+    (tmp_path / "report.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    report = _direct_generate(summary)
+    shown = [note.get("description") for note in report["compliance_notes"]]
+    assert ("only in the log" in shown) is used
+    kinds = [entry["kind"] for entry in report["artifact_mismatches"]]
+    assert kinds == ([] if used else ["sidecar_of_another_run"])
+
+
 def test_incomplete_one_reads_incomplete_for_sidecar_ownership(tmp_path: Path) -> None:
     from pkcs11_check.compliance_report import _summary_owns_no_sidecars
 

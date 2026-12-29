@@ -277,6 +277,8 @@ CK_RV C_CloseSession(CK_SESSION_HANDLE hSession) {
 
 CK_RV C_Login(CK_SESSION_HANDLE hSession, CK_USER_TYPE userType, CK_UTF8CHAR_PTR pPin, CK_ULONG ulPinLen) {
     (void)hSession; (void)userType; (void)pPin; (void)ulPinLen;
+    if (mode_is("exit0-login")) exit(0);
+    if (mode_is("exit7-login")) exit(7);
     return CKR_OK;
 }
 

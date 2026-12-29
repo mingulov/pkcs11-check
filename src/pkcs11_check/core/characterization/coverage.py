@@ -21,7 +21,7 @@ from pkcs11_check.core.characterization.observation import (
     dual_cipher_direction,
     observed_label,
 )
-from pkcs11_check.core.nodeids import testcases_tail
+from pkcs11_check.core.characterization.profile_selection import profile_node
 from pkcs11_check.raw.api import OPTIONAL_XOF_EXPORTS
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
 from pkcs11_check.raw.types_std import CKM_VENDOR_DEFINED
@@ -162,7 +162,7 @@ def _operations(
                 method = item["parameters"].get("check_method", "unspecified")
                 op["passed_matches_by_method"][method] += 1
             elif label == "mismatch":
-                op.setdefault("mismatch_cases", []).append(testcases_tail(attempt["node"]))
+                op.setdefault("mismatch_cases", []).append(profile_node(attempt["node"]))
                 if item["behavior"] == "rejected":
                     op.setdefault("called_invalid", Counter())[str(item["ckr"])] += 1
         else:
@@ -416,7 +416,7 @@ def _wrong_answers(profile: dict[str, Any]) -> Records:
             for item in attempt["observations"]:
                 wrong = observed_label(item) == "mismatch"
                 if wrong and _own_pair(item) is None and not _makers(item, attempt):
-                    found[item["operation"]].append(testcases_tail(attempt["node"]))
+                    found[item["operation"]].append(profile_node(attempt["node"]))
     return [
         {"function": name, "mismatch": len(cases), "cases": cases}
         for name, cases in sorted(found.items())

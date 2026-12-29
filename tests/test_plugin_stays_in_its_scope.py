@@ -111,14 +111,31 @@ def test_fixtures_of_another_project_are_left_alone(
     assert with_plugin.returncode == 0, with_plugin.stdout + with_plugin.stderr
     ids = [line.split()[0] for line in _outcomes(with_plugin.stdout)]
     assert ids == [line.split()[0] for line in _outcomes(without.stdout)]
-    if catalog == "absent" and "testcases" in folder.split("/"):
-        # Another rule: the reserved folder name skips every test without a module.
-        assert "5 skipped" in with_plugin.stdout, with_plugin.stdout
-        assert "No --p11-module specified" in with_plugin.stdout
-        assert "no_catalog" not in with_plugin.stdout
-    else:
-        assert "5 passed" in with_plugin.stdout, with_plugin.stdout
-        assert _outcomes(with_plugin.stdout) == _outcomes(without.stdout)
+    assert "5 passed" in with_plugin.stdout, with_plugin.stdout
+    assert _outcomes(with_plugin.stdout) == _outcomes(without.stdout)
+
+
+def test_a_failure_of_another_project_stays_a_failure(tmp_path: Path) -> None:
+    """The name of its folder is no reason to skip a test, only the use of our fixtures is."""
+    _project(
+        tmp_path,
+        "testcases/test_local.py",
+        "def test_sum():\n    assert 2 + 2 == 5\n\n\ndef test_ours(p11_module):\n    pass\n",
+    )
+    proc = _run(tmp_path, *_PYTEST)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "1 failed, 1 skipped" in proc.stdout, proc.stdout
+    assert "No --p11-module specified" in proc.stdout
+
+
+def test_the_suite_is_skipped_without_a_module(tmp_path: Path) -> None:
+    """Also a test that uses no fixture."""
+    _project(tmp_path, "unused.py", "")
+    suite_file = get_testcases_root() / "test_cms.py"
+    proc = _run(tmp_path, *_PYTEST, "--rootdir", str(tmp_path), str(suite_file))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert " passed" not in proc.stdout.splitlines()[-1], proc.stdout
+    assert "No --p11-module specified" in proc.stdout
 
 
 @pytest.mark.parametrize("catalog", ["absent", "populated"])

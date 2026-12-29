@@ -62,7 +62,8 @@ def test_planned_bound_accounting_json(tmp_path: Path, source: str, defect: str)
     out = tmp_path / "merged"
     out.mkdir()
     prior = out / "results.json"
-    previous = b'{"summary":{"failed":1,"total":1,"incomplete":false}}'
+    # An earlier planned merge: only such a folder is replaced.
+    previous = b'{"shards":{"plan":{}},"summary":{"failed":1,"total":1,"incomplete":false}}'
     prior.write_bytes(previous)
     result = _merge_cli(["--plan", str(path), str(left), str(right), "--output", str(out)])
     if defect == "valid":

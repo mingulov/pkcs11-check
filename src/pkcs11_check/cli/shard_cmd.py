@@ -528,6 +528,9 @@ def merge_shards_command(
     except ValueError as exc:
         console.print(f"[red]Error:[/red] merge refused: {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
+    except OSError as exc:
+        console.print(f"[red]Error:[/red] the merge changed nothing: {escape(str(exc))}")
+        raise typer.Exit(code=2) from exc
     summary = merged.get("summary", {})
     skipped = len(shard_dirs) - len(existing)
     scope = (

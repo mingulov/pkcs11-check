@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.compliance import ComplianceNote, get_notes
+from pkcs11_check.core._report_records import run_ids_of_a_log
 from pkcs11_check.core.loader import MechValue
 from pkcs11_check.core.report_log import (
     iter_report_log_records,
@@ -35,6 +36,7 @@ from pkcs11_check.core.run_metrics import (
     unit_has_no_test,
     unit_is_evidence_only,
 )
+from pkcs11_check.provenance import same_runs
 from pkcs11_check.raw.bootstrap import resolve_slot_id
 
 # _OUTCOME_KEYS is the single canonical outcome vocabulary (core.run_metrics); importing it
@@ -1320,6 +1322,7 @@ class _ArtifactAssociation:
         known_called_functions: frozenset[str] | None = None,
         inventory_complete: bool = True,
         owns_sidecars: bool = True,
+        log_of_another_run: bool = False,
         selected_snapshot: _SelectedFileSnapshot | None = None,
     ) -> None:
         self.enforce = enforce
@@ -1331,6 +1334,7 @@ class _ArtifactAssociation:
         self.known_called_functions = known_called_functions
         self.inventory_complete = inventory_complete
         self.owns_sidecars = owns_sidecars
+        self.log_of_another_run = log_of_another_run
         self.selected_snapshot = selected_snapshot
         self._folded_logical_outcomes = _folded_outcome_map(logical_outcomes)
         self._folded_call_counts = _folded_count_map(call_counts)
@@ -1899,7 +1903,12 @@ def _resolve_artifact_association(
     call_counts: dict[str, int] = {}
     sidecar_logical_outcomes: dict[str, str] = {}
     sidecar_log = _sidecar_path(results_path, "report.jsonl", selected_snapshot)
+    log_of_another_run = False
     if not _is_same_selected_file(sidecar_log, results_path, selected_snapshot):
+        # The same tests run each time, so their names do not show that the log is of this run.
+        log_of_another_run = (
+            payload is not None and same_runs(payload, run_ids_of_a_log(sidecar_log)) is False
+        )
         for record in iter_report_log_records(sidecar_log):
             if record.get("$report_type", "TestReport") != "TestReport":
                 continue
@@ -1923,6 +1932,7 @@ def _resolve_artifact_association(
         known_called_functions=_called_functions_from_payload(payload),
         inventory_complete=_inventory_complete(summary, units),
         owns_sidecars=not _summary_owns_no_sidecars(payload),
+        log_of_another_run=log_of_another_run,
         selected_snapshot=selected_snapshot,
     )
 
@@ -2022,6 +2032,9 @@ def _load_artifact_compliance_notes(
     if effective_snapshot is None:
         effective_snapshot = getattr(association, "selected_snapshot", None)
 
+    if association.log_of_another_run:
+        _append_mismatch(mismatches, "sidecar_of_another_run")
+        return notes
     sidecar_log = _sidecar_path(results_path, "report.jsonl", effective_snapshot)
     if not _is_same_selected_file(sidecar_log, results_path, effective_snapshot):
         if fused_log is not None and fused_log.get("streamed"):
@@ -2215,6 +2228,9 @@ def _load_observed_function_coverage(
     effective_snapshot = selected_snapshot
     if effective_snapshot is None:
         effective_snapshot = getattr(association, "selected_snapshot", None)
+    if association.log_of_another_run:
+        _append_mismatch(mismatches, "sidecar_of_another_run")
+        return observed or None
     if not association.owns_sidecars:
         # A refused (or unit-less) summary owns no fixed-name siblings:
         # the coverage/report sidecars beside it are a prior run's
