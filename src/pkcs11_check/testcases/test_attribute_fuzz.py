@@ -145,7 +145,7 @@ class TestMalformedAttributes:
                 rs.raw,
                 rs.sh,
                 {
-                    CKA_CLASS: 0xDEADBEEF,
+                    CKA_CLASS: 0x7EADBEEF,  # below the numbers of the vendors
                     CKA_LABEL: (own := new_label()),
                     CKA_TOKEN: False,
                 },
@@ -156,7 +156,7 @@ class TestMalformedAttributes:
                 kind="metadata",
                 label="C_CreateObject:invalid CKA_CLASS",
                 operation="C_CreateObject",
-                summary="Module accepted invalid CKA_CLASS value 0xDEADBEEF",
+                summary="Module accepted invalid CKA_CLASS value 0x7EADBEEF",
             )
         except CkrAssertionError as e:
             _judge_refusal(rs, e, DATA_OBJECT, "invalid CKA_CLASS", own=own)

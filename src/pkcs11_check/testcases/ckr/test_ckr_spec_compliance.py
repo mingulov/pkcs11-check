@@ -127,10 +127,10 @@ class TestCKRTemplateCompliance:
         require_import(rs, rv, DATA_OBJECT, "data object")
 
     def test_invalid_class_returns_attribute_value_invalid(self, p11_raw_session: Any) -> None:
-        """CKA_CLASS=0xDEADBEEF -> CKR_ATTRIBUTE_VALUE_INVALID (spec)."""
+        """CKA_CLASS=0x7EADBEEF -> CKR_ATTRIBUTE_VALUE_INVALID (spec)."""
         rs = p11_raw_session
         tmpl = template(
-            attr_ulong(CKA_CLASS, 0xDEADBEEF),
+            attr_ulong(CKA_CLASS, 0x7EADBEEF),  # below the numbers of the vendors
             attr_bool(CKA_TOKEN, False),
             attr_bytes(CKA_LABEL, own := new_label()),
         )
@@ -146,7 +146,7 @@ class TestCKRTemplateCompliance:
                 actual=rv,
                 summary="Should have raised for invalid CLASS",
             )
-        fail_if_left_over(rs, rv, own, asked="C_CreateObject with CKA_CLASS 0xdeadbeef")
+        fail_if_left_over(rs, rv, own, asked="C_CreateObject with CKA_CLASS 0x7eadbeef")
         _check_ckr("C_CreateObject(bad CLASS)", CKR_ATTRIBUTE_VALUE_INVALID, rv)
         require_import(rs, rv, DATA_OBJECT, "data object")
 

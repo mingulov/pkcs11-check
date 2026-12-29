@@ -4175,7 +4175,7 @@ CKR_OBJECT: dict[str, CkrExpectation] = {
     ),
     "create_invalid_class": CkrExpectation(
         function="C_CreateObject",
-        condition="CKA_CLASS_is_0xDEADBEEF",
+        condition="CKA_CLASS_is_0x7EADBEEF",
         spec_ckr=CKR_ATTRIBUTE_VALUE_INVALID,
         compat_tuple=TEMPLATE_ERRORS,
         spec_ref="PKCS#11 v3.2",
