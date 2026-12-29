@@ -57,14 +57,23 @@ _FLAG_BY_STAGE = {
 }
 
 
+def _seen_through(item: dict[str, Any]) -> str | None:
+    """The other call that showed the result of this one, such as C_Encrypt for a derived key."""
+    stage, flag = item["context"].get("returned_stage"), OPERATIONS.get(item["operation"])
+    return stage if None not in (stage, flag) and _FLAG_BY_STAGE.get(stage) != flag else None
+
+
 def _maker(item: dict[str, Any]) -> tuple[int, str] | None:
     """The mechanism and the flag of the call that made the key or the object of this check.
 
-    The check of a derived key, for example, says "C_DeriveKey.CKM_TLS_KDF" in its input form.
+    The check of a derived key, for example, says "C_DeriveKey.CKM_TLS_KDF" in its input form, or
+    it is a record of C_DeriveKey itself that names C_Encrypt as the stage.
     """
     name, _, mechanism = str(item["parameters"].get("input_form", "")).partition(".")
     mid = mechanism_id(mechanism or None)
-    return None if mid is None or name not in OPERATIONS else (mid, OPERATIONS[name])
+    if mid is not None and name in OPERATIONS:
+        return mid, OPERATIONS[name]
+    return _own_pair(item) if _seen_through(item) is not None else None
 
 
 #: The call that made what the other one takes back.
@@ -87,18 +96,25 @@ def _makers(item: dict[str, Any], attempt: dict[str, Any]) -> list[tuple[int, st
     """
     makers = [maker] if (maker := _maker(item)) is not None else []
     if item["parameters"].get("check_method") == "same_provider_round_trip":
-        back = makers[0] if makers else _user(item)
-        if back is not None and (flag := _OTHER_WAY.get(back[1])) is not None:
-            there = (back[0], flag)
-            makers += [there] * any(_user(other) == there for other in attempt["observations"])
+        made = {_own_pair(other) for other in attempt["observations"]}
+        # What the check itself takes back comes before what its key was made with.
+        for at, back in ((0, _user(item)), (len(makers), makers[0] if makers else None)):
+            if back is not None and (flag := _OTHER_WAY.get(back[1])) is not None:
+                if (there := (back[0], flag)) in made and there not in makers:
+                    makers.insert(at, there)
     return makers
+
+
+def _own_pair(item: dict[str, Any]) -> tuple[int, str] | None:
+    """The mechanism and the flag of the call that this record names."""
+    mid = item["context"].get("mechanism_id", mechanism_id(item["mechanism"]))
+    flag = OPERATIONS.get(item["operation"])
+    return None if mid is None or flag is None else (mid, flag)
 
 
 def _user(item: dict[str, Any]) -> tuple[int, str] | None:
     """The mechanism and the flag of the check itself, if it is an operation of a mechanism."""
-    mid = item["context"].get("mechanism_id", mechanism_id(item["mechanism"]))
-    flag = OPERATIONS.get(item["operation"])
-    return None if mid is None or flag is None else (mid, flag)
+    return None if _seen_through(item) is not None else _own_pair(item)
 
 
 def _pair(operations: dict[int, dict[str, Any]], mid: int, flag: str) -> dict[str, Any]:
@@ -177,7 +193,7 @@ def _operations(
             if mid is None:
                 continue
             if stage is not None and dual_cipher is None and _FLAG_BY_STAGE.get(stage) != flag:
-                if not unexpected:
+                if not unexpected and not (of_products and of_products[-1][1] is item):
                     follow_ups[mid][f"{item['operation']} -> {stage}"] += 1
                 continue
             op = _pair(operations, mid, flag)
@@ -222,13 +238,13 @@ def _operations(
             if makers == [user]:
                 add_result(attempt, item, *makers[0])
                 continue
-            if user is not None and _maker(item) is not None:
+            if user is not None and _seen_through(item) is None and _maker(item) is not None:
                 made = item["parameters"]["input_form"]
                 follow_ups[user[0]][f"{made} -> {item['operation']}"] += 1
         for maker in makers:
             add_result(attempt, item, *maker)
             checked = _pair(operations, *maker).setdefault("checked_through", Counter())
-            checked[item["operation"]] += 1
+            checked[_seen_through(item) or item["operation"]] += 1
     for by_flag in operations.values():
         for op in by_flag.values():
             for key in ("stages", "call_shapes"):
@@ -389,6 +405,21 @@ def _refusals(profile: dict[str, Any]) -> Records:
     ]
 
 
+def _wrong_answers(profile: dict[str, Any]) -> Records:
+    """The completed mismatches of functions that have no mechanism, such as C_GetSessionInfo."""
+    found: dict[str, list[str]] = defaultdict(list)
+    for attempt in profile["attempts"]:
+        if attempt["collection"] == "passed":
+            for item in attempt["observations"]:
+                wrong = observed_label(item) == "mismatch"
+                if wrong and _own_pair(item) is None and not _makers(item, attempt):
+                    found[item["operation"]].append(testcases_tail(attempt["node"]))
+    return [
+        {"function": name, "mismatch": len(cases), "cases": cases}
+        for name, cases in sorted(found.items())
+    ]
+
+
 def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, Any]:
     cells = {r["id"]: r["profiles"][label] for r in rows if r["profiles"][label] is not None}
     recorded, measured, matched = set(), set(), set()
@@ -481,6 +512,7 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
             for flag, op in sorted(cell["operations"].items())
             if op["passed"]["mismatch"]
         ],
+        "wrong_answers": _wrong_answers(profile),
         "refusals": _refusals(profile),
         "workflow_follow_up_receipts": sum(
             sum(cell["workflow_follow_ups"].values()) for cell in cells.values()

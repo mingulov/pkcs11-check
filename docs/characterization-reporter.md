@@ -245,7 +245,9 @@ Missing shards and unstarted cases are not provider refusals.
   made the key, and `checked_through` of that pair names the other call. A wrong
   result does not count for the other call as long as the same report shows it to be
   right elsewhere and never wrong. Otherwise it counts for the other call only,
-  because the key can be right then.
+  because the key can be right then. If the record names only the call that made
+  the key and not the mechanism of the other call, the result always counts for
+  the call that made it.
 - A round trip checks two calls: the module signs and then verifies its own
   signature, for example. If it is right, it counts for both. If it is wrong, it
   counts for the signature only when the report shows by an independent check that
@@ -255,7 +257,12 @@ Missing shards and unstarted cases are not provider refusals.
   `checked_through`, and the `cases` that show it. `called_invalid` counts the
   results in which the module returned no wrong data but called a correct
   signature, ciphertext or wrapped key invalid, by return code. The mode of a
-  token, such as FIPS, can be the reason.
+  token, such as FIPS, can be the reason. Where the module may expect another
+  form of the input, this answer counts as a refusal instead: a raw or DER
+  encoded point with `CKM_EDDSA`, and the padding of `CKM_AES_KEY_WRAP_PAD`.
+- `coverage[LABEL].wrong_answers` lists the wrong results of functions without a
+  mechanism, for example a session that is not reported as read-only although it
+  was opened so: the `function`, how many, and the `cases`.
 - `coverage[LABEL].refusals` lists what the module refused: the function
   (`stage`), the return code, how often, and the mechanisms. A case that was
   skipped because the module refused its test key is not part of it.
@@ -263,8 +270,9 @@ Missing shards and unstarted cases are not provider refusals.
   operation flag) pairs represented in the supplied report, including operations
   outside the earlier advertised flags. It is not a count of retries or
   supported mechanisms. A same-family initialization refusal remains a
-  measured refusal. A legacy composite receipt whose returned stage is in
-  another operation family stays in the detailed comparison, and in the
+  measured refusal. A record whose returned stage is in another operation
+  family counts for the producer flag only with a completed match or mismatch.
+  Without one it stays in the detailed comparison, and in the
   separate `workflow_follow_up_receipts` count; its CKR cannot count for the
   producer flag or establish the consuming operation's mechanism. An entry
   with no ordinary operation flag, such as

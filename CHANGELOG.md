@@ -7,7 +7,7 @@ publication dates. Follow the links for compatibility notes and technical detail
 
 - **Use disposable tokens for `--destructive`, also as the second token.** Such a run can change PINs, use up PIN attempts and erase a token.
 - **Start a new run and review it before you replace a baseline.** Many tests are new or stricter, so the same module can give other totals and verdicts. Some exit codes changed too.
-- A list of known failures (`--expected-failures`) keeps CI green for them, and only for them. `compare-results` shows what changed between two runs, also tests without a result.
+- A list of known failures (`--expected-failures`) separates them from new ones. The exit code stays 1 while a listed test fails. `compare-results` shows what changed between two runs, also tests without a result.
 - `--workers` shares a run across several tokens, and planned shards share it across CI jobs.
 - `profile` measures what a module does with each mechanism and lists the wrong results. `scenario` replays sequences of calls.
 - New tests find wrong results in several parts, in the same buffer, in wrapped and copied keys, and between processes. Reports name the function, the key and the request.

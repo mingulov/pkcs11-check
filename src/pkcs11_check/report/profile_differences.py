@@ -52,6 +52,10 @@ def _answer(item: dict[str, Any], details: bool = False) -> str:
         return f"{NOT_ATTEMPTED}, {item['reason'].replace('_', ' ')}{what}"
     if item["result"] == "facts":
         return facts.strip() or "same as the others"
+    if "operation" not in item:
+        if (when := item.get("phase")) is None:
+            return f"the case is {item['collection']}"
+        return f"failed  {when} of the test, for another reason"
     stage = item.get("stage") or item["operation"]
     ckr = "" if item["ckr"] == 0 else f" {ckr_name(item['ckr'])}"
     return f"{item['result']}  {stage}{ckr}{facts}"
@@ -135,10 +139,12 @@ def _mechanisms(rows: list[dict[str, Any]]) -> Iterator[str]:
         if "details" in row:
             yield f"  {row['name']}"
             for label, info in row["details"].items():
-                flags = " ".join(info["flag_names"] or ()) or "none"
+                known = info["flag_names"] is not None  # C_GetMechanismInfo can fail.
+                flags = (" ".join(info["flag_names"]) or "none") if known else "unknown"
                 if info["unknown_flags"]:
                     flags += f" and unknown 0x{info['unknown_flags']:x}"
-                size = f"{info['min_key_size']} to {info['max_key_size']}"
+                sizes = info["min_key_size"], info["max_key_size"]
+                size = "unknown" if None in sizes else f"{sizes[0]} to {sizes[1]}"
                 yield f"    {label}  key sizes {size}, flags {flags}"
 
 
@@ -158,7 +164,8 @@ def difference_lines(data: dict[str, Any]) -> Iterator[str]:
         if nodes:
             yield f"{len(nodes)} more cases in {label} that another report does not have."
     if not different and not data["mechanisms"]:
-        yield "No difference."
+        partly = any(cases["only_in"].values())
+        yield f"No difference{' in the cases that all reports have' if partly else ''}."
         return
     yield "A difference is a fact, no verdict. A refusal can be the policy of a module."
     if data["choices"]:

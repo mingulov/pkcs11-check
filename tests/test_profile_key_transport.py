@@ -28,6 +28,8 @@ _TARGET = bytes.fromhex("00112233445566778899aabbccddeeff")
 def _wrapped(variant, data):
     if variant == "kwp":
         return keywrap.aes_key_wrap_with_padding(_KEYS, data)
+    if variant == "pkcs7-16":
+        data += bytes([16 - len(data) % 16]) * (16 - len(data) % 16)
     if variant in ("pad", "pkcs7"):
         pad = padding.PKCS7(64).padder()
         data = pad.update(data) + pad.finalize()
@@ -247,12 +249,13 @@ def test_independent_transport_direction(variant, direction):
     assert raw.calls == [*expected_prefix, ("destroy", 19)]
 
 
-@pytest.mark.parametrize("form", ["pad", "kwp"])
-def test_both_readings_of_the_legacy_padding_are_right(form):
-    """v2.40 names RFC 5649 for CKM_AES_KEY_WRAP_PAD, v3.0 names PKCS #7."""
+@pytest.mark.parametrize("form", ["pad", "kwp", "pkcs7-16"])
+def test_every_reading_of_the_legacy_padding_is_right(form):
+    """v2.40 names RFC 5649 for CKM_AES_KEY_WRAP_PAD, v3.0 PKCS #7 without a block size."""
     _, item = _measure(Module("pad", "wrap", form=form))
     assert item["oracle"]["comparison"] == "match"
-    assert item["context"]["wrap_padding"] == {"pad": "pkcs7", "kwp": "rfc5649"}[form]
+    names = {"pad": "pkcs7", "kwp": "rfc5649", "pkcs7-16": "pkcs7-16"}
+    assert item["context"]["wrap_padding"] == names[form]
     _, wrong = _measure(Module("pad", "wrap", "wrong", form=form))
     assert wrong["oracle"]["comparison"] == "mismatch"
     assert "wrap_padding" not in wrong["context"]

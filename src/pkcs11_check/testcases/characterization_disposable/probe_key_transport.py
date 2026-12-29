@@ -64,12 +64,13 @@ _CASES = (
 def _host_wrapped(variant: str, data: bytes) -> bytes:
     if variant == "kwp":
         return keywrap.aes_key_wrap_with_padding(_WRAP_KEK, data)
-    if variant in ("pad", "pkcs7"):
+    if variant in ("pad", "pkcs7", "pkcs7-16"):
         # PKCS #11 v3.0 defined legacy PAD as PKCS #7 before AES-KW. Later
         # revisions deprecated PAD, and define the explicit PKCS7 ID on
         # 8-byte semiblocks. KWP is RFC 5649 and never enters this branch;
-        # it is also what v2.40 meant by PAD.
-        padder = padding.PKCS7(64).padder()
+        # it is also what v2.40 meant by PAD. v3.0 names no block size for
+        # PAD, so a module can also fill up to the 16 bytes of an AES block.
+        padder = padding.PKCS7(128 if variant == "pkcs7-16" else 64).padder()
         data = padder.update(data) + padder.finalize()
     return keywrap.aes_key_wrap(_WRAP_KEK, data)
 
@@ -232,10 +233,13 @@ def test_aes_transport_direction(
         ),
     )
     # PKCS #11 v2.40 calls the legacy PAD mechanism "RFC5649", v3.0 pads with PKCS #7 instead,
-    # and v3.1 only deprecates it. A module with either form follows the standard.
+    # without a block size, and v3.1 only deprecates it. Each of these forms follows the standard.
     rfc5649 = _host_wrapped("kwp", data) if variant == "pad" else None
     if direction == "wrap":
-        forms = {"pkcs7": wrapped, "rfc5649": rfc5649} if rfc5649 is not None else None
+        forms = None
+        if rfc5649 is not None:
+            wide = _host_wrapped("pkcs7-16", data)
+            forms = {"pkcs7": wrapped, "pkcs7-16": wide, "rfc5649": rfc5649}
         _wrap(disposable_objects, obs, kek, wrapped, capacity, forms=forms)
     elif direction == "unwrap":
         other = ("pad-rfc5649", rfc5649) if rfc5649 is not None else None

@@ -2,7 +2,8 @@
 
 A profile shows what a PKCS#11 module does with each mechanism: which results
 are right, wrong or refused, and with which return code. It measures. `pkcs11-check
-test` judges.
+test` judges. A profile sends no forged signatures and no changed ciphertexts:
+only `pkcs11-check test` checks that the module rejects them.
 
 ## Start here
 
@@ -103,7 +104,7 @@ Use `--isolation test` for a process of its own for each case; that takes much
 longer. A budget and a part of a file also give each case its own process.
 `--isolation none` runs all cases in one process. Use it where Python needs a long
 time to start, for example in an emulated machine. If a case crashes there, the cases
-after it have no result. This mode needs `--run-dir` and works without `--budget`.
+after it have no result, and `--timeout` cannot end a call that hangs. This mode needs `--run-dir` and works without `--budget`.
 
 `pkcs11-check profile --disposable --list` adds session-object candidates to
 the listing. It does not admit them or measure anything. `--quick` selects a
@@ -428,7 +429,7 @@ pkcs11-check profile --disposable --full --list \
 | `probe_encrypt_data_derivations.py` | On a fixed public ECB or CBC input, check the derived key through a separate AES operation. Keep the primary derive return if the follow-up cannot run. |
 | `probe_ordinary_aead_transport.py` | On a confirmed PKCS #11 3.2 interface, measure ordinary AES-GCM/CCM `C_WrapKey` and `C_UnwrapKey` with the published appended-tag layout. An unproved wrap buffer is not a mismatch. A successful unwrap return and the separate AES check on its opaque output are not the same observation. |
 | `probe_authenticated_transport.py` | Select the actual PKCS #11 3.2 interface to exercise the separate GCM/CCM authenticated wrap and unwrap entries. Compare the returned ciphertext **and separate tag** on wrap; use an independently prepared ciphertext/tag and check the new opaque key on unwrap. These are not ordinary wrap/unwrap results. |
-| `probe_key_transport.py` | Compare wrap with an independently produced result. Unwrap starts from an external positive input and checks whether the new key works. Where offered, encrypt and decrypt are separate calls, not substitutes for wrap and unwrap. `CKM_AES_KEY_WRAP_PAD` may use the padding of RFC 5649 (PKCS #11 2.40) or of PKCS #7 (3.0): both match, and `wrap_padding` or the mode of the unwrap names the one that the module uses. |
+| `probe_key_transport.py` | Compare wrap with an independently produced result. Unwrap starts from an external positive input and checks whether the new key works. Where offered, encrypt and decrypt are separate calls, not substitutes for wrap and unwrap. `CKM_AES_KEY_WRAP_PAD` may use the padding of RFC 5649 (PKCS #11 2.40) or of PKCS #7 (3.0, to 8 or 16 bytes): each matches, and `wrap_padding` or the mode of the unwrap names the one that the module uses. |
 | `probe_rsa_transport.py` | Wrap a known session key and check the returned ciphertext against an independent host reference. Unwrap an externally generated positive input and check the returned key with AES. These cases are separate from RSA message encryption. |
 | `probe_classical_signatures.py` | DSA, ECDSA and EdDSA: separate signature creation from verification on the exact curve, digest and input form. A host library that cannot perform the reference control leaves that case unmeasured. |
 | `probe_classical_roundtrip.py` | Generated EdDSA and XEdDSA check the actual one-shot signature with the matching owned public key. An accepted signature is a same-provider result; separate fixed public vectors supply independent Verify controls. |
