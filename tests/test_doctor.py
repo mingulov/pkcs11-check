@@ -5,6 +5,7 @@ The probes (preflight, login) are monkeypatched so these run with no real module
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -89,6 +90,19 @@ def test_slot_out_of_range_exits_1(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     with pytest.raises(typer.Exit) as exc:
         doctor_cmd.doctor_command(module=mod, interface="auto", slot=9, pin=None, timeout=10)
     assert exc.value.exit_code == 1
+
+
+def test_a_module_that_does_not_load_exits_3_as_test_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = tmp_path / "m.so"
+    mod.write_bytes(b"\x7fELF")
+    broken = _manifest("error", error="OSError: libmissing.so: cannot open shared object file")
+    _patch(monkeypatch, replace(broken, reason="module_unloadable"), LoginProbe("ok"))
+    with pytest.raises(typer.Exit) as exc:
+        doctor_cmd.doctor_command(module=mod, interface="auto", slot=0, pin=None, timeout=10)
+    assert exc.value.exit_code == 3
+    assert "Not a loadable PKCS#11 library" in " ".join(capsys.readouterr().out.split())
 
 
 def test_slot_error_strips_exception_class_name(
