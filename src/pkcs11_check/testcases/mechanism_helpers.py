@@ -112,7 +112,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._gost_keys import KEY_FORMS, OTHER_TEMPLATE_RVS
-from pkcs11_check.testcases._key_forms import ask_in_a_form, make_in_a_form
+from pkcs11_check.testcases._key_forms import make_in_a_form
 from pkcs11_check.testcases._key_pairs import (
     KeyUse,
     gen_pqc_keypair,
@@ -1309,17 +1309,27 @@ def generate_key_from_recipe(
             mech = mech_simple(CKM(keygen_mech))
         _skip_if_keygen_mechanism_absent(rs, int(keygen_mech), entry.mech_name)
 
-        def ask(more: Mapping[Any, Any]) -> tuple[int, int]:
+        def make(more: Mapping[Any, Any]) -> int:
             wanted = {**attrs, **more}
-            return _generate_key(rs, int(keygen_mech), mech, wanted, key_size, config.key_sizes)
+            rv, key = _generate_key(rs, int(keygen_mech), mech, wanted, key_size, config.key_sizes)
+            length = {} if key_size is None else {CKA_VALUE_LEN: key_size // 8}
+            expect_rv(
+                rv,
+                CKR_OK,
+                context=entry.mech_name,
+                operation="C_GenerateKey",
+                request=("C_GenerateKey", int(keygen_mech), describe_request({**length, **wanted})),
+                details=mech.describe(),
+            )
+            return key
 
-        if needs is None:
-            rv, key = ask({})
-        else:
-            rv, key = ask_in_a_form(ask, attrs, mechanism=int(keygen_mech), on_token=True)
-        _xfail_if_keygen_runtime_reject(rv, entry.mech_name)
-        expect_rv(rv, CKR_OK, context=entry.mech_name, operation="C_GenerateKey")
-        return key, None
+        try:
+            if needs is None:
+                return make({}), None
+            return make_in_a_form(make, attrs, mechanism=int(keygen_mech), on_token=True), None
+        except CkrAssertionError as exc:
+            _xfail_if_keygen_runtime_reject(exc.rv, entry.mech_name)
+            raise
 
     if style in ("rsa", "ec", "ec_edwards", "ec_montgomery", "pqc"):
         pub, priv = gen_keypair_for_mech(rs, entry, config, needs=needs)

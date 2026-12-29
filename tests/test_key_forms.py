@@ -194,13 +194,24 @@ def test_a_label_of_the_test_stays(attrs: Mapping[Any, Any]) -> None:
     assert {each[LABEL] for each in module.asked} == {attrs[ck.CKA_LABEL]}
 
 
-def test_a_template_that_worked_before_gets_no_other_form() -> None:
+@pytest.mark.parametrize(
+    "generate",
+    [
+        lambda module: gen_aes_key_or_xfail(_session(module)),
+        lambda module: _for_a_mechanism(module, "AES_CMAC", KeyUse.SIGN),
+        lambda module: _for_a_mechanism(module, "RSA_PKCS", KeyUse.SIGN),
+    ],
+    ids=["or-xfail", "secret", "pair"],
+)
+def test_a_template_that_worked_before_gets_no_other_form(
+    generate: Callable[[_Module], Any],
+) -> None:
     answers = [int(ck.CKR_OK)]
     module = _Module(lambda _: answers[-1])
-    assert gen_aes_key_or_xfail(_session(module)) == 7
+    assert outcome(lambda: generate(module)) == "pass"
     answers.append(int(ck.CKR_TEMPLATE_INCONSISTENT))
     module.asked.clear()
-    assert outcome(lambda: gen_aes_key_or_xfail(_session(module))) != "pass"
+    assert outcome(lambda: generate(module)) != "pass"
     assert module.forms == [""]
 
 

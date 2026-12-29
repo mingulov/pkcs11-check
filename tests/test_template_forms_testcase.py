@@ -27,9 +27,9 @@ def _fresh() -> Iterator[None]:
 
 
 class _Token(_Module):
-    def __init__(self, rule: Rule) -> None:
+    def __init__(self, rule: Rule, *, destroys: int = ck.CKR_OK) -> None:
         super().__init__(rule)
-        self.destroyed = 0
+        self.destroyed, self.destroys = 0, destroys
 
     def C_CreateObject(self, _sh: int, template: Any, count: int, handle: Any) -> int:  # noqa: N802
         self.asked.append(_read(template, count))
@@ -38,7 +38,7 @@ class _Token(_Module):
 
     def C_DestroyObject(self, _sh: int, _handle: int) -> int:  # noqa: N802
         self.destroyed += 1
-        return int(ck.CKR_OK)
+        return int(self.destroys)
 
 
 def _run(module: _Token, way: str) -> Any:
@@ -108,3 +108,27 @@ def test_another_code_is_judged_as_everywhere(way: str) -> None:
     with pytest.raises(AssertionError, match="CKR_DEVICE_ERROR"):
         _run(module, way)
     assert module.forms == [""]
+
+
+@_WAYS
+@pytest.mark.parametrize("code", [ck.CKR_DEVICE_ERROR, 0x7777])
+def test_another_code_of_a_later_form_is_not_lost(way: str, code: int) -> None:
+    def rule(each: dict[int, bytes]) -> int:
+        return int(code if LABEL in each else ck.CKR_TEMPLATE_INCONSISTENT)
+
+    with pytest.raises(AssertionError, match=ckr_name(code)):
+        _run(_Token(rule), way)
+
+
+@_WAYS
+def test_an_object_that_may_stay_on_the_token_has_a_label(way: str) -> None:
+    """`pkcs11-check cleanup` finds it by that if the module does not destroy it."""
+
+    def rule(each: dict[int, bytes]) -> int:
+        return int(ck.CKR_ATTRIBUTE_VALUE_INVALID if each.get(TOKEN) == b"\0" else ck.CKR_OK)
+
+    module = _Token(rule, destroys=ck.CKR_ACTION_PROHIBITED)
+    with pytest.raises(pytest.xfail.Exception, match="taken .*CKA_LABEL"):
+        _run(module, way)
+    made = [each for each in module.asked if rule(each) == ck.CKR_OK]
+    assert made and all(each[LABEL].startswith(b"p11chk-") for each in made)
