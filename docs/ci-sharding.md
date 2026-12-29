@@ -758,6 +758,8 @@ Such a merge also warns, marks the run incomplete and exits 1 when a shard's `re
 results that its `results.json` counts, or has more failures than it counts. Two shards that ran
 the same shipped test are refused with exit 2, also when they ran in different folders. For tests of
 your own from two folders the merge cannot know that they are the same.
+The merge replaces all its files in the output folder or none, and exits 2 while another run or
+merge writes there.
 
 In legacy jobs, pass `--expect N` to detect a directory omitted from the
 argument list. For example, `merge-shards --expect 2 -o merged job-a`
