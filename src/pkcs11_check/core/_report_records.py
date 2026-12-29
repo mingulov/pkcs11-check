@@ -7,6 +7,7 @@ per-unit detail builders derived from report records.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import shutil
@@ -81,6 +82,7 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core._run_units import (
     normalize_policy_file_key as normalize_policy_file_key,
 )
+from pkcs11_check.core.call_counters import CALL_COUNTERS_REPORT_TYPE
 from pkcs11_check.core.collection import CollectedPytestItem
 from pkcs11_check.core.counted_tests import CLAIM_STATE, Counted, CounterReader
 from pkcs11_check.core.nodeids import normalize_nodeid
@@ -112,13 +114,19 @@ from pkcs11_check.core.report_log import (
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
 )
-from pkcs11_check.core.report_log import logical_test_vote, marker_attempt_scope, outcome_is_higher
+from pkcs11_check.core.report_log import (
+    logical_test_vote,
+    marker_attempt_scope,
+    outcome_is_higher,
+    records_of_types,
+)
 from pkcs11_check.core.report_log import (
     map_report_record_outcome as _map_record_outcome,
 )
 from pkcs11_check.core.report_log import (
     map_teardown_finalize_outcome as _map_finalize_outcome,
 )
+from pkcs11_check.provenance import known_run_ids
 
 
 def _resolved_report_file(path: str, cwd: Path) -> str:
@@ -2623,3 +2631,32 @@ def _build_per_unit_details_from_record_map(
         if detail is not None:
             details[unit] = detail
     return details
+
+
+def extract_run_ids_from_jsonl(jsonl_path: Path) -> list[str]:
+    """The IDs of the runs that a report log is from, in the order of the log.
+
+    ``ProvenanceReport`` names the runs that ran tests. Without one, as in a log of an earlier
+    release or of a run that ended early, the counters of the calls say it.
+    """
+    named: dict[str, None] = {}
+    counted: dict[str, None] = {}
+    with contextlib.suppress(FileNotFoundError), jsonl_path.open("rb") as lines:
+        for _line, kind, record in records_of_types(
+            lines, "ProvenanceReport", CALL_COUNTERS_REPORT_TYPE
+        ):
+            if record is None:
+                continue
+            if kind == "ProvenanceReport":
+                named.update(dict.fromkeys(known_run_ids(record.get("run_ids"))))
+            else:
+                counted.update(dict.fromkeys(known_run_ids([record.get("run_id")])))
+    return list(named or counted)
+
+
+def run_ids_of_a_log(log: Path) -> list[str]:
+    """The same for a log that may be missing or unreadable, which its own reader reports."""
+    try:
+        return extract_run_ids_from_jsonl(log) if log.is_file() else []
+    except OSError:
+        return []

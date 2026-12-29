@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from pkcs11_check.core._jsonl_extract import extract_run_ids_from_jsonl
+from pkcs11_check.core._report_records import run_ids_of_a_log
 from pkcs11_check.core.characterization.choices import module_choices
 from pkcs11_check.core.characterization.codec import (
     ProfileError,
@@ -98,14 +98,6 @@ class _OtherRunError(ProfileError):
     """The two files are intact, but nothing in the one says anything about the other."""
 
 
-def _run_ids(report: Path) -> list[str]:
-    """None for a report that cannot be read; its own reader says why."""
-    try:
-        return extract_run_ids_from_jsonl(report) if report.is_file() else []
-    except OSError:
-        return []
-
-
 def _results_summary(path: Path, report: Path) -> tuple[dict[str, Any], list[str]]:
     """Project only whitelisted diagnostics from an explicitly supplied summary.
 
@@ -121,7 +113,7 @@ def _results_summary(path: Path, report: Path) -> tuple[dict[str, Any], list[str
     )
     problem = unknown_contract(payload)
     require(problem is None, str(problem))
-    if same_runs(payload, _run_ids(report)) is False:
+    if same_runs(payload, run_ids_of_a_log(report)) is False:
         raise _OtherRunError("it is from another run than the report, and is not used")
     summary = payload.get("summary")
     require(isinstance(summary, dict), "Native results.json lacks a summary.")
