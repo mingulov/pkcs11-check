@@ -72,6 +72,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _parameter_sets
 from pkcs11_check.testcases._import_negotiation import refusal_codes
+from pkcs11_check.testcases._key_forms import make_in_a_form
 
 AES = "AES key"
 RSA = "RSA key pair"
@@ -315,10 +316,18 @@ def gen_aes_key(
     attrs: Mapping[Any, Any] | None = None,
     mechanism: int = CKM_AES_KEY_GEN,
 ) -> int:
-    """``recipes.gen_aes_key`` for a key of ``bits`` bits, or of a size that the token has."""
+    """``recipes.gen_aes_key`` for a key of ``bits`` bits, or of a size that the token has.
+
+    It has a label if the module makes no key without one, see ``_key_forms``.
+    """
+    given = attrs or {}
 
     def generate(size: int) -> int:
-        return recipes.gen_aes_key(raw, sh, size, attrs, mechanism)
+        def make(more: Mapping[Any, Any]) -> int:
+            wanted = {**given, **more} if more else attrs
+            return recipes.gen_aes_key(raw, sh, size, wanted, mechanism)
+
+        return make_in_a_form(make, given)
 
     if mechanism != CKM_AES_KEY_GEN or bits not in SIZES[AES]:
         return sized(AES, bits, generate(bits))

@@ -113,7 +113,7 @@ _IMPORT_LIMITS = frozenset(
 
 _NO_TOKEN_OBJECTS_HERE: tuple[int, ...] = (CKR_SESSION_READ_ONLY, CKR_TOKEN_WRITE_PROTECTED)
 
-_ABOUT_THE_SESSION: tuple[int, ...] = (
+ABOUT_THE_SESSION: tuple[int, ...] = (
     *NO_ROOM_RVS,
     *_NO_TOKEN_OBJECTS_HERE,
     CKR_USER_NOT_LOGGED_IN,
@@ -157,7 +157,7 @@ def reset_import_negotiation_cache() -> None:
     _IN_THE_WAY.clear()
 
 
-def _next_import_label() -> bytes:
+def next_label() -> bytes:
     """Unique short label for label-keyed object stores (max 32 bytes)."""
     return f"p11chk-import-{next(_import_label_counter)}".encode()
 
@@ -167,7 +167,7 @@ def _storage_variants(
 ) -> list[dict[Any, Any]]:
     """Spec-equivalent storage variants, canonical-minimal first (negotiation G1)."""
     variants: list[dict[Any, Any]] = [base]
-    labeled = base if CKA_LABEL in base else {**base, CKA_LABEL: _next_import_label()}
+    labeled = base if CKA_LABEL in base else {**base, CKA_LABEL: next_label()}
     if labeled is not base:
         variants.append(labeled)
     tokened = labeled if base.get(CKA_TOKEN, False) else {**labeled, CKA_TOKEN: True}
@@ -249,7 +249,7 @@ def _renewed(attrs: Mapping[Any, Any], size: int | None = None) -> dict[Any, Any
     new = dict(attrs)
     for name in (CKA_LABEL, CKA_ID):
         if name in new:
-            new[name] = _next_import_label()
+            new[name] = next_label()
     if _is_secret_key(attrs):
         new[CKA_VALUE] = new_value(len(attrs[CKA_VALUE]) if size is None else size)
         new.pop(CKA_CHECK_VALUE, None)  # it belongs to the other value
@@ -426,7 +426,7 @@ def _still_takes_what_it_took(rs: Any, base: Mapping[Any, Any], purpose: str) ->
         if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
             # No memory, or a session that may not do this: nothing about the object. A fault
             # of the module is not excused by the refusal that led here either.
-            if exc.rv in _ABOUT_THE_SESSION:
+            if exc.rv in ABOUT_THE_SESSION:
                 return False
             raise
         code = exc.rv
