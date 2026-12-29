@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -120,6 +121,15 @@ def without_an_answer(label: str, *more: int, choice: str | None = None) -> Iter
             pytest.skip(f"the token does not take {choice}: CKR_MECHANISM_PARAM_INVALID")
         xfail_if_known_ckr(exc, (*_REFUSALS, *more), f"{label} is refused")
         raise
+
+
+def nonce_choice(mechanism: int, bits: int) -> str | None:
+    """The ``choice`` of `without_an_answer` for a nonce of ``bits`` bits with ChaCha20.
+
+    The standard has three variants: "64 for original, 96 for IETF and 192 for xchacha20". A
+    module with the mechanism should take the one of the IETF, the others are extras.
+    """
+    return None if bits == 96 else f"a nonce of {bits} bits for {ckm_name(mechanism)}"
 
 
 def acvp_selection(name: str) -> list[dict[str, Any]]:
