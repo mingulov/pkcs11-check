@@ -327,7 +327,7 @@ def gen_aes_key(
             wanted = {**given, **more} if more else attrs
             return recipes.gen_aes_key(raw, sh, size, wanted, mechanism)
 
-        return make_in_a_form(make, given)
+        return make_in_a_form(make, given, mechanism=mechanism)
 
     if mechanism != CKM_AES_KEY_GEN or bits not in SIZES[AES]:
         return sized(AES, bits, generate(bits))

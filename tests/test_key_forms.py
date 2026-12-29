@@ -7,17 +7,25 @@ usual template cleanly, and `_import_negotiation` has long had these forms for C
 from __future__ import annotations
 
 import ctypes
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from pkcs11_check._plugin_finalize import _build_provisioning_report
 from pkcs11_check.compliance import clear_notes, get_notes
+from pkcs11_check.core._jsonl_extract import announce_provisioning
+from pkcs11_check.core.provisioning_events import clear_provisioning_events, get_provisioning_events
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.testcases import _usable_sizes
 from pkcs11_check.testcases import mechanism_helpers as helpers
+from pkcs11_check.testcases._import_negotiation import (
+    create_object_negotiated,
+    reset_import_negotiation_cache,
+)
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
 from pkcs11_check.testcases.mechanism_registry import get_config
@@ -194,3 +202,63 @@ def test_a_template_that_worked_before_gets_no_other_form() -> None:
     module.asked.clear()
     assert outcome(lambda: gen_aes_key_or_xfail(_session(module))) != "pass"
     assert module.forms == [""]
+
+
+# -- what the report of the run says --------------------------------------------------------
+
+
+@pytest.fixture
+def told(capsys: pytest.CaptureFixture[str]) -> Iterator[Callable[[], str]]:
+    """What the end of the run says about the keys of the test so far."""
+
+    def end_of_run() -> str:
+        counts = Counter((each.obj_class, each.method) for each in get_provisioning_events())
+        announce_provisioning(_build_provisioning_report(counts))
+        return " ".join(capsys.readouterr().err.split())
+
+    clear_provisioning_events()
+    yield end_of_run
+    clear_provisioning_events()
+
+
+@pytest.mark.parametrize(
+    ("wanted", "code", "form"),
+    [
+        (LABEL, ck.CKR_ARGUMENTS_BAD, "CKA_LABEL"),
+        (TOKEN, ck.CKR_ATTRIBUTE_VALUE_INVALID, "CKA_TOKEN=TRUE and CKA_LABEL"),
+    ],
+)
+def test_the_run_names_the_template_that_was_taken(
+    told: Callable[[], str], wanted: int, code: int, form: str
+) -> None:
+    module = _Module(_only_with(wanted, code=int(code)))
+    for name in ("RSA_PKCS", "RSA_PKCS_PSS", "AES_CMAC"):
+        _for_a_mechanism(module, name, KeyUse.SIGN)
+    text = told()
+    added = f"{form} added after {ckr_name(code)}"
+    assert f"C_GenerateKeyPair with CKM_RSA_PKCS_KEY_PAIR_GEN: {added} (2)" in text
+    assert f"C_GenerateKey with CKM_AES_KEY_GEN: {added} (1)" in text
+
+
+def test_the_run_names_the_template_of_an_import(
+    told: Callable[[], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def create_object(_raw: Any, _session: int, attrs: Mapping[Any, Any]) -> int:
+        if LABEL not in attrs:
+            raise CkrAssertionError("no", int(ck.CKR_ARGUMENTS_BAD), "C_CreateObject")
+        return 7
+
+    monkeypatch.setattr("pkcs11_check.raw.recipes.create_object", create_object)
+    reset_import_negotiation_cache()
+    usual = {ck.CKA_CLASS: ck.CKO_SECRET_KEY, ck.CKA_KEY_TYPE: ck.CKK_AES, ck.CKA_VALUE: b"k" * 16}
+    rs = _session(_Module(lambda _: 0))
+    rs.refused_imports = {}
+    for _ in range(2):  # the second one is sent with a label at once
+        assert create_object_negotiated(rs, usual, purpose="a key") == 7
+    reset_import_negotiation_cache()
+    assert "C_CreateObject of CKK_AES: CKA_LABEL added after CKR_ARGUMENTS_BAD (2)" in told()
+
+
+def test_the_usual_template_is_not_worth_a_line(told: Callable[[], str]) -> None:
+    _for_a_mechanism(_Module(lambda _: 0), "AES_CMAC", KeyUse.SIGN)
+    assert told() == ""

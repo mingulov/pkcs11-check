@@ -205,7 +205,7 @@ from pkcs11_check.core.counters_schema import (
     merge_module_first,
     normalize_legacy_to_module_first,
 )
-from pkcs11_check.core.provisioning_events import EXTERNAL_FAILED
+from pkcs11_check.core.provisioning_events import EXTERNAL_FAILED, OTHER_FORM
 from pkcs11_check.core.quality_audit import (
     _OP_FAMILY_MAP as _OP_FAMILY_MAP,
 )
@@ -2171,6 +2171,15 @@ def announce_provisioning(data: Mapping[str, Any]) -> None:
         Console(stderr=True).print(
             f"The command of external_provision_cmd loaded no key {sum(failed.values())} time(s):"
             f" {why}. These tests were skipped, or they took another way to the key.",
+            style="yellow",
+            markup=False,
+            highlight=False,
+        )
+    if forms := data.get("by_class", {}).get(OTHER_FORM):
+        listed = "; ".join(f"{form} ({n})" for form, n in sorted(forms.items()))
+        Console(stderr=True).print(
+            "The token refused the usual template of some keys or objects and took another one:"
+            f" {listed}. The tests ran with these.",
             style="yellow",
             markup=False,
             highlight=False,

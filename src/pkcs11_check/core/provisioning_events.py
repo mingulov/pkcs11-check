@@ -13,6 +13,10 @@ from dataclasses import dataclass
 #: then the reason, such as "ended with exit code 1".
 EXTERNAL_FAILED = "external_failed"
 
+#: Likewise: the module refused the usual template of a key and took another form of it. The
+#: method says which call, what was changed and what the usual template was refused with.
+OTHER_FORM = "other_form"
+
 
 @dataclass(frozen=True)
 class ProvisioningEvent:

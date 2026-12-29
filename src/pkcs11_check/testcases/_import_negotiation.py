@@ -9,15 +9,16 @@ re-exports these names, so ``from ...conftest import create_object_negotiated, .
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, NoReturn
 
 import pytest
 
 from pkcs11_check.core.call_counters import probes_started
-from pkcs11_check.core.provisioning_events import record_provisioning_event
+from pkcs11_check.core.provisioning_events import OTHER_FORM, record_provisioning_event
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.known_state import content, session_state
+from pkcs11_check.raw.metadata_std import ATTR_NAMES, KEY_TYPE_NAMES, OBJECT_CLASS_NAMES
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     Kind,
@@ -132,6 +133,8 @@ _import_label_counter = itertools.count(1)
 # canonical thousands of times. A cached winner that stops working falls back
 # to the full canonical-first sequence and re-learns.
 _IMPORT_SHAPE_WINNERS: dict[tuple[Any, ...], int] = {}
+# What the usual template of such an object was refused with.
+_USUAL_REFUSED_WITH: dict[tuple[Any, ...], int] = {}
 
 # Objects that the module accepted, as they were sent: the last one of each kind of request,
 # and by size for each class and key type. Sent again, one tells a module that stopped
@@ -150,6 +153,7 @@ _UNLESS_TAKEN: dict[tuple[Any, ...], tuple[Kind, ...]] = {}
 def reset_import_negotiation_cache() -> None:
     """Test hook: forget what was learned about the module."""
     _IMPORT_SHAPE_WINNERS.clear()
+    _USUAL_REFUSED_WITH.clear()
     _ACCEPTED.clear()
     _ACCEPTED_SIZES.clear()
     _TAKEN_TYPES.clear()
@@ -182,6 +186,36 @@ def _storage_variants(
     if dropped != tokened:
         variants.append(dropped)
     return variants
+
+
+def count_other_form(
+    call: str, usual: Mapping[Any, Any], taken: Mapping[Any, Any], rv: int
+) -> None:
+    """Tell the report of the run that ``call`` was refused with ``rv`` until it got ``taken``."""
+
+    def names(attrs: Iterable[Any], given: Mapping[Any, Any]) -> str:
+        words = (ATTR_NAMES[int(each)] for each in sorted(attrs, key=int))
+        on = {ATTR_NAMES[int(each)] for each, value in given.items() if value is True}
+        return " and ".join(f"{word}=TRUE" if word in on else word for word in words)
+
+    added = names((each for each, value in taken.items() if usual.get(each) != value), taken)
+    left_out = names(set(usual) - set(taken), {})
+    changes = [f"{added} added"] if added else []
+    changes += [f"{left_out} left out"] if left_out else []
+    what = f"{call}: {', '.join(changes)} after {refusal_name(rv)}"
+    record_provisioning_event(OTHER_FORM, what)
+
+
+def _count_other_import(base: Mapping[Any, Any], taken: Mapping[Any, Any]) -> None:
+    """The same for an object that the module took in another form."""
+    rv = _USUAL_REFUSED_WITH.get(_import_shape_key(base))
+    if rv is None:
+        return
+    a_type, a_class = base.get(CKA_KEY_TYPE), base.get(CKA_CLASS)
+    name = OBJECT_CLASS_NAMES.get(a_class, "an object") if a_class is not None else "an object"
+    if a_type is not None:
+        name = KEY_TYPE_NAMES.get(a_type, f"key type 0x{int(a_type):x}")
+    count_other_form(f"C_CreateObject of {name}", base, taken, rv)
 
 
 def _import_shape_key(base: Mapping[Any, Any]) -> tuple[Any, ...]:
@@ -587,6 +621,7 @@ def create_object_negotiated(
             # The learned winner stopped working: re-learn from canonical.
         else:
             _learn(rs, base, forms[cached], cached)
+            _count_other_import(base, forms[cached])
             if given_up:
                 _forget_refusals(rs, sized)
             return handle
@@ -641,6 +676,9 @@ def create_object_negotiated(
             _UNLESS_TAKEN[sized] = unless
         raise refused from exc
     _learn(rs, base, forms[order[idx]], order[idx])
+    if order[idx] and first_refusal:
+        _USUAL_REFUSED_WITH[_import_shape_key(base)] = first_refusal[0].rv
+        _count_other_import(base, forms[order[idx]])
     _note_vendor_code(first_refusal)
     if given_up:
         _forget_refusals(rs, sized)

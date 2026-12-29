@@ -804,7 +804,7 @@ def gen_aes_key_or_xfail(
                 return gen_aes_key(rs.raw, session, size, attrs=asked_for, **kwargs)
 
         # With a label if need be, but always as the session object that the test asks for.
-        return make_in_a_form(make, attrs or {})
+        return make_in_a_form(make, attrs or {}, mechanism=int(mech))
 
     asked = describe_request(attrs)
     try:

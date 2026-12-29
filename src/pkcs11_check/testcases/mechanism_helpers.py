@@ -437,6 +437,7 @@ def _generate_keypair_or_xfail(
         return make_in_a_form(
             lambda more: generate({**usual, **more}),
             usual,
+            mechanism=int(keygen_mech),
             function="C_GenerateKeyPair",
             on_token=True,
         )
@@ -1312,7 +1313,10 @@ def generate_key_from_recipe(
             wanted = {**attrs, **more}
             return _generate_key(rs, int(keygen_mech), mech, wanted, key_size, config.key_sizes)
 
-        rv, key = ask({}) if needs is None else ask_in_a_form(ask, attrs, on_token=True)
+        if needs is None:
+            rv, key = ask({})
+        else:
+            rv, key = ask_in_a_form(ask, attrs, mechanism=int(keygen_mech), on_token=True)
         _xfail_if_keygen_runtime_reject(rv, entry.mech_name)
         expect_rv(rv, CKR_OK, context=entry.mech_name, operation="C_GenerateKey")
         return key, None

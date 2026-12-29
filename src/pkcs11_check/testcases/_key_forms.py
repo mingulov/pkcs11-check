@@ -13,11 +13,13 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import CkrAssertionError, refusal_name
 from pkcs11_check.raw.types_std import CKA_LABEL, CKA_TOKEN, CKR_OK
 from pkcs11_check.testcases._import_negotiation import (
     ABOUT_THE_SESSION,
     IMPORT_STORAGE_SHAPE_REJECTS,
+    count_other_form,
     next_label,
 )
 
@@ -48,13 +50,14 @@ def ask_in_a_form[Made](
     ask: Callable[[Attrs], tuple[int, Made]],
     usual: Attrs,
     *,
+    mechanism: int,
     function: str = "C_GenerateKey",
     on_token: bool = False,
 ) -> tuple[int, Made]:
     """The answer to the usual template and what was made, or of the first form that is taken.
 
-    ``ask`` gets the attributes to add to ``usual``. If the module cleanly refuses each form,
-    its first answer counts, as without this function.
+    ``ask`` gets the attributes to add to ``usual``. ``mechanism`` is for the reports. If the
+    module cleanly refuses each form, its first answer counts, as without this function.
     """
     first = ask({})
     if first[0] not in IMPORT_STORAGE_SHAPE_REJECTS:
@@ -63,6 +66,8 @@ def ask_in_a_form[Made](
         answer = ask(more)
         if answer[0] == CKR_OK:
             _say_so(function, words, first[0])
+            request = f"{function} with {ckm_name(mechanism)}"
+            count_other_form(request, usual, {**usual, **more}, first[0])
             return answer
         if answer[0] not in IMPORT_STORAGE_SHAPE_REJECTS and answer[0] not in ABOUT_THE_SESSION:
             return answer  # the module met something else
@@ -73,6 +78,7 @@ def make_in_a_form[Made](
     make: Callable[[Attrs], Made],
     usual: Attrs,
     *,
+    mechanism: int,
     function: str = "C_GenerateKey",
     on_token: bool = False,
 ) -> Made:
@@ -88,7 +94,7 @@ def make_in_a_form[Made](
             refusals.append(exc)
             return exc.rv, None
 
-    rv, made = ask_in_a_form(ask, usual, function=function, on_token=on_token)
+    rv, made = ask_in_a_form(ask, usual, mechanism=mechanism, function=function, on_token=on_token)
     if made is None:
         raise next(each for each in refusals if each.rv == rv)
     return made
