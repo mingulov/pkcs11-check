@@ -1411,8 +1411,8 @@ class TestCheckValue:
                         operation=operation,
                         mechanism=mechanism,
                         inherit_mechanism=False,
-                        expected=right.hex(),
-                        actual=value.hex(),
+                        # Both values are new in each run. As fields of the record they would
+                        # keep a list of known failures from ever matching.
                         summary=f"{label} does not fit the key: a block of zeros encrypted with "
                         f"it begins with {right.hex()}, not with {value.hex()}",
                     )

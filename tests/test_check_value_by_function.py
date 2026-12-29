@@ -97,6 +97,14 @@ def test_another_value_fails(run: Any, offers: tuple[str, ...]) -> None:
     assert records == [("self_contradiction", "fail")]
 
 
+def test_the_failure_has_the_same_fields_in_each_run(run: Any) -> None:
+    """The key is random. With its values in the fields, no list of known failures could match."""
+    run(b"\x01\x02\x03", ends=pytest.fail.Exception)
+    [record] = C.get_records()
+    assert not record.expected_ckr and record.actual_ckr is None
+    assert "010203" in record.summary and _RIGHT.hex() in record.summary
+
+
 def test_a_value_of_another_length_fails(run: Any) -> None:
     assert run(_RIGHT + b"\0", ends=pytest.fail.Exception)[0][1] == "fail"
 
