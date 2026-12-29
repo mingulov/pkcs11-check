@@ -619,9 +619,9 @@ def _build_target_aes_key(rs: RawSession, entry: MechEntry) -> int:
 def _target_unwrap_attrs(entry: MechEntry, target: int = 0) -> dict[int, Any]:
     """Build the unwrap template for the AES key ``target``, or for one of 16 bytes.
 
-    CKM_RSA_X_509 wraps only the raw key bytes. The application must supply the
-    key length separately when unwrapping, so include CKA_VALUE_LEN for that
-    case.
+    CKA_VALUE_LEN is there only if the wrapped key does not tell the length. Raw RSA has zeros in
+    front of the key. ECB and CBC without a padding put zeros behind it, which makes 24 bytes to
+    32, and those are an AES key too.
     """
     attrs: dict[int, Any] = {
         CKA_CLASS: CKO_SECRET_KEY,
@@ -631,8 +631,10 @@ def _target_unwrap_attrs(entry: MechEntry, target: int = 0) -> dict[int, Any]:
         CKA_TOKEN: False,
     }
     config = entry.config
-    if config is not None and config.input_constraint == "raw_block":
-        attrs[CKA_VALUE_LEN] = aes_len(target) if target else 16
+    size = aes_len(target) if target else 16
+    raw_block = config is not None and config.input_constraint == "raw_block"
+    if raw_block or (size % 16 and entry.mech_name.endswith(("_ECB", "_CBC", "_CTS"))):
+        attrs[CKA_VALUE_LEN] = size
     return attrs
 
 
@@ -725,6 +727,26 @@ def _raw_rsa_unwrap_hint(
         )
 
     return ""
+
+
+def _raw_rsa_diagnosis(
+    rs: Any,
+    entry: MechEntry,
+    unwrapping: int,
+    wrapped: bytes,
+    mech_param: Any,
+    key: int,
+    original: bytes,
+) -> str:
+    """The hint for a wrong ``key``. It is only a help: a refusal here says nothing about it."""
+    try:
+        block = decrypt_single(
+            rs.raw, rs.sh, unwrapping, CKM(entry.mech_id), wrapped, mech_param=mech_param
+        )
+        value = read_attributes(rs.raw, rs.sh, key, [CKA_VALUE]).get(CKA_VALUE)
+    except CkrAssertionError as exc:
+        return f" There is no hint for raw RSA: {exc}"
+    return _raw_rsa_unwrap_hint(original, block, value if isinstance(value, bytes) else None)
 
 
 class TestMechWrapRoundtrip:
@@ -873,40 +895,29 @@ class TestMechWrapRoundtrip:
             # Decrypt with the unwrapped key -- must recover original plaintext
             with _perhaps_another_key():
                 recovered = cipher.decrypt(rs, unwrapped_key, ciphertext)
-            diagnostic = ""
-            if (
-                recovered != plaintext
-                and config.input_constraint == "raw_block"
-                and original_value is not None
-            ):
-                decrypted_block = decrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    unwrap_handle,
-                    CKM(mech_id),
-                    wrapped_blob,
-                    mech_param=mech_param,
-                )
-                unwrapped_attrs = read_attributes(rs.raw, rs.sh, unwrapped_key, [CKA_VALUE])
-                unwrapped_candidate = attr_or_record(
-                    unwrapped_attrs,
-                    CKA_VALUE,
-                    label=f"{entry.mech_name}: unwrapped key CKA_VALUE readback",
-                    reason="honest_deviation",
-                    kind="metadata",
-                    inherit_mechanism=False,
-                )
-                if unwrapped_candidate is MISSING_ATTRIBUTE:
-                    unwrapped_value = None
-                else:
-                    unwrapped_value = (
-                        unwrapped_candidate if isinstance(unwrapped_candidate, bytes) else None
+            if recovered != plaintext:
+                hint = ""
+                if config.input_constraint == "raw_block" and original_value is not None:
+                    hint = _raw_rsa_diagnosis(
+                        rs,
+                        entry,
+                        unwrap_handle,
+                        wrapped_blob,
+                        mech_param,
+                        unwrapped_key,
+                        original_value,
                     )
-                diagnostic = _raw_rsa_unwrap_hint(original_value, decrypted_block, unwrapped_value)
-            assert recovered == plaintext, (
-                f"{entry.mech_name}: decrypt mismatch after unwrap -- "
-                f"expected {plaintext.hex()!r}, got {recovered.hex()!r}{diagnostic}"
-            )
+                fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label=f"{entry.mech_name}: decryption with the unwrapped key",
+                    operation="C_UnwrapKey",
+                    mechanism=ckm_name(mech_id),
+                    expected=plaintext,
+                    actual=recovered,
+                    summary=f"{entry.mech_name}: the unwrapped key does not decrypt what the "
+                    f"original key encrypted.{hint}",
+                )
 
         finally:
             if target_key != 0:

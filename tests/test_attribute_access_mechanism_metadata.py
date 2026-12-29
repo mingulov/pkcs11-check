@@ -46,6 +46,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.fixtures import RawSession
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CKA_DERIVE_TEMPLATE,
@@ -56,6 +57,7 @@ from pkcs11_check.raw.types_std import (
     CKA_UNWRAP_TEMPLATE,
     CKA_VALUE,
     CKA_WRAP_TEMPLATE,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
 )
 from pkcs11_check.testcases import _block_cipher
 from pkcs11_check.testcases import test_mech_attribute as ta
@@ -698,12 +700,35 @@ def test_wrap_unwrapped_value_missing_in_diagnostic_path_is_recorded_and_cleans_
     rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
     p11_config = SimpleNamespace()
 
-    with pytest.raises(AssertionError):
+    with pytest.raises(pytest.fail.Exception):
         mw.TestMechWrapRoundtrip().test_wrap_unwrap_aes_key(rs, p11_config, entry)
 
     assert destroyed == [201, 301, 101]
-    records = [r for r in C.get_records() if r.operation == "C_GetAttributeValue"]
-    assert len(records) == 1
-    assert records[0].reason == "honest_deviation"
-    assert records[0].mechanism is None
-    assert records[0].spec_ref == _SPEC_REF
+    # The value only helps to explain the fault, so its absence is no finding of its own.
+    assert [(r.reason, r.operation) for r in C.get_records()] == [("wrong_result", "C_UnwrapKey")]
+
+
+def test_a_refused_diagnosis_does_not_hide_another_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The key from C_UnwrapKey is another one. The module then refuses C_Decrypt with raw RSA."""
+    monkeypatch.setattr(mw, "ckm_name", lambda _mid: "CKM_TEST_RAW_BLOCK_WRAP")
+    monkeypatch.setattr(mw, "_make_wrap_mech_param", lambda *_a: None)
+    monkeypatch.setattr(mw, "_build_aes_wrap_key", lambda *_a, **_k: 101)
+    monkeypatch.setattr(mw, "_build_target_aes_key", lambda *_a, **_k: 201)
+    monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *_a, **_k: b"\x00" * 16)
+    monkeypatch.setattr(mw, "wrap_key", lambda *_a, **_k: b"wrapped-blob")
+    monkeypatch.setattr(mw, "unwrap_key_for_mechanism_roundtrip", lambda *_a, **_k: 301)
+    monkeypatch.setattr(mw, "read_attributes", lambda *_a, **_k: {CKA_VALUE: bytes(16)})
+    monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *_a, **_k: b"\xff" * 16)
+    monkeypatch.setattr(mw, "destroy_quietly", lambda *_a: None)
+
+    def refuse(*_a: Any, **_k: Any) -> bytes:
+        raise CkrAssertionError("refused", int(CKR_KEY_FUNCTION_NOT_PERMITTED), "C_DecryptInit")
+
+    monkeypatch.setattr(mw, "decrypt_single", refuse)
+    rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
+
+    with pytest.raises(pytest.fail.Exception):
+        mw.TestMechWrapRoundtrip().test_wrap_unwrap_aes_key(
+            rs, SimpleNamespace(), _wrap_roundtrip_entry(999003)
+        )
+    assert [(r.reason, r.operation) for r in C.get_records()] == [("wrong_result", "C_UnwrapKey")]
