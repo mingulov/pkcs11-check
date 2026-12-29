@@ -164,16 +164,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # state.
 # The unit of the ChaCha20-Poly1305 nonce, a refused counter length of AES-CTR and the other
 # findings of the last repairs before 0.5.0 name their operation. No unsafe state.
+# The template that a module wants for a key adds five sites with their own operation.
 _PINNED = CensusDigest(
-    total=3434,
-    candidate_total=2762,
-    file_total=414,
+    total=3439,
+    candidate_total=2767,
+    file_total=415,
     statuses=(
         ("explicit_mechanism_grouping", 856),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 672),
         ("safe_mechanism_free_readback", 343),
-        ("unresolved", 1507),
+        ("unresolved", 1512),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -181,18 +182,18 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 385),
         ("non_readback", 2631),
         ("safe_mechanism_free_readback", 4266),
-        ("unresolved", 5589),
+        ("unresolved", 5594),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="d0ff8325b5fc575a01d8ea991b36edfb5675f8d087087e9525ad1e5d73688df7",
-    candidate_digest="badd4b90f8ba4240f87c0ea08d6b106cf56ea0f6a379ad78fa1b161ab31527b3",
+    digest="6ad1e796a9e8faacc2a04552d82d582c6bae9b910cd70729577d223af1cbccc8",
+    candidate_digest="ee119c5b089e7ebc29aec4b6740d58db4003236639d8fcdc43356e4fbddf040b",
     direct_emitter_census=(
         ("assert_correct", 378),
         ("classify", 620),
         ("fail_as", 769),
         ("record_as", 575),
-        ("xfail_as", 529),
+        ("xfail_as", 531),
     ),
 )
 
