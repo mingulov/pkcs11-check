@@ -224,7 +224,11 @@ def test_a_message_signature_with_the_asked_parameters_passes(
 
 
 @pytest.mark.parametrize("scheme", _PSS, ids=lambda scheme: Scheme(int(scheme)).name)
-@pytest.mark.parametrize("parameters", [{"salt": 0}, {"salt": 20}, {"mgf": hashes.SHA1()}], ids=str)
+@pytest.mark.parametrize(
+    "parameters",
+    [{"salt": 0}, {"salt": 20}, {"mgf": hashes.SHA1()}],
+    ids=["no-salt", "short-salt", "mgf1-sha1"],
+)
 def test_a_message_signature_with_other_parameters_is_a_deviation(
     monkeypatch: pytest.MonkeyPatch, scheme: int, parameters: dict[str, Any]
 ) -> None:
@@ -249,7 +253,7 @@ def test_a_message_signature_with_other_parameters_is_a_deviation(
         ({"mgf": hashes.SHA1()}, "honest_deviation"),
         ({"other": True}, "wrong_result"),
     ],
-    ids=str,
+    ids=["asked", "no-salt", "mgf1-sha1", "other-data"],
 )
 def test_the_parameters_of_a_plain_signature(
     monkeypatch: pytest.MonkeyPatch, test: Any, parameters: dict[str, Any], verdict: str | None
