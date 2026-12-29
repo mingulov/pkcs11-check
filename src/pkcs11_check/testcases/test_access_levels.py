@@ -145,6 +145,7 @@ from pkcs11_check.testcases._further_session import (
 )
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._key_pairs import (
     gen_pqc_keypair,
     gen_rsa_keypair,
@@ -670,7 +671,7 @@ class TestPublicSessionVisibility:
         try:
             with used_without_login(rs, get_pin_bytes(p11_config)):
                 digest = digest_single(rs.raw, pub_sh, CKM_SHA256, b"public digest")
-            assert len(digest) == 32
+            require_digest(digest, b"public digest")
         finally:
             close_session_quietly(rs.raw, pub_sh)
 

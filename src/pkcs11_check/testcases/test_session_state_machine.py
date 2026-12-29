@@ -124,6 +124,7 @@ from pkcs11_check.testcases._further_session import (
     writer_then_other,
 )
 from pkcs11_check.testcases._generated_key import generated_instead
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._login_state import (
     fail_if_private_without_login,
     judge_logout,
@@ -1871,8 +1872,8 @@ class TestROvsRWSessionState:
         try:
             # The login of the run ends if it had to close its session for this one.
             _login_user_raw(rs.raw, test_sh, get_pin_bytes(p11_config))
-            digest = digest_single(rs.raw, test_sh, CKM_SHA256, b"RO session digest")
-            assert len(digest) == 32
+            data = b"RO session digest"
+            require_digest(digest_single(rs.raw, test_sh, CKM_SHA256, data), data)
         finally:
             close_session_quietly(rs.raw, test_sh)
 
@@ -2097,6 +2098,6 @@ class TestLoginTypeSpecificity:
         try:
             with used_without_login(rs, get_pin_bytes(p11_config)):
                 digest = digest_single(rs.raw, test_sh, CKM_SHA256, b"no-login-digest")
-            assert len(digest) == 32
+            require_digest(digest, b"no-login-digest")
         finally:
             close_session_quietly(rs.raw, test_sh)

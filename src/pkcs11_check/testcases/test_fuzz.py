@@ -57,6 +57,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
@@ -278,7 +279,7 @@ class TestDigestFuzz:
         d1 = _digest_or_xfail(rs, CKM_SHA256, "SHA256", data)
         d2 = _digest_or_xfail(rs, CKM_SHA256, "SHA256", data)
         assert d1 == d2
-        assert len(d1) == 32
+        require_digest(d1, data)
 
     @given(data=st.binary(min_size=0, max_size=4096))
     @settings(max_examples=50, deadline=None, suppress_health_check=_HC)
