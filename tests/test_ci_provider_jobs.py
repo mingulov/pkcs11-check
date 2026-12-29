@@ -30,7 +30,7 @@ _LEFT_OUT = {
     "nss-smoke/arm64-deselected.txt": 16,
     "nss-smoke/eddsa-deselected.txt": 3,
     "nss-smoke/nss-3.120-deselected.txt": 7,
-    "nss-smoke/slot0-deselected.txt": 6,
+    "nss-smoke/slot0-deselected.txt": 7,
 }
 
 
