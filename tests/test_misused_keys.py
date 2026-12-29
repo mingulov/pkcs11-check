@@ -15,6 +15,7 @@ from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
+    CKR_GENERAL_ERROR,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
@@ -100,6 +101,23 @@ def test_a_module_that_refuses_the_right_key_shows_nothing(ends: Any) -> None:
     assert set(found.values()) == {"xfail", "skip"}
     told = {name.split(":")[0] for name, end in found.items() if end != "skip"}
     assert len(told) == sum(end != "skip" for end in found.values())
+
+
+def test_a_token_that_a_wrong_key_stops_is_told_once_and_of_the_right_call(ends: Any) -> None:
+    """Some devices refuse every request after an internal fault, until they are reset."""
+    stopped: list[str] = []
+
+    def rule(use: misuse.Use, kind: str) -> int | None:
+        if kind != use.right:
+            stopped.append(f"{use.name}: {kind}")
+        return int(CKR_GENERAL_ERROR) if stopped else None
+
+    found = ends(rule)
+    failed = [name for name, end in found.items() if end != "skip"]
+    assert failed == [stopped[0]] == [next(iter(misuse.CASES))]
+    assert found[failed[0]] == "fail"
+    (record,) = [each for each in classification.get_records() if each.outcome == "fail"]
+    assert "right key" in record.summary
 
 
 def test_each_half_of_each_pair_is_tried_in_the_place_of_the_other() -> None:

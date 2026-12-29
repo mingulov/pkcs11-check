@@ -19,7 +19,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from pkcs11_check.classification import xfail_as
+from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import PackedMechanism, mech_bytes
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_oaep
@@ -36,7 +36,7 @@ from pkcs11_check.raw.recipes import (
     verify_single,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import NO_REASON_RVS, CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECAPSULATE,
@@ -230,6 +230,9 @@ def mechanism_of(rs: Any, use: Use) -> int:
 class Keys(KeptKeys):
     """The keys of this file, made when a test needs them and then kept."""
 
+    #: The wrong key after which the token refused the right one too.
+    stopped_by: str | None = None
+
     def handle(self, kind: str, use: Use) -> int:
         family = _family(kind)
         if kind == "secret":
@@ -349,6 +352,8 @@ class Keys(KeptKeys):
 
     def require_the_right_key(self, use: Use, mechanism: int) -> None:
         """Return if the operation works with its own kind of key."""
+        if self.stopped_by is not None:
+            pytest.skip(f"the token does not work any more since {self.stopped_by}")
         key = self.handle(use.right, use)
 
         def works() -> tuple[str]:
@@ -362,6 +367,23 @@ class Keys(KeptKeys):
             return ("works",)  # no number: what is kept as one is a handle to destroy
 
         self._once(f"{use.name}, which has to work first", works)
+
+    def has_to_work_still(self, use: Use, mechanism: int, words: str) -> None:
+        """Fail if a wrong key stopped the token: some devices then refuse all until a reset."""
+        try:
+            send(self, use, mechanism, self.handle(use.right, use))
+        except CkrAssertionError as exc:
+            self.stopped_by = words
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=words,
+                operation=use.function,
+                mechanism=ckm_name(mechanism),
+                expected=CKR_OK,
+                actual=exc.rv,
+                summary=f"after {words} the token refuses the right key too, which worked before",
+            )
 
 
 def send(keys: Keys, use: Use, mechanism: int, key: int) -> None:
@@ -430,10 +452,13 @@ def test_misused_key(keys: Keys, name: str) -> None:
             raise  # the start said CKR_OK
         exc.had_wrong_data()
         rv, function = int(exc.rv), exc.operation or function
+    label = f"{ckm_name(mechanism)}: {use.function} with {_in_words(wrong)}"
+    if rv in NO_REASON_RVS:
+        keys.has_to_work_still(use, mechanism, label)
     classify_refusal(
         rv,
         _FITTING_RVS.get(use.function, _USUAL_RVS),
-        label=f"{ckm_name(mechanism)}: {use.function} with {_in_words(wrong)}",
+        label=label,
         kind="policy" if _family(wrong) == _family(use.right) else "crypto",
         operation=function,
         mechanism=ckm_name(mechanism),
