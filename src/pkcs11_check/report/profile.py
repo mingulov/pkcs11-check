@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._jsonl_extract import extract_run_ids_from_jsonl
 from pkcs11_check.core.characterization.choices import module_choices
 from pkcs11_check.core.characterization.codec import (
     ProfileError,
@@ -43,7 +44,7 @@ from pkcs11_check.core.characterization.profile_selection import (
 from pkcs11_check.core.characterization.requirements import read_requirements_source
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
-from pkcs11_check.provenance import unknown_contract
+from pkcs11_check.provenance import same_runs, unknown_contract
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.report.profile_coverage import mechanism_lines, membership_lines, overview
 from pkcs11_check.report.profile_differences import difference_lines
@@ -93,7 +94,19 @@ def _execution_limit(payload: dict[str, Any], summary: dict[str, Any]) -> dict[s
     return {"reason": reason, "unstarted_units": limit["unstarted_units"]}
 
 
-def _results_summary(path: Path) -> tuple[dict[str, Any], list[str]]:
+class _OtherRunError(ProfileError):
+    """The two files are intact, but nothing in the one says anything about the other."""
+
+
+def _run_ids(report: Path) -> list[str]:
+    """None for a report that cannot be read; its own reader says why."""
+    try:
+        return extract_run_ids_from_jsonl(report) if report.is_file() else []
+    except OSError:
+        return []
+
+
+def _results_summary(path: Path, report: Path) -> tuple[dict[str, Any], list[str]]:
     """Project only whitelisted diagnostics from an explicitly supplied summary.
 
     This optional companion is parsed as one JSON document, but only selected
@@ -108,6 +121,8 @@ def _results_summary(path: Path) -> tuple[dict[str, Any], list[str]]:
     )
     problem = unknown_contract(payload)
     require(problem is None, str(problem))
+    if same_runs(payload, _run_ids(report)) is False:
+        raise _OtherRunError("it is from another run than the report, and is not used")
     summary = payload.get("summary")
     require(isinstance(summary, dict), "Native results.json lacks a summary.")
     assert isinstance(summary, dict)
@@ -575,10 +590,11 @@ def main(args: list[str]) -> int:
         companion_failed = False
         if label in companions:
             try:
-                companion, diagnostic_errors = _results_summary(companions[label])
+                companion, diagnostic_errors = _results_summary(companions[label], report)
             except ProfileError as exc:
                 input_errors.append({"label": label, "artifact": "results.json", "error": str(exc)})
-                companion_failed = True
+                # Results of another run say nothing about this report, also not that it is merged.
+                companion_failed = not isinstance(exc, _OtherRunError)
             else:
                 input_errors.extend(
                     {"label": label, "artifact": "results.json", "error": error}

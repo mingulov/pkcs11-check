@@ -662,3 +662,36 @@ def test_results_of_an_unknown_contract_are_not_shown(
     captured = capsys.readouterr()
     assert f"contract_version {version!r} is not known" in captured.err
     assert "diagnostic_summary" not in captured.out
+
+
+@pytest.mark.parametrize(("other", "code"), [("a" * 32, 0), ("b" * 32, 2), (None, 0)])
+def test_results_of_another_run_are_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], other: str | None, code: int
+) -> None:
+    """They also say how to read the report, so the numbers of the module would change."""
+    raw = tmp_path / "report.jsonl"
+    raw.write_text(
+        '{"$report_type": "SessionStart"}\n'
+        + json.dumps({"$report_type": "ProvenanceReport", "run_ids": ["a" * 32]})
+        + "\n",
+        encoding="utf-8",
+    )
+    results = tmp_path / "results.json"
+    postprocess_jsonl_to_unified(raw, results)
+    payload = json.loads(results.read_text(encoding="utf-8"))
+    payload.pop("run_ids", None)
+    if other is not None:
+        payload["run_ids"] = [other]
+    payload["shards"] = {"count": 2}
+    results.write_text(json.dumps(payload), encoding="utf-8")
+    args = ["profile", "--json", "--report", str(raw), "--results-json", str(results)]
+    assert main(args) == code
+    captured = capsys.readouterr()
+    profile = json.loads(captured.out)["profiles"]["profile"]
+    if code:
+        assert "profile results.json: it is from another run than the report" in captured.err
+        assert "diagnostic_summary" not in profile
+        assert profile["source"]["phase_binding"] != "call-only"
+    else:
+        assert captured.err == ""
+        assert profile["diagnostic_summary"]["reported_merged"] is True

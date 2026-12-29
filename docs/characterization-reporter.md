@@ -34,7 +34,8 @@ and retained receipts separately in this mode. In JSON, `phase_binding: call-onl
 means that rows under the existing `attempts` key do not establish distinct
 attempts. For complete per-attempt observations, retain and inspect original shard logs. A supplied summary is
 reported with its own exact byte SHA-256 and `binding: unverified`; its
-counters cannot change the call evidence of the associated label.
+counters cannot change the call evidence of the associated label. A summary
+of another run is not used, and the exit code is 2.
 
 The separate `inventories` array keeps [numeric slot snapshots](profile.md#what-the-selected-slot-advertises).
 A self-contained inventory property can survive even a failed call in an
