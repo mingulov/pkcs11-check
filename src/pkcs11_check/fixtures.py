@@ -108,9 +108,8 @@ def resolve_cli_settings(module_path: Path | str, getoption: Callable[..., Any])
     slot = getoption("p11_slot")
     if slot is not None:
         kwargs["slot"] = slot
-    destructive = getoption("p11_destructive")
-    if destructive:
-        kwargs["destructive"] = destructive
+    # Only the option allows them: the run says that it ignores the variable and the file.
+    kwargs["destructive"] = bool(getoption("p11_destructive"))
     if pin_value is not None:
         kwargs["pin"] = pin_value
     so_pin_value = getoption("p11_so_pin", default=None)

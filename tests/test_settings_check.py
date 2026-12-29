@@ -17,7 +17,7 @@ import pytest
 import pkcs11_check
 from pkcs11_check.cli import doctor_cmd, list_tests_cmd, shard_cmd, test_cmd
 from pkcs11_check.cli.app import app
-from pkcs11_check.config import ConfigurationError
+from pkcs11_check.config import TOML_FILENAME, ConfigurationError
 from pkcs11_check.config_layers import (
     OTHER_VARIABLES,
     TEST_LAYER_TRUTH,
@@ -27,6 +27,7 @@ from pkcs11_check.config_layers import (
 from pkcs11_check.core._run_state import _POLICY_IGNORED_ENV_KEYS
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
+from pkcs11_check.fixtures import resolve_cli_settings
 from tests._plain_cli_runner import PlainCliRunner
 
 _SECRET = "98765"
@@ -171,6 +172,26 @@ def test_a_mistake_in_a_variable_names_the_variable(
     assert result.exit_code == 2
     assert "P11TEST_DESTRUCTIVE: input should be a valid boolean" in _errors(result.output)[0]
     assert "banana" not in result.output
+
+
+@pytest.mark.parametrize("place", ["variable", "file"])
+@pytest.mark.parametrize("asked", [True, False])
+def test_only_the_option_allows_destructive_tests(
+    provider: _Provider, monkeypatch: pytest.MonkeyPatch, place: str, asked: bool
+) -> None:
+    """The run warns that it ignores the others, so nothing may read them as a consent."""
+    if place == "variable":
+        monkeypatch.setenv("P11TEST_DESTRUCTIVE", "1")
+    else:
+        Path(TOML_FILENAME).write_text("destructive = true\n", encoding="utf-8")
+    given = {"destructive": True} if asked else {}
+    assert load_config("m.so", **given).destructive is asked
+    values = {"p11_destructive": asked}
+
+    def option(name: str, default: Any = None) -> Any:
+        return values.get(name, default)
+
+    assert resolve_cli_settings("m.so", option).destructive is asked
 
 
 # -- one PIN, whatever it comes from --------------------------------------------------------
