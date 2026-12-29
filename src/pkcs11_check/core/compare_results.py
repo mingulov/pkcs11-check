@@ -313,6 +313,11 @@ def missing_results(data: Mapping[str, Any]) -> tuple[str, ...]:
     plan = plan if isinstance(plan, Mapping) else {}
     not_merged = len(plan.get("missing_nodeids") or ())
     refused = len(plan.get("excluded_nodeids") or ())
+    expected, given = (
+        shards.get(key) if isinstance(shards, Mapping) else None
+        for key in ("expected_count", "count")
+    )
+    absent = expected - given if isinstance(expected, int) and isinstance(given, int) else 0
     return tuple(
         f"{number} {what}"
         for number, what in (
@@ -321,6 +326,7 @@ def missing_results(data: Mapping[str, Any]) -> tuple[str, ...]:
             (limited, "test(s) left out by the crash limit"),
             (not_merged, "test(s) in missing shards"),
             (refused, "test(s) in shards that were not merged"),
+            (absent, "missing shard(s)"),
         )
         if number > 0
     )

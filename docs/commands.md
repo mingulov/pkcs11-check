@@ -771,7 +771,9 @@ nothing from the case above it, and only these ways count as expected.
 The entry of a test that failed with more than one classification record never matches: it
 stays `changed`.
 Path prefixes before the suite's `testcases/` root are layout-dependent;
-parameter spelling remains exact. Never include secrets. Policy entries,
+parameter spelling remains exact. A field that the report shows as `<redacted>` matches
+each value that fits, so do not use a PIN that is also a usual key size or length, such as
+`2048`. Never include secrets. Policy entries,
 including notes, go into the JSON result.
 
 Read `results.json.expected_failures` separately from `summary`:

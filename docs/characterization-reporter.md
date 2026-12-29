@@ -128,7 +128,8 @@ that differ and, in this order:
 2. measurements that an error of the module stopped
 3. refused or rejected requests, including a refused test key
 4. different public information, and the same result with different details
-5. operations that one report did not attempt, with the reason
+5. operations that one report did not attempt, with the reason; where no report attempted them,
+   only their number (the reasons are in the JSON output)
 6. mechanisms that only one module lists, or with other key sizes or flags; a report without a
    list is named and left out here
 
