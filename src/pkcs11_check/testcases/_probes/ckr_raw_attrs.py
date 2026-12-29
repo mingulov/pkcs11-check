@@ -220,14 +220,11 @@ def _finish_flag_probe(
                 )
             return
         twin_byte = _present_raw_byte(twin_vals, false_attr)
-        if twin_byte != 1:
-            # R10-1: only the canonical TRUE byte verifies the twin. A
-            # disclaimed flag, a mangled value, or an untouched canary
-            # (out-of-range write) all void the control loudly.
-            print(
-                f"BREAK:control twin does not read back canonical {attr_name}=True "
-                f"(got {twin_byte!r})"
-            )
+        if not isinstance(twin_byte, int) or not twin_byte:
+            # R10-1: only a true value verifies the twin, and every nonzero byte
+            # is one (v3.2, CK_BBOOL). A disclaimed flag or a mangled value voids
+            # the control loudly. A byte that was not written is omitted above.
+            print(f"BREAK:control twin does not read back {attr_name}=True (got {twin_byte!r})")
             return
         control_init_rv = init(sh, mech.byref(), control_key)
         if control_init_rv != CKR_OK:

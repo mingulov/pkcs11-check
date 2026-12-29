@@ -479,6 +479,8 @@ class TestDataObjectDefaults:
 # and the observed byte only.
 
 _QC7D_HANDLE_SENTINEL = 0x51515151
+#: What an output buffer has before the call.
+_FILL = 0xA5
 _QC7D_UNAVAILABLE_LENS = {
     int(CK_UNAVAILABLE_INFORMATION),
     int(CK_UNAVAILABLE_INFORMATION_32),
@@ -553,10 +555,12 @@ def _gen_minimal_pair(rs: Any, family: str) -> tuple[int, int]:
         raise
 
 
-def _read_bbool_raw(raw: Any, sh: int, handle: int, attr: int) -> tuple[int, int, int | None]:
+def _read_bbool_raw(
+    raw: Any, sh: int, handle: int, attr: int, fill: int = _FILL
+) -> tuple[int, int, int | None]:
     """One raw sentinel-buffer attribute read: (rv, returned length, first byte)."""
     cap = 8
-    buf = (ctypes.c_ubyte * cap).from_buffer_copy(bytes([0xA5]) * cap)
+    buf = (ctypes.c_ubyte * cap).from_buffer_copy(bytes([fill]) * cap)
     tmpl = (CK_ATTRIBUTE * 1)()
     tmpl[0].type = attr
     tmpl[0].pValue = ctypes.cast(buf, ctypes.c_void_p)
@@ -570,10 +574,14 @@ def _read_bbool_raw(raw: Any, sh: int, handle: int, attr: int) -> tuple[int, int
 def _check_bbool(
     rs: Any, handle: int, attr: int, *, label: str
 ) -> tuple[bool | None, list[C.Classification]]:
-    """Strict CK_BBOOL read: present requires length 1 and byte in {0, 1}."""
+    """Strict CK_BBOOL read: one byte that was written. Every nonzero one means true (v3.2)."""
     rv, length, byte = _read_bbool_raw(rs.raw, rs.sh, handle, attr)
     if rv == int(CKR_OK) and length not in _QC7D_UNAVAILABLE_LENS:
-        if length == 1 and byte in (0, 1):
+        written = byte != _FILL
+        if length == 1 and not written:  # or the value is just that byte
+            again = _read_bbool_raw(rs.raw, rs.sh, handle, attr, fill=_FILL ^ 0xFF)
+            written = again == (rv, length, byte)
+        if length == 1 and written:
             return bool(byte), []
         return None, [
             C.record_as(

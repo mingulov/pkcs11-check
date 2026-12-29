@@ -575,13 +575,13 @@ def test_aes_session_keygen_and_readback_public_attributes(
         (CKA_EXTRACTABLE, "observed_extractable"),
     ):
         value = values[name]
-        if type(value) is int and value in (0, 1):
+        if type(value) is int:  # one byte, and every nonzero one means true (v3.2, CK_BBOOL)
             facts[fact] = bool(value)
     correct = (
         value_len == bits // 8
         and key_type == CKK_AES
         and values[CKA_TOKEN] == 0
-        and values[CKA_SENSITIVE] == 1
+        and facts.get("observed_sensitive") is True
         and values[CKA_EXTRACTABLE] == 0
     )
     obs.complete(
