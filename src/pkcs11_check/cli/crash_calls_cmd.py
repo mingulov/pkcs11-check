@@ -53,7 +53,8 @@ def crash_calls_command(
     )
     for r in rows:
         mech = r.get("mech")
-        extras = "".join(f" {k}={r[k]}" for k in ("mech_params", "in_len", "out_len") if k in r)
+        shown = ("mech_params", "in_len", "out_form", "out_cap", "out_len")
+        extras = "".join(f" {k}={r[k]}" for k in shown if k in r)
         console.print(
             f"  [red]{r['fn']}[/red] i={r['i']} mech={mech}{extras}  "
             f"[dim]{escape(r['journal'])}[/dim]"

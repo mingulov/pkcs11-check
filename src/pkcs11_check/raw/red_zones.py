@@ -375,6 +375,14 @@ def _address(argument: Any) -> int:
     return addressof(argument) if isinstance(argument, _Data) else 0
 
 
+def is_null(argument: Any) -> bool | None:
+    """Whether the module gets NULL for this pointer argument. None: not known."""
+    if argument is None or isinstance(argument, int):
+        return not argument
+    known = type(argument) is _CArg or isinstance(argument, (*_POINTERS, _Data))
+    return not _address(argument) if known else None
+
+
 def _memory(argument: Any) -> tuple[Any, int, int] | None:
     """The object at the address of ``argument``, its address, and the offset into it.
 
@@ -403,7 +411,7 @@ def _memory(argument: Any) -> tuple[Any, int, int] | None:
     return (thing, start, offset) if _is_own(thing) and offset >= 0 else None
 
 
-def _ulong(argument: Any) -> int | None:
+def ulong_at(argument: Any) -> int | None:
     """The CK_ULONG that a pointer argument leads to, whatever object it is in."""
     found = None if argument is None else _memory(argument)
     data = b"" if found is None else _contents(found[0], found[2], ULONG)
@@ -815,7 +823,7 @@ def _why_not(name: str, args: tuple[Any, ...]) -> str:
 def _follow(name: str, args: tuple[Any, ...], is_plain: bool) -> None:
     """Remember what later calls in the same session need."""
     if name == "C_OpenSession":
-        handle, flags = _ulong(args[4]), _number(args[1])
+        handle, flags = ulong_at(args[4]), _number(args[1])
         if flags is None or flags & CKF_ASYNC_SESSION:
             _state.asynchronous.add(handle)  # None: then it can be any session
         elif handle is not None:
@@ -923,7 +931,7 @@ class _Call:
         argument, given = self.args[place], self.args[length]
         if argument is None:
             return
-        count = _ulong(given) if by_pointer else _number(given)
+        count = ulong_at(given) if by_pointer else _number(given)
         if count is None:
             raise _NotPlainError("unknown length")
         declared, found = count * item, _memory(argument)
