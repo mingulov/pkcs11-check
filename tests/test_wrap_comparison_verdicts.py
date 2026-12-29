@@ -37,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKG_MGF1_SHA256,
+    CKM_AES_CBC,
     CKM_AES_CBC_PAD,
     CKM_AES_CCM,
     CKM_AES_CTR,
@@ -99,6 +100,7 @@ class _Module:
         self.bugs = frozenset(bugs)
         self.opened = b""
         self.key = _rsa_key()
+        self.fills = False
 
     def _aead(self, packed: Any, opens: bool = False) -> tuple[Any, bytes]:
         gcm = packed.ck.mechanism == CKM_AES_GCM
@@ -193,7 +195,8 @@ class _Module:
     ) -> int:
         self._refuse("C_UnwrapKey")
         packed, size = given["mech_param"], given["attrs"].get(CKA_VALUE_LEN)
-        assert (size is not None) == (mechanism == CKM_RSA_X_509)
+        zeros = mechanism in (CKM_AES_ECB, CKM_AES_CBC) and self.fills
+        assert (size is not None) == (mechanism == CKM_RSA_X_509 or zeros)
         private = given["attrs"][CKA_CLASS] == CKO_PRIVATE_KEY
         hybrid = mechanism == CKM_RSA_AES_KEY_WRAP
         assert hybrid or not private
@@ -225,7 +228,7 @@ class _Module:
             return bytes(aead.decrypt(iv, blob, None))
         cipher = self._cipher(packed).decryptor()
         value = cipher.update(blob) + cipher.finalize()
-        return value[: -value[-1]] if mechanism == CKM_AES_CBC_PAD else value
+        return value[: -value[-1]] if mechanism == CKM_AES_CBC_PAD else value[:size]
 
     def _refuse(self, function: str) -> None:
         if "refuses" in self.bugs:
@@ -261,9 +264,11 @@ def outcomes(monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[str, str]]:
         *bugs: str,
         cases: Any = (*_AES, *_RSA, _PRIVATE_KEY),
         value: bytes | None = _KEK,
+        host_key: bytes = _HOST_KEY,
     ) -> dict[str, str]:
         module = _Module(*bugs)
-        keys = WrapKeys(_WRAPPING, value, _ORDINARY, _VALUE, _HOST_KEY)
+        module.fills = len(host_key) % 16 != 0
+        keys = WrapKeys(_WRAPPING, value, _ORDINARY, _VALUE, host_key)
         store: Any = SimpleNamespace(keys=lambda _rs: keys)
         for name, stand_in in {
             "wrap_key": module.wrap,
@@ -314,6 +319,16 @@ def _all(outcome: str, cases: Any = (*_AES, *_RSA, _PRIVATE_KEY)) -> dict[str, s
 def test_a_right_module_passes(outcomes: Any) -> None:
     assert outcomes() == _all("pass")
     assert get_notes() == []
+
+
+@pytest.mark.parametrize("size", [16, 24, 32])
+def test_a_key_that_zeros_make_longer_is_opened_with_its_length(outcomes: Any, size: int) -> None:
+    """ECB and CBC wrap 24 bytes as 32, and those are a valid AES key too."""
+    cases = [case for case in _AES if case.name != "AES_CTS"]
+    found = outcomes(cases=cases, host_key=bytes(range(0x30, 0x30 + size)))
+    assert {name: end for name, end in found.items() if name.endswith("unwrap")} == {
+        f"{case.name} unwrap": "pass" for case in cases
+    }
 
 
 def test_a_module_that_only_agrees_with_itself_fails(outcomes: Any) -> None:

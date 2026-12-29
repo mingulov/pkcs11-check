@@ -331,14 +331,19 @@ class TestAes:
         keys = wrap_keys.keys(rs)
         value, iv = keys.host_key, _new_iv(case.iv_size)
         _skip_if_more_than_a_block(case, len(value))
-        blob = case.host(_known_wrapping_value(keys.wrapping_value), iv).seal(value)
+        host = case.host(_known_wrapping_value(keys.wrapping_value), iv)
+        blob = host.seal(value)
+        # Zeros make 24 bytes to 32, and those are an AES key too. Else the length is clear.
+        length = len(value) if _zeros_behind(host, len(value)) else None
         try:
             key = _with_aes(
                 case,
                 iv,
                 len(value),
                 "C_UnwrapKey",
-                lambda packed: _unwrap(rs, case.name, case.mechanism, keys.wrapping, blob, packed),
+                lambda packed: _unwrap(
+                    rs, case.name, case.mechanism, keys.wrapping, blob, packed, length
+                ),
             )
         except CkrAssertionError as exc:
             if claim_refusal_passes(exc, rs, probe_key=f"{case.name}:unwrap"):
@@ -672,6 +677,11 @@ def _unwrap(
     return key
 
 
+def _zeros_behind(host: _Host, size: int) -> int:
+    """How many zeros the mode puts behind a key of ``size`` bytes."""
+    return -size % _BLOCK if isinstance(host, _Mode) and host.fill == "zeros" else 0
+
+
 def _not_compared(function: str) -> None:
     note(
         f"{function} was not compared with another implementation: the module gives neither the "
@@ -691,7 +701,7 @@ def _check_wrapped(rs: Any, name: str, host: _Host, blob: bytes, ordinary: int, 
         in_front = isinstance(host, _RsaRaw)
         value = opened[-size:] if in_front else opened[:size]
         rest = opened[:-size] if in_front else opened[size:]
-        zeros = -size % _BLOCK if isinstance(host, _Mode) and host.fill == "zeros" else 0
+        zeros = _zeros_behind(host, size)
         if len(value) != size or any(rest) or (len(rest) != zeros and not in_front):
             wrong = f"it gets {len(opened)} bytes that are not the key of {size} bytes"
         elif (compared := value_or_cipher(rs, ordinary, value)) is None:

@@ -27,7 +27,7 @@ session and, when the env var is set, logs in as ``CKU_USER`` -- exactly as the 
 child did (which already read the PIN from the env, never embedding it in the script).
 
 Output protocol, one marker a line; ``<rv>`` is ``OK`` or ``0x{rv:08x}``:
-  ``SKIP:C_DigestInit=0x{rv:08x}``  -- module rejected the initial DigestInit (capability gap)
+  ``INIT:0x{rv:08x}``  -- the module refused the first C_DigestInit
   ``BEFORE:<rv>``                   -- the first C_DigestUpdate failed; no cancel was tried
   ``CANCEL:NOT_AVAILABLE``          -- C_SessionCancel absent from the negotiated function list
   ``CANCEL:NOT_SUPPORTED``          -- C_SessionCancel returned CKR_FUNCTION_NOT_SUPPORTED
@@ -238,7 +238,7 @@ def _cancel_after_digest_init(ctx: RawCtypesContext, extra: dict[str, Any]) -> N
     mech = CK_MECHANISM(CKM_SHA256, None, 0)
     rv = raw.C_DigestInit(sh, pointer(mech))
     if rv != CKR_OK:
-        print(f"SKIP:C_DigestInit=0x{rv:08x}")
+        _say("INIT", rv)
         _teardown(raw, sh)
         return
 

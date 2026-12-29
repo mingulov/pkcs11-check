@@ -29,6 +29,7 @@ from pkcs11_check.classification import (
     record_as,
 )
 from pkcs11_check.fixtures import RawSession
+from pkcs11_check.raw.pack_mechanisms import mech_eddsa
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     sign_single,
@@ -40,9 +41,8 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VERIFY,
     CKF_SIGN,
-    CKK_EC,
-    CKK_EC_EDWARDS,
     CKM,
+    CKM_EDDSA,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -57,6 +57,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._announced_sizes import NOT_ANNOUNCED, outside
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._ec_signature_answers import ED448, judge_signature, key_type_of
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import (
@@ -86,12 +87,6 @@ from pkcs11_check.testcases.mechanism_helpers import (
     make_mech_param_or_skip,
 )
 from pkcs11_check.testcases.mechanism_registry import MechConfig
-
-# DER-encoded OIDs for Edwards curves
-_EDWARDS_OID_PREFIXES = (
-    b"\x06\x03\x2b\x65\x70",  # Ed25519 (1.3.101.112)
-    b"\x06\x03\x2b\x65\x71",  # Ed448 (1.3.101.113)
-)
 
 # KAT key-import reject classification (import-skip audit A9). The merged tuple is
 # SPLIT (Batch 3b) the way Batch 2 split the EC public-key tuples: a
@@ -433,7 +428,6 @@ def _run_asymmetric_sign_kat(
     | Literal[
         True,
         "compared",
-        "smoke_only",
         "not_checked",
         "policy_refused_init",
         "policy_refused_unknown",
@@ -444,20 +438,18 @@ def _run_asymmetric_sign_kat(
         "mismatch",
     ]
 ):
-    """Import an asymmetric key from a KAT vector and sign/verify.
+    """Import an RSA key from a KAT vector and sign/verify.
 
     RSA PKCS#1 v1.5 (verify_only=False): sign with private key, compare bytes.
     RSA-PSS (verify_only=True): verify the stored sig with the imported
       public key (n, e available in vector).
-    EC/Edwards: sign-only smoke -- the vector carries no public point, so the
-      stored signature cannot be checked; the caller must not count this as
-      a known-answer pass. Public Verify notes a refused Init separately from
-    a terminal refusal whose session cleanup was only best-effort.
+    EC/Edwards: see `_run_ec_sign_kat`.
+    Public Verify notes a refused Init separately from a terminal refusal whose
+    session cleanup was only best-effort.
 
-    The legacy asymmetric signing/smoke path returns True on a sanctioned
-    policy refusal, without certifying an answer or the operation's phase.
-    Other results distinguish a comparison, an unverified smoke operation,
-    and a row for which a comparison could not run.
+    The signing path returns True on a sanctioned policy refusal, without
+    certifying an answer or the operation's phase. Other results distinguish a
+    comparison and a row for which a comparison could not run.
     """
     from pkcs11_check.testcases.mechanism_helpers import build_params_from_vector
 
@@ -598,46 +590,92 @@ def _run_asymmetric_sign_kat(
             destroy_quietly(rs.raw, rs.sh, priv_key)
         return "compared"
 
-    if "ec_private_scalar_hex" in vec:
-        # EC/Edwards: provision private key for signing smoke only; the vector
-        # has no public point, so the stored signature is not reference-checked.
-        # Routes through provision_ec_private_key (create or unwrap depending on module).
-        ec_params = bytes.fromhex(vec["ec_params_hex"])
-        ec_key_type = CKK_EC_EDWARDS if ec_params.startswith(_EDWARDS_OID_PREFIXES) else CKK_EC
-        try:
-            priv_key = provision_ec_private_key(
-                rs,
-                p11_config,
-                ec_params=ec_params,
-                value=bytes.fromhex(vec["ec_private_scalar_hex"]),
-                key_type=ec_key_type,
-                attrs={CKA_SIGN: True, CKA_TOKEN: False},
-                label="mech-sign EC KAT",
-            )
-        except AssertionError as exc:
-            _xfail_ec_kat_import_not_operational(exc, entry, "EC private key")
-        try:
-            # Sign to confirm the key + mechanism work; we cannot verify the stored
-            # sig because we have no public key object (scalar only in vector).
-            try:
-                sig = sign_single(
-                    rs.raw,
-                    rs.sh,
-                    priv_key,
-                    CKM(entry.mech_id),
-                    input_data,
-                    mech_param=mech_param,
-                )
-            except AssertionError as exc:
-                if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:kat-sign"):
-                    return True
-            assert len(sig) > 0, f"KAT sign returned empty signature for {vec.get('id', '?')}"
-        finally:
-            destroy_quietly(rs.raw, rs.sh, priv_key)
-        return "smoke_only"
-
     # Unrecognised vector schema: no known answer was compared.
     return "not_checked"
+
+
+def _sign_with_ec_kat_key(
+    rs: RawSession, entry: MechEntry, key: int, ec_params: bytes, data: bytes, mech_param: Any
+) -> bytes:
+    """Sign, for Ed448 with the parameter that the standard requires.
+
+    PKCS#11 v3.2, table "Mapping to RFC 8032 Signature Schemes": Ed448 needs CK_EDDSA_PARAMS. A
+    curve that is named as in RFC 8410 gives the scheme alone, so a module may want no parameter.
+    """
+    forms = [mech_param]
+    if ec_params == ED448:
+        forms = [mech_eddsa(CKM_EDDSA), None]
+    refused: CkrAssertionError | None = None
+    for form in forms:
+        try:
+            return sign_single(rs.raw, rs.sh, key, CKM(entry.mech_id), data, mech_param=form)
+        except CkrAssertionError as exc:
+            about_parameter = exc.rv in (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
+            if exc.operation != "C_SignInit" or not about_parameter:
+                raise
+            refused = refused or exc
+    assert refused is not None
+    raise refused
+
+
+def _run_ec_sign_kat(
+    rs: RawSession,
+    entry: MechEntry,
+    config: MechConfig,
+    vec: dict[str, Any],
+    p11_config: Any,
+    curves: dict[bytes, AssertionError | None],
+) -> Literal[True, "compared", "not_checked", "no_curve", "host_cannot_check"]:
+    """Sign with the private key of a vector and check the signature here.
+
+    ``curves`` has the refusal of each curve that the module does not have, and None for one that
+    it took. A module that took one can import EC keys. If it then calls another curve an invalid
+    value, only that curve is missing, which is no fault. Returns True for a refusal by the policy
+    of the token.
+    """
+    if config.param_recipe is None:
+        pytest.skip(f"No param_recipe configured for {entry.mech_name}")
+    mech_param = build_params_from_vector(entry.mech_id, config.param_recipe, vec)
+    if mech_param == "SKIP":
+        return "not_checked"
+    ec_params = bytes.fromhex(vec["ec_params_hex"])
+    if curves.get(ec_params) is not None:
+        return "no_curve"
+    try:
+        key = provision_ec_private_key(
+            rs,
+            p11_config,
+            ec_params=ec_params,
+            value=bytes.fromhex(vec["ec_private_scalar_hex"]),
+            key_type=key_type_of(ec_params),
+            attrs={CKA_SIGN: True, CKA_TOKEN: False},
+            label="mech-sign EC KAT",
+        )
+    except AssertionError as exc:
+        no_curve: tuple[int, ...] = _KAT_EC_CURVE_UNSUPPORTED_RVS
+        if None in curves.values() and ec_params not in curves:
+            no_curve = (*no_curve, CKR_ATTRIBUTE_VALUE_INVALID)
+        if is_known_error(exc, no_curve):
+            curves[ec_params] = exc
+            return "no_curve"
+        _xfail_ec_kat_import_not_operational(exc, entry, "EC private key")
+        raise
+    curves[ec_params] = None
+    try:
+        data = bytes.fromhex(vec["input_hex"])
+        signature = _sign_with_ec_kat_key(rs, entry, key, ec_params, data, mech_param)
+    except AssertionError as exc:
+        return claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:kat-sign")
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
+    checked = judge_signature(
+        vec,
+        signature,
+        mechanism=int(entry.mech_id),
+        label=f"{entry.mech_name}:KAT sign",
+        source=config.vector_file,
+    )
+    return "compared" if checked else "host_cannot_check"
 
 
 class TestMechSignKAT:
@@ -649,7 +687,10 @@ class TestMechSignKAT:
         mech_sign_entry: MechEntry,
         p11_config: Any,
     ) -> None:
-        """Compare a known-answer signing or stored public verification vector."""
+        """Compare a known-answer signing or stored public verification vector.
+
+        A curve that the module does not have is left out, if another one was compared.
+        """
         rs = p11_module_session
         entry = mech_sign_entry
         config = entry.config
@@ -668,7 +709,8 @@ class TestMechSignKAT:
 
         selected = 0
         oracle_rows = 0
-        smoke_rows = 0
+        host_cannot_check = 0
+        curves: dict[bytes, AssertionError | None] = {}
         # A token may offer a MAC for C_Verify only: then that function gets the answer.
         signs = bool(int(entry.flags) & int(CKF_SIGN))
         starts, checks = ("C_SignInit", "C_Sign") if signs else ("C_VerifyInit", "C_Verify")
@@ -702,12 +744,16 @@ class TestMechSignKAT:
                 selected += 1
             if vec.get("key_type") == "asymmetric":
                 outcome = (
-                    _run_asymmetric_sign_kat(rs, entry, config, vec, p11_config, deferred=findings)
+                    _run_ec_sign_kat(rs, entry, config, vec, p11_config, curves)
+                    if "ec_private_scalar_hex" in vec
+                    else _run_asymmetric_sign_kat(
+                        rs, entry, config, vec, p11_config, deferred=findings
+                    )
                     if i in public_rows
                     else _run_asymmetric_sign_kat(rs, entry, config, vec, p11_config)
                 )
                 if outcome is True:
-                    # Legacy sign/smoke helper did not certify the operation
+                    # The signing helper did not certify the operation
                     # stage or an answer for this row. Do not claim full coverage.
                     remaining = ", ".join(str(row.get("id", "?")) for row in rows[i + 1 :])
                     suffix = f"; not run: {remaining}" if remaining else ""
@@ -743,8 +789,8 @@ class TestMechSignKAT:
                         vector_id,
                         "checked" if outcome == "compared" else "unusable parameters or fixture",
                     )
-                if outcome == "smoke_only":
-                    smoke_rows += 1
+                if outcome == "host_cannot_check":
+                    host_cannot_check += 1
                 elif outcome == "compared":
                     oracle_rows += 1
                 continue
@@ -876,12 +922,14 @@ class TestMechSignKAT:
             if missing is not None:
                 skip_missing(text, missing)
             pytest.skip(text)
-        if smoke_rows > 0 and oracle_rows == 0:
+        if host_cannot_check and oracle_rows == 0:
             pytest.skip(
-                f"{entry.mech_name}: {smoke_rows} signing smoke operations "
-                f"executed with no known answer reference check "
-                f"(file {config.vector_file}); stored signatures unverified"
+                f"{entry.mech_name}: this computer cannot check the {host_cannot_check} signatures "
+                f"that were made (file {config.vector_file})"
             )
+        refused_curves = [refusal for refusal in curves.values() if refusal is not None]
+        if refused_curves and oracle_rows == 0:
+            _xfail_ec_kat_import_not_operational(refused_curves[0], entry, "EC private key")
         if oracle_rows == 0:
             pytest.skip(
                 f"{entry.mech_name}: no comparison executed with usable KAT parameters "

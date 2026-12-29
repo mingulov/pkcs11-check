@@ -53,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_ARGUMENTS_BAD,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
     CKR_OPERATION_CANCEL_FAILED,
@@ -874,9 +875,6 @@ def _cancel_probe_markers(p11_config: Any, *, cancel_flags: int) -> dict[str, in
         context="C_DigestInit/C_SessionCancel subprocess",
     )
 
-    if "SKIP:" in stdout:
-        pytest.skip(f"C_DigestInit not supported: {stdout}")
-
     if "CANCEL:NOT_AVAILABLE" in stdout:
         pytest.skip(
             "C_SessionCancel not available in module function list - "
@@ -898,6 +896,16 @@ def _cancel_probe_markers(p11_config: Any, *, cancel_flags: int) -> dict[str, in
         except ValueError as exc:
             raise AssertionError(f"Malformed cancel probe result: {part!r}") from exc
 
+    if "INIT" in markers:
+        if markers["INIT"] in (CKR_FUNCTION_NOT_SUPPORTED, CKR_MECHANISM_INVALID):
+            pytest.skip(f"C_DigestInit not supported: {ckr_name(markers['INIT'])}")
+        classify_negative_rv(
+            markers["INIT"],
+            (),
+            label="C_DigestInit before C_SessionCancel",
+            operation="C_DigestInit",
+            mechanism="CKM_SHA256",
+        )
     if "BEFORE" in markers:
         classify_negative_rv(
             markers["BEFORE"],
@@ -913,7 +921,7 @@ def _cancel_probe_markers(p11_config: Any, *, cancel_flags: int) -> dict[str, in
 
 
 _CANCEL_MARKERS = frozenset(
-    {"BEFORE", "CANCEL", "UPDATE", "REDIGEST", "MORE", "FINAL", "RESULT", "CONTROL"}
+    {"INIT", "BEFORE", "CANCEL", "UPDATE", "REDIGEST", "MORE", "FINAL", "RESULT", "CONTROL"}
 )
 
 

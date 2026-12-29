@@ -46,6 +46,7 @@ class _Module:
 
         monkeypatch.setattr(subject, "create_object", lambda *_a, **_k: _CREATED)
         monkeypatch.setattr(subject, "gen_aes_key_or_xfail", lambda *_a, **_k: _CREATED)
+        monkeypatch.setattr(subject, "make_hkdf_base", lambda *_a, **_k: _CREATED)
         monkeypatch.setattr(subject, "find_objects", find)
         monkeypatch.setattr(subject, change, refuse)
         monkeypatch.setattr(

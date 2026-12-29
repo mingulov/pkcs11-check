@@ -44,10 +44,8 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKM_SHA512,
     CKO_SECRET_KEY,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_DATA_LEN_RANGE,
-    CKR_KEY_SIZE_RANGE,
 )
+from pkcs11_check.testcases._known_answers import HKDF_TOO_LONG_RVS
 from pkcs11_check.testcases.conftest import classify_negative_rv, import_secret_key_negotiated
 
 pytestmark = pytest.mark.security
@@ -69,13 +67,6 @@ def hkdf_max_output(hash_len: int) -> int:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
-# Expected spec-correct rejection codes for an over-cap CKA_VALUE_LEN request.
-_OVER_CAP_REJECT_RVS = (
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_KEY_SIZE_RANGE,
-    CKR_DATA_LEN_RANGE,
-)
 
 
 def _import_ikm(rs: Any, size: int) -> int:
@@ -175,7 +166,7 @@ class TestHKDFOutputCap:
                 raise
             classify_negative_rv(
                 rv,
-                _OVER_CAP_REJECT_RVS,
+                HKDF_TOO_LONG_RVS,
                 label=(
                     f"HKDF-Expand ({hash_name}) rejects output > 255*HashLen"
                     f" (RFC 5869 §2.3): requested {over_len}, cap {255 * hlen}"

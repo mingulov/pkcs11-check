@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import subprocess
 import sys
@@ -91,7 +92,8 @@ def _recording_session(
     def digest(_raw: Any, session: int, _mechanism: int, data: bytes) -> bytes:
         assert data == b"stateful test"
         events.append(("digest", session))
-        return bytes(31 if mode == "bad-digest" else 32)
+        right = hashlib.sha256(data).digest()
+        return right[:-1] if mode == "bad-digest" else right
 
     monkeypatch.setattr(stateful, "digest_single", digest)
     return rs, ledger, events
@@ -103,7 +105,7 @@ def test_stateful_lifecycle_and_digest_do_not_depend_on_rng(
 ) -> None:
     rs, ledger, events = _recording_session(monkeypatch, mode)
     if mode == "bad-digest":
-        with pytest.raises(AssertionError):
+        with pytest.raises(pytest.fail.Exception, match="CKM_SHA256"):
             stateful.test_generate_use_destroy_cycle(rs)
     else:
         stateful.test_generate_use_destroy_cycle(rs)

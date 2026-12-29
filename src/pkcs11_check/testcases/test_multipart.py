@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._usable_sizes import rsa_len
@@ -127,16 +128,15 @@ class TestMultiPartDigest:
         assert d1 != d2
 
     def test_sha512_output_size(self, p11_raw_session: Any) -> None:
-        """SHA-512 of large data produces 64-byte output."""
+        """SHA-512 of large data."""
         rs = p11_raw_session
         data = b"test data " * 1000
-        result = large_request(
-            lambda size: _digest_or_xfail(rs, CKM_SHA512, "SHA512", data[:size]),
-            len(data),
-            "C_Digest",
-            mechanism=CKM_SHA512,
-        )
-        assert len(result) == 64
+
+        def digest_of(size: int) -> None:
+            digest = _digest_or_xfail(rs, CKM_SHA512, "SHA512", data[:size])
+            require_digest(digest, data[:size], CKM_SHA512)
+
+        large_request(digest_of, len(data), "C_Digest", mechanism=CKM_SHA512)
 
 
 class TestMultiPartEncrypt:

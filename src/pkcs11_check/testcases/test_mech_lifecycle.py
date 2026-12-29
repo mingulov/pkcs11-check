@@ -91,6 +91,7 @@ from pkcs11_check.testcases._ec_export import (
     select_ecdh_point_form,
 )
 from pkcs11_check.testcases._genuine_data import require_verified, valid_key_inside
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._usable_sizes import aes_len
 from pkcs11_check.testcases.conftest import (
@@ -504,7 +505,7 @@ class TestDigestThenEncrypt:
         try:
             plaintext = b"lifecycle test input for digest"
             digest = digest_single(rs.raw, rs.sh, CKM_SHA256, plaintext)
-            assert len(digest) == 32, f"SHA-256 digest length {len(digest)} != 32"
+            require_digest(digest, plaintext)
 
             key = gen_aes_key_or_xfail(
                 rs,

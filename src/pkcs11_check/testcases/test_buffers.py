@@ -50,6 +50,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._named_length import judge_named_length, note_longer_than_exact
 from pkcs11_check.testcases._size_limit import large_request
@@ -195,47 +196,46 @@ class TestDigestBufferSizes:
         rs = p11_raw_session
         _require_sha256(rs)
         digest = digest_single(rs.raw, rs.sh, CKM_SHA256, b"")
-        assert len(digest) == 32
+        require_digest(digest, b"")
 
     def test_single_byte(self, p11_raw_session: Any) -> None:
         """SHA-256 of single byte."""
         rs = p11_raw_session
         _require_sha256(rs)
         digest = digest_single(rs.raw, rs.sh, CKM_SHA256, b"\x00")
-        assert len(digest) == 32
+        require_digest(digest, b"\x00")
 
     def test_exactly_block_size(self, p11_raw_session: Any) -> None:
         """SHA-256 of exactly one SHA-256 block (64 bytes)."""
         rs = p11_raw_session
         _require_sha256(rs)
         digest = digest_single(rs.raw, rs.sh, CKM_SHA256, b"A" * 64)
-        assert len(digest) == 32
+        require_digest(digest, b"A" * 64)
 
     def test_block_boundary_minus_one(self, p11_raw_session: Any) -> None:
         """SHA-256 of 63 bytes (one less than block size)."""
         rs = p11_raw_session
         _require_sha256(rs)
         digest = digest_single(rs.raw, rs.sh, CKM_SHA256, b"B" * 63)
-        assert len(digest) == 32
+        require_digest(digest, b"B" * 63)
 
     def test_block_boundary_plus_one(self, p11_raw_session: Any) -> None:
         """SHA-256 of 65 bytes (one more than block size)."""
         rs = p11_raw_session
         _require_sha256(rs)
         digest = digest_single(rs.raw, rs.sh, CKM_SHA256, b"C" * 65)
-        assert len(digest) == 32
+        require_digest(digest, b"C" * 65)
 
     def test_large_input(self, p11_raw_session: Any) -> None:
         """SHA-256 of 1MB input."""
         rs = p11_raw_session
         _require_sha256(rs)
-        digest = large_request(
-            lambda size: digest_single(rs.raw, rs.sh, CKM_SHA256, b"D" * size),
-            1024 * 1024,
-            "C_Digest",
-            mechanism=CKM_SHA256,
-        )
-        assert len(digest) == 32
+
+        def digest_of(size: int) -> None:
+            data = b"D" * size
+            require_digest(digest_single(rs.raw, rs.sh, CKM_SHA256, data), data)
+
+        large_request(digest_of, 1024 * 1024, "C_Digest", mechanism=CKM_SHA256)
 
 
 class TestSignBufferSizes:

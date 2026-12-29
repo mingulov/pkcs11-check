@@ -226,6 +226,26 @@ def _require_no_operation(rv: int, function: str, scheme: Scheme, after: str) ->
     )
 
 
+def _judge_made(
+    signer: Signer,
+    scheme: Scheme,
+    operation: str,
+    made: list[tuple[bytes, bytes, str]],
+    refused: tuple[int, str, str] | None,
+    ended: int,
+) -> None:
+    """Judge the signatures of one operation first, then the answer that ``refused`` another one."""
+    for data, signature, what in made:
+        signer.require_genuine(scheme, data, signature, operation, what)
+    if refused is not None:
+        rv, function, what = refused
+        step_accepted(signer.rs, rv, function, scheme.mechanism, what)
+    else:
+        step_accepted(signer.rs, ended, "C_MessageSignFinal", scheme.mechanism, "the end")
+    for data, signature, what in made:
+        signer.judge_parameters(scheme, data, signature, operation, what)
+
+
 #: The message of `MESSAGES`, whose signature is given, and another one of the same size.
 _OTHER_DATA = "a genuine signature of another message"
 _OTHER_PART = "a genuine signature of a message with another second part"
@@ -245,6 +265,7 @@ class TestMessageSignatures:
         _require_functions(rs, "C_SignMessage", "C_MessageSignFinal")
         scheme = _start(signer, "C_MessageSignInit", schemes)
         made = []
+        refused = None
         try:
             for number, data in enumerate(MESSAGES, 1):
                 what = f"signature {number} of one operation"
@@ -252,14 +273,13 @@ class TestMessageSignatures:
                 rv, signature = _sign_message(rs, data, room)
                 if _started_with_login(signer, scheme, rv):
                     rv, signature = _sign_message(rs, data, room)
-                if not step_accepted(rs, rv, "C_SignMessage", scheme.mechanism, what):
-                    return
+                if rv != CKR_OK:
+                    refused = rv, "C_SignMessage", what
+                    break
                 made.append((data, signature, what))
         finally:
             ended = end_message(rs.raw, rs.sh, "C_MessageSignFinal")
-        for data, signature, what in made:
-            signer.require_genuine(scheme, data, signature, "C_SignMessage", what)
-        step_accepted(rs, ended, "C_MessageSignFinal", scheme.mechanism, "the end")
+        _judge_made(signer, scheme, "C_SignMessage", made, refused, ended)
 
     @pytest.mark.needs_function("C_MessageSignInit")
     @_each_family
@@ -275,6 +295,7 @@ class TestMessageSignatures:
         _require_functions(rs, "C_SignMessageBegin", "C_SignMessageNext", "C_MessageSignFinal")
         scheme = _start(signer, "C_MessageSignInit", schemes)
         made = []
+        refused = None
         try:
             for number, data in enumerate(MESSAGES[:2], 1):
                 what = f"signature {number} of one operation, of a message in parts"
@@ -282,14 +303,13 @@ class TestMessageSignatures:
                 function, rv, signature = _sign_message_in_parts(rs, data, room)
                 if _started_with_login(signer, scheme, rv):
                     function, rv, signature = _sign_message_in_parts(rs, data, room)
-                if not step_accepted(rs, rv, function, scheme.mechanism, what):
-                    return
+                if rv != CKR_OK:
+                    refused = rv, function, what
+                    break
                 made.append((data, signature, what))
         finally:
             ended = end_message(rs.raw, rs.sh, "C_MessageSignFinal")
-        for data, signature, what in made:
-            signer.require_genuine(scheme, data, signature, "C_SignMessageNext", what)
-        step_accepted(rs, ended, "C_MessageSignFinal", scheme.mechanism, "the end")
+        _judge_made(signer, scheme, "C_SignMessageNext", made, refused, ended)
 
     @pytest.mark.needs_function("C_MessageVerifyInit")
     @_each_family

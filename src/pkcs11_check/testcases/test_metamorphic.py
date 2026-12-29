@@ -54,6 +54,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._signature_policy import (
     require_rejected,
@@ -385,14 +386,13 @@ class TestDigestProperties:
         """SHA-256 always produces 32 bytes regardless of input size."""
         rs = p11_raw_session
         skip_unless_mechanism(rs, "SHA256")
+
+        def digest_of(size: int) -> None:
+            data = b"X" * size
+            require_digest(digest_single(rs.raw, rs.sh, CKM_SHA256, data), data)
+
         for size in [0, 1, 16, 64, 1024, 10000]:
-            d = large_request(
-                lambda length: digest_single(rs.raw, rs.sh, CKM_SHA256, b"X" * length),
-                size,
-                "C_Digest",
-                mechanism=CKM_SHA256,
-            )
-            assert len(d) == 32
+            large_request(digest_of, size, "C_Digest", mechanism=CKM_SHA256)
 
     def test_sha_family_different_outputs(self, p11_raw_session: Any) -> None:
         """Different SHA variants produce different outputs for same input."""
