@@ -204,7 +204,7 @@ The calls are made in a process of their own. With the default `--timeout` of 18
 
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|
-| `unload_module` | `P11TEST_UNLOAD_MODULE` | `true` | env > TOML | Each test process takes the module out of memory after its last test and `C_Finalize`, as a program with plug-ins does. See [The module leaves the memory](file-isolation.md#the-module-leaves-the-memory). |
+| `unload_module` | `P11TEST_UNLOAD_MODULE` | `true` | env > TOML | Each test process, and each other process that loads the module, takes it out of memory at its end, after `C_Finalize`, as a program with plug-ins does. See [The module leaves the memory](file-isolation.md#the-module-leaves-the-memory). |
 
 ## Output and diagnostics
 

@@ -19,6 +19,7 @@ from pkcs11_check.cli.info_cmd import (
     _local_text,
     _progress,
     _run_isolated,
+    tell_of_the_end,
 )
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.config_layers import load_config
@@ -33,6 +34,7 @@ from pkcs11_check.core.leftovers import (
     look_on_token,
 )
 from pkcs11_check.core.loader import load_module
+from pkcs11_check.core.module_end import to_close
 from pkcs11_check.core.target_binding import WrongSlotError, choose_slot
 from pkcs11_check.core.time_factor import use_time_factor
 from pkcs11_check.raw.bootstrap import slot_positions
@@ -45,14 +47,12 @@ def _look(
     module: str, interface: str, slot: int, uri: str | None, pin: bytes | None, how: dict[str, Any]
 ) -> Leftovers | str:
     """Runs in a process of its own. A text says that the token did not take the PIN."""
-    raw = load_module(Path(module), interface=interface).raw
+    raw = to_close(load_module(Path(module), interface=interface)).raw
     try:
         _, slot_id = choose_slot(raw, slot_positions(raw), slot, uri)
         return look_on_token(raw, slot_id, pin, tell=partial(_progress, "found"), **how)
     except LoginRefusedError as exc:
         return str(exc)
-    finally:
-        raw.C_Finalize(None)
 
 
 def _show(each: Leftover) -> None:
@@ -110,6 +110,7 @@ def cleanup_command(
             _show(each)
 
     how = {"prefix": label_prefix, "remove": remove}
+    faults: list[str] = []
     try:
         result = _run_isolated(
             _look,
@@ -122,6 +123,7 @@ def cleanup_command(
             timeout=timeout,
             observe=show,
             secrets=secret_values(os.environ, {"pin": secret and secret.decode()}),
+            ended=faults.append,
         )
     except WrongSlotError as exc:
         raise _fail(str(exc), 2) from None
@@ -151,7 +153,8 @@ def cleanup_command(
         console.print("No PIN was given, so private objects are not in this list.")
     if result.found and not remove:
         console.print("Nothing was removed. --remove destroys the listed objects.")
-    if result.not_read:
+    tell_of_the_end(faults)
+    if result.not_read or faults:
         raise typer.Exit(code=3)
     if remove and count[State.REMOVED] != len(result.found):
         raise typer.Exit(code=1)

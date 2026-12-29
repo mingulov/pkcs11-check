@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core import module_end
 from pkcs11_check.core.call_counters import (
     CounterPersistenceError,
     counted_bucket,
@@ -120,7 +121,7 @@ def collect_library_info(module_path: str | Path, *, interface: str = "auto") ->
     harness reason, mirroring the census probe.
     """
     try:
-        p11 = load_module(Path(module_path), interface=interface)
+        p11 = module_end.to_close(load_module(Path(module_path), interface=interface))
     except CounterPersistenceError as exc:
         return {
             "status": "error",
@@ -185,6 +186,8 @@ class MetadataResult:
     # exit without output, nonzero exit). The CLI warns on every error
     # reason except the census-owned load/query pair (CX7a).
     reason: str | None = None
+    # What the module did wrong after this answer was saved, as in a CapabilityManifest.
+    died_at_end: str | None = None
 
 
 class _OutputError(ValueError):
@@ -274,7 +277,8 @@ def run_metadata_child(
         "--output",
         str(output_path),
     ]
-    process = subprocess.Popen(cmd, env=preflight_child_env(counters))
+    env = preflight_child_env(counters) | module_end.end_environment(output_path)
+    process = subprocess.Popen(cmd, env=env)
     raw_pid = getattr(process, "pid", None)
     child_pid = raw_pid if isinstance(raw_pid, int) else None
     observed_exit = False
@@ -299,72 +303,81 @@ def run_metadata_child(
             exit_observed=observed_exit,
         )
 
+    timed_out = abandoned = False
+    returncode: int | None
     try:
         try:
             returncode = process.wait(timeout=stretched(timeout))
             observed_exit = True
         except subprocess.TimeoutExpired:
-            killed_rc, abandoned = _kill_and_reap(process, post_kill_wait)
+            timed_out = True
+            returncode, abandoned = _kill_and_reap(process, post_kill_wait)
             observed_exit = not abandoned
-            observation = build_process_observation(
-                str(module), METADATA_PHASE, 0, killed_rc, timed_out=True
-            )
-            _retain("timeout", None, returncode=killed_rc, timed_out=True)
-            return MetadataResult(
-                status="timeout",
-                observation=dict(observation),
-                abandoned=abandoned,
-            )
     except BaseException:
         try:
             _, reap_abandoned = _kill_and_reap(process, post_kill_wait)
             observed_exit = not reap_abandoned
         except BaseException:
             pass
+        module_end.take_end(output_path, None, timeout)
         _retain("aborted", None, returncode=None, timed_out=False)
         raise
 
-    if returncode == 0 and output_path.exists():
+    end = module_end.take_end(output_path, None if timed_out else returncode, stretched(timeout))
+    # With a step the child had saved its answer. Without a text something else killed it.
+    saved = end.step is not None and end.text is not None
+    if timed_out and not saved:
+        observation = build_process_observation(
+            str(module), METADATA_PHASE, 0, returncode, timed_out=True
+        )
+        _retain("timeout", None, returncode=returncode, timed_out=True)
+        return MetadataResult(
+            status="timeout",
+            observation=dict(observation),
+            abandoned=abandoned,
+        )
+
+    if (returncode == 0 or saved) and output_path.exists():
         try:
             data = _read_child_output(output_path)
         except _OutputError as exc:
             # Exit-0 collection cannot prove never-entered, so it stays
             # loud even though the output itself is unusable.
-            _retain("error", None, returncode=returncode, timed_out=False)
+            _retain("error", None, returncode=returncode, timed_out=timed_out)
             return MetadataResult(status="error", error=str(exc), reason="metadata_output_unusable")
         child_status = data.get("status")
         if child_status == "ok":
             try:
                 info = {key: data[key] for key in _INFO_KEYS}
             except KeyError as exc:
-                _retain("error", None, returncode=returncode, timed_out=False)
+                _retain("error", None, returncode=returncode, timed_out=timed_out)
                 return MetadataResult(
                     status="error",
                     error=f"metadata output lacks {exc}",
                     reason="metadata_output_unusable",
                 )
             rv = data.get("rv")
-            _retain("ok", None, returncode=returncode, timed_out=False)
+            _retain("ok", None, returncode=returncode, timed_out=timed_out)
             ok_rv = rv if isinstance(rv, int) and not isinstance(rv, bool) else None
-            return MetadataResult(status="ok", info=info, rv=ok_rv)
+            return MetadataResult(status="ok", info=info, rv=ok_rv, died_at_end=end.text)
         if child_status == "non_ok":
             rv = data.get("rv")
             if not isinstance(rv, int) or isinstance(rv, bool):
-                _retain("error", None, returncode=returncode, timed_out=False)
+                _retain("error", None, returncode=returncode, timed_out=timed_out)
                 return MetadataResult(
                     status="error",
                     error="metadata non_ok lacks an int rv",
                     reason="metadata_output_unusable",
                 )
-            _retain("error", "c_get_info_non_ok", returncode=returncode, timed_out=False)
-            return MetadataResult(status="non_ok", rv=rv)
+            _retain("error", "c_get_info_non_ok", returncode=returncode, timed_out=timed_out)
+            return MetadataResult(status="non_ok", rv=rv, died_at_end=end.text)
         if child_status == "error":
             reason = data.get("reason")
             _retain(
                 "error",
                 reason if isinstance(reason, str) else None,
                 returncode=returncode,
-                timed_out=False,
+                timed_out=timed_out,
             )
             error = data.get("error")
             return MetadataResult(
@@ -372,7 +385,7 @@ def run_metadata_child(
                 error=error if isinstance(error, str) else "metadata child reported an error",
                 reason=reason if isinstance(reason, str) else None,
             )
-        _retain("error", None, returncode=returncode, timed_out=False)
+        _retain("error", None, returncode=returncode, timed_out=timed_out)
         return MetadataResult(
             status="error",
             error=f"unknown metadata status {child_status!r}",
@@ -414,6 +427,9 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     """CLI entry point for the helper subprocess."""
     args = _parse_args()
+    output_path = Path(args.output).absolute()  # before a module can change the folder
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    module_end.begin()
     payload = collect_library_info(Path(args.module), interface=args.interface)
     try:
         flush_counters()
@@ -425,9 +441,8 @@ def main() -> None:
             "error": f"call-counter persistence failed: {exc}",
             "reason": COUNTER_PERSISTENCE_REASON,
         }
-    output_path = Path(args.output)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    module_end.close()
 
 
 if __name__ == "__main__":

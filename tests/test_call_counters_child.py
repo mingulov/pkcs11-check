@@ -1031,6 +1031,7 @@ _COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "`info --compare-interfaces`: Exports._call records every exported function as a pair",
     ),
+    ("raw/_platform.py", "close_library"): (1, "the C library's dlclose; no PKCS#11 function"),
     ("raw/api.py", "RawPKCS11._load_from_lib"): (
         1,
         "loader: C_GetInterface/C_GetFunctionList recorded as pairs at the call site",

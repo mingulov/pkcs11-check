@@ -31,7 +31,7 @@ def info(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     )
     state = SimpleNamespace(raw=raw, progress=[])
 
-    def inline(fn: Any, *args: Any) -> Any:
+    def inline(fn: Any, *args: Any, **_more: Any) -> Any:
         return fn(*args)
 
     monkeypatch.setattr(info_cmd, "load_module", lambda *a, **k: module)
@@ -127,7 +127,7 @@ def test_transient_slot_id_uri_is_marked(info: Any) -> None:
 
 
 def test_interrupted_output_carries_no_uri(info: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    def interrupted(fn: Any, *args: Any) -> Any:
+    def interrupted(fn: Any, *args: Any, **_more: Any) -> Any:
         fn(*args)
         stream = info_cmd._InfoStream()
         for event in info.progress:

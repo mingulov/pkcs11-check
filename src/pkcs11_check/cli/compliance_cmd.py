@@ -13,7 +13,12 @@ from rich.markup import escape
 from rich.table import Table
 
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
-from pkcs11_check.cli.info_cmd import InfoQueryCrashError, InfoQueryError, _run_isolated
+from pkcs11_check.cli.info_cmd import (
+    InfoQueryCrashError,
+    InfoQueryError,
+    _run_isolated,
+    tell_of_the_end,
+)
 from pkcs11_check.compliance_report import (
     collect_compliance_module_probe,
     generate_report,
@@ -72,8 +77,11 @@ def compliance_report_command(
     # H-11: probe via info's spawn helper, like every sibling command. The
     # untrusted module is loaded only in the child; a segfault there is a
     # reported finding (exit 3), never a dead CLI process.
+    faults: list[str] = []
     try:
-        probe = _run_isolated(collect_compliance_module_probe, str(module), interface, slot)
+        probe = _run_isolated(
+            collect_compliance_module_probe, str(module), interface, slot, ended=faults.append
+        )
     except InfoQueryCrashError as exc:
         probe = unknown_module_probe(str(exc))
     except InfoQueryError as exc:
@@ -95,10 +103,13 @@ def compliance_report_command(
         typer.echo(json.dumps(report, indent=2))
     else:
         _print_summary(report)
+    tell_of_the_end(faults)
     if error := report["mechanisms_error"]:
         # The rest of the report stands, but nobody may read it as an answer of the module.
         typer.echo(f"Error: the mechanisms are not known: {error}", err=True)
         raise typer.Exit(code=2 if probe.get("slot_missing") else 3)
+    if faults:
+        raise typer.Exit(code=3)
 
 
 def _print_summary(report: dict[str, object]) -> None:

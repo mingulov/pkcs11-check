@@ -122,7 +122,7 @@ def test_info_prints_the_path_and_that_the_answer_is_incomplete(
     module = _module(tmp_path)
     slot = info_cmd.SlotInfo(0, "t", True, None, None, (), (("AES_GCM", "refused"),))
     info = info_cmd.ModuleInfo(str(module), "3.0", (), (slot,))
-    monkeypatch.setattr(info_cmd, "_run_isolated", lambda *args: info)
+    monkeypatch.setattr(info_cmd, "_run_isolated", lambda *args, **more: info)
     result = PlainCliRunner().invoke(app, ["info", "--module", str(module)])
     assert result.exit_code == 3
     assert _unwrapped(str(module)) in _unwrapped(result.output)

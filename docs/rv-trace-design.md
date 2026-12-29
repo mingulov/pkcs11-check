@@ -68,7 +68,10 @@ The RV trace is a fourth sibling of that family.
   {"i": <abs int>, "fn": "C_Decrypt", "mech": <u32|null>,
    "rv": <int>, "rv_name": "CKR_...",
    "mech_params": {"hashAlg": <id>, "mgf": <id>},  // optional: stacked params
-   "in_len": <int>, "out_len": <int>}              // optional: byte lengths
+   "in_len": <int>,                                // optional: byte length
+   "out_form": "query"|"buffer",                   // optional: what the caller offered
+   "out_cap": <int|null>,                          // optional: size of that buffer
+   "out_len": <int>}                               // optional: byte length
   ```
   - `i` - **absolute** call index within the test (0-based). Absolute, not
     list-position, so that compact mode (below) can elide a prefix and the
@@ -84,6 +87,13 @@ The RV trace is a fourth sibling of that family.
   - `mech_params` *(optional)* - stacked sub-mechanism params (`{name: id}`,
     ids only) for mechanisms that carry them (RSA-OAEP, GCM, …). Deterministic.
   - `in_len` *(optional)* - input byte-length (ulDataLen) for single-shot ops.
+  - `out_form` *(optional)* - what the caller offered for the output, read before the call:
+    `"query"` for a NULL buffer (the call asks for the length), `"buffer"` for any other. For the
+    same functions as `out_len`, but not for those that take the length by value, and with every
+    return code.
+  - `out_cap` *(optional)* - the size in bytes that the caller declared for the buffer, before the
+    module changed it. `0` is a buffer without room, `null` a NULL length pointer. It is absent for
+    a query, where the length has no meaning, and when it cannot be read safely.
   - `out_len` *(optional)* - output byte-length. Present only on `CKR_OK` and
     `CKR_BUFFER_TOO_SMALL` (there it is the length the module asks for), for:
     `C_GetOperationState`, `C_Encrypt`, `C_EncryptUpdate`, `C_EncryptFinal`, `C_Decrypt`, `C_DecryptUpdate`, `C_DecryptFinal`, `C_Digest`, `C_DigestFinal`, `C_Sign`, `C_SignFinal`, `C_SignRecover`, `C_VerifyRecover`, `C_DigestEncryptUpdate`, `C_DecryptDigestUpdate`, `C_SignEncryptUpdate`, `C_DecryptVerifyUpdate`, `C_WrapKey`, `C_EncryptMessage`, `C_EncryptMessageNext`, `C_DecryptMessage`, `C_DecryptMessageNext`, `C_SignMessage`, `C_SignMessageNext`, `C_EncapsulateKey`, `C_WrapKeyAuthenticated`; and, with the length passed by value, `C_DigestXof`,
@@ -145,6 +155,10 @@ branch do not change any observable output.) The output length is read by one
 `_OUTPUT_LEN_VALUE_ARG` holds the functions that take the length by value. Gating
 by name is essential: a `CK_ULONG` behind a pointer can also be a list count, an
 object size or an asynchronous identifier, and `C_DeriveKey` ends in a handle.
+The buffer stands directly before its length pointer in each of these signatures, so
+`_read_offer` uses the same table for `out_form` and `out_cap`. It runs before the call, because
+the module writes the length. The journal has both on the `call` line, so they are also known
+for a call that never came back.
 
 `_read_out_len` returns the value only on `CKR_OK` and `CKR_BUFFER_TOO_SMALL`;
 other codes leave the `CK_ULONG` stale. It reads the caller's own variable and

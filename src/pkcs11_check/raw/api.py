@@ -555,6 +555,28 @@ def _read_out_len(name: str, args: tuple[Any, ...], rv: int) -> int | None:
         return None
 
 
+def _read_offer(name: str, args: tuple[Any, ...]) -> dict[str, Any] | None:
+    """What the caller offers for the output: read before the call, which changes the length.
+
+    ``out_form`` is "query" for a NULL buffer and "buffer" for any other. ``out_cap`` is the
+    size that the caller declares for a buffer, or None if the length pointer is NULL. What is
+    not known is left out. The length of a query is left out too, as it has no meaning.
+    """
+    place = _OUTPUT_LEN_POINTER_ARG.get(name)
+    if place is None or place >= len(args):
+        return None
+    buffer, length = args[place - 1], args[place]  # the signatures have them side by side
+    is_query = red_zones.is_null(buffer)
+    if is_query is None:
+        return None
+    offer: dict[str, Any] = {"out_form": "query" if is_query else "buffer"}
+    if red_zones.is_null(length):
+        offer["out_cap"] = None
+    elif not is_query and (size := red_zones.ulong_at(length)) is not None:
+        offer["out_cap"] = size
+    return offer
+
+
 def _read_in_len(name: str, args: tuple[Any, ...]) -> int | None:
     """Input byte-length from the by-value ulDataLen arg, best-effort."""
     idx = _INPUT_LEN_ARG.get(name)
@@ -585,7 +607,12 @@ class _RvTraceJournal:
         self._n = 0
 
     def before(
-        self, fn: str, mech: int | None, mech_params: dict[str, int] | None, in_len: int | None
+        self,
+        fn: str,
+        mech: int | None,
+        mech_params: dict[str, int] | None,
+        in_len: int | None,
+        offer: dict[str, Any] | None = None,
     ) -> int:
         i = self._n
         self._n += 1
@@ -594,6 +621,7 @@ class _RvTraceJournal:
             rec["mech_params"] = mech_params
         if in_len is not None:
             rec["in_len"] = in_len
+        rec.update(offer or {})
         self._write(rec)
         return i
 
@@ -1193,8 +1221,9 @@ class RawPKCS11:
             self._used_mechanisms.add(mech_id)
             self._mechanism_counts[mech_id] += 1
         in_len = _read_in_len(name, args) if tracing else None
+        offer = _read_offer(name, args) if tracing else None
         journal_i = (
-            self._journal.before(name, mech_id, mech_params, in_len)
+            self._journal.before(name, mech_id, mech_params, in_len, offer)
             if self._journal is not None
             else None
         )
@@ -1263,6 +1292,7 @@ class RawPKCS11:
                 entry["mech_params"] = mech_params
             if in_len is not None:
                 entry["in_len"] = in_len
+            entry.update(offer or {})
             if out_len is not None:
                 entry["out_len"] = out_len
             self._rv_trace.append(entry)

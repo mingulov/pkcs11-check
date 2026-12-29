@@ -123,7 +123,7 @@ def test_rv_trace_never_leaks_secret_material() -> None:
     for secret in (pin, key_material, plaintext):
         assert secret.decode() not in blob
 
-    whitelist = {"i", "fn", "mech", "rv", "rv_name", "in_len", "out_len"}
+    whitelist = {"i", "fn", "mech", "rv", "rv_name", "in_len", "out_form", "out_cap", "out_len"}
     for entry in raw.rv_trace:
         assert set(entry) <= whitelist, entry
     # C_Login is recorded by name+rv only, never its PIN argument.

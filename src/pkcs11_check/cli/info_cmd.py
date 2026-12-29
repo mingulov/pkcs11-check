@@ -19,6 +19,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
+from pkcs11_check.core import child_progress, module_end
 from pkcs11_check.core import interface_comparison as comparison
 from pkcs11_check.core._secrets import HideInParts, Secret
 from pkcs11_check.core.crash_codes import death_text, is_external_kill
@@ -215,7 +216,7 @@ def _with_selectors(slots: list[SlotInfo], reads: list[TokenRead | None]) -> lis
 
 def _collect_module_info(module: str, interface: str, show_uri: bool = False) -> ModuleInfo:
     """Query a module and return plain data. Runs in the isolated child."""
-    p11 = load_module(Path(module), interface=interface)
+    p11 = module_end.to_close(load_module(Path(module), interface=interface))
     _progress("header", ModuleInfo(str(p11.path), str(p11.interface_version), (), ()))
     discovery = p11.inspect_interfaces() if isinstance(p11, P11Module) else None
     ifaces = discovery.entries if discovery is not None else p11.get_interface_list()
@@ -383,11 +384,12 @@ def _incomplete_info(observed: MechanismInfoEvidence) -> str:
 def _isolated_entry(
     fn: Callable[..., Any], args: tuple[Any, ...], out: Any, printed: str | None = None
 ) -> None:
-    """Spawn-child entry: run ``fn`` and report (ok, payload) back.
+    """Spawn-child entry: run ``fn``, report (ok, payload) back, and then end the module.
 
     ``printed`` is a folder for what the module prints.
     """
     global _sender
+    module_end.begin()
     if printed is not None:
         for number in (1, 2):
             file = os.open(
@@ -408,6 +410,10 @@ def _isolated_entry(
         out.send((False, f"{type(exc).__name__}: {exc}"))
     finally:
         _sender = None
+    module_end.close(
+        lambda step: out.send(("closing", step)), lambda text: out.send(("fault", text))
+    )
+    out.send(("closed", None))
 
 
 @contextmanager
@@ -434,10 +440,13 @@ def _run_isolated(
     timeout: float = 120.0,
     observe: Callable[[str, Any], None] | None = None,
     secrets: Collection[Secret] = (),
+    ended: Callable[[str], None] | None = None,
 ) -> Any:
     """Run ``fn`` in a spawned child; survive its crash, error, or hang.
 
     ``observe`` gets what the child sends with ``_progress``, also of one that ends early.
+    ``ended`` gets what the module did wrong when the child ended it after the answer, see
+    :mod:`~pkcs11_check.core.module_end`.
     If there are ``secrets``, what the module prints is shown at the end, without them.
 
     F-019: native module code must not be able to take down the parent.
@@ -461,6 +470,8 @@ def _run_isolated(
             limit = stretched(timeout)
             deadline = time.monotonic() + limit
             answer: Any = None
+            step: child_progress.ClosingStep | None = None
+            fault: str | None = None
             try:
                 # Drain before joining. Even a healthy response can exceed the
                 # pipe buffer, in which case the child needs us to read first.
@@ -471,17 +482,28 @@ def _run_isolated(
                         kind, payload = reader.recv()
                     except (EOFError, OSError):
                         break
-                    if kind != "prefix":
-                        answer = kind, payload
+                    if kind == "closed":
                         break
-                    (observe or progress.observe)(*payload)
+                    if kind == "closing":
+                        step = payload
+                    elif kind == "fault":
+                        fault = payload
+                    elif kind == "prefix":
+                        (observe or progress.observe)(*payload)
+                    else:
+                        answer = kind, payload
                 proc.join(max(0.0, deadline - time.monotonic()))
-                if proc.is_alive():
+                if step is not None and ended is not None:
+                    returncode = None if proc.is_alive() else proc.exitcode
+                    text = module_end.text_of(step, returncode, limit, fault)
+                    if text is not None:
+                        ended(text)
+                elif proc.is_alive():
                     raise InfoQueryError(
                         f"module query timed out after {limit:g}s; {slow_module_advice()}",
                         progress.snapshot(),
                     )
-                if proc.exitcode != 0:
+                elif proc.exitcode != 0:
                     raise InfoQueryCrashError(proc.exitcode, progress.snapshot())
                 if answer is None:
                     raise InfoQueryError(
@@ -534,6 +556,15 @@ def _render_interfaces(info: ModuleInfo) -> None:
         console.print(f"    Interface enumeration: {seen.status} ({returns})")
         if seen.status == "partial":
             console.print(f"    {len(seen.entries)} of {seen.announced} entries confirmed")
+
+
+def tell_of_the_end(faults: Collection[str]) -> None:
+    """Say what the module did wrong after its last answer. The command then ends with code 3."""
+    for text in faults:
+        errors.print(
+            f"[red]Error:[/red] the module {escape(text)}, after it had answered everything",
+            soft_wrap=True,
+        )
 
 
 #: For each row of the comparison.
@@ -693,9 +724,12 @@ def info_command(
         errors.print(f"[red]Error:[/red] Module not found: {escape(str(module))}")
         raise typer.Exit(code=3)
 
+    faults: list[str] = []
     try:
         extra = (True,) if show_uri else ()
-        info = _run_isolated(_collect_module_info, str(module), interface, *extra)
+        info = _run_isolated(
+            _collect_module_info, str(module), interface, *extra, ended=faults.append
+        )
     except InfoQueryCrashError as exc:
         if exc.prefix is not None:
             _render_module_info(exc.prefix, partial=True)
@@ -712,6 +746,7 @@ def info_command(
         raise typer.Exit(code=3) from exc
 
     _render_module_info(info)
+    tell_of_the_end(faults)
     compared = not compare_interfaces or _compare_interfaces(str(module), info)
     if not compared:
         errors.print("[red]Error:[/red] a step of the interface comparison failed, see above.")
@@ -725,5 +760,5 @@ def info_command(
             "see the lines above (exit code 3)."
         )
         raise typer.Exit(code=3)
-    if not compared:
+    if not compared or faults:
         raise typer.Exit(code=3)

@@ -54,7 +54,7 @@ def _probe(
     module = loader.P11Module(path, inventory)  # type: ignore[arg-type]
     monkeypatch.setattr(loader, "load_module", lambda *a, **k: module)
     # Only the scripted Python inventory can be reached.
-    monkeypatch.setattr(compliance_cmd, "_run_isolated", lambda fn, *a, **k: fn(*a, **k))
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", lambda fn, *a, **_more: fn(*a))
     return PlainCliRunner().invoke(
         app, ["compliance-report", "-m", str(path), "--slot", str(index)]
     )

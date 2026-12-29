@@ -29,6 +29,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core import module_end
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -64,13 +65,10 @@ from pkcs11_check.core.counters_schema import (
     merge_by_mechanism,
 )
 from pkcs11_check.core.crash_codes import (
-    AT_THE_END,
     crash_detail_name,
     ctypes_access_violation_code,
     death_text,
     is_crash_returncode,
-    is_external_kill,
-    text_of_end,
 )
 from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
 from pkcs11_check.core.process_log import note_end_of
@@ -674,8 +672,8 @@ class CapabilityManifest:
     # The flags of the token info, asked for only when no user PIN is configured: they tell
     # whether the token needs one. None if not asked for or not answered.
     token_flags: int | None = None
-    # What the module did when the process of the preflight ended, if that was a crash or an exit
-    # of its own. All answers were there by then. Only for the parent, never written to disk.
+    # What the module did wrong in C_Finalize, in its unload or when the process of the preflight
+    # ended. All answers were there by then. Only for the parent, never written to disk.
     died_at_end: str | None = None
 
 
@@ -716,7 +714,7 @@ def probe_capabilities(
     target_identity: str | None = None
     try:
         try:
-            p11 = load_module(module, interface=interface)
+            p11 = module_end.to_close(load_module(module, interface=interface))
         except Exception:
             load_failure = True
             raise
@@ -1162,7 +1160,7 @@ def run_preflight_subprocess(
     ]
     from pkcs11_check.core.characterization.discovery import discovery_request_args
 
-    env = preflight_child_env(counters)
+    env = preflight_child_env(counters) | module_end.end_environment(output_path)
     for name, value in (environment or {}).items():
         if value is None:
             env.pop(name, None)
@@ -1208,6 +1206,14 @@ def run_preflight_subprocess(
             exit_observed=observed_exit,
         )
 
+    def _ended(
+        complete: CapabilityManifest, text: str | None, returncode: int | None, *, timed_out: bool
+    ) -> CapabilityManifest:
+        """The answers count. How the module ends is something that the tests can judge."""
+        save_manifest(output_path, replace(complete, target_identity=None))
+        _retain(complete.status, complete.reason, returncode=returncode, timed_out=timed_out)
+        return replace(complete, died_at_end=text)
+
     try:
         try:
             returncode = process.wait(timeout=timeout)
@@ -1219,6 +1225,10 @@ def run_preflight_subprocess(
                 observed_exit = True
             except subprocess.TimeoutExpired:
                 returncode = None
+            end = module_end.take_end(output_path, None, timeout)
+            complete = _complete_manifest(output_path, saved=end.step is not None)
+            if complete is not None and end.step in ("C_Finalize", "unload"):
+                return _ended(complete, end.text, returncode, timed_out=True)
             # One reason for both the manifest and the retained evidence:
             # the PreflightNote must preserve the unreaped distinction,
             # never reduce it to a plain timeout (tier-2 R1 F1).
@@ -1234,7 +1244,7 @@ def run_preflight_subprocess(
                 reason=timeout_reason,
                 error=(
                     f"preflight timed out after {timeout}s; {slow_module_advice()}"
-                    if _complete_manifest(output_path) is None
+                    if complete is None
                     else f"the preflight process did not end within {timeout}s, after the module "
                     f"had answered everything; {slow_module_advice()}"
                 ),
@@ -1255,16 +1265,14 @@ def run_preflight_subprocess(
                 observed_exit = True
             except BaseException:
                 pass
+        module_end.take_end(output_path, None, timeout)
         _retain("aborted", None, returncode=None, timed_out=False)
         raise
 
-    complete = _complete_manifest(output_path)
-    if complete is not None and returncode and not is_external_kill(returncode):
-        # PKCS#11 was asked for nothing after the last answer. What is left is the module that
-        # leaves the memory, and that the tests can judge.
-        save_manifest(output_path, replace(complete, target_identity=None))
-        _retain(complete.status, complete.reason, returncode=returncode, timed_out=False)
-        return replace(complete, died_at_end=text_of_end(returncode, AT_THE_END))
+    end = module_end.take_end(output_path, returncode, timeout)
+    complete = _complete_manifest(output_path, saved=end.step is not None)
+    if complete is not None and end.text is not None:
+        return _ended(complete, end.text, returncode, timed_out=False)
 
     if not is_crash_returncode(returncode) and _module_ended_process(output_path, returncode):
         manifest = CapabilityManifest(
@@ -1326,13 +1334,16 @@ def run_preflight_subprocess(
     return manifest
 
 
-def _complete_manifest(output_path: Path) -> CapabilityManifest | None:
-    """The manifest of a child that had asked everything, however it ended after that."""
+def _complete_manifest(output_path: Path, *, saved: bool) -> CapabilityManifest | None:
+    """The manifest of a child that had asked everything, however it ended after that.
+
+    ``saved``: the child had already begun to end the module, so an error in it is its answer.
+    """
     try:
         manifest = load_manifest(output_path)
     except (OSError, ValueError, TypeError):
         return None
-    return manifest if manifest.status == "ok" else None
+    return manifest if saved or manifest.status == "ok" else None
 
 
 def _module_ended_process(output_path: Path, returncode: int | None) -> bool:
@@ -1373,6 +1384,7 @@ def main() -> None:
         mechanisms=[],
     )
     save_manifest(output, unfinished)
+    module_end.begin()
     try:
         manifest = probe_capabilities(
             Path(args.module),
@@ -1398,6 +1410,7 @@ def main() -> None:
         # A fault of the preflight itself must not be laid on the module.
         output.unlink(missing_ok=True)
         raise
+    module_end.close()
 
 
 if __name__ == "__main__":
