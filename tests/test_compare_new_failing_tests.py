@@ -219,7 +219,9 @@ def test_your_own_test_is_the_same_whichever_folder_pytest_started_in(
         counts = {"passed": 1, outcome: 1}
         unit = {"target": file, "status": outcome, "counts": counts, "tests": [test]}
         path = tmp_path / name
-        path.write_text(json.dumps({"summary": {"total": 2, **counts}, "units": [unit]}), "utf-8")
+        path.write_text(
+            json.dumps({"summary": {"total": 2, **counts}, "units": [unit]}), encoding="utf-8"
+        )
         return str(path)
 
     folders = ["tests", "build/job/tests"]
