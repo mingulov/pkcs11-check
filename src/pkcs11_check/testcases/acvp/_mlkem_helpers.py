@@ -16,6 +16,7 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_KEM_1024,
 )
 from pkcs11_check.testcases.acvp._duplicates import mark_duplicate_pkcs11_inputs
+from pkcs11_check.testcases.acvp.acvp_loader import hex_field
 from pkcs11_check.testcases.data import ACVP_DIR, load_json_cached
 
 # Parameter set mapping
@@ -67,22 +68,14 @@ def load_mlkem_keygen_vectors(limit: int | None = None) -> list[tuple[str, dict[
 
         for test in tg.get("tests", []):
             tc_id = test.get("tcId", 0)
-            ek_hex = test.get("ek", "")  # encapsulation key (public)
-            dk_hex = test.get("dk", "")  # decapsulation key (private)
-            d_hex = test.get("d", "")  # seed d
-            z_hex = test.get("z", "")  # seed z
-
-            if not ek_hex or not dk_hex:
-                continue
-
-            try:
-                ek_bytes = bytes.fromhex(ek_hex)
-                dk_bytes = bytes.fromhex(dk_hex)
-                d_bytes = bytes.fromhex(d_hex) if d_hex else b""
-                z_bytes = bytes.fromhex(z_hex) if z_hex else b""
-            except ValueError:
-                continue
-
+            # The public and the private key, and the two parts of the seed.
+            ek_bytes, dk_bytes = (
+                hex_field("ML-KEM-keyGen-FIPS203", test, name) for name in ("ek", "dk")
+            )
+            d_bytes, z_bytes = (
+                hex_field("ML-KEM-keyGen-FIPS203", test, name) if test.get(name) else b""
+                for name in "dz"
+            )
             vec_data: dict[str, Any] = {
                 "param_set": param_set,
                 "parameter_set": _ML_KEM_PARAM_MAP[param_set],
@@ -126,23 +119,16 @@ def load_mlkem_encap_vectors(limit: int | None = None) -> list[tuple[str, dict[s
 
         for test in tg.get("tests", []):
             tc_id = test.get("tcId", 0)
-            ek_hex = test.get("ek", "")  # encapsulation key (public)
-            dk_hex = test.get("dk", "")  # decapsulation key (for round-trip)
-            c_hex = test.get("c", "")  # ciphertext
-            k_hex = test.get("k", "")  # shared secret
-            m_hex = test.get("m", "")  # randomness
-
-            if not ek_hex or not c_hex or not k_hex:
-                continue
-
-            try:
-                ek_bytes = bytes.fromhex(ek_hex)
-                c_bytes = bytes.fromhex(c_hex)
-                k_bytes = bytes.fromhex(k_hex)
-                m_bytes = bytes.fromhex(m_hex) if m_hex else b""
-            except ValueError:
-                continue
-
+            # The public key, the ciphertext and the shared secret.
+            ek_bytes, c_bytes, k_bytes = (
+                hex_field("ML-KEM-encapDecap-FIPS203", test, name) for name in ("ek", "c", "k")
+            )
+            # The private key for the way back, and the randomness.
+            optional = {
+                name: hex_field("ML-KEM-encapDecap-FIPS203", test, name)
+                for name in ("dk", "m")
+                if test.get(name)
+            }
             vec_data: dict[str, Any] = {
                 "param_set": param_set,
                 "parameter_set": _ML_KEM_PARAM_MAP[param_set],
@@ -150,13 +136,10 @@ def load_mlkem_encap_vectors(limit: int | None = None) -> list[tuple[str, dict[s
                 "ek": ek_bytes,
                 "c": c_bytes,
                 "k": k_bytes,
-                "m": m_bytes,
+                "m": optional.get("m", b""),
             }
-            if dk_hex:
-                try:
-                    vec_data["dk"] = bytes.fromhex(dk_hex)
-                except ValueError:
-                    pass
+            if "dk" in optional:
+                vec_data["dk"] = optional["dk"]
             vec_id = f"ML-KEM-encap-{param_set}-tc{tc_id}"
             result.append((vec_id, vec_data))
 
@@ -200,12 +183,9 @@ def _decap_rows(name: str, mark: str = "") -> list[tuple[str, dict[str, Any]]]:
             continue
         for test in tg.get("tests", []):
             tc_id = test.get("tcId", 0)
-            try:
-                dk, c, k = (bytes.fromhex(test.get(field, "")) for field in ("dk", "c", "k"))
-            except ValueError:
-                continue
-            if not dk or not c or not k:
-                continue
+            dk, c, k = (
+                hex_field("ML-KEM-encapDecap-FIPS203", test, name) for name in ("dk", "c", "k")
+            )
             vec_data: dict[str, Any] = {
                 "param_set": param_set,
                 "parameter_set": _ML_KEM_PARAM_MAP[param_set],

@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -171,6 +172,19 @@ def require_explicit_test_passed(algorithm: str, tc_id: int, expected: dict[str,
     if not isinstance(outcome, bool):
         raise ValueError(f"ACVP {algorithm} tcId={tc_id} requires a boolean testPassed")
     return outcome
+
+
+def hex_field(
+    algorithm: str, row: Mapping[str, Any], name: str, *, may_be_empty: bool = False
+) -> bytes:
+    """A field that the test needs. Without it the test would be missing and nobody told."""
+    try:
+        value = bytes.fromhex(row[name])
+    except (KeyError, TypeError, ValueError):
+        value = None
+    if value is None or not (value or may_be_empty):
+        raise ValueError(f"ACVP {algorithm} tcId={row.get('tcId')} has no usable {name}")
+    return value
 
 
 def decryption_must_work(algorithm: str, tc_id: int, expected: dict[str, Any]) -> bool:

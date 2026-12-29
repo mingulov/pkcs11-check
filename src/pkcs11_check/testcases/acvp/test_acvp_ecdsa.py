@@ -65,6 +65,7 @@ from pkcs11_check.testcases.acvp._duplicates import (
 from pkcs11_check.testcases.acvp.acvp_loader import (
     ACVP_AVAILABLE,
     has_acvp_inputs,
+    hex_field,
     load_acvp_vectors,
     require_explicit_test_passed,
 )
@@ -301,9 +302,7 @@ def _load_ecdsa_siggen_vectors(det: bool = False) -> list[tuple[str, dict[str, A
         curve_name, hash_alg = group.get("curve", ""), group.get("hashAlg", "")
         if curve_name not in _CURVE_MAP or hash_alg not in _HASH_TO_MECH:
             continue
-        msg_hex, tc_id = inp.get("message", ""), inp.get("tcId", 0)
-        if not msg_hex:
-            continue
+        tc_id = inp.get("tcId", 0)
         _, coord_len = _CURVE_MAP[curve_name]
         mech_int, mech_name = _HASH_TO_MECH[hash_alg]
         ec_curve_name, _ = _CURVE_MAP[curve_name]
@@ -315,7 +314,7 @@ def _load_ecdsa_siggen_vectors(det: bool = False) -> list[tuple[str, dict[str, A
             "ec_curve_name": ec_curve_name,
             "mech_int": mech_int,
             "mech_name": mech_name,
-            "msg": bytes.fromhex(msg_hex),
+            "msg": hex_field(vec["algorithm"], inp, "message", may_be_empty=True),
             "ec_params": encode_named_curve_parameters(ec_curve_name),
             "tc_id": tc_id,
             "expected_sig": _build_signature(r_hex, s_hex, coord_len)

@@ -9,7 +9,11 @@ from __future__ import annotations
 from typing import Any
 
 from pkcs11_check.testcases.acvp._duplicates import mark_duplicate_pkcs11_inputs
-from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_explicit_test_passed
+from pkcs11_check.testcases.acvp.acvp_loader import (
+    hex_field,
+    load_acvp_vectors,
+    require_explicit_test_passed,
+)
 from pkcs11_check.testcases.data import ACVP_DIR, load_json_cached
 
 # OID for Ed25519 (1.3.101.112) and Ed448 (1.3.101.113)
@@ -48,18 +52,7 @@ def load_eddsa_keygen_vectors() -> list[tuple[str, dict[str, Any]]]:
 
         for test in tg.get("tests", []):
             tc_id = test.get("tcId", 0)
-            d_hex = test.get("d", "")
-            q_hex = test.get("q", "")
-
-            if not d_hex or not q_hex:
-                continue
-
-            try:
-                d_bytes = bytes.fromhex(d_hex)
-                q_bytes = bytes.fromhex(q_hex)
-            except ValueError:
-                continue
-
+            d_bytes, q_bytes = (hex_field("EDDSA-KeyGen-1.0", test, name) for name in "dq")
             if len(q_bytes) != pk_len:
                 continue
 
@@ -100,17 +93,8 @@ def load_eddsa_keyver_vectors() -> list[tuple[str, dict[str, Any]]]:
             continue
 
         tc_id = inp.get("tcId", 0)
-        q_hex = inp.get("q", "")
-
-        if not q_hex:
-            continue
-
+        q_bytes = hex_field("EDDSA-KeyVer-1.0", inp, "q")
         oid, pk_len, _ = CURVE_MAP[curve_name]
-        try:
-            q_bytes = bytes.fromhex(q_hex)
-        except ValueError:
-            continue
-
         if len(q_bytes) != pk_len:
             continue
 
@@ -228,38 +212,19 @@ def load_eddsa_siggen_vectors() -> list[tuple[str, dict[str, Any]]]:
         if context_length != 0:
             continue
 
-        d_hex = tg.get("d", "")
-        q_hex = tg.get("q", "")
-        if not d_hex or not q_hex:
-            continue
-
-        try:
-            d_bytes = bytes.fromhex(d_hex)
-            q_bytes = bytes.fromhex(q_hex)
-        except ValueError:
-            continue
-
+        d_bytes, q_bytes = (hex_field("EDDSA-SigGen-1.0", tg, name) for name in "dq")
         if len(d_bytes) != 32 or len(q_bytes) != 32:
             continue
 
         for test in tg.get("tests", []):
             tc_id = test.get("tcId", 0)
-            msg_hex = test.get("message", "")
-            sig_hex = test.get("signature", "")
             ctx = test.get("context", "")
 
             # Only include tests with no context
             if ctx:
                 continue
-            if not msg_hex or not sig_hex:
-                continue
-
-            try:
-                msg_bytes = bytes.fromhex(msg_hex)
-                expected_sig = bytes.fromhex(sig_hex)
-            except ValueError:
-                continue
-
+            msg_bytes = hex_field("EDDSA-SigGen-1.0", test, "message", may_be_empty=True)
+            expected_sig = hex_field("EDDSA-SigGen-1.0", test, "signature")
             merged: dict[str, Any] = {
                 "d": d_bytes,
                 "q": q_bytes,

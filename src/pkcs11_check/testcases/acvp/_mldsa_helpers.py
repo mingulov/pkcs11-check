@@ -31,7 +31,11 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_DSA_87,
 )
 from pkcs11_check.testcases.acvp._duplicates import mark_duplicate_pkcs11_inputs
-from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_explicit_test_passed
+from pkcs11_check.testcases.acvp.acvp_loader import (
+    hex_field,
+    load_acvp_vectors,
+    require_explicit_test_passed,
+)
 from pkcs11_check.testcases.data import ACVP_DIR, load_json_cached
 
 # Parameter set mapping
@@ -153,15 +157,6 @@ def _load_internal_vectors(algorithm: str) -> list[tuple[str, dict[str, Any]]]:
         for test in tg.get("tests", []):
             tc_id = test.get("tcId", 0)
             is_mu = "message" not in test and "mu" in test
-            msg_hex = test.get("mu" if is_mu else "message", "")
-            sig_hex = test.get("signature", "")
-            ctx_hex = test.get("context", "")
-            sk_hex = test.get("sk", "")
-            pk_hex = test.get("pk", "")
-
-            if not msg_hex or not sig_hex or not sk_hex:
-                continue
-
             # Skip only hash algorithms with no PKCS#11 v3.2 Hash-ML-DSA
             # mechanism (SHA2-512/224, SHA2-512/256). Every other nonempty
             # spelling is validated through the resolver so an unknown
@@ -172,12 +167,16 @@ def _load_internal_vectors(algorithm: str) -> list[tuple[str, dict[str, Any]]]:
             if test_hash_alg:
                 resolve_mldsa_mechanism(test_hash_alg)
 
-            try:
-                msg_bytes = bytes.fromhex(msg_hex)
-                sig_bytes = bytes.fromhex(sig_hex)
-                ctx_bytes = bytes.fromhex(ctx_hex) if ctx_hex else b""
-            except ValueError:
-                continue
+            if is_mu:
+                msg_bytes = hex_field(algorithm, test, "mu")
+            else:
+                msg_bytes = hex_field(algorithm, test, "message", may_be_empty=True)
+            sig_bytes = hex_field(algorithm, test, "signature")
+            optional = {
+                name: hex_field(algorithm, test, name)
+                for name in ("context", "pk")
+                if test.get(name)
+            }
 
             vec_data: dict[str, Any] = {
                 "param_set": param_set,
@@ -186,7 +185,7 @@ def _load_internal_vectors(algorithm: str) -> list[tuple[str, dict[str, Any]]]:
                 "msg": msg_bytes,
                 "is_mu": is_mu,
                 "expected_sig": sig_bytes,
-                "context": ctx_bytes,
+                "context": optional.get("context", b""),
                 "pre_hash": tg.get("preHash", "pure"),
                 "hash_alg": test.get("hashAlg", ""),
                 # Source interface and requested mode ride along so the
@@ -199,15 +198,9 @@ def _load_internal_vectors(algorithm: str) -> list[tuple[str, dict[str, Any]]]:
             }
 
             # Add key material from test level
-            try:
-                vec_data["sk"] = bytes.fromhex(sk_hex)
-            except ValueError:
-                pass
-            if pk_hex:
-                try:
-                    vec_data["pk"] = bytes.fromhex(pk_hex)
-                except ValueError:
-                    pass
+            vec_data["sk"] = hex_field(algorithm, test, "sk")
+            if "pk" in optional:
+                vec_data["pk"] = optional["pk"]
 
             vec_id = f"ML-DSA-sigGen-{param_set}-tc{tc_id}"
             result.append((vec_id, vec_data))
@@ -237,20 +230,9 @@ def load_mldsa_keygen_vectors(limit: int | None = None) -> list[tuple[str, dict[
 
         for test in tg.get("tests", []):
             tc_id = test.get("tcId", 0)
-            pk_hex = test.get("pk", "")
-            sk_hex = test.get("sk", "")
-            seed_hex = test.get("seed", "")
-
-            if not pk_hex or not sk_hex or not seed_hex:
-                continue
-
-            try:
-                pk_bytes = bytes.fromhex(pk_hex)
-                sk_bytes = bytes.fromhex(sk_hex)
-                seed_bytes = bytes.fromhex(seed_hex)
-            except ValueError:
-                continue
-
+            pk_bytes, sk_bytes, seed_bytes = (
+                hex_field("ML-DSA-keyGen-FIPS204", test, name) for name in ("pk", "sk", "seed")
+            )
             vec_data: dict[str, Any] = {
                 "param_set": param_set,
                 "parameter_set": _ML_DSA_PARAM_MAP[param_set],
