@@ -149,7 +149,8 @@ Cases with the same operation and the same answers share one entry. `--json` has
 every case under `differences`. Values that change by themselves, such as the
 number of sessions or free memory, are not compared. Two profiles of the same
 module should show no difference. If they do, the module does not always answer
-the same.
+the same. A report that is not complete is named, because a test process ended early
+or the file is cut off: what is missing there cannot show a difference.
 
 This view compares case by case, so an error in one version and a result in the
 other are a difference. The comparison of exact parameter tuples in `--summary`

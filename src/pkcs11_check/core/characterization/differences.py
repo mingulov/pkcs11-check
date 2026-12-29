@@ -284,6 +284,9 @@ def profile_differences(
         return None
     return {
         "modules": {label: module_versions(profile) for label, profile in readable.items()},
+        "incomplete": [
+            label for label, each in readable.items() if not each["source"]["session_complete"]
+        ],
         "cases": _compare_cases(readable),
         "mechanisms": _compare_mechanisms(readable),
         "choices": _compare_choices(readable),

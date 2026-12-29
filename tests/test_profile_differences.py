@@ -18,6 +18,7 @@ from pkcs11_check.core.characterization.fields import FIELD_PROPERTY
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.raw.types_std import CKM_AES_CBC
 from pkcs11_check.report.__main__ import main
+from pkcs11_check.report.profile_differences import difference_lines
 from tests.test_characterization_native_profile import capture, observation, phase, session, special
 from tests.test_profile_inventory import SHA, VENDOR, Module, collect, listing
 
@@ -425,3 +426,37 @@ def test_a_folder_without_a_report_is_named_as_such(
 ) -> None:
     assert main(["profile", "--summary", "--report", str(tmp_path)]) == 2
     assert "symbolic" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("cut", [("new",), ("old", "new")])
+def test_a_cut_off_report_is_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], cut: tuple[str, ...]
+) -> None:
+    """What the run did after the cut is unknown, so equal cases prove little."""
+    same = [_case(WRAP, _wrap("match"))]
+    inputs = _inputs(tmp_path, same, same)
+    for label in cut:
+        log = tmp_path / label / "report.jsonl"
+        log.write_bytes(log.read_bytes()[:-20])
+    assert main(["profile", "--differences", *inputs]) == 0
+    text = capsys.readouterr().out
+    named = {label for label in ("old", "new") if f"The report {label} is not complete" in text}
+    assert named == set(cut)
+    assert "No difference." not in text
+    assert "No difference in what the reports have." in text
+
+
+def test_a_complete_report_is_not_called_cut_off(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    same = [_case(WRAP, _wrap("match"))]
+    assert main(["profile", "--differences", *_inputs(tmp_path, same, same)]) == 0
+    assert "not complete" not in capsys.readouterr().out
+
+
+def test_different_choices_are_a_difference_also_alone(tmp_path: Path) -> None:
+    same = [_case(WRAP, _wrap("match"))]
+    data = _differences(tmp_path, same, same)
+    data["choices"] = {"CKM_AES_KEY_WRAP_PAD": {"old": "pads as RFC 5649", "new": None}}
+    text = "\n".join(difference_lines(data))
+    assert "CKM_AES_KEY_WRAP_PAD" in text and "No difference" not in text
