@@ -1010,7 +1010,8 @@ of the failures and crashes with a test of each test function (the report shorte
 `<provider>.xfail.md`, all expected failures by function, mechanism and return code (the report
 shows the most frequent ones); and
 `<provider>.jsonl`, the findings for a program. It also writes
-`_index.md` + `_universal.md` when more than one provider is given. Two providers whose names
+`_index.md` + `_universal.md` when more than one provider is given; with only one, older ones
+stay as they are and a warning says so. Two providers whose names
 lead to the same file (`demo` and `demo.fail`, or `_index` beside another one), or a name that
 would overwrite an input, are an error: exit 2, and no file changes. Links in the output folder
 count as the file they lead to. The same holds for a `results.json` with a `contract_version`

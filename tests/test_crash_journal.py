@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from pkcs11_check.core.crash_journal import summarize_crash_journals, unit_journal_slug
 from pkcs11_check.core.file_runner import _maybe_set_crash_journal
+from pkcs11_check.raw.api import read_crash_journal
 
 
 def test_unit_journal_slug_is_filesystem_safe() -> None:
@@ -37,6 +39,27 @@ def test_summarize_reports_only_crashed_journals(tmp_path: Path) -> None:
     assert row["journal"] == "unitA-111.jsonl"
     assert (row["fn"], row["i"], row["mech"], row["in_len"]) == ("C_DeriveKey", 1, 2, 16)
     assert row["path"].endswith("unitA-111.jsonl")
+
+
+def test_only_the_last_process_that_wrote_a_journal_counts(tmp_path: Path) -> None:
+    """A fixed path, or a process number that is used again: each writer starts from 0."""
+
+    def lines(*calls: str, ended: bool) -> str:
+        text = ""
+        for i, name in enumerate(calls):
+            text += json.dumps({"ev": "call", "i": i, "fn": name, "mech": None}) + "\n"
+            if ended or i < len(calls) - 1:
+                text += json.dumps({"ev": "ret", "i": i, "rv": 0, "rv_name": "CKR_OK"}) + "\n"
+        return text
+
+    path = tmp_path / "unit-1.jsonl"
+    first = lines("C_Initialize", "C_GetInfo", "C_GetSlotList", ended=False)
+    path.write_text(first + lines("C_Initialize", "C_Finalize", ended=False), encoding="utf-8")
+    done, last = read_crash_journal(path)
+    assert [call["fn"] for call in done] == ["C_Initialize"]
+    assert last is not None and last["fn"] == "C_Finalize"
+    path.write_text(first + lines("C_Initialize", "C_Finalize", ended=True), encoding="utf-8")
+    assert summarize_crash_journals(tmp_path) == []
 
 
 def test_summarize_missing_dir_is_empty(tmp_path: Path) -> None:

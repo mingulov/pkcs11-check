@@ -327,6 +327,23 @@ def test_values_that_change_by_themselves_are_no_difference(tmp_path: Path) -> N
     assert result["cases"]["different"] == []
 
 
+def test_an_unknown_amount_of_memory_is_the_same_on_every_platform(tmp_path: Path) -> None:
+    """CK_UNAVAILABLE_INFORMATION has all bits set, so its number depends on the word size."""
+
+    def token(bits: int, memory: int) -> list[dict[str, Any]]:
+        sample = {"ckr": 0, "fields": {"token_flags": 1, "total_public_memory": memory}}
+        receipt = {"operation": "C_GetTokenInfo", "word_bits": bits, "samples": [sample, sample]}
+        return _case(TOKEN, props=[(FIELD_PROPERTY, receipt)])
+
+    small, large = token(32, 2**32 - 1), token(64, 2**64 - 1)
+    assert _differences(tmp_path / "same", [small], [large])["cases"]["different"] == []
+    # A real number is another answer, also the one that means "unknown" elsewhere.
+    result = _differences(tmp_path / "other", [small], [token(64, 2**32 - 1)])
+    [row] = result["cases"]["different"]
+    facts = [row["answers"][name][0]["facts"]["total_public_memory"] for name in ("old", "new")]
+    assert facts == ["unavailable_information", 2**32 - 1]
+
+
 def test_listed_mechanisms_and_their_sizes(tmp_path: Path) -> None:
     result = _differences(tmp_path, (), (), ids=([SHA, VENDOR], [SHA, int(CKM_AES_CBC)]))
     listed = {row["name"]: row["listed"] for row in result["mechanisms"]}

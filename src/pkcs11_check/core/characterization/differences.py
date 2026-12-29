@@ -47,8 +47,12 @@ def _stable_fields(operation: str, field_status: Mapping[str, Any]) -> dict[str,
     for name, field in field_status.items():
         if field["status"] == "omitted_by_policy" or FIELDS[operation][name].transient:
             continue
-        settled = field["status"] in {"confirmed", "single_sample"}
-        facts[name] = field["values"][0] if settled else field["status"]
+        if field["status"] not in {"confirmed", "single_sample"}:
+            facts[name] = field["status"]
+        elif field["meanings"][0] == "unavailable_information":
+            facts[name] = field["meanings"][0]  # Its number depends on the word size.
+        else:
+            facts[name] = field["values"][0]
     return facts
 
 

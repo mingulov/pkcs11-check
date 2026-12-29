@@ -43,8 +43,9 @@ report.jsonl + results.json
   one-liners for sanctioned-refusal compliance and the number of records without a reason code;
   the details of those records are in the fail sections.
 - **correlate** (`correlate.py`) - `enrich()` annotates each group in place with a triage
-  `category` / `routing` (provider fails, including unclassified fail-closed evidence, map to
-  `PROVIDER_BUG`/`PROVIDER_REPORT`; xfails map to reason-specific deviation routes; passes map to
+  `category` / `routing` (provider fails map to `PROVIDER_BUG`/`PROVIDER_REPORT`; a failure
+  without a reason code maps to `CLASSIFICATION_MIGRATION`/`MANUAL_REVIEW` and an incomplete probe
+  to `UNRESOLVED_ATTRIBUTION`/`EVIDENCE_RERUN`, both still count as failures; xfails map to reason-specific deviation routes; passes map to
   `OBSERVATION`/`NO_ACTION`; harness errors map to
   `HARNESS_OR_UNMIGRATED`/`HARNESS_FIX`; a known-issue match maps to `KNOWN_ISSUE`)
   and flags the soft-token padding-oracle caveat. `correlate()` finds *universal themes* - the same
@@ -85,7 +86,7 @@ Each finding is one serialized `pkcs11_check.classification.Classification` (`sc
 
 | field | meaning |
 |---|---|
-| `reason` | one of the 10 reasons (`wrong_result`, `accepted_invalid`, `self_contradiction`, `oracle`, `crash`, `not_operational`, `nonspec_reject`, `honest_deviation`, `undeclared_capability`, `sanctioned_refusal`) plus the reserved `unclassified` runtime-gate marker; `unclassified` is provider-fail evidence and is also counted separately |
+| `reason` | one of the 10 reasons (`wrong_result`, `accepted_invalid`, `self_contradiction`, `oracle`, `crash`, `not_operational`, `nonspec_reject`, `honest_deviation`, `undeclared_capability`, `sanctioned_refusal`), or a failure that is not a verdict about the module: `probe_incomplete` (the measurement is missing), `harness_error` (a fault of pkcs11-check, not counted for the provider) and `unclassified` (no reason code; it counts as a failure and also separately) |
 | `outcome` | `pass` / `xfail` / `fail`, derived from `reason` |
 | `severity` | `CRITICAL` / `HIGH` / `MEDIUM` / `LOW` / `INFO`, derived from `(reason, kind)` |
 | `kind` | `crypto`=A / `policy`=B / `lifecycle`=C / `metadata`=D (or `null`) |
