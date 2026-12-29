@@ -231,22 +231,22 @@ def _rsa_check(public: rsa.RSAPublicKey | None) -> HostCheck:
     return check
 
 
-def _point(rs: Any, handle: int, size: int) -> bytes | None:
-    """CKA_EC_POINT with or without its DER wrapping, if it has ``size`` bytes."""
+def _point(rs: Any, handle: int, *sizes: int) -> bytes | None:
+    """CKA_EC_POINT with or without its DER wrapping, if it has one of these ``sizes``."""
     told = _told(rs, handle, CKA_EC_POINT)
     if told is None:
         return None
-    if len(told[0]) == size:
+    if len(told[0]) in sizes:
         return told[0]
     try:
         point = decode_ec_point(told[0])
     except ValueError:
         return None
-    return point if len(point) == size else None
+    return point if len(point) in sizes else None
 
 
 def _ecdsa_check(rs: Any, handle: int, curve: NistCurve) -> HostCheck:
-    point = _point(rs, handle, 2 * curve.size + 1)
+    point = _point(rs, handle, 2 * curve.size + 1, curve.size + 1)  # or a compressed one
     if point is None:
         return _host_cannot_tell
     try:
