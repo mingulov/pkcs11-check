@@ -456,3 +456,20 @@ def test_the_output_of_the_probe_shows_no_part_of_a_pin(monkeypatch: pytest.Monk
             Path("m.so"), interface="auto", slot=0, pin=b"1234", timeout=60, so_pin=b"12345678"
         )
         assert probe.detail == "tried <redacted> and <redacted>"
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_the_option_for_pytest_in_the_environment_counts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, asked: bool
+) -> None:
+    """Pytest reads it in each test process, so the run and --show-config do not deny it."""
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--p11-destructive -q" if asked else "-k p11-destructive")
+    run, result = _test(monkeypatch, tmp_path, "so_pin_locked", "--so-pin", SO_PIN)
+    assert result.exit_code == (2 if asked else 0), result.output
+    assert run.logins == ([(b"", SO_PIN.encode())] if asked else [])
+
+    shown = PlainCliRunner().invoke(app, ["test", "--module", "m.so", "--show-config"])
+    assert shown.exit_code == 0, shown.output
+    (row,) = [line for line in shown.output.splitlines() if " destructive " in line]
+    assert ("true" in row.lower()) is asked
+    assert ("PYTEST_ADDOPTS has --p11-destructive" in shown.output) is asked

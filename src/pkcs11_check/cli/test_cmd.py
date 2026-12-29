@@ -356,6 +356,14 @@ def _given_settings(ctx: typer.Context | None, **options: Any) -> dict[str, Any]
     }
 
 
+def _pytest_is_told_destructive() -> bool:
+    """Whether each test process gets the option for destructive tests from the environment."""
+    try:
+        return "--p11-destructive" in shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))
+    except ValueError:
+        return False  # pytest says what is wrong with it
+
+
 def _recovery_command(ctx: typer.Context | None, mode: str, command: str | None) -> str | None:
     """Check both recovery options before the run; return the command that applies."""
     if mode == "off" and command and _is_on_the_command_line(ctx, "recover_mode"):
@@ -5983,6 +5991,13 @@ def test_command(
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
+    if not destructive and _pytest_is_told_destructive():
+        destructive = True
+        console.print(
+            "[yellow]Warning:[/yellow] PYTEST_ADDOPTS has --p11-destructive, which counts as"
+            " --destructive",
+            soft_wrap=True,
+        )
     options = _given_settings(
         ctx,
         slot=slot,
