@@ -82,6 +82,11 @@ def read_with_code(raw: Any, sh: int, handle: int, attribute: int) -> tuple[int,
     return rv, bytes(buffer)[: attr.ulValueLen] if rv == CKR_OK else None
 
 
+def truth(value: bytes | None) -> bool | None:
+    """What a CK_BBOOL says, or None if ``value`` is none. CK_TRUE is 1, but 255 is true too."""
+    return value != b"\0" if value is not None and len(value) == 1 else None
+
+
 def _description(raw: Any, sh: int, handle: int) -> dict[int, bytes]:
     """What the module shows of the attributes that tell objects apart."""
     shown: dict[int, bytes] = {}

@@ -110,6 +110,8 @@ class Module:
                 entry.type = kind
             if self.fault == "swaps a boolean" and value == b"\1":
                 value = b"\0"
+            if self.fault == "true is 255" and value == b"\1":
+                value = b"\xff"
             if not entry.pValue:
                 entry.ulValueLen = len(value)
                 others = any(array[each].pValue for each in range(len(pairs)))
@@ -181,6 +183,7 @@ def test_each_attribute(
         ("wrong size", 0, "fail"),
         ("tells no types", 0, "fail"),
         ("swaps a boolean", 0, "fail"),
+        ("true is 255", 0, "pass"),
         # A value that has no room.
         ("writes anyway", 0, "fail"),
         ("says it is good", 0, "fail"),
