@@ -24,6 +24,7 @@ from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import PackedMechanism, mech_bytes
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_oaep
 from pkcs11_check.raw.recipes import (
+    RSAUsage,
     decapsulate_key,
     decrypt_single,
     derive_key,
@@ -85,9 +86,15 @@ from pkcs11_check.raw.types_std import (
     CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
+from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._kept_keys import KeptKeys
-from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair, gen_pqc_keypair
+from pkcs11_check.testcases._key_pairs import (
+    KeyUse,
+    gen_nist_keypair,
+    gen_pqc_keypair,
+    gen_rsa_keypair,
+)
 from pkcs11_check.testcases._signature_schemes import FAMILIES, MESSAGES, Scheme, SigningKey
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
@@ -251,13 +258,20 @@ class Keys(KeptKeys):
         return pair
 
     def _rsa(self, need: KeyUse) -> tuple[int, int]:
-        return gen_rsa_keypair_or_xfail(
-            self.rs,
-            2048,
-            need,
-            public_attrs={CKA_TOKEN: False, CKA_WRAP: True},
-            private_attrs={CKA_TOKEN: False, CKA_UNWRAP: True},
-        )
+        """With each permission, or else with those that the right key needs."""
+        public = {CKA_TOKEN: False, CKA_WRAP: True}
+        private = {CKA_TOKEN: False, CKA_UNWRAP: True}
+        if self.rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
+            with contextlib.suppress(CkrAssertionError):
+                return gen_rsa_keypair(
+                    self.rs.raw, self.rs.sh, 2048, public_attrs=public, private_attrs=private
+                )
+        if need is KeyUse.WRAP:
+            return gen_rsa_keypair_or_xfail(
+                self.rs, 2048, need, public_attrs=public, private_attrs=private
+            )
+        usage = RSAUsage.DECRYPT if need is KeyUse.DECRYPT else RSAUsage.SIGN
+        return gen_rsa_keypair_or_xfail(self.rs, 2048, need, usage=usage)
 
     def _ec(self, need: KeyUse) -> tuple[int, int]:
         """With each permission, if the module lets an EC key have them: some look no further."""
@@ -335,9 +349,16 @@ class Keys(KeptKeys):
 
     def require_the_right_key(self, use: Use, mechanism: int) -> None:
         """Return if the operation works with its own kind of key."""
+        key = self.handle(use.right, use)
 
         def works() -> tuple[str]:
-            send(self, use, mechanism, self.handle(use.right, use))
+            try:
+                send(self, use, mechanism, key)
+            except CkrAssertionError as exc:
+                if exc.rv == CKR_OPERATION_NOT_INITIALIZED or exc.operation != use.function:
+                    raise  # it contradicts the start, or was not started
+                claim_refusal_passes(exc, self.rs, probe_key=use.name)
+                pytest.skip(f"the token does not allow {use.name} with a key of this test")
             return ("works",)  # no number: what is kept as one is a handle to destroy
 
         self._once(f"{use.name}, which has to work first", works)

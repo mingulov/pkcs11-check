@@ -97,7 +97,7 @@ def test_an_operation_that_was_lost_is_no_refusal(ends: Any) -> None:
 def test_a_module_that_refuses_the_right_key_shows_nothing(ends: Any) -> None:
     """Only the first case of an operation tells it, the others are skipped."""
     found = ends(lambda _use, _kind: int(CKR_MECHANISM_INVALID))
-    assert "pass" not in found.values()
+    assert set(found.values()) == {"xfail", "skip"}
     told = {name.split(":")[0] for name, end in found.items() if end != "skip"}
     assert len(told) == sum(end != "skip" for end in found.values())
 

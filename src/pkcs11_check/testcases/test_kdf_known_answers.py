@@ -25,6 +25,8 @@ from pkcs11_check.raw.recipes import derive_key, destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_DERIVE,
+    CKA_EXTRACTABLE,
+    CKA_SENSITIVE,
     CKA_TOKEN,
     CKK_AES,
     CKK_GENERIC_SECRET,
@@ -53,6 +55,7 @@ from pkcs11_check.testcases._known_answers import (
 )
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
+    classify_refusal,
     import_secret_key_negotiated,
     skip_unless_mechanism,
 )
@@ -371,7 +374,13 @@ def test_hkdf_base_key(p11_module_session: Any, name: str) -> None:
         if case is usual:
             return
         try:
-            attrs = {CKA_TOKEN: False, CKA_DERIVE: True}
+            attrs = {
+                CKA_TOKEN: False,
+                CKA_DERIVE: True,
+                # Else the module may refuse a derived key that can be read.
+                CKA_SENSITIVE: False,
+                CKA_EXTRACTABLE: True,
+            }
             keys.append(import_secret_key_negotiated(rs, case.key_type, case.value, attrs=attrs))
         except AssertionError as exc:
             if not import_refused(exc):
@@ -385,7 +394,7 @@ def test_hkdf_base_key(p11_module_session: Any, name: str) -> None:
             check(keys[1], case.value)
         except CkrAssertionError as exc:
             exc.had_wrong_data()
-            classify_negative_rv(
+            classify_refusal(
                 exc.rv,
                 case.refusals,
                 label=label,

@@ -17,12 +17,15 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF, HKDFExpand
 from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
+    CKA_EXTRACTABLE,
+    CKA_SENSITIVE,
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKK_AES,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
@@ -33,6 +36,8 @@ from pkcs11_check.testcases import test_kdf_known_answers as kdf
 from tests.test_unnamed_refusals import outcome
 
 _NAMES = tuple(kdf.HKDF_BASE_KEYS)
+#: The templates of the imported keys.
+_ASKED: list[dict[int, Any]] = []
 type _Rule = Callable[[int, int], int | None]
 
 
@@ -57,6 +62,7 @@ def _unless_right(code: int) -> _Rule:
 @pytest.fixture(autouse=True)
 def _fresh() -> Iterator[None]:
     classification.clear()
+    _ASKED.clear()
     yield
     classification.clear()
 
@@ -70,7 +76,8 @@ def ends(monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[str, str]]:
             objects[len(objects) + 1] = key_type, value
             return len(objects)
 
-        def import_key(_rs: Any, key_type: int, value: bytes, **_: Any) -> int:
+        def import_key(_rs: Any, key_type: int, value: bytes, **given: Any) -> int:
+            _ASKED.append(given["attrs"])
             if not imports and key_type == CKK_AES:
                 expect_rv(CKR_ATTRIBUTE_VALUE_INVALID, CKR_OK, operation="C_CreateObject")
             return add(int(key_type), value)
@@ -130,15 +137,28 @@ def test_a_module_that_refuses_the_right_key_too_shows_nothing(ends: Any) -> Non
     assert set(ends(_always(int(CKR_KEY_SIZE_RANGE))).values()) == {"xfail"}
 
 
-@pytest.mark.parametrize("code", [CKR_DEVICE_ERROR, CKR_FUNCTION_FAILED], ids=str)
-def test_a_poor_code_is_not_excused(ends: Any, code: int) -> None:
-    assert ends(_unless_right(code)) == _all_but("xfail", hash_length="pass", type_hkdf="pass")
+def test_a_poor_code_is_not_excused(ends: Any) -> None:
+    found = ends(_unless_right(int(CKR_DEVICE_ERROR)))
+    assert found == _all_but("xfail", hash_length="pass", type_hkdf="pass")
+
+
+@pytest.mark.parametrize("code", [CKR_FUNCTION_FAILED, CKR_KEY_FUNCTION_NOT_PERMITTED], ids=str)
+def test_a_key_that_no_standard_has_may_be_refused_with_any_reason(ends: Any, code: int) -> None:
+    found = ends(_unless_right(code))
+    assert {found["type-aes"], found["expand-shorter"]} == {"pass"}
+
+
+def test_the_base_key_allows_a_readable_result(ends: Any) -> None:
+    """A module may refuse to make a readable key from a sensitive one, whatever its length is."""
+    ends(_takes_all)
+    assert all(asked[CKA_SENSITIVE] is False for asked in _ASKED)
+    assert all(asked[CKA_EXTRACTABLE] is True for asked in _ASKED)
 
 
 def test_a_lost_key_is_no_refusal(ends: Any) -> None:
     found = ends(_unless_right(int(CKR_KEY_HANDLE_INVALID)))
     assert "skip" not in found.values()
-    assert found["type-aes"] == "xfail"
+    assert found["one-byte"] == "fail"
 
 
 def test_a_module_without_aes_keys_is_not_asked(ends: Any) -> None:
