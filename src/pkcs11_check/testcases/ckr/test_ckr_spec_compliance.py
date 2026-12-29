@@ -451,17 +451,16 @@ class TestCKRMultipartCompliance:
         if not rs.has_mechanism("SHA256"):
             pytest.skip("CKM_SHA256 not supported")
         data = b"multipart digest compliance test" * 100
-        p11_digest = large_request(
+        large_request(
             lambda size: digest_single(rs.raw, rs.sh, CKM_SHA256, data[:size]),
             len(data),
             "C_Digest",
             mechanism=CKM_SHA256,
-        )
-        py_digest = hashlib.sha256(data).digest()
-        assert_correct(
-            actual=p11_digest,
-            expected=py_digest,
-            label="SHA256:multipart digest matches single-shot known answer",
-            operation="C_Digest",
-            mechanism="CKM_SHA256",
+            check=lambda digest, size: assert_correct(
+                actual=digest,
+                expected=hashlib.sha256(data[:size]).digest(),
+                label="SHA256:multipart digest matches single-shot known answer",
+                operation="C_Digest",
+                mechanism="CKM_SHA256",
+            ),
         )

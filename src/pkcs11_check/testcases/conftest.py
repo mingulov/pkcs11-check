@@ -146,7 +146,7 @@ from pkcs11_check.testcases._mechanism_requirements import (
 )
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._probes.runner import set_test_timeout
-from pkcs11_check.testcases._size_limit import signs_no_such_length
+from pkcs11_check.testcases._size_limit import is_judged_by_its_size, signs_no_such_length
 
 
 def _test_time_limit(item: pytest.Item) -> float | None:
@@ -1596,8 +1596,11 @@ def xfail_if_known_ckr(
 
     A valid request to sign that is refused with CKR_DATA_LEN_RANGE matches always, see
     `_size_limit.signs_no_such_length`. A valid request for a key of a parameter set that the
-    token does not have is a skip, see `_parameter_sets`.
+    token does not have is a skip, see `_parameter_sets`. Nothing matches a refusal for the
+    length that `large_request` judges itself.
     """
+    if is_judged_by_its_size(exc):
+        raise exc
     if genuine:
         fail_if_called_invalid(exc, label=msg, holds_valid_key=holds_valid_key)
         if (absent := _parameter_sets.skip_reason(exc)) is not None:
