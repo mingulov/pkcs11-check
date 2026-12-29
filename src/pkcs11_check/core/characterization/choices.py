@@ -24,6 +24,8 @@ _PADDINGS = {
     "pkcs7-16": "pads as PKCS #7 to blocks of 16 bytes",
 }
 _POINTS = {"raw": "raw", "der": "DER"}
+_KEY_TYPES = {"hkdf": "CKK_HKDF", "aes": "CKK_AES"}
+_HASH_BITS = {"sha256": 256}
 _REFUSED = "refused with "
 _SESSION_OBJECTS = "Session objects"
 _NEEDS_READ_WRITE = "only in a read/write session"
@@ -122,12 +124,46 @@ def _of(item: Mapping[str, Any]) -> Iterator[tuple[str, str]]:
         yield _UNLABELLED, answer
 
 
+def _hkdf_base_keys(items: Iterable[Mapping[str, Any]]) -> Iterator[tuple[str, str]]:
+    """Which base keys HKDF takes besides a generic secret of just the size of the hash.
+
+    The standard has only that one, RFC 5869 takes any. A refusal says something of the key only
+    if that one works and the module has got the other.
+    """
+    answers: dict[str, set[str]] = {}
+    works = False
+    for item in items:
+        parameters = item["parameters"]
+        if item["mechanism"] != "CKM_HKDF_DERIVE" or item["operation"] != "C_DeriveKey":
+            continue
+        returned, size = item["behavior"] == "returned", parameters.get("key_bits")
+        hash_size = _HASH_BITS.get(parameters.get("digest_name"))
+        if not returned and item["context"].get("returned_stage") != "C_DeriveKey":
+            continue
+        encoding = parameters.get("key_encoding")
+        if encoding in _KEY_TYPES:
+            name = f"of type {_KEY_TYPES[encoding]}"
+        elif encoding != "generic-secret" or size is None or hash_size is None:
+            continue
+        elif size == hash_size:
+            works = works or returned
+            continue
+        else:
+            name = f"{'shorter' if size < hash_size else 'longer'} than the hash"
+        answer = _TAKEN if returned else f"{_REFUSED}{ckr_name(item['ckr'])}"
+        answers.setdefault(f"HKDF base keys {name}", set()).add(answer)
+    for name, seen in answers.items():
+        yield from ((name, answer) for answer in seen if works or answer == _TAKEN)
+
+
 def module_choices(profile: Mapping[str, Any] | None) -> dict[str, str]:
     """The name of each choice with the answer; several answers are joined with a comma."""
     found: dict[str, set[str]] = {}
     attempts = () if profile is None else profile["attempts"]
     items = [item for attempt in attempts for item in attempt["observations"]]
-    for name, answer in chain(chain.from_iterable(map(_of, items)), _curves_by_name(items)):
+    for name, answer in chain(
+        chain.from_iterable(map(_of, items)), _curves_by_name(items), _hkdf_base_keys(items)
+    ):
         found.setdefault(name, set()).add(answer)
     if _SESSION_OBJECTS not in found:
         for name, answer in _no_session_objects(items):
