@@ -1320,7 +1320,7 @@ def _qc10a_sweep_find(
 def _tells_private(rs: Any, sh: int, handle: int) -> bool:
     try:
         return told_attribute(rs.raw, sh, handle, CKA_PRIVATE) is True
-    except CkrAssertionError:
+    except CkrAssertionError:  # audit-ok: a side question; not told is not private
         return False
 
 

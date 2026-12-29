@@ -207,8 +207,12 @@ class Operation:
         for answer, text, label in self._unjudged:
             try:
                 self._judge_by_decryption(answer, text, label)
-            except (pytest.xfail.Exception, pytest.skip.Exception, CkrAssertionError):
-                continue  # that it cannot be judged is no news now
+            except (
+                pytest.xfail.Exception,
+                pytest.skip.Exception,
+                CkrAssertionError,
+            ):  # audit-ok: the reason why the test ends is raised after this
+                continue
 
     def start(self) -> None:
         if self.way.decrypts:

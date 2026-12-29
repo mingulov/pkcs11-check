@@ -66,6 +66,7 @@ class _PublicFlow(Inventory):
             ck.CKA_TOKEN: b"\0",
             ck.CKA_DERIVE: b"\1",
             ck.CKA_SENSITIVE: b"\0",
+            ck.CKA_EXTRACTABLE: b"\1",
         }
         if self.problem == "setup":
             return ck.CKR_TEMPLATE_INCONSISTENT

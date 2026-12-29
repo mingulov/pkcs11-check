@@ -21,7 +21,10 @@ def test_there_are_files() -> None:
 
 @pytest.mark.parametrize("path", _FILES, ids=lambda path: path.stem)
 def test_each_byte_of_each_key_has_an_odd_number_of_ones(path: Path) -> None:
-    keys = [bytes.fromhex(row["key_hex"]) for row in json.loads(path.read_text())["vectors"]]
+    keys = [
+        bytes.fromhex(row["key_hex"])
+        for row in json.loads(path.read_text(encoding="utf-8"))["vectors"]
+    ]
     assert keys
     for key in keys:
         assert [byte for byte in key if byte.bit_count() % 2 == 0] == []
@@ -30,4 +33,6 @@ def test_each_byte_of_each_key_has_an_odd_number_of_ones(path: Path) -> None:
 @pytest.mark.parametrize("name", _GENERATED)
 def test_the_generator_makes_the_same_file(name: str) -> None:
     script = runpy.run_path(str(_ROOT / "scripts/generate_mechanism_vectors.py"))
-    assert script[f"generate_{name}"]() == json.loads((_DATA / f"{name}.json").read_text())
+    assert script[f"generate_{name}"]() == json.loads(
+        (_DATA / f"{name}.json").read_text(encoding="utf-8")
+    )
