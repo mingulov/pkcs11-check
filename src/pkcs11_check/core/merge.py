@@ -1591,11 +1591,8 @@ def merge_shard_dirs(
             testcases_root=testcases_root,
         )
     _reject_output_alias(shard_dirs, output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
     try:
-        # A run or a second merge may write the same files.
-        with run_artifact_guard(output_dir / "results.json", output_dir / "report.jsonl"):
-            return _merge_all_or_nothing(shard_dirs, output_dir, testcases_root, expected_count)
+        return _merge_all_or_nothing(shard_dirs, output_dir, testcases_root, expected_count)
     except RunArtifactsLockedError as exc:
         raise ValueError(
             f"another run or merge is writing to {output_dir}; wait for it or choose another folder"
@@ -1610,9 +1607,11 @@ def _merge_all_or_nothing(
 ) -> dict[str, Any]:
     """The old files are replaced when all new ones are there.
 
-    The new ones are written inside ``output_dir``, which can be a mount of its own.
+    The new ones are written inside ``output_dir``, which can be a mount of its own. A new folder
+    is made at the end only: a merge that is refused leaves nothing behind.
     """
-    with tempfile.TemporaryDirectory(prefix=".merge-", dir=output_dir) as folder:
+    place = next(path for path in (output_dir, *output_dir.absolute().parents) if path.is_dir())
+    with tempfile.TemporaryDirectory(prefix=".merge-", dir=place) as folder:
         staging = Path(folder)
         merged = _merge_shard_bundle(
             shard_dirs,
@@ -1621,7 +1620,10 @@ def _merge_all_or_nothing(
             planned_payloads=None,
             expected_count=expected_count,
         )
-        _replace_together(staging, output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        # A run or a second merge may write the same files.
+        with run_artifact_guard(output_dir / "results.json", output_dir / "report.jsonl"):
+            _replace_together(staging, output_dir)
     return merged
 
 
