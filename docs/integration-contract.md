@@ -657,9 +657,11 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code
   new-failures -- including skip->fail and newly-appearing failures -- lost
   previously-passing coverage, failure-count increase, crash/timeout-count
-  increase, more crashes or timeouts in the probes of failed tests, unknown statuses, new failing tests, failing tests that crash now, tests no longer passing), else
+  increase, more crashes and timeouts of tests and probes together, unknown statuses, new failing
+  tests, failing tests that crash now, tests no longer passing), else
   `no-regressions`. `no-regressions` does not mean that every test of the baseline still
-  has a result: see `missing_tests` and `lost`.
+  has a result: see `missing_tests` and `lost`. A test that crashed itself and now crashes in
+  its probe is no regression; `counts.child_crash` has the number for the probes alone.
 - `new_failing_tests`: present only when not empty. Tests that fail or crash now
   and did not in the baseline, in a file that both runs have, also when the file's
   status and counts did not change. A file whose baseline has a failure without a
