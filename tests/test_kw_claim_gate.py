@@ -106,7 +106,7 @@ def _matrix() -> dict[str, Any]:
                 entry = MechEntry(ident, name, s.flags, 16, 32, get_config(ident))
                 try:
                     test_mech_flags.TestMechFlags().test_expected_flags_present(None, entry)
-                    row["metadata"] = "pass"
+                    row["metadata"] = "noted" if compliance.get_notes() else "pass"
                 except pytest.xfail.Exception as exc:
                     assert "missing expected mechanism capability" in str(exc)
                     row["metadata"] = "xfail"
@@ -175,7 +175,9 @@ def test_claimed_direction_is_still_eligible(
 @pytest.mark.parametrize("alg", tuple(NAMES))
 def test_direction_gap_keeps_one_metadata_signal(observed: dict[str, Any], alg: str) -> None:
     assert observed[alg]["1111"]["metadata"] == "pass"
-    missed = [m for m in MASKS if m != "1111" and observed[alg][m]["metadata"] != "xfail"]
+    assert observed[alg]["0000"]["metadata"] == "xfail"  # listed, but for nothing
+    gaps = [m for m in MASKS if m not in ("0000", "1111")]
+    missed = [m for m in gaps if observed[alg][m]["metadata"] != "noted"]
     assert not missed, "direction gap not visible in capability summary"
 
 

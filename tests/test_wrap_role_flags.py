@@ -16,8 +16,9 @@ from pkcs11_check.testcases.mechanism_catalog import MechanismCatalog
     ("flags", "missing"),
     [
         pytest.param(CKF_WRAP | CKF_UNWRAP, None, id="paired"),
-        pytest.param(CKF_WRAP | CKF_DECRYPT, "CKF_UNWRAP", id="no-unwrap"),
-        pytest.param(CKF_UNWRAP | CKF_DECRYPT, "CKF_WRAP", id="no-wrap"),
+        pytest.param(CKF_WRAP | CKF_DECRYPT, None, id="no-unwrap"),
+        pytest.param(CKF_UNWRAP | CKF_DECRYPT, None, id="no-wrap"),
+        pytest.param(CKF_DECRYPT, "'CKF_WRAP', 'CKF_UNWRAP'", id="neither"),
         pytest.param(CKF_WRAP | CKF_UNWRAP | CKF_DECRYPT, None, id="extra"),
     ],
 )

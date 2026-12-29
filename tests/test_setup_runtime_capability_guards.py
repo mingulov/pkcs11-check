@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check import compliance
 from pkcs11_check.raw import recipes as raw_recipes
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -2687,19 +2688,34 @@ def test_aead_skip_when_aes_keygen_not_advertised() -> None:
     )
 
 
-def test_mech_flags_missing_expected_flags_are_xfail() -> None:
+@pytest.mark.parametrize(
+    ("flags", "deviates"),
+    [
+        (types_std.CKF_ENCRYPT, False),  # a token need not offer both
+        (types_std.CKF_DECRYPT, False),
+        (0, True),  # listed, but for nothing
+        (types_std.CKF_DIGEST, True),  # listed for something else
+    ],
+)
+def test_mech_flags_missing_expected_flags_are_xfail(flags: int, deviates: bool) -> None:
     entry = SimpleNamespace(
         mech_name="PARTIAL_RSA_PKCS",
         info_error=None,
-        flags=int(CKF_ENCRYPT),
+        flags=int(flags),
         config=SimpleNamespace(expected_flags=int(CKF_ENCRYPT) | int(CKF_DECRYPT)),
     )
+    compliance.clear_notes()
 
-    with pytest.raises(pytest.xfail.Exception, match="missing expected mechanism capability"):
-        test_mech_flags.TestMechFlags().test_expected_flags_present(
-            SimpleNamespace(),
-            entry,
-        )
+    def check() -> None:
+        test_mech_flags.TestMechFlags().test_expected_flags_present(SimpleNamespace(), entry)
+
+    if deviates:
+        with pytest.raises(pytest.xfail.Exception, match="missing expected mechanism capability"):
+            check()
+    else:
+        check()
+        assert not C.get_records()
+    assert ["missing expected" in each.description for each in compliance.get_notes()] == [True]
 
 
 # ---------------------------------------------------------------------------

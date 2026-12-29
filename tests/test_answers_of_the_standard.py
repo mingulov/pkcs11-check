@@ -141,8 +141,9 @@ def test_the_wrap_decrypt_attack_uses_a_mechanism_that_wraps(
     ("expected", "actual", "deviates"),
     [
         (_CIPHER | _WRAPS, _CIPHER, False),
-        (_CIPHER | _WRAPS, int(CKF_ENCRYPT), True),
-        (_CIPHER | _WRAPS, _CIPHER | int(CKF_WRAP), True),
+        (_CIPHER | _WRAPS, int(CKF_ENCRYPT), False),
+        (_CIPHER | _WRAPS, _CIPHER | int(CKF_WRAP), False),
+        (_CIPHER | _WRAPS, 0, True),
         (_WRAPS, 0, True),  # a mechanism that can only wrap
     ],
 )
