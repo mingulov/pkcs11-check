@@ -39,7 +39,7 @@ ED25519 = b"\x06\x03\x2b\x65\x70"
 ED448 = b"\x06\x03\x2b\x65\x71"
 
 _HASHES: dict[int, hashes.HashAlgorithm] = {
-    int(CKM_ECDSA_SHA1): hashes.SHA1(),
+    int(CKM_ECDSA_SHA1): hashes.SHA1(),  # nosec B303
     int(CKM_ECDSA_SHA224): hashes.SHA224(),
     int(CKM_ECDSA_SHA256): hashes.SHA256(),
     int(CKM_ECDSA_SHA384): hashes.SHA384(),
