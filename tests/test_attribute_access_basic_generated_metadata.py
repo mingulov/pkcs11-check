@@ -208,13 +208,13 @@ def test_mechanism_fuzz_present_but_none_key_type_stays_hard(
     )
 
     session = SimpleNamespace(raw=_RawGenerateKeyOk(), sh=1)
-    with pytest.raises(AssertionError):
+    with pytest.raises(pytest.fail.Exception, match="does not match"):
         test_mechanism_fuzz.TestKeyGenParameterFuzz().test_aes_keygen_with_random_param(
             session, b"\x00"
         )
 
     # present-but-malformed never gets recorded as an omission
-    assert C.get_records() == []
+    assert [record.reason for record in C.get_records()] == ["wrong_result"]
 
 
 # --------------------------------------------------------------------------

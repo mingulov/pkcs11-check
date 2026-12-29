@@ -265,6 +265,7 @@ def _run_gcm_reuse(
         raise CkrAssertionError(f"rv={rv}", int(rv))
 
     monkeypatch.setattr(pv, "encrypt_single", _enc)
+    monkeypatch.setattr(pv, "_require_plaintext", lambda *_a: None)  # no real ciphertexts
     pv.TestGcmIvReuse().test_gcm_iv_reuse_same_key(_session())
     return notes
 

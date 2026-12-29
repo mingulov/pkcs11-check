@@ -13,15 +13,19 @@ from ctypes import byref
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes
 
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
+    output_bytes,
     read_attributes,
 )
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_KEY_TYPE,
+    CKK_AES,
     CKM_AES_CBC,
     CKM_AES_ECB,
     CKM_SHA256,
@@ -30,11 +34,15 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._block_cipher import AES_ECB, block_cipher_or_skip
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._key_pairs import KeyUse
-from pkcs11_check.testcases._usable_sizes import AES, normal_size, rsa_len
+from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
+from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
+from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._well_formed import judge_valid_request, require_mechanism
 from pkcs11_check.testcases.conftest import (
+    assert_correct,
     classify_refusal,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
@@ -112,7 +120,14 @@ class TestAESParameterFuzz:
                     mechanism="CKM_AES_ECB",
                 )
                 if rv2 == CKR_OK:
-                    assert out_len.value == 16
+                    # Ignored means: the same as without a parameter.
+                    assert_correct(
+                        actual=output_bytes("C_Encrypt", out_buf, out_len.value),
+                        expected=AES_ECB.encrypt(rs, key_h, bytes(16)),
+                        label="C_Encrypt with a needless parameter",
+                        operation="C_Encrypt",
+                        mechanism="CKM_AES_ECB",
+                    )
             # Any non-crash result is acceptable
             good = mech_simple(CKM_AES_ECB)
             require_mechanism(
@@ -159,7 +174,7 @@ class TestDigestParameterFuzz:
                 mechanism="CKM_SHA256",
             )
             if rv2 == CKR_OK:
-                assert out_len.value == 32  # If it works, still correct output
+                require_digest(output_bytes("C_Digest", out_buf, out_len.value), b"test data")
         # Any non-crash result is acceptable
         good = mech_simple(CKM_SHA256)
         require_mechanism(
@@ -175,6 +190,22 @@ class TestDigestParameterFuzz:
             allow_ok=True,
             operation="C_DigestInit",
             mechanism="CKM_SHA256",
+        )
+
+
+def _judge_rsa_signature(rs: Any, public: int, signature: bytes) -> None:
+    """The signature of ``b"fuzz test data"`` has to be valid: the parameter was ignored."""
+    label = "C_Sign with a needless parameter"
+    key = read_rsa_public_key_or_xfail(rs, public, label=label)
+    if not rsa_pkcs15_local(key, b"fuzz test data", signature, hashes.SHA256()):
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation="C_Sign",
+            mechanism="CKM_SHA256_RSA_PKCS",
+            actual=signature.hex(),
+            summary=f"{label} gave a signature that the public key does not verify",
         )
 
 
@@ -202,7 +233,7 @@ class TestSignParameterFuzz:
                     mechanism="CKM_SHA256_RSA_PKCS",
                 )
                 if rv2 == CKR_OK:
-                    assert out_len.value == rsa_len(priv_h)
+                    _judge_rsa_signature(rs, pub_h, output_bytes("C_Sign", out_buf, out_len.value))
             # Any non-crash result is acceptable
             good = mech_simple(CKM_SHA256_RSA_PKCS)
             require_mechanism(
@@ -257,7 +288,14 @@ class TestKeyGenParameterFuzz:
                 inherit_mechanism=False,
             )
             if key_type is not MISSING_ATTRIBUTE:
-                assert key_type is not None
+                assert_correct(
+                    actual=key_type,
+                    expected=int(CKK_AES),
+                    label="CKA_KEY_TYPE:AES-keygen-random-param",
+                    operation="C_GenerateKey",
+                    mechanism="CKM_AES_KEY_GEN",
+                    kind="metadata",
+                )
             destroy_quietly(rs.raw, rs.sh, key_h.value)
         # Any non-crash result is acceptable
 
@@ -300,6 +338,14 @@ class TestEncryptDataFuzz:
                     operation="C_Encrypt",
                     mechanism=f"CKM_{cipher.name}",
                 )
+                if rv2 == CKR_OK:
+                    assert_correct(
+                        actual=output_bytes("C_Encrypt", out_buf, out_len.value),
+                        expected=b"",
+                        label="C_Encrypt of no data without padding",
+                        operation="C_Encrypt",
+                        mechanism=f"CKM_{cipher.name}",
+                    )
             else:
                 judge_valid_request(rv, f"C_EncryptInit({cipher.name})", "C_EncryptInit")
         finally:
