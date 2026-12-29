@@ -210,13 +210,13 @@ def test_a_module_that_does_not_come_back(
             at_once.submit(look, "finalize", contract_fixture_so),
             at_once.submit(read_info),
             at_once.submit(answer),
-            at_once.submit(look, "unload", leaves_the_memory, environment=unload),
         ]
+        expected = ["did not return from C_Finalize within 30s"] * 3
+        if sys.platform != "win32":  # the test module cannot hang there while it is unloaded
+            waits.append(at_once.submit(look, "unload", leaves_the_memory, environment=unload))
+            expected.append("did not return from its unload within 30s")
         texts = [each.result() for each in waits]
-    assert texts == [
-        *["did not return from C_Finalize within 30s"] * 3,
-        "did not return from its unload within 30s",
-    ]
+    assert texts == expected
     assert time.monotonic() - began < 150
 
 
