@@ -73,6 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKF_GENERATE,
+    CKF_GENERATE_KEY_PAIR,
     CKK_AES,
     CKK_CDMF,
     CKK_DES,
@@ -914,6 +915,10 @@ def skip_if_judged_with_the_generator(rs: Any, entry: MechEntry, config: MechCon
 
     maker = config.keygen_mech
     if maker is None or _generates_own_key(entry, config) or not _session_has_mechanism(rs, maker):
+        return
+    # The generator has a case only if it has its flag.
+    flag = CKF_GENERATE_KEY_PAIR if config.is_keypair else CKF_GENERATE
+    if not rs.has_mechanism_flag(ckm_name(maker), flag):
         return
     pytest.skip(f"{entry.mech_name}: its keys come from {ckm_name(maker)}, which has a case here")
 

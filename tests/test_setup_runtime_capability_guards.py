@@ -1838,10 +1838,10 @@ def test_mech_keygen_local_false_is_hard_failure(
     assert record.outcome == "fail"
 
 
-@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("generator", ["with its flag", "without its flag", "not listed"])
 @pytest.mark.parametrize("file", ["keygen", "attribute"])
 def test_the_local_flag_is_judged_once_for_each_generator(
-    monkeypatch: pytest.MonkeyPatch, file: str, listed: bool
+    monkeypatch: pytest.MonkeyPatch, file: str, generator: str
 ) -> None:
     """A module may set CKF_GENERATE_KEY_PAIR for CKM_ECDSA, which generates nothing."""
     module, test = {
@@ -1853,11 +1853,16 @@ def test_the_local_flag_is_judged_once_for_each_generator(
     }[file]
     mechanism = int(types_std.CKM_ECDSA)
     entry = MechEntry(mechanism, "ECDSA", 0, 256, 256, MECHANISM_REGISTRY[mechanism])
-    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: listed)
+    rs = SimpleNamespace(
+        raw=object(),
+        sh=1,
+        has_mechanism=lambda _name: generator != "not listed",
+        has_mechanism_flag=lambda _name, _flag: generator == "with its flag",
+    )
     monkeypatch.setattr(module, "gen_keypair_for_mech", lambda *_: (1, 2))
     monkeypatch.setattr(module, "destroy_quietly", lambda *_: None)
     monkeypatch.setattr(module, "read_attributes", lambda *_: {types_std.CKA_LOCAL: False})
-    if listed:
+    if generator == "with its flag":
         with pytest.raises(pytest.skip.Exception, match="KEY_PAIR_GEN, which has a case"):
             test(rs, entry)
     else:  # nothing else shows the fault then

@@ -121,7 +121,10 @@ def _judge_refused_few_bytes(send: Callable[[int], object], size: int, rv: int) 
     """Judge C_GenerateRandom, which refused ``size`` bytes, as `judge_refused_length` does.
 
     The standard names no least length either, so a module that gives more bytes has a limit.
+    A lack of memory is no limit here, and neither is a refusal that comes only once.
     """
+    if rv in NO_ROOM_RVS:
+        return
     function = "C_GenerateRandom"
     refused = f"{function} refused {size} {'byte' if size == 1 else 'bytes'} with {ckr_name(rv)}"
     if same_was_accepted(_kind(function, None, size)):
@@ -137,6 +140,12 @@ def _judge_refused_few_bytes(send: Callable[[int], object], size: int, rv: int) 
     try:
         send(_ENOUGH_RANDOM)
     except _NOT_SENT:
+        return
+    try:
+        send(size)
+    except _NOT_SENT:
+        pass
+    else:
         return
     xfail_as(
         "not_operational",
