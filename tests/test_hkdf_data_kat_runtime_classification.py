@@ -12,7 +12,9 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
+    CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_SENSITIVE,
     CKA_VALUE,
     CKK_GENERIC_SECRET,
     CKO_DATA,
@@ -71,6 +73,21 @@ def test_base_provisioning_refusal_is_xfail_with_consumer_detail(
     assert record.detail is not None
     assert record.detail["consumer_operation"] == "C_DeriveKey"
     assert record.detail["consumer_mechanism"] == "CKM_HKDF_DATA"
+
+
+def test_the_base_key_is_asked_to_be_readable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its value is read back, and the default of CKA_EXTRACTABLE is the choice of the token."""
+    asked: list[dict[Any, Any]] = []
+
+    def _import(*_args: Any, attrs: dict[Any, Any], **_kwargs: Any) -> int:
+        asked.append(attrs)
+        raise CkrAssertionError("base import refused", int(CKR_TEMPLATE_INCONSISTENT))
+
+    monkeypatch.setattr(kat, "import_secret_key_negotiated", _import)
+    with pytest.raises(pytest.xfail.Exception):
+        kat.TestHKDFDataKAT().test_rfc5869_sha256(_session())
+    (attrs,) = asked
+    assert attrs[CKA_EXTRACTABLE] is True and attrs[CKA_SENSITIVE] is False
 
 
 def test_unexpected_base_provisioning_ckr_is_not_xfailed(
