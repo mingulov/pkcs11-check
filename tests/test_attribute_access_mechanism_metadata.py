@@ -704,8 +704,10 @@ def test_wrap_unwrapped_value_missing_in_diagnostic_path_is_recorded_and_cleans_
         mw.TestMechWrapRoundtrip().test_wrap_unwrap_aes_key(rs, p11_config, entry)
 
     assert destroyed == [201, 301, 101]
-    # The value only helps to explain the fault, so its absence is no finding of its own.
-    assert [(r.reason, r.operation) for r in C.get_records()] == [("wrong_result", "C_UnwrapKey")]
+    assert [(r.reason, r.operation) for r in C.get_records()] == [
+        ("honest_deviation", "C_GetAttributeValue"),
+        ("wrong_result", "C_UnwrapKey"),
+    ]
 
 
 def test_a_refused_diagnosis_does_not_hide_another_key(monkeypatch: pytest.MonkeyPatch) -> None:

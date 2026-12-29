@@ -145,7 +145,7 @@ def test_a_length_query_may_name_a_little_more(monkeypatch: pytest.MonkeyPatch, 
 
 def test_a_length_query_far_above_is_a_deviation(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(XFailed):
-        _sign_nothing(monkeypatch, _of_nothing(), 1 << 40)
+        _sign_nothing(monkeypatch, _of_nothing(), 1 << 30)
     assert _records() == [("honest_deviation", "C_Sign", "xfail")]
 
 
