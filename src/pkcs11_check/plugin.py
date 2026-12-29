@@ -1120,10 +1120,15 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
     module_path = config.getoption("p11_module", default=None)
 
-    # If no module specified, skip all tests in testcases/
+    # Without a module the whole suite is skipped. Tests of anybody else are skipped by our
+    # fixtures, if they ask for one: a folder named "testcases" may be of another project.
     if module_path is None:
+        ours: dict[Path, bool] = {}
         for item in items:
-            if _is_testcase_item(item):
+            folder = item.path.parent
+            if folder not in ours:
+                ours[folder] = _is_testcase_item(item) and _is_file_of_the_suite(item.path)
+            if ours[folder]:
                 item.add_marker(pytest.mark.skip(reason="No --p11-module specified"))
         select_by_keyword(config, items)
         return
