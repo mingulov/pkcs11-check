@@ -66,6 +66,7 @@ from pkcs11_check.testcases.acvp.acvp_loader import (
     ACVP_AVAILABLE,
     has_acvp_inputs,
     load_acvp_vectors,
+    require_explicit_test_passed,
 )
 from pkcs11_check.testcases.conftest import (
     is_known_error,
@@ -231,7 +232,7 @@ def _sigver_entry(vec: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
         "ec_params": encode_named_curve_parameters(ec_curve_name),
         "ec_point_der": _build_ec_point(qx_hex, qy_hex, coord_len),
         "sig": _build_signature(r_hex, s_hex, coord_len),
-        "expected_pass": exp.get("testPassed", True),
+        "expected_pass": require_explicit_test_passed("ECDSA-SigVer-FIPS186-5", tc_id, exp),
         "tc_id": tc_id,
     }
     return (f"ECDSA-SigVer-{curve_name}-{hash_alg}-tc{tc_id}", merged)
@@ -263,15 +264,11 @@ def _load_ecdsa_sigver_vectors() -> list[tuple[str, dict[str, Any]]]:
             if entry is None:
                 continue
             merged = entry[1]
-            # Planned positives require an EXPLICIT pass marker on the raw
-            # row: the legacy adapter defaults a vanished marker to True,
-            # which would silently accept drift (tier-2 R1). The 20-row
-            # prefix keeps the legacy conversion untouched.
             if (
                 merged["tc_id"] == tc_id
                 and merged["curve"] == curve_name
                 and merged["hash_alg"] == hash_alg
-                and vec["expected"].get("testPassed") is True
+                and merged["expected_pass"]
             ):
                 match = entry
                 break
