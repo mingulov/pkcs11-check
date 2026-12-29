@@ -7,6 +7,8 @@ from typing import Literal
 
 import pytest
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import (
@@ -50,6 +52,13 @@ _AES_BYTES = 16
 _HKDF_SALT = bytes(range(13))
 _HKDF_INFO = bytes(range(0xF0, 0xFA))
 _HKDF_AES_KEY = bytes.fromhex("194109eabd17e0cb6c156d2bcbb8e54f")
+#: Base keys that a module may take or not: the type, its name in the report, and the value.
+OTHER_BASE_KEYS = {
+    "shorter": (ck.CKK_GENERIC_SECRET, "generic-secret", _PUBLIC_IKM[:16]),
+    "longer": (ck.CKK_GENERIC_SECRET, "generic-secret", bytes(range(64))),
+    "type-hkdf": (ck.CKK_HKDF, "hkdf", _PUBLIC_IKM),
+    "type-aes": (ck.CKK_AES, "aes", _PUBLIC_IKM),
+}
 
 
 def _measure_derivation(
@@ -59,6 +68,7 @@ def _measure_derivation(
     *,
     params: PackedMechanism | None = None,
     fixture_key: bytes = _PUBLIC_IKM,
+    key_type: int = ck.CKK_GENERIC_SECRET,
 ) -> None:
     session = objects.session
     raw, sh = session.raw, session.sh
@@ -73,9 +83,7 @@ def _measure_derivation(
     )
     base = obs.import_handle(
         objects,
-        lambda: import_secret_key(
-            raw, sh, ck.CKK_GENERIC_SECRET, fixture_key, {**_OWNED, ck.CKA_DERIVE: True}
-        ),
+        lambda: import_secret_key(raw, sh, key_type, fixture_key, {**_OWNED, ck.CKA_DERIVE: True}),
     )
     _derive_aes(objects, obs, base, expected_key, params)
 
@@ -110,17 +118,17 @@ def _derive_aes(
     measure_produced_aes_effect(objects, obs, key, expected_key, check_method=check_method)
 
 
-def test_hkdf_derive_public_effect(
-    disposable_objects: OwnedObjects, record_property: RecordProperty
-) -> None:
-    obs = CryptoObservation(
+def _hkdf_observation(
+    record_property: RecordProperty, value: bytes, encoding: str, oracle_id: str
+) -> CryptoObservation:
+    return CryptoObservation(
         operation="C_DeriveKey",
         mechanism=ck.CKM_HKDF_DERIVE,
         parameters={
-            "key_bits": 8 * len(_PUBLIC_IKM),
+            "key_bits": 8 * len(value),
             "target_key_bits": 8 * _AES_BYTES,
             "key_usage": "derive",
-            "key_encoding": "generic-secret",
+            "key_encoding": encoding,
             "digest_name": "sha256",
             "mode": "extract-expand",
             "input_form": "ikm-salt-data-info",
@@ -129,14 +137,44 @@ def test_hkdf_derive_public_effect(
             "mechanism_parameters": "explicit",
             "effect": "aes-ecb-known-answer",
         },
-        oracle_id="rfc5869-sha256-pkcs11-full-width-ikm-aes128-effect",
+        oracle_id=oracle_id,
         record_property=record_property,
         call_shape="sequence",
     )
-    params = mech_hkdf(
-        ck.CKM_HKDF_DERIVE, hash_mech=ck.CKM_SHA256, salt=_HKDF_SALT, info=_HKDF_INFO
+
+
+def _hkdf_params() -> PackedMechanism:
+    return mech_hkdf(ck.CKM_HKDF_DERIVE, hash_mech=ck.CKM_SHA256, salt=_HKDF_SALT, info=_HKDF_INFO)
+
+
+def test_hkdf_derive_public_effect(
+    disposable_objects: OwnedObjects, record_property: RecordProperty
+) -> None:
+    obs = _hkdf_observation(
+        record_property,
+        _PUBLIC_IKM,
+        "generic-secret",
+        "rfc5869-sha256-pkcs11-full-width-ikm-aes128-effect",
     )
-    _measure_derivation(disposable_objects, obs, _HKDF_AES_KEY, params=params)
+    _measure_derivation(disposable_objects, obs, _HKDF_AES_KEY, params=_hkdf_params())
+
+
+@pytest.mark.parametrize("name", OTHER_BASE_KEYS)
+def test_hkdf_derive_from_other_keys(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, name: str
+) -> None:
+    """RFC 5869 takes any base key, the standard only a secret of just the size of the hash."""
+    key_type, encoding, value = OTHER_BASE_KEYS[name]
+    obs = _hkdf_observation(record_property, value, encoding, "rfc5869-sha256-aes128-effect")
+    expected = HKDF(hashes.SHA256(), _AES_BYTES, _HKDF_SALT, _HKDF_INFO).derive(value)
+    _measure_derivation(
+        disposable_objects,
+        obs,
+        expected,
+        params=_hkdf_params(),
+        fixture_key=value,
+        key_type=key_type,
+    )
 
 
 @pytest.mark.parametrize("digest", tuple(FIXED_HASH_DERIVATIONS))

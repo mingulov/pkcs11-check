@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
@@ -144,7 +145,7 @@ def test_generate_use_destroy_cycle(p11_raw_session: Any) -> None:
         # obligations above are already judged by this point)
         if rs.has_mechanism("SHA256"):
             digest = digest_single(rs.raw, rs.sh, CKM_SHA256, b"stateful test")
-            assert len(digest) == 32
+            require_digest(digest, b"stateful test")
 
     finally:
         for key in keys:

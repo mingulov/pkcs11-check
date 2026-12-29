@@ -87,6 +87,20 @@ def test_a_module_that_obeys_fails(test: Any, case: Any) -> None:
     assert module.objects == {}
 
 
+@pytest.mark.parametrize("case", _CASES)
+def test_another_true_value_contradicts_too(monkeypatch: pytest.MonkeyPatch, case: Any) -> None:
+    read = test_ckr_keygen.read_or_none
+    true_is_255 = {b"\1": b"\xff"}
+    monkeypatch.setattr(
+        test_ckr_keygen,
+        "read_or_none",
+        lambda *args: true_is_255.get(told := read(*args), told),
+    )
+    with pytest.raises(pytest.fail.Exception):
+        _generate(_Module("obeys"), case)
+    assert classification.get_records()[-1].reason == "self_contradiction"
+
+
 @pytest.mark.parametrize(("test", "case"), _WAYS)
 def test_a_module_that_makes_no_such_key_is_not_called_right(test: Any, case: Any) -> None:
     with pytest.raises(pytest.xfail.Exception):

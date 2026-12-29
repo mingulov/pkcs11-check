@@ -22,7 +22,7 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
-from pkcs11_check.raw.same_object import read_or_none
+from pkcs11_check.raw.same_object import read_or_none, truth
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -316,7 +316,7 @@ class TestGenerateKeyErrors:
             true_now = read_or_none(rs.raw, rs.sh, key, now)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
-        contradicts = claimed == b"\x01" and true_now == bytes([value])
+        contradicts = truth(claimed) is True and truth(true_now) is value
         classify(
             "self_contradiction" if contradicts else "honest_deviation",
             kind="metadata",

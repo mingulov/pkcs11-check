@@ -6,6 +6,7 @@ So a further session without a call of C_Login is no public one.
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
@@ -92,7 +93,11 @@ class _Token:
         self.judged_at.append(self.logged_in)
         if self.refuses is not None:
             raise CkrAssertionError("refused", self.refuses, "C_DigestInit")
-        return bytes(32 if self.found else 16)
+        return bytes(16)
+
+    def digest(self, _raw: Any, _sh: int, _mechanism: int, data: bytes) -> bytes:
+        self.use()
+        return hashlib.sha256(data).digest()
 
     def remove(self, name: str) -> Callable[..., None]:
         return lambda *_a, **_k: self.removed.append(name)
@@ -102,7 +107,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, case: _Case, token: _Token) -> None:
     module, test = case
     answers: dict[str, Any] = {
         "find_objects": token.search,
-        "digest_single": token.use,
+        "digest_single": token.digest,
         "generate_random": token.use,
         "get_pin_bytes": lambda _config: b"1234",
         "logged_in_session": lambda *_a, **_k: nullcontext(1),
@@ -202,12 +207,11 @@ def test_a_private_object_that_is_found_is_a_failure(
 
 @pytest.mark.parametrize("name", _USES)
 def test_a_use_without_a_login_is_one(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    long = [1] if "digest" in name else []
-    token = _Token(long)
+    token = _Token([])
     _run(monkeypatch, _USES[name], token)
     assert token.judged_at == [False] and token.logged_in
     # The standard leaves it to the token whether these need a login.
     with pytest.raises(pytest.skip.Exception, match="wants a login"):
-        _run(monkeypatch, _USES[name], _Token(long, int(CKR_USER_NOT_LOGGED_IN)))
+        _run(monkeypatch, _USES[name], _Token([], int(CKR_USER_NOT_LOGGED_IN)))
     with pytest.raises(CkrAssertionError):
-        _run(monkeypatch, _USES[name], _Token(long, int(CKR_GENERAL_ERROR)))
+        _run(monkeypatch, _USES[name], _Token([], int(CKR_GENERAL_ERROR)))

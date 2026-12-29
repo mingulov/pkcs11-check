@@ -40,6 +40,8 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     find_objects_exhaustive,
     find_objects_if_offered,
+    gen_secret_key,
+    import_secret_key,
     partition_proved_new,
     read_attributes,
     to_ubyte_buf,
@@ -75,6 +77,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
     CKM_ECDH1_DERIVE,
+    CKM_GENERIC_SECRET_KEY_GEN,
     CKM_HKDF_DERIVE,
     CKM_SHA256,
     CKO_DATA,
@@ -111,6 +114,7 @@ from pkcs11_check.testcases._so_login import (
 from pkcs11_check.testcases._usable_sizes import AES, gen_aes_key, normal_size
 from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
+    AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_policy_enforcement,
     gen_aes_key_or_xfail,
@@ -140,6 +144,22 @@ def _login_user_raw(raw: Any, sh: int, pin_bytes: bytes | None) -> None:
         from pkcs11_check.raw.rv import expect_rv
 
         expect_rv(rv, CKR_OK)
+
+
+def hkdf_base_function(rs: Any) -> str:
+    """The function with which `make_hkdf_base` makes the key."""
+    return "C_GenerateKey" if rs.has_mechanism("GENERIC_SECRET_KEY_GEN") else "C_CreateObject"
+
+
+def make_hkdf_base(rs: Any, attrs: Mapping[Any, Any]) -> int:
+    """A base key that HKDF with SHA-256 has to take: a generic secret of 32 bytes.
+
+    PKCS#11 v3.2 section 6.62.3 allows no AES key there, and only the length of the hash.
+    """
+    if hkdf_base_function(rs) == "C_CreateObject":
+        return import_secret_key(rs.raw, rs.sh, CKK_GENERIC_SECRET, bytes(range(32)), attrs)
+    wanted = {CKA_KEY_TYPE: CKK_GENERIC_SECRET, CKA_VALUE_LEN: 32, **attrs}
+    return gen_secret_key(rs.raw, rs.sh, CKM_GENERIC_SECRET_KEY_GEN, wanted)
 
 
 def _open_access_session_or_skip(rs: Any, flags: int) -> int:
@@ -606,19 +626,25 @@ class TestPublicSessionPrivateCreation:
 
         try:
             # Setup on the logged-in fixture session: derive-capable public secret key.
-            base_key = gen_aes_key_or_xfail(
-                rs,
-                256,
-                attrs={
-                    CKA_TOKEN: True,
-                    CKA_PRIVATE: False,
-                    CKA_DERIVE: True,
-                    CKA_LABEL: label,
-                    CKA_EXTRACTABLE: True,
-                },
-                purpose="public-session HKDF base setup",
-            )
-            with _search_judged(rs, base_key, {CKA_LABEL: label, CKA_KEY_TYPE: CKK_AES}):
+            base_attrs = {
+                CKA_TOKEN: True,
+                CKA_PRIVATE: False,
+                CKA_DERIVE: True,
+                CKA_LABEL: label,
+                CKA_EXTRACTABLE: True,
+            }
+            try:
+                base_key = make_hkdf_base(rs, base_attrs)
+            except CkrAssertionError as exc:
+                xfail_if_known_ckr(
+                    exc,
+                    AES_KEYGEN_RUNTIME_REJECT_RVS,
+                    f"{hkdf_base_function(rs)} of a generic secret, the base key of the "
+                    "public-session HKDF test, is not operational",
+                )
+                raise
+            wanted = {CKA_LABEL: label, CKA_KEY_TYPE: CKK_GENERIC_SECRET}
+            with _search_judged(rs, base_key, wanted):
                 # Establish a genuinely public session.
                 public_sh, pin_bytes = _establish_public_session(rs, p11_config)
                 created = None
@@ -2602,11 +2628,11 @@ class TestSOPrivateCreation:
                 CKA_EXTRACTABLE: True,
             }
             try:
-                candidate = gen_aes_key(rs.raw, rs.sh, 256, attrs=base_attempt)
+                candidate = make_hkdf_base(rs, base_attempt)
             except CkrAssertionError as exc:
                 _qc10a_setup_failed(
                     exc,
-                    operation="C_GenerateKey",
+                    operation=hkdf_base_function(rs),
                     purpose=f"{label} base setup",
                     rs=rs,
                     sh=rs.sh,
@@ -2619,7 +2645,7 @@ class TestSOPrivateCreation:
                 rv=int(CKR_OK),
                 handle=candidate,
                 label=f"{label} base setup",
-                operation="C_GenerateKey",
+                operation=hkdf_base_function(rs),
                 leg="positive",
                 before=setup_before,
             )
@@ -2631,7 +2657,7 @@ class TestSOPrivateCreation:
                 after=setup_after,
                 attempt=base_attempt,
                 label=f"{label} base setup",
-                operation="C_GenerateKey",
+                operation=hkdf_base_function(rs),
             )
             base = candidate
             identity = (int(CKO_SECRET_KEY), int(CKK_GENERIC_SECRET))
@@ -2928,11 +2954,11 @@ class TestUserPrivateCreationControls:
                 CKA_EXTRACTABLE: True,
             }
             try:
-                candidate = gen_aes_key(rs.raw, rs.sh, 256, attrs=base_attempt)
+                candidate = make_hkdf_base(rs, base_attempt)
             except CkrAssertionError as exc:
                 _qc10a_setup_failed(
                     exc,
-                    operation="C_GenerateKey",
+                    operation=hkdf_base_function(rs),
                     purpose=f"{label} base setup",
                     rs=rs,
                     sh=rs.sh,
@@ -2945,7 +2971,7 @@ class TestUserPrivateCreationControls:
                 rv=int(CKR_OK),
                 handle=candidate,
                 label=f"{label} base setup",
-                operation="C_GenerateKey",
+                operation=hkdf_base_function(rs),
                 leg="positive",
                 before=setup_before,
             )
@@ -2957,7 +2983,7 @@ class TestUserPrivateCreationControls:
                 after=setup_after,
                 attempt=base_attempt,
                 label=f"{label} base setup",
-                operation="C_GenerateKey",
+                operation=hkdf_base_function(rs),
             )
             base = candidate
             hkdf = mech_hkdf(CKM_HKDF_DERIVE, hash_mech=CKM_SHA256)

@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases.wycheproof import test_wycheproof_mlkem as subject
+from tests.test_unnamed_refusals import outcome
 
 NO_SKIP_OR_XFAIL = True
 
@@ -37,10 +38,14 @@ _SEED = bytes(range(64))
 _DK = b"\x11" * 2400
 _CT = b"\x22" * 1088
 _K = b"\x33" * 32
+_UNDEFINED = 0x00123456
 
 
 class _Module:
     """Derives ``_DK`` from ``_SEED`` and ``_K`` from ``_CT``, except for one behaviour."""
+
+    #: What the first calls answer instead.
+    first_answers: tuple[int, ...] = ()
 
     def __init__(self, behaviour: str = "") -> None:
         self.behaviour = behaviour
@@ -64,6 +69,8 @@ class _Module:
         assert attrs[int(CKA_DECAPSULATE)] == b"\x01"
         seed = attrs[int(CKA_SEED)]
         seed_only = int(CKA_VALUE) not in attrs
+        if len(self.templates) <= len(self.first_answers):
+            return self.first_answers[len(self.templates) - 1]
         if seed_only and self.behaviour.startswith("needs both"):
             return int(CKR_TEMPLATE_INCOMPLETE)
         if seed_only and self.behaviour == "refuses seed alone as a bad value":
@@ -293,6 +300,25 @@ def test_a_token_that_needs_both_attributes_hides_the_derivation() -> None:
     message = _skip_of(_KEYGEN, _vector(), "needs both")
     assert message.startswith("derivation not visible: ML-KEM-768")
     assert "CKR_TEMPLATE_INCOMPLETE" in message
+
+
+@pytest.mark.parametrize("test", [_DECAPS, _KEYGEN])
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        ((_UNDEFINED,), "fail"),
+        ((int(CKR_DEVICE_ERROR),), "xfail"),
+        ((int(CKR_TEMPLATE_INCOMPLETE), _UNDEFINED), "fail"),
+    ],
+    ids=["undefined", "device-error", "undefined-for-the-control"],
+)
+def test_that_both_attributes_are_needed_excuses_no_other_code(
+    monkeypatch: pytest.MonkeyPatch, test: Any, answers: tuple[int, ...], expected: str
+) -> None:
+    """The module needs both attributes, but its first answers are something else."""
+    monkeypatch.setattr(_Module, "first_answers", answers)
+    assert outcome(lambda: _run(test, _vector(), "needs both")) == expected
+    assert _UNDEFINED not in subject._ONE_ATTRIBUTE_CONTROL.values()
 
 
 @pytest.mark.parametrize("test", [_DECAPS, _KEYGEN])

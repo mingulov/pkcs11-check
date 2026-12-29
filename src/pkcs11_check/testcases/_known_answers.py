@@ -10,7 +10,7 @@ import pytest
 
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DERIVE,
@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -57,6 +58,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._generated_key import import_refused
+from pkcs11_check.testcases._genuine_data import may_be_refused
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_secret_key_negotiated,
@@ -121,6 +123,41 @@ def without_an_answer(label: str, *more: int, choice: str | None = None) -> Iter
             pytest.skip(f"the token does not take {choice}: CKR_MECHANISM_PARAM_INVALID")
         xfail_if_known_ckr(exc, (*_REFUSALS, *more), f"{label} is refused")
         raise
+
+
+#: The refusals that fit a request for more bytes than HKDF gives: 255 times the hash.
+HKDF_TOO_LONG_RVS = (
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DATA_LEN_RANGE,
+    CKR_KEY_SIZE_RANGE,
+    CKR_TEMPLATE_INCONSISTENT,
+)
+
+#: The codes that can mean the length of the base key.
+_ABOUT_THE_KEY = frozenset(
+    {CKR_ARGUMENTS_BAD, CKR_KEY_SIZE_RANGE, CKR_KEY_TYPE_INCONSISTENT, CKR_MECHANISM_PARAM_INVALID}
+)
+
+
+@contextmanager
+def hkdf_base_key(size: int, hash_size: int) -> Iterator[None]:
+    """A skip if the module refuses to derive from a key of ``size`` bytes that HKDF may refuse.
+
+    PKCS#11 v3.0 to v3.2, HKDF derive: "the length must be the size of the underlying hash
+    function". RFC 5869 takes every length and so do most modules, so an answer is compared, but
+    a refusal is no deviation. A code that cannot mean the key goes on to the caller, and so
+    does every refusal of a key of ``hash_size`` bytes.
+    """
+    try:
+        yield
+    except CkrAssertionError as exc:
+        if size == hash_size or exc.rv not in _ABOUT_THE_KEY or exc.accepted_before:
+            raise
+        may_be_refused(exc)
+        pytest.skip(
+            f"the token refuses a base key of {size} bytes ({ckr_name(exc.rv)}): the standard asks "
+            f"for the length of the hash, {hash_size} bytes"
+        )
 
 
 def nonce_choice(mechanism: int, bits: int) -> str | None:

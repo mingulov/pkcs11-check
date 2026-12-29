@@ -37,7 +37,14 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.raw.types_std import CKA_CLASS, CKR_OK
+from pkcs11_check.raw.types_std import (
+    CKA_ALLOWED_MECHANISMS,
+    CKA_CLASS,
+    CKR_DEVICE_ERROR,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_MECHANISM_INVALID,
+    CKR_OK,
+)
 from pkcs11_check.testcases.acvp import acvp_loader as _acvp_loader
 from pkcs11_check.testcases.acvp import test_acvp_ecdh as ecdh_case
 from pkcs11_check.testcases.ckr import test_ckr_codes as ckr_codes_case
@@ -45,6 +52,7 @@ from pkcs11_check.testcases.ckr import test_ckr_keygen as ckr_keygen_case
 from pkcs11_check.testcases.ckr import test_ckr_object as ckr_object_case
 from pkcs11_check.testcases.ckr import test_ckr_spec_compliance as ckr_spec_case
 from tests._replaced_read import replace_read
+from tests.test_unnamed_refusals import outcome
 
 _ACVP_ROOT = Path(__file__).parent.parent / "src" / "pkcs11_check" / "testcases" / "acvp"
 
@@ -203,6 +211,31 @@ def test_allowed_mechanisms_missing_readback_still_enforces_and_cleans_up(
     records = C.get_records()
     assert len(records) == 1
     _assert_readback_record(records[0], reason="not_operational")
+
+
+@pytest.mark.parametrize("step", ["C_EncryptInit", "C_Encrypt"])
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (CKR_KEY_FUNCTION_NOT_PERMITTED, "pass"),
+        (CKR_MECHANISM_INVALID, "pass"),
+        (CKR_DEVICE_ERROR, "xfail"),
+        (0x00123456, "fail"),
+    ],
+    ids=["not-permitted", "mechanism-invalid", "device-error", "undefined"],
+)
+def test_only_a_refusal_shows_that_an_empty_list_is_respected(
+    monkeypatch: pytest.MonkeyPatch, step: str, code: int, expected: str
+) -> None:
+    raw = _FakeRawCreateEncrypt()
+    monkeypatch.setattr(raw, step, lambda *_args: int(code), raising=False)
+    rs = _session(mechanisms={"AES_ECB"}, raw=raw)
+    replace_read(monkeypatch, ckr_object_case, lambda *_a, **_k: {CKA_ALLOWED_MECHANISMS: []})
+    monkeypatch.setattr(ckr_object_case, "destroy_quietly", lambda *_args: None)
+    case = ckr_object_case.TestCreateObjectErrors()
+    found = outcome(lambda: case.test_allowed_mechanisms_empty_null_pointer_enforced(rs))
+    assert found == expected
+    assert all(record.operation == step for record in C.get_records())
 
 
 # ---------------------------------------------------------------------------

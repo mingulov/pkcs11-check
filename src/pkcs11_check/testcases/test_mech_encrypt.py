@@ -20,7 +20,12 @@ from __future__ import annotations
 
 import pytest
 
-from pkcs11_check.classification import Classification, raise_strongest, record_as
+from pkcs11_check.classification import (
+    Classification,
+    raise_strongest,
+    record_as,
+    xfail_as,
+)
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -45,7 +50,12 @@ from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._named_length import output_after_a_query
 from pkcs11_check.testcases._oaep import with_usable_param
 from pkcs11_check.testcases._operability import not_operational_reason
-from pkcs11_check.testcases.conftest import import_secret_key_negotiated, is_known_error
+from pkcs11_check.testcases._usable_sizes import rsa_len
+from pkcs11_check.testcases.conftest import (
+    assert_correct,
+    import_secret_key_negotiated,
+    is_known_error,
+)
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
     build_params_from_vector,
@@ -105,6 +115,34 @@ def _record_encrypt_kat_import_not_operational(
     raise exc
 
 
+def _judge_raw_rsa(name: str, size: int, plaintext: bytes, ct: bytes, pt: bytes) -> None:
+    """Judge raw RSA: the value, and that both outputs have all ``size`` bytes of the modulus.
+
+    PKCS#11 v3.2, table X.509 (raw) RSA: Key and Data Length: both outputs have k bytes. A module
+    that leaves out the zeros in front has the right number in another form.
+    """
+    assert_correct(
+        actual=pt.lstrip(b"\x00"),
+        expected=plaintext.lstrip(b"\x00"),
+        label=f"{name}: decryption of its own ciphertext",
+        operation="C_Decrypt",
+        mechanism=name,
+    )
+    for operation, output in (("C_Decrypt", pt), ("C_Encrypt", ct)):
+        if len(output) != size:
+            xfail_as(
+                "honest_deviation",
+                kind="metadata",
+                label=f"{name}: length of the output",
+                operation=operation,
+                mechanism=name,
+                expected=f"{size} bytes",
+                actual=f"{len(output)} bytes",
+                summary=f"{name}: {operation} gave {len(output)} bytes, but raw RSA gives as many "
+                f"bytes as the modulus has, here {size}",
+            )
+
+
 class TestMechEncryptRoundtrip:
     """Encrypt then decrypt roundtrip for every advertised encrypt mechanism."""
 
@@ -155,14 +193,14 @@ class TestMechEncryptRoundtrip:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:decrypt"):
                     return
             if config.input_constraint == "raw_block":
-                expected = plaintext.lstrip(b"\x00")
-                actual = pt.lstrip(b"\x00")
-            else:
-                expected = plaintext
-                actual = pt
-            assert actual == expected, (
-                f"Decrypt mismatch for {entry.mech_name}: "
-                f"expected {expected.hex()!r}, got {actual.hex()!r}"
+                _judge_raw_rsa(entry.mech_name, rsa_len(enc_key), plaintext, ct, pt)
+                return
+            assert_correct(
+                actual=pt,
+                expected=plaintext,
+                label=f"{entry.mech_name}: decryption of its own ciphertext",
+                operation="C_Decrypt",
+                mechanism=entry.mech_name,
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, enc_key)

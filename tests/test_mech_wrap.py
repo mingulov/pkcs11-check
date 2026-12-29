@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -34,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_INVALID,
 )
 from pkcs11_check.testcases import test_mech_wrap
+from pkcs11_check.testcases._usable_sizes import AES, SizedKey
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY, MechConfig, ParamRecipe
 
@@ -72,6 +74,26 @@ def test_target_unwrap_attrs_omit_value_len_for_non_raw_rsa() -> None:
         CKA_ENCRYPT: True,
         CKA_TOKEN: False,
     }
+
+
+@pytest.mark.parametrize(
+    ("name", "size", "length"),
+    [
+        ("CKM_AES_ECB", 24, 24),
+        ("CKM_CAMELLIA_CBC", 24, 24),
+        ("CKM_AES_CTS", 24, 24),
+        ("CKM_AES_ECB", 16, None),
+        ("CKM_AES_CBC", 32, None),
+        ("CKM_AES_CBC_PAD", 24, None),
+        ("CKM_AES_KEY_WRAP", 24, None),
+    ],
+)
+def test_the_length_is_given_where_zeros_make_the_key_longer(
+    name: str, size: int, length: int | None
+) -> None:
+    entry = replace(_entry("any"), mech_name=name)
+    attrs = test_mech_wrap._target_unwrap_attrs(entry, SizedKey(7, AES, 8 * size))
+    assert attrs.get(CKA_VALUE_LEN) == length
 
 
 def test_raw_rsa_unwrap_hint_identifies_leading_bytes_bug() -> None:

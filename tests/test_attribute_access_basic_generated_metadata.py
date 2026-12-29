@@ -11,6 +11,7 @@ handles are still destroyed, and that a present-but-malformed value stays hard.
 from __future__ import annotations
 
 from collections.abc import Generator
+from hashlib import sha256
 from types import SimpleNamespace
 from typing import Any
 
@@ -281,7 +282,9 @@ def test_stateful_missing_key_type_on_one_key_continues_independent_work(
     monkeypatch.setattr(test_stateful, "_gen_stateful_aes_key", lambda *_a, **_k: next(handles))
     monkeypatch.setattr(_block_cipher, "encrypt_single", lambda *a, **_p: a[4])
     monkeypatch.setattr(_block_cipher, "decrypt_single", lambda *a, **_p: a[4])
-    monkeypatch.setattr(test_stateful, "digest_single", lambda _raw, _sh, _mech, _data: bytes(32))
+    monkeypatch.setattr(
+        test_stateful, "digest_single", lambda _raw, _sh, _mech, data: sha256(data).digest()
+    )
 
     def _fake_read_attributes(_raw: Any, _sh: Any, handle: int, _attrs: Any) -> dict[Any, Any]:
         # only the first key omits CKA_KEY_TYPE; the rest report it normally
