@@ -331,9 +331,13 @@ def _alloc_module_output(
     bad length report stays diagnosable.  Sizes over the cap (1 GiB by default,
     ``PKCS11_CHECK_MAX_MODULE_OUTPUT_BYTES`` to override) are rejected before
     allocating, so a garbage length cannot OOM the runner.
+
+    The caller asks for no output then, so its operation stays active. The next test must not
+    meet it, and gets another session.
     """
     cap = _max_module_output_bytes()
     if size > cap:
+        request_session_reopen()
         raise ImplausibleModuleLengthError(
             f"{what}: module reported an implausible output length ({size} bytes; "
             f"cap is {cap} bytes, override with {MAX_MODULE_OUTPUT_BYTES_ENV})"
@@ -341,6 +345,7 @@ def _alloc_module_output(
     try:
         return (ctypes.c_ubyte * size)() if zeros else _unwritten(size)
     except (OverflowError, MemoryError) as exc:
+        request_session_reopen()
         raise ImplausibleModuleLengthError(
             f"{what}: module reported an implausible output length ({size} bytes)"
         ) from exc
