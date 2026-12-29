@@ -102,8 +102,11 @@ def _cases(nodes: list[str], most: int | None) -> Iterator[str]:
 
 
 def _wrong_results(data: dict[str, Any]) -> Iterator[str]:
-    if data["wrong_results"]:
+    if data["wrong_results"] or data["wrong_answers"]:
         yield "Wrong results"
+    for answer in data["wrong_answers"]:
+        yield f"  {answer['function']}: {answer['mismatch']} wrong"
+        yield from (f"  {line}" for line in _cases(answer["cases"], 3))
     for pair in data["wrong_results"]:
         through = ", ".join(pair["checked_through"])
         yield (

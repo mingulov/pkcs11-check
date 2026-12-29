@@ -381,6 +381,44 @@ def test_a_wrong_key_is_charged_to_the_function_that_made_it(tmp_path, capsys, e
     assert (said in capsys.readouterr().out) == (ecb == "right")
 
 
+@pytest.mark.parametrize("kind", ["match", "mismatch"])
+@pytest.mark.parametrize(
+    ("maker", "mechanism", "flag", "stage"),
+    [
+        ("C_DeriveKey", "CKM_SP800_108_COUNTER_KDF", "CKF_DERIVE", "C_Encrypt"),
+        ("C_UnwrapKey", "CKM_AES_KEY_WRAP", "CKF_UNWRAP", "C_Encrypt"),
+        ("C_GenerateKey", "CKM_AES_KEY_GEN", "CKF_GENERATE", "C_GetAttributeValue"),
+        ("C_GenerateKeyPair", "CKM_RSA_PKCS_KEY_PAIR_GEN", "CKF_GENERATE_KEY_PAIR", "C_Sign"),
+    ],
+)
+def test_a_result_seen_through_another_call_counts_for_its_maker(
+    tmp_path, capsys, maker, mechanism, flag, stage, kind
+):
+    """A key that SP800-108 derived wrongly was in no line of the summary."""
+    from pkcs11_check.core.characterization.mechanisms import mechanism_id
+    from pkcs11_check.report.profile import main
+
+    item = _receipt(mechanism_id(mechanism), mechanism, operation=maker, kind=kind, stage=stage)
+    item["parameters"]["check_method"] = "independent_implementation"
+    log = tmp_path / "saved.jsonl"
+    _profile(log, None, item)
+    assert main(["--report", str(log), "--json"]) == 0
+    profile = json.loads(capsys.readouterr().out)
+    [row] = profile["mechanism_matrix"]
+    made = row["profiles"]["profile"]["operations"][flag]
+    assert made["recorded"] == {kind: 1} and made["checked_through"] == {stage: 1}
+    assert row["profiles"]["profile"]["workflow_follow_ups"] == {}
+    summary = profile["coverage"]["profile"]
+    assert [bad["cases"] for bad in summary["wrong_results"]] == [[CASE]] * (kind == "mismatch")
+    pairs = summary["operation_pairs"]
+    right = int(kind == "match")
+    assert (pairs["independently_matched"], pairs["mismatched"]) == (right, 1 - right)
+    assert main(["--report", str(log), "--summary"]) == 0
+    wrong = f" {flag}: 1 wrong, 0 right, checked through {stage}"
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.endswith(wrong)]
+    assert [mechanism in line for line in lines] == [True] * (kind == "mismatch")
+
+
 def _together(path, *cases):
     """Like ``_profile``, with several records for each case."""
     log = []
@@ -420,6 +458,50 @@ def test_a_round_trip_checks_both_of_its_calls(tmp_path, answer):
         }[answer]
     )
     assert sign.get("checked_through") == (None if answer == "unproved" else {"C_Verify": 1})
+
+
+def test_a_wrong_answer_without_a_mechanism_is_named(tmp_path, capsys):
+    """Seven modules report another state of the session than the one that was opened."""
+    from pkcs11_check.report.profile import main
+
+    item = _receipt(None, None, operation="C_GetSessionInfo", kind="mismatch")
+    del item["context"]["mechanism_id"]
+    log = tmp_path / "saved.jsonl"
+    _profile(log, None, item, item)
+    assert main(["--report", str(log), "--json"]) == 0
+    summary = json.loads(capsys.readouterr().out)["coverage"]["profile"]
+    assert summary["wrong_results"] == []
+    assert summary["wrong_answers"] == [
+        {"function": "C_GetSessionInfo", "mismatch": 2, "cases": [CASE, CASE]}
+    ]
+    assert main(["--report", str(log), "--summary"]) == 0
+    assert "  Wrong results\n    C_GetSessionInfo: 2 wrong\n" in capsys.readouterr().out
+
+
+def test_a_wrong_signature_is_not_charged_to_the_key_pair_generation(tmp_path):
+    """The case makes a key pair, signs and verifies: only the signature was wrong."""
+    from pkcs11_check.core.characterization.coverage import mechanism_matrix
+    from pkcs11_check.raw import types_std as ck
+
+    rsa, made = int(ck.CKM_SHA256_RSA_PKCS), "C_GenerateKeyPair.CKM_RSA_PKCS_KEY_PAIR_GEN"
+
+    def of(operation, kind, method):
+        item = _receipt(rsa, "CKM_SHA256_RSA_PKCS", operation=operation, kind=kind)
+        item["parameters"].update(input_form=made, check_method=method)
+        return item
+
+    signed = of("C_Sign", "not_applicable", "public_invariant")
+    trip = of("C_Verify", "mismatch", "same_provider_round_trip")
+    known = _receipt(rsa, "CKM_SHA256_RSA_PKCS", operation="C_Verify")
+    known["parameters"]["check_method"] = "known_answer"
+    rows = mechanism_matrix({"A": _together(tmp_path / "log", [signed, trip], [known])})
+    wrong = {
+        (row["id"], flag)
+        for row in rows
+        for flag, op in row["profiles"]["A"]["operations"].items()
+        if "mismatch" in op["recorded"]
+    }
+    assert wrong == {(rsa, "CKF_SIGN")}
 
 
 def test_the_summary_groups_refusals_and_has_no_raw_rows(tmp_path, capsys):

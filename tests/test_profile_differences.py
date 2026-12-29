@@ -219,6 +219,59 @@ def test_a_case_without_any_answer_is_not_equal_to_a_measured_one(tmp_path: Path
     assert row["answers"]["old"] == [{"result": "no answer recorded", "collection": "failed"}]
 
 
+@pytest.mark.parametrize("when", ("call", "teardown"))
+def test_a_case_that_failed_after_its_result_is_a_difference(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], when: str
+) -> None:
+    """C_CloseSession failed, or the module read its memory too late: the result alone hid it."""
+    case = _case(WRAP, _wrap("match"), outcome="failed" if when == "call" else "passed")
+    if when == "teardown":
+        case[2]["outcome"] = "failed"
+    inputs = _inputs(tmp_path, [case], [_case(WRAP, _wrap("match"))])
+    assert main(["profile", "--differences", *inputs]) == 0
+    text = capsys.readouterr().out
+    assert "0 same, 1 different" in text and "No difference." not in text
+    assert f"old  match  C_WrapKey; failed  {when} of the test, for another reason" in text
+    assert "Checked and right in new, but not in every report: 1" in text
+    assert main(["profile", "--json", *inputs]) == 0
+    [row] = json.loads(capsys.readouterr().out)["differences"]["cases"]["different"]
+    assert row["kind"] == "failed"
+
+
+@pytest.mark.parametrize("both", (True, False))
+def test_a_merged_report_has_only_the_calls_and_is_no_failure(tmp_path: Path, both: bool) -> None:
+    """merge-shards does not join the set-up and the teardown, so each case is "inconclusive"."""
+    right = _report(tmp_path / "right", _case(WRAP, _wrap("match")))
+    wrong = _report(tmp_path / "wrong", _case(WRAP, _wrap("mismatch")))
+    failed = _report(tmp_path / "failed", _case(WRAP, _wrap("match"), outcome="failed"))
+    merged = profile_report(right, merged_unbound=True)
+    assert merged["attempts"][0]["collection"] == "inconclusive"
+
+    def against(path: Path) -> dict[str, Any]:
+        return profile_differences(
+            {"one": profile_report(path, merged_unbound=both), "merged": merged}
+        )["cases"]
+
+    same = against(right)
+    assert (same["same"], same["different"]) == (1, [])
+    other = against(wrong)
+    assert [row["kind"] for row in other["different"]] == ["wrong"]
+    assert other["right_only_in"] == {"one": [], "merged": [WRAP]}
+    assert [row["kind"] for row in against(failed)["different"]] == ["failed"]
+
+
+def test_missing_cases_are_not_called_no_difference(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = _case(WRAP, _wrap("match"))
+    inputs = _inputs(tmp_path, [case, _library([2, 7])], [case])
+    assert main(["profile", "--differences", *inputs]) == 0
+    text = capsys.readouterr().out
+    assert "1 more cases in old that another report does not have." in text
+    assert "No difference." not in text
+    assert "No difference in the cases that all reports have." in text
+
+
 def test_cases_of_one_report_only_are_listed_apart(tmp_path: Path) -> None:
     result = _differences(tmp_path, [_case(WRAP, _wrap("match"))], [_library([2, 7])])
     assert result["cases"]["different"] == []

@@ -25,6 +25,7 @@ KINDS = ("wrong", "failed", "refused", "facts", "details", "not_attempted", "nev
 KEY_REFUSED = "test key refused"
 NOT_ATTEMPTED = "not attempted"
 NO_ANSWER = "no answer recorded"
+_ENDED_BADLY = frozenset({"failed", "error", "crashed", "timeout"})
 
 # These say what was asked, or repeat the answer.
 _NO_FACTS = frozenset({"advertised", "mechanism_id", "returned_stage"})
@@ -97,7 +98,21 @@ def _answers(attempt: Mapping[str, Any]) -> Answers:
                 "prerequisite": admission.get("prerequisite"),
             }
         )
-    return answers or [{"result": NO_ANSWER, "collection": attempt["collection"]}]
+    if not answers:
+        return [{"result": NO_ANSWER, "collection": attempt["collection"]}]
+    ended_well = {"passed", "skipped"}
+    if not attempt["observations"] or attempt["phases"] == {"call": "passed"}:
+        # A reading of public fields without another record is never more than "inconclusive", and
+        # neither is a case of a merged report, which has no set-up and no teardown.
+        ended_well.add("inconclusive")
+    if attempt["collection"] not in ended_well and error is None:
+        # The result is there, but the case did not end well: a session that did not close,
+        # memory that the module read too late, or a report that ends before the teardown.
+        ended = (when for when, how in attempt["phases"].items() if how in _ENDED_BADLY)
+        answers.append(
+            {"result": "failed", "collection": attempt["collection"], "phase": next(ended, None)}
+        )
+    return answers
 
 
 def _by_case(profile: Mapping[str, Any]) -> dict[str, Answers]:

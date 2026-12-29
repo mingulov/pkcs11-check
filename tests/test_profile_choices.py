@@ -35,6 +35,11 @@ def _choices(*observations: dict[str, Any]) -> dict[str, str]:
     [
         ({"cts_variant": "CS3"}, "CKM_AES_CTS", "CS3"),
         ({"wrap_padding": "pkcs7"}, "CKM_AES_KEY_WRAP_PAD", "pads as PKCS #7"),
+        (
+            {"wrap_padding": "pkcs7-16"},
+            "CKM_AES_KEY_WRAP_PAD",
+            "pads as PKCS #7 to blocks of 16 bytes",
+        ),
         ({"wrap_padding": "rfc5649"}, "CKM_AES_KEY_WRAP_PAD", "pads as RFC 5649"),
         (
             {"effect": "signed-as-ed25519ctx"},

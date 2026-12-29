@@ -17,7 +17,11 @@ _EFFECTS = {
     "signed-as-ed25519": "signs as plain Ed25519",
     "signed-as-ed25519ctx": "signs as Ed25519ctx",
 }
-_PADDINGS = {"rfc5649": "pads as RFC 5649", "pkcs7": "pads as PKCS #7"}
+_PADDINGS = {
+    "rfc5649": "pads as RFC 5649",
+    "pkcs7": "pads as PKCS #7",
+    "pkcs7-16": "pads as PKCS #7 to blocks of 16 bytes",
+}
 _POINTS = {"raw": "raw", "der": "DER"}
 _REFUSED = "refused with "
 _SESSION_OBJECTS = "Session objects"
