@@ -1317,9 +1317,6 @@ def generate_key_for_encrypt(
     """
     import pytest
 
-    from pkcs11_check.raw.pack import attr_ulong, template
-    from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
-
     if config.key_type is None:
         pytest.skip(f"{entry.mech_name}: no key_type in registry config")
 
@@ -1340,17 +1337,14 @@ def generate_key_for_encrypt(
             CKA_DECRYPT: True,
             CKA_TOKEN: False,
             CKA_KEY_TYPE: config.key_type,
+            CKA_VALUE_LEN: xts_key_size // 8,
         }
-        packed = [attr_ulong(CKA_VALUE_LEN, xts_key_size // 8)]
-        packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
-        tmpl = template(*packed)
-        mech = mech_simple(CKM(keygen))
         _skip_if_keygen_mechanism_absent(rs, int(keygen), entry.mech_name)
-        handle = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-        _xfail_if_keygen_runtime_reject(int(rv), entry.mech_name)
-        expect_rv(int(rv), CKR_OK, context=entry.mech_name, operation="C_GenerateKey")
-        return handle.value, None
+        try:
+            return gen_secret_key(rs.raw, rs.sh, CKM(keygen), attrs, context=entry.mech_name), None
+        except CkrAssertionError as exc:
+            _xfail_if_keygen_runtime_reject(exc.rv, entry.mech_name)
+            raise
 
     # Delegate all other styles to generate_key_from_recipe
     encrypt_attrs: dict[int, Any] = {CKA_ENCRYPT: True, CKA_DECRYPT: True}

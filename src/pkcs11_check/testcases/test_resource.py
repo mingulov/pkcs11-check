@@ -18,10 +18,10 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     find_objects,
-    read_attributes,
     sign_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_LABEL,
@@ -43,7 +43,6 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SESSION_COUNT,
 )
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
@@ -299,22 +298,13 @@ class TestBulkOperations:
             assert len(found) >= len(keys)
             # Other objects count too, so a lost one shows only by its name. The module may give
             # it another handle in a search.
-            if lost := {f"{prefix}-{i:03d}" for i, key in enumerate(keys) if key not in found}:
-                unnamed = False
-                for handle in found:
-                    if handle in keys:
-                        continue
-                    name = attr_or_record(
-                        read_attributes(rs.raw, rs.sh, handle, [CKA_LABEL]),
-                        CKA_LABEL,
-                        label="label of another secret key",
-                        optional_if_absent=True,
-                    )
-                    if name is MISSING_ATTRIBUTE:
-                        unnamed = True  # it may be the lost one
-                    else:
-                        lost.discard(name)
-                assert unnamed or not lost, f"not found: {sorted(lost)}"
+            lost = {f"{prefix}-{i:03d}" for i, key in enumerate(keys) if key not in found}
+            if lost:
+                others = [handle for handle in found if handle not in keys]
+                names = [read_or_none(rs.raw, rs.sh, each, CKA_LABEL) for each in others]
+                lost -= {name.decode(errors="replace") for name in names if name is not None}
+                # One without a label may be the lost one.
+                assert None in names or not lost, f"not found: {sorted(lost)}"
 
         # Verify cleanup
         found = find_objects(

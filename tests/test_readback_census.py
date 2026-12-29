@@ -162,35 +162,37 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Two calls through a function pointer go through process_log.call, so they are no sites now.
 # The label after C_InitToken adds a record, and the ECDSA test in parts a second raise. No unsafe
 # state.
+# The unit of the ChaCha20-Poly1305 nonce, a refused counter length of AES-CTR and the other
+# findings of the last repairs before 0.5.0 name their operation. No unsafe state.
 _PINNED = CensusDigest(
-    total=3426,
-    candidate_total=2756,
+    total=3434,
+    candidate_total=2762,
     file_total=414,
     statuses=(
         ("explicit_mechanism_grouping", 856),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 670),
+        ("non_readback", 672),
         ("safe_mechanism_free_readback", 343),
-        ("unresolved", 1501),
+        ("unresolved", 1507),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 6523),
         ("explicit_mechanism_readback", 385),
-        ("non_readback", 2629),
+        ("non_readback", 2631),
         ("safe_mechanism_free_readback", 4266),
-        ("unresolved", 5583),
+        ("unresolved", 5589),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="d1bd06b075f7d8e18e10d2c48ada2f60bef824d1965b18c3f9f1d3d15ca46839",
-    candidate_digest="1cfd17227c39a68e1cd4c752288026164a1fd54b9006742748cd9b1c2196a22e",
+    digest="d0ff8325b5fc575a01d8ea991b36edfb5675f8d087087e9525ad1e5d73688df7",
+    candidate_digest="badd4b90f8ba4240f87c0ea08d6b106cf56ea0f6a379ad78fa1b161ab31527b3",
     direct_emitter_census=(
         ("assert_correct", 378),
         ("classify", 620),
-        ("fail_as", 768),
+        ("fail_as", 769),
         ("record_as", 575),
-        ("xfail_as", 526),
+        ("xfail_as", 529),
     ),
 )
 
