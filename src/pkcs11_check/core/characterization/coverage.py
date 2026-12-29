@@ -446,6 +446,7 @@ def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, An
             "list_state": snapshot["list_state"],
             "function_table_entries": len(table["selected"]),
             "null_entries": len(table["null"]),
+            "null_functions": sorted(table["null"]),
             "available_functions": len(available),
             "callable_with_null_slot": sorted(available.intersection(table["null"])),
             "callable_outside_selected_table": sorted(available.difference(table["selected"])),

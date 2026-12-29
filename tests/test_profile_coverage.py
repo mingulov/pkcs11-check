@@ -807,6 +807,34 @@ def test_summary_distinguishes_table_slots_callable_fallbacks_and_unindexed_expo
         assert "unindexed exports: C_DigestXof" in text
 
 
+def test_the_functions_that_are_null_in_the_table_are_named(tmp_path, capsys):
+    """The standard wants an entry that returns CKR_FUNCTION_NOT_SUPPORTED."""
+    from pkcs11_check.report.profile import main
+
+    class WithoutGaps(Module):
+        def available_function_names(self):
+            return super().available_function_names() | {"C_Sign"}
+
+        def missing_function_list_names(self):
+            return set()
+
+    for name, module in (("gaps", Module), ("whole", WithoutGaps)):
+        raw = []
+        collect(module(*listing()), raw)
+        args = ["--report", f"{name}={capture(tmp_path / f'{name}.jsonl', raw)}"]
+        for extra in ([], ["--summary"]):
+            assert main([*args, *extra]) == 0
+            text = capsys.readouterr().out
+            line = (
+                "NULL in the function table, but the standard wants a function that returns "
+                "CKR_FUNCTION_NOT_SUPPORTED: C_Sign"
+            )
+            assert (line in text) is (name == "gaps")
+        assert main([*args, "--json"]) == 0
+        [snapshot] = json.loads(capsys.readouterr().out)["coverage"][name]["inventories"]
+        assert snapshot["null_functions"] == (["C_Sign"] if name == "gaps" else [])
+
+
 def test_checked_operation_pairs_do_not_promote_round_trips_partial_or_legacy_oracles(
     tmp_path, capsys
 ):

@@ -195,7 +195,10 @@ Missing shards and unstarted cases are not provider refusals.
   `size_unit` describes the standard mechanism's unit where mapped. Bounds
   are unchanged. `unknown` leaves the raw numbers uninterpreted.
 - The per-snapshot function counts describe what the loader inspected, not
-  which functions ran. `callable_with_null_slot` lists callable names whose
+  which functions ran. `null_functions` names the entries that are NULL. That is a
+  deviation from the standard: it wants a function there that returns
+  `CKR_FUNCTION_NOT_SUPPORTED`. The profile goes on.
+  `callable_with_null_slot` lists callable names whose
   inspected slot was NULL. `callable_outside_selected_table` lists available
   names without an inspected slot; its `callable_unindexed_exports` subset
   has no slot index in the binding at all. These overlapping lists must not

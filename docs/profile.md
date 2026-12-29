@@ -288,7 +288,8 @@ per distinct ID and retains the CKRs, stable flags and unconverted key size
 fields. Changing or unwritten fields are separate from stable facts; a bounded sample may still be useful. The probe never invokes
 a vendor operation based on its ID. It records the selected slot index,
 requested and negotiated interface, inspected function table entries, NULL
-slots, available functions and a file digest and size where available.
+slots, available functions and a file digest and size where available. The report
+names the NULL slots as a deviation from the standard.
 A callable entry can still return a refusal.
 
 In the offline JSON, `profiles[LABEL].inventories` preserves each snapshot

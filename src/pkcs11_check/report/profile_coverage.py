@@ -238,6 +238,11 @@ def overview(
             yield "  No numeric inventory snapshot. Advertisement unknown."
         for item in data["inventories"]:
             yield f"  {_inventory_text(item)}"
+            if names := item["null_functions"]:
+                yield (
+                    "    NULL in the function table, but the standard wants a function that "
+                    f"returns CKR_FUNCTION_NOT_SUPPORTED: {', '.join(names)}"
+                )
             exports = item["optional_xof_exports"]
             if compact:
                 there = ", ".join(name for name, available in exports.items() if available)
