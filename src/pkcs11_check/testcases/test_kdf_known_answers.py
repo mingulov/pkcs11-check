@@ -5,12 +5,14 @@ from __future__ import annotations
 import hmac
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.hashes import SHA256
-from cryptography.hazmat.primitives.kdf.hkdf import HKDFExpand
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF, HKDFExpand
 
+from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.pack_mechanisms import (
     mech_hkdf,
@@ -22,15 +24,22 @@ from pkcs11_check.raw.pack_mechanisms import (
 from pkcs11_check.raw.recipes import derive_key, destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_DERIVE,
+    CKA_TOKEN,
+    CKK_AES,
     CKK_GENERIC_SECRET,
+    CKK_HKDF,
     CKM_HKDF_DERIVE,
     CKM_IKE1_EXTENDED_DERIVE,
     CKM_IKE1_PRF_DERIVE,
     CKM_IKE2_PRF_PLUS_DERIVE,
     CKM_IKE_PRF_DERIVE,
     CKM_SHA256,
+    CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
     CKR_OK,
 )
+from pkcs11_check.testcases._generated_key import import_refused
 from pkcs11_check.testcases._known_answers import (
     HKDF_TOO_LONG_RVS,
     HMAC_OF,
@@ -42,7 +51,11 @@ from pkcs11_check.testcases._known_answers import (
     value_of,
     without_an_answer,
 )
-from pkcs11_check.testcases.conftest import classify_negative_rv, skip_unless_mechanism
+from pkcs11_check.testcases.conftest import (
+    classify_negative_rv,
+    import_secret_key_negotiated,
+    skip_unless_mechanism,
+)
 
 pytestmark = pytest.mark.keymgmt
 
@@ -267,4 +280,125 @@ def test_hkdf_does_not_expand_beyond_its_limit(p11_module_session: Any) -> None:
         label="CKM_HKDF_DERIVE: a key longer than 255 blocks",
         operation="C_DeriveKey",
         mechanism="CKM_HKDF_DERIVE",
+    )
+
+
+@dataclass(frozen=True)
+class _BaseKey:
+    """A base key, and what the standard says of it."""
+
+    value: bytes
+    words: str
+    key_type: int = CKK_GENERIC_SECRET
+    #: False: the key is taken for the result of the first step.
+    extract: bool = True
+    #: The codes that fit, if PKCS#11 and RFC 5869 both leave no room for this key.
+    refusals: tuple[int, ...] = ()
+
+
+def _of_length(size: int) -> _BaseKey:
+    return _BaseKey(bytes(i % 251 for i in range(size)), f"a base key of {size} bytes")
+
+
+#: PKCS#11 v3.2, section 6.62.3: a key of CKK_HKDF or CKK_GENERIC_SECRET, as long as the hash.
+#: RFC 5869 takes each length for the first step, and wants at least the hash for the second.
+HKDF_BASE_KEYS = {
+    "one-byte": _of_length(1),
+    "half-the-hash": _of_length(16),
+    "one-byte-less": _of_length(31),
+    "hash-length": _of_length(32),
+    "one-byte-more": _of_length(33),
+    "a-block": _of_length(64),
+    "more-than-a-block": _of_length(65),
+    "type-hkdf": _BaseKey(HKDF_FULL_SECRET, "a base key of CKK_HKDF", CKK_HKDF),
+    "type-aes": _BaseKey(
+        HKDF_FULL_SECRET, "an AES key", CKK_AES, refusals=(CKR_KEY_TYPE_INCONSISTENT,)
+    ),
+    "expand-shorter": _BaseKey(
+        bytes(range(16)),
+        "only the second step and a base key of 16 bytes",
+        extract=False,
+        refusals=(CKR_KEY_SIZE_RANGE, CKR_KEY_TYPE_INCONSISTENT),
+    ),
+}
+
+
+def _hkdf(value: bytes, *, extract: bool) -> bytes:
+    if extract:
+        return HKDF(SHA256(), 32, HKDF_SALT, HKDF_INFO).derive(value)
+    return HKDFExpand(SHA256(), 32, HKDF_INFO).derive(value)
+
+
+@pytest.mark.parametrize("name", HKDF_BASE_KEYS)
+def test_hkdf_base_key(p11_module_session: Any, name: str) -> None:
+    """Which base keys the module takes for HKDF, and that each result is right.
+
+    A key as the standard wants it goes first: a module that refuses it too says nothing about
+    the other one.
+    """
+    rs = p11_module_session
+    skip_unless_mechanism(rs, "HKDF_DERIVE")
+    case, usual = HKDF_BASE_KEYS[name], HKDF_BASE_KEYS["hash-length"]
+    label = f"CKM_HKDF_DERIVE with {case.words}"
+    parameter = mech_hkdf(
+        CKM_HKDF_DERIVE,
+        hash_mech=CKM_SHA256,
+        extract=case.extract,
+        salt=HKDF_SALT if case.extract else None,
+        info=HKDF_INFO,
+    )
+
+    def check(key: int, value: bytes) -> None:
+        check_derivation(
+            rs,
+            lambda: derive_key(
+                rs.raw,
+                rs.sh,
+                key,
+                CKM_HKDF_DERIVE,
+                attrs=derived_key_attrs(32),
+                mech_param=parameter,
+            ),
+            _hkdf(value, extract=case.extract),
+            mechanism="CKM_HKDF_DERIVE",
+            source="HKDF of this host",
+            vector_id=name,
+        )
+
+    with _keys(rs, (usual.value, CKK_GENERIC_SECRET)) as keys:
+        with without_an_answer("CKM_HKDF_DERIVE with a base key as long as the hash"):
+            check(keys[0], usual.value)
+        if case is usual:
+            return
+        try:
+            attrs = {CKA_TOKEN: False, CKA_DERIVE: True}
+            keys.append(import_secret_key_negotiated(rs, case.key_type, case.value, attrs=attrs))
+        except AssertionError as exc:
+            if not import_refused(exc):
+                raise
+            pytest.skip(f"the token does not import {case.words}: {exc}")
+        if not case.refusals:
+            with without_an_answer(label), hkdf_base_key(len(case.value), SHA256.digest_size):
+                check(keys[1], case.value)
+            return
+        try:
+            check(keys[1], case.value)
+        except CkrAssertionError as exc:
+            exc.had_wrong_data()
+            classify_negative_rv(
+                exc.rv,
+                case.refusals,
+                label=label,
+                operation="C_DeriveKey",
+                mechanism="CKM_HKDF_DERIVE",
+            )
+            return
+    xfail_as(
+        "honest_deviation",
+        label=label,
+        operation="C_DeriveKey",
+        mechanism="CKM_HKDF_DERIVE",
+        expected=case.refusals,
+        actual=CKR_OK,
+        summary=f"{label}: accepted, with the right result; the standard has no such key",
     )
