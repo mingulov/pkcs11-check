@@ -303,7 +303,10 @@ def test_generated_valid_point_reaches_derive_with_exact_raw_form(
     monkeypatch.setattr(recipes, "gen_ec_keypair", lambda *_args, **_kwargs: next(generated))
 
     def _read(_raw: object, _sh: int, handle: int, _attrs: object) -> dict[int, object]:
-        return {CKA_EC_POINT: provider} if handle == 3 else {CKA_VALUE: b"x"}
+        return {CKA_EC_POINT: provider} if handle in (1, 3) else {CKA_VALUE: secrets.pop(0)}
+
+    shared = ec.derive_private_key(11, ec.SECP256R1()).exchange(ec.ECDH(), key)
+    secrets = [b"x", b"x", shared]
 
     def _has_flag(mechanism: Any, flag: Any) -> bool:
         flag_calls.append((int(mechanism), int(flag)))
@@ -322,6 +325,8 @@ def test_generated_valid_point_reaches_derive_with_exact_raw_form(
 
     monkeypatch.setattr(test_acvp_ecdh, "mech_ecdh", _mech)
     monkeypatch.setattr(test_acvp_ecdh, "derive_key", lambda *_args, **_kwargs: 9)
+    host = ec.derive_private_key(11, ec.SECP256R1())
+    monkeypatch.setattr(ec, "generate_private_key", lambda _curve: host)
 
     test_acvp_ecdh.TestEcdhKeyAgreement().test_ecdh_key_agreement_basic(rs, "P-256")
 
@@ -331,7 +336,8 @@ def test_generated_valid_point_reaches_derive_with_exact_raw_form(
         else serialization.PublicFormat.UncompressedPoint
     )
     expected = key.public_bytes(serialization.Encoding.X962, expected_form)
-    assert captured == [expected]
+    peer = host.public_key().public_bytes(serialization.Encoding.X962, expected_form)
+    assert captured == [expected, expected, peer]
     assert flag_calls == [
         (int(CKM_ECDH1_DERIVE), int(CKF_EC_COMPRESS)),
         (int(CKM_ECDH1_DERIVE), int(CKF_EC_UNCOMPRESS)),
@@ -365,3 +371,79 @@ def test_a_shared_secret_has_the_length_that_was_asked_for(
     assert [record.reason for record in classification.get_records()] == (
         [] if right else ["wrong_result"]
     )
+
+
+class _Pairs:
+    """A module that makes EC pairs and agrees on secrets, with a fault if one is planned."""
+
+    def __init__(self, fault: str) -> None:
+        self.fault = fault
+        self.keys: dict[int, ec.EllipticCurvePrivateKey] = {}
+        self.secrets: dict[int, bytes] = {}
+        self.destroyed: list[int] = []
+
+    def pair(self, *_args: Any, **_kwargs: Any) -> tuple[int, int]:
+        public = 10 * (len(self.keys) + 1)
+        self.keys[public] = ec.generate_private_key(ec.SECP384R1())
+        return public, public + 1
+
+    def derive(self, *_args: Any, base_key: int, mech_param: bytes, **_kwargs: Any) -> int:
+        curve = ec.SECP384R1()
+        peer = ec.EllipticCurvePublicKey.from_encoded_point(curve, mech_param)
+        value = self.keys[base_key - 1].exchange(ec.ECDH(), peer)
+        handle = 100 + len(self.secrets)
+        if self.fault == "constant" or (self.fault == "one side" and base_key == 11):
+            value = b"\x5a" * len(value)
+        if self.fault == "cut":
+            value = value[:-1]
+        if self.fault == "refused later" and self.secrets:
+            raise CkrAssertionError("C_DeriveKey", CKR_DEVICE_ERROR)
+        self.secrets[handle] = value
+        return handle
+
+    def read(self, _raw: object, _sh: int, handle: int, _attrs: object) -> dict[int, object]:
+        if handle in self.secrets:
+            return {CKA_VALUE: self.secrets[handle]}
+        point = self.keys[handle].public_key()
+        form = serialization.PublicFormat.UncompressedPoint
+        return {CKA_EC_POINT: point.public_bytes(serialization.Encoding.X962, form)}
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected"),
+    [
+        ("", "pass"),
+        ("one side", "fail"),
+        ("constant", "fail"),
+        ("cut", "fail"),
+        ("refused later", "xfail"),
+    ],
+)
+def test_the_secret_of_generated_pairs_is_compared(
+    monkeypatch: pytest.MonkeyPatch, fault: str, expected: str
+) -> None:
+    """A module may give both sides the same wrong secret: only the host sees that."""
+    import pkcs11_check.raw.recipes as recipes
+
+    module = _Pairs(fault)
+    monkeypatch.setattr(recipes, "gen_ec_keypair", module.pair)
+    monkeypatch.setattr(test_acvp_ecdh, "derive_key", module.derive)
+    monkeypatch.setattr(test_acvp_ecdh, "read_attributes", module.read)
+    monkeypatch.setattr(test_acvp_ecdh, "mech_ecdh", lambda *_args, **kw: kw["public_data"])
+    monkeypatch.setattr(
+        test_acvp_ecdh, "destroy_quietly", lambda _raw, _sh, handle: module.destroyed.append(handle)
+    )
+    rs: Any = SimpleNamespace(
+        raw=object(),
+        sh=1,
+        has_mechanism=lambda _name: True,
+        has_mechanism_flag=lambda _mechanism, flag: int(flag) == int(CKF_EC_UNCOMPRESS),
+    )
+
+    def call() -> None:
+        test_acvp_ecdh.TestEcdhKeyAgreement().test_ecdh_key_agreement_basic(rs, "P-384")
+
+    assert outcome(call) == expected
+    if expected == "fail":
+        assert [record.reason for record in classification.get_records()] == ["wrong_result"]
+    assert {10, 11, 20, 21, *module.secrets} <= set(module.destroyed)
