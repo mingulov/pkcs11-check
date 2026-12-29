@@ -273,6 +273,20 @@ def test_missing_cases_are_not_called_no_difference(
     assert "No difference in the cases that all reports have." in text
 
 
+def test_a_case_is_the_same_whichever_folder_pytest_started_in(tmp_path: Path) -> None:
+    """Started inside the suite, pytest writes the names without testcases/."""
+    inside = WRAP.removeprefix("testcases/")
+    installed = "lib/site-packages/pkcs11_check/" + WRAP
+    for name in (inside, installed):
+        folder = tmp_path / str(len(name))
+        folder.mkdir()
+        cases = _differences(
+            folder, [_case(WRAP, _wrap("match"))], [_case(name, _wrap("mismatch"))]
+        )
+        assert cases["cases"]["total"] == 1
+        assert [row["case"] for row in cases["cases"]["different"]] == [WRAP]
+
+
 def test_cases_of_one_report_only_are_listed_apart(tmp_path: Path) -> None:
     result = _differences(tmp_path, [_case(WRAP, _wrap("match"))], [_library([2, 7])])
     assert result["cases"]["different"] == []

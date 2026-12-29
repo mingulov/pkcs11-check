@@ -39,10 +39,10 @@ from pkcs11_check.core.characterization.native_profile import (
 from pkcs11_check.core.characterization.profile_selection import (
     SELECTION_FILE,
     compare_selections,
+    profile_node,
     read_bound_selection,
 )
 from pkcs11_check.core.characterization.requirements import read_requirements_source
-from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 from pkcs11_check.provenance import same_runs, unknown_contract
 from pkcs11_check.raw.rv import ckr_name
@@ -202,7 +202,7 @@ def _admission_summary(view: dict[str, Any]) -> Iterator[str]:
     for item in claims:
         claim = item["admission"]
         if "source" in claim:
-            node = json.dumps(testcases_tail(item["node"]), ensure_ascii=True)
+            node = json.dumps(profile_node(item["node"]), ensure_ascii=True)
             mechanism = claim["mechanism"] or "mechanism unknown"
             prerequisite = " " + claim["prerequisite"] if claim["prerequisite"] else ""
             yield (
@@ -215,7 +215,7 @@ def _admission_summary(view: dict[str, Any]) -> Iterator[str]:
     scope = "call row" if view["source"]["phase_binding"] == "call-only" else "case"
     yield "Digest not attempted (recorded before the native skip; not a measurement):"
     for attempt in attempts:
-        node = json.dumps(testcases_tail(attempt["node"]), ensure_ascii=True)
+        node = json.dumps(profile_node(attempt["node"]), ensure_ascii=True)
         yield f"  {node}: {_admission_line(attempt['admission'])}"
     reasons = Counter(a["admission"]["reason"] for a in attempts)
     results = [
@@ -267,7 +267,7 @@ def _ended_early_lines(view: dict[str, Any]) -> Iterator[str]:
         return
     yield f"{len(ended)} test process(es) ended early, by a crash, a kill or a timeout:"
     for (node, timeout), times in Counter((i["node"], i["timeout"]) for i in ended).items():
-        name = "no test was running" if node is None else json.dumps(testcases_tail(node))
+        name = "no test was running" if node is None else json.dumps(profile_node(node))
         notes = ["timeout"] * bool(timeout) + [f"{times} times"] * (times > 1)
         yield f"  {name}{f' ({", ".join(notes)})' if notes else ''}"
 

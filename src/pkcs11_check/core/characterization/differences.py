@@ -16,7 +16,7 @@ from pkcs11_check.core.characterization.codec import canonical
 from pkcs11_check.core.characterization.fields import FIELDS
 from pkcs11_check.core.characterization.mechanisms import decoded_info, standard_names
 from pkcs11_check.core.characterization.observation import OBSERVED_CONTEXT_FIELDS, observed_label
-from pkcs11_check.core.nodeids import testcases_tail
+from pkcs11_check.core.characterization.profile_selection import profile_node
 
 type Answers = list[dict[str, Any]]
 
@@ -119,7 +119,7 @@ def _by_case(profile: Mapping[str, Any]) -> dict[str, Answers]:
     """The different answers of each case; a repeated case can have more than one."""
     cases: dict[str, dict[bytes, dict[str, Any]]] = {}
     for attempt in profile["attempts"]:
-        kept = cases.setdefault(testcases_tail(attempt["node"]), {})
+        kept = cases.setdefault(profile_node(attempt["node"]), {})
         for answer in _answers(attempt):
             kept.setdefault(canonical(answer), answer)
     return {node: list(kept.values()) for node, kept in cases.items()}

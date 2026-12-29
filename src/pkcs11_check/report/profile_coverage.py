@@ -18,8 +18,8 @@ from pkcs11_check.core.characterization.coverage import (
 from pkcs11_check.core.characterization.differences import module_versions
 from pkcs11_check.core.characterization.fields import describe_fields
 from pkcs11_check.core.characterization.native_profile import profile_report
+from pkcs11_check.core.characterization.profile_selection import profile_node
 from pkcs11_check.core.characterization.validation import mechanism_text
-from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.report.profile_differences import module_line
 
@@ -216,7 +216,7 @@ def overview(
         for attempt in view["attempts"]:
             error = attempt.get("measurement_error")
             if error is not None:
-                node = json.dumps(testcases_tail(attempt["node"]), ensure_ascii=True)
+                node = json.dumps(profile_node(attempt["node"]), ensure_ascii=True)
                 stage = error["stage"] or "unknown stage"
                 mid = error["mechanism_id"]
                 mechanism = "" if mid is None else f" {mechanism_text(mid)}"
@@ -227,7 +227,7 @@ def overview(
                     f" at {stage}: {ckr_name(error['ckr'])}{facts}"
                 )
         others = [
-            testcases_tail(attempt["node"])
+            profile_node(attempt["node"])
             for attempt in view["attempts"]
             if attempt["collection"] == "failed" and attempt.get("measurement_error") is None
         ]
