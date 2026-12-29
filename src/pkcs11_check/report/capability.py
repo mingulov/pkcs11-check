@@ -204,8 +204,11 @@ def render_capability_gaps(
             "advertised, but no call returned CKR_OK",
             gaps["rejected_cleanly"],
         ),
-        ("advertised, the call crashed", gaps["crashed"]),
-        ("advertised, the call did not return in time", gaps["timeout"]),
+        ("advertised, a test file that needs it crashed, perhaps in another call", gaps["crashed"]),
+        (
+            "advertised, a test file that needs it timed out, perhaps in another call",
+            gaps["timeout"],
+        ),
     ]
     never = set(never_invoked_advertised(mechanism_findings)) | set(gaps["limbo_explicit_never"])
     invoked_claimed = {

@@ -297,6 +297,9 @@ Mechanism coverage may also include additive state buckets:
 the preferred fields for distinguishing registry-only visibility, selected but
 unreached mechanisms, clean operational refusals, capability skips, and
 crash/timeout outcomes; older `invoked*` fields remain for compatibility.
+`crashed_names` and `timeout_names` have the mechanisms that a crashed or timed-out test file
+needs, so the crash can be in a call without them. `rejected_cleanly_names` has each mechanism with
+at least one return other than `CKR_OK`, a device error or a buffer that is too small included.
 
 Mechanism `available` and `invoked` count **names**, not distinct IDs or
 operations. A single `0x1040` can surface as both `CKM_EC_KEY_PAIR_GEN`
