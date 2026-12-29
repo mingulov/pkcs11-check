@@ -9,13 +9,19 @@ import pytest
 
 from pkcs11_check.core.characterization.observation import comparison_of, valid_observation
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.raw.recipes import import_secret_key
 from pkcs11_check.testcases.acvp.aes.base_cts import _CTS_ORACLE_CASES
 from pkcs11_check.testcases.characterization_disposable import (
     probe_cts,
     probe_mac,
     probe_message_mac,
 )
-from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    CryptoObservation,
+    OwnedObjects,
+)
+from pkcs11_check.testcases.characterization_disposable._message_ops import SignatureForm
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
 
 REFUSED = int(ck.CKR_FUNCTION_NOT_SUPPORTED)
@@ -109,6 +115,39 @@ def test_a_wrong_ciphertext_before_a_refusal(
     row = _observe(probe_cts.test_aes_cts_variant, Module(first, REFUSED), 128)
     assert (comparison_of(row), row["behavior"]) == (comparison, behavior)
     assert row["context"]["completed_steps"] == 1
+
+
+def test_zeros_are_no_signature_even_if_only_the_width_is_checked() -> None:
+    """For a key that the module made, the probe itself knows only the width."""
+    vector = probe_message_mac._VECTORS[next(iter(probe_message_mac._VECTORS))]
+    form = SignatureForm("sign", "single")
+
+    def probe(objects: OwnedObjects, record: Any) -> None:
+        observation = CryptoObservation(
+            operation=form.operation,
+            mechanism=vector.mechanism,
+            parameters={"check_method": "public_invariant", "key_usage": "sign"},
+            oracle_id="width-only",
+            record_property=record,
+        )
+        form.sign_checked(
+            objects,
+            observation,
+            lambda: import_secret_key(
+                objects.session.raw,
+                objects.session.sh,
+                ck.CKK_GENERIC_SECRET,
+                b"key",
+                {ck.CKA_TOKEN: False, ck.CKA_PRIVATE: False, ck.CKA_SIGN: True},
+            ),
+            mech_simple(vector.mechanism),
+            (b"text",),
+            32,
+            lambda value: len(value) == 32,
+        )
+
+    assert comparison_of(_observe(probe, Module(bytes(32)))) == "mismatch"
+    assert comparison_of(_observe(probe, Module(b"\x5a" * 32))) == "match"
 
 
 def test_a_mac_of_zeros_is_a_wrong_one() -> None:
