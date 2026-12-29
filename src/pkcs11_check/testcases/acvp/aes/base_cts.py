@@ -22,7 +22,7 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     get_mechanism_info,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CKF_DECRYPT,
     CKF_ENCRYPT,
@@ -774,6 +774,28 @@ def report_cts_detection(result: CtsDetectionResult) -> None:
             int(rv),
             naming_operation,
         )
+
+
+def fail_if_a_key_size_got_an_undefined_code(result: CtsDetectionResult) -> None:
+    """Fail for a code that nobody defined, also if another size showed the variant.
+
+    `report_cts_detection` is about the result, and every vector asks for that. This is about
+    one call, so only one test reports it.
+    """
+    for attempt in (result.detail or {}).get("attempts", ()):
+        rv = attempt["ckr"]
+        if rv is not None and is_undefined_ckr(rv):
+            name = f"CKM_AES_CTS with an AES-{attempt['key_bits']} key"
+            fail_as(
+                "self_contradiction",
+                kind="metadata",
+                label=f"{name}: return code",
+                operation=attempt["operation"],
+                mechanism="CKM_AES_CTS",
+                actual=rv,
+                summary=f"{name}: {attempt['operation']} returned the undefined code 0x{rv:x}",
+                detail=result.detail,
+            )
 
 
 def skip_unless_cts_variant(rs: Any, expected_cs: str, text: bytes) -> None:

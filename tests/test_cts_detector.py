@@ -22,7 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
-from pkcs11_check.testcases.acvp.aes import base_cts
+from pkcs11_check.testcases.acvp.aes import base_cts, test_cts
 from tests._skip_assert import assert_skips
 
 _EXPECTED_OUTPUTS = {
@@ -1441,3 +1441,36 @@ def test_cts_detector_propagates_hostile_length_report(
 
     with pytest.raises(ImplausibleModuleLengthError, match="implausible output length"):
         base_cts._detect_cts_variant(_FakeSession())
+
+
+@pytest.mark.parametrize("fails", ["C_CreateObject", "C_Encrypt"])
+def test_an_undefined_code_for_one_key_size_is_a_fault_though_another_size_works(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    def run(rv: int) -> None:
+        def import_key(_rs: Any, value: bytes, **_kwargs: Any) -> int:
+            if len(value) == 32 and fails == "C_CreateObject":
+                raise CkrAssertionError("refused", rv, "C_CreateObject")
+            return len(value)
+
+        def encrypt(raw: Any, sh: int, key: int, *more: Any, **kwargs: Any) -> bytes:
+            if key == 32:
+                raise CkrAssertionError("refused", rv, "C_Encrypt")
+            return _fake_encryptor(_all_variant_outputs("1"), [])(raw, sh, key, *more, **kwargs)
+
+        base_cts.reset_cts_detection_cache()
+        classification.clear()
+        monkeypatch.setattr(base_cts, "_import_aes_key", import_key)
+        monkeypatch.setattr(base_cts, "encrypt_single", encrypt)
+        monkeypatch.setattr(base_cts, "destroy_quietly", lambda *_args: None)
+        monkeypatch.setattr(test_cts, "skip_unless_cts_encrypt_decrypt", lambda _rs: None)
+        test_cts.test_cts_variant_detected(_FakeSession())
+
+    run(int(CKR_KEY_SIZE_RANGE))
+    assert classification.get_records() == []
+    with pytest.raises(pytest.fail.Exception, match="0x1234|undefined"):
+        run(0x1234)
+    (record,) = classification.get_records()
+    assert (record.reason, record.kind) == ("self_contradiction", "metadata")
+    assert record.operation == fails
+    base_cts.reset_cts_detection_cache()

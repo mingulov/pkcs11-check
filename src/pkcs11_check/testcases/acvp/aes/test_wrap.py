@@ -44,6 +44,7 @@ from pkcs11_check.testcases._operability import (
     classify_kat_clean_error,
     probe_operability,
     refused_control,
+    refused_staging,
     xfail_vacuous_reject,
 )
 from pkcs11_check.testcases.acvp.acvp_loader import require_acvp_vectors
@@ -101,9 +102,7 @@ def _canonical_wrap_probe(rs: Any, mech_name: str, direction: str) -> Operabilit
         try:
             key = _import_aes_key(rs, PROBE_KEK, encrypt=True, decrypt=True)
         except CkrAssertionError as exc:
-            return OperabilityResult(
-                Operability.INCONCLUSIVE, f"canonical {mech_name} key import failed: {exc}"
-            )
+            return refused_staging(exc, f"canonical {mech_name} key import")
         try:
             if direction == "encrypt":
                 got = encrypt_single(
