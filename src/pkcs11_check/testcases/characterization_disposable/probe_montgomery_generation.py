@@ -84,7 +84,11 @@ def _read_point(
         generation.record_property,
         operation="C_GetAttributeValue",
         mechanism=None,
-        parameters={**generation.parameters, "check_method": "public_invariant"},
+        parameters={
+            **generation.parameters,
+            "check_method": "public_invariant",
+            "input_form": f"{generation.operation}.{generation.mechanism}",
+        },
         context=context,
         ckr=rv,
         behavior="returned" if point is not None else "refused",

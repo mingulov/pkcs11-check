@@ -220,7 +220,7 @@ def test_mldsa_sign_call_forms(
         if pair is None:
             return None
         _, public_cls, width = _DSA_HOST[vector.parameter_set]
-        public = _read_public(disposable_objects, obs, pair[0], width)
+        public = _read_public(disposable_objects, obs, pair[0], width, recipe.generator)
         if public is None:
             return None
         verifier = public_cls.from_public_bytes(public)

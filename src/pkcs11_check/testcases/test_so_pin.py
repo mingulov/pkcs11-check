@@ -32,6 +32,7 @@ from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     login_user,
+    logout_quietly,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
@@ -188,7 +189,7 @@ class TestSOLogin:
             if rv == CKR_OK:
                 # Authenticated RW_SO session granted with no credential: auth fail-open.
                 # Logout best-effort before classifying (do NOT mutate state while logged in).
-                rs.raw.C_Logout(probe_sh)
+                logout_quietly(rs.raw, probe_sh)
                 fail_as(
                     "self_contradiction",
                     kind="policy",

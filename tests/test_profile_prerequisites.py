@@ -236,7 +236,9 @@ def test_offline_text_distinguishes_why_an_operation_is_missing(tmp_path, capsys
     for extra in ([], ["--summary"]):
         assert main(["--report", f"build={tmp_path / 'report'}", *extra]) == 0
         text = capsys.readouterr().out
-        assert "C_EncryptInit" in text and "CKR=0x30" in text and "measurement failed" in text
+        assert (
+            "C_EncryptInit" in text and "CKR_DEVICE_ERROR" in text and "measurement failed" in text
+        )
 
 
 @pytest.mark.parametrize(

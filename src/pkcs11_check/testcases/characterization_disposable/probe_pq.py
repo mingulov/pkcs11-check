@@ -32,7 +32,9 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_for,
     sentinel_without_ckr,
 )
+from pkcs11_check.testcases._local_verify import hash_ml_dsa_mu, ml_dsa_local
 from pkcs11_check.testcases.characterization._measure import (
+    Comparison,
     PublicFields,
     RecordProperty,
     emit,
@@ -319,6 +321,7 @@ def _hmac_obs(
     record_property: RecordProperty,
     parameter_set: str,
     role: str,
+    maker: CryptoObservation,
     *,
     oracle: str = _KEM_EFFECT,
 ) -> CryptoObservation:
@@ -328,6 +331,7 @@ def _hmac_obs(
         {
             "parameter_set": parameter_set,
             "key_usage": role,
+            "input_form": f"{maker.operation}.{maker.mechanism}",
             "key_type": "CKK_GENERIC_SECRET",
             "message_length": len(MESSAGE),
             "output_capacity": 32,
@@ -431,8 +435,8 @@ def test_mlkem_owned_workflow(
     parameter, width = _KEM[parameter_set]
     enc = _encap_obs(record_property, parameter_set, width, "provider-generated-key")
     dec = _decap_obs(record_property, parameter_set, width, "previous-encapsulation-output")
-    lhs = _hmac_obs(record_property, parameter_set, "encapsulated")
-    rhs = _hmac_obs(record_property, parameter_set, "decapsulated")
+    lhs = _hmac_obs(record_property, parameter_set, "encapsulated", enc)
+    rhs = _hmac_obs(record_property, parameter_set, "decapsulated", dec)
     # Check the whole planned pipeline before creating objects. Standalone
     # generation and encapsulation below still measure the available stages
     # when a later pipeline prerequisite is missing.
@@ -503,6 +507,7 @@ def _read_public(
     parent: CryptoObservation,
     handle: int,
     width: int,
+    generator: ck.CKM,
 ) -> bytes | None:
     """Read only one documented raw public attribute from the generated public half."""
     s = objects.session
@@ -511,7 +516,11 @@ def _read_public(
     context.pop("advertised")  # Native mechanism flags do not advertise this attribute call.
     identity = {name: parent.parameters[name] for name in ("parameter_set", "key_type")}
     identity["check_method"] = "public_invariant"
-    value_params = {**identity, "key_encoding": "raw-public-value"}
+    value_params = {
+        **identity,
+        "key_encoding": "raw-public-value",
+        "input_form": f"C_GenerateKeyPair.{generator}",
+    }
 
     def record_refusal(rv: int, *, during_identity: bool = False) -> None:
         emit(
@@ -594,6 +603,7 @@ def test_mlkem_independent_public_effect(
         record_property,
         parameter_set,
         direction,
+        enc if direction == "encapsulate" else dec,
         oracle="host-mlkem-independent-hmac",
     )
     if direction == "encapsulate":
@@ -634,7 +644,9 @@ def test_mlkem_independent_public_effect(
         )
         if pair is None:
             return
-        public = _read_public(disposable_objects, dec, pair[0], public_width)
+        public = _read_public(
+            disposable_objects, dec, pair[0], public_width, ck.CKM_ML_KEM_KEY_PAIR_GEN
+        )
         if public is None:
             return
         # The independently computed ciphertext is sent unchanged to native
@@ -718,7 +730,7 @@ def test_pq_generated_signature(
     parameter_set: str,
     form: str,
 ) -> None:
-    """Check returned signature with its fresh provider key; this is a round trip."""
+    """Check the signature with its fresh provider key, and a hashed ML-DSA one on the host too."""
     recipe = (_SIGNATURES | _SLH_PURE_SIGNATURES)[parameter_set]
     mechanism, data, packed, input_facts = _signature_input(recipe, form)
     base: PublicFields = {"parameter_set": parameter_set, "key_type": str(recipe.key_type)}
@@ -762,13 +774,28 @@ def test_pq_generated_signature(
     )
     if pair is None:
         return
+    public = None
+    raw = disposable_objects.session.raw
+    if (
+        form != "pure"
+        and parameter_set in _DSA_HOST
+        and "C_GetAttributeValue" in raw.available_function_names()
+    ):
+        width = _DSA_HOST[parameter_set][2]
+        public = _read_public(disposable_objects, sign, pair[0], width, recipe.generator)
     signature = _sign(disposable_objects, sign, pair[1], packed, data, recipe.width)
     if signature is None:
         return
-    sign.complete(
-        comparison="not_applicable" if len(signature) == recipe.width else "mismatch",
-        facts={"returned_length": len(signature)},
-    )
+    comparison: Comparison = "not_applicable" if len(signature) == recipe.width else "mismatch"
+    if public is not None and comparison == "not_applicable":
+        digest_name = str(input_facts["digest_name"]).upper()
+        mu = hash_ml_dsa_mu(public, digest_name, MESSAGE, context=_CONTEXT)
+        right = ml_dsa_local(recipe.parameter, public, mu, signature, is_mu=True)
+        if right is not None:
+            comparison = "match" if right else "mismatch"
+            sign.parameters["check_method"] = "independent_implementation"
+            sign.oracle_id = "host-verifies-generated-mldsa-signature"
+    sign.complete(comparison=comparison, facts={"returned_length": len(signature)})
     if len(signature) != recipe.width:
         return
     # Pack independently, since the signing call may have modified its arguments.
@@ -824,7 +851,7 @@ def test_mldsa_generated_signature_checked_by_host(
     pair = _generate(disposable_objects, gen, recipe.parameter, ck.CKA_VERIFY, ck.CKA_SIGN)
     if pair is None:
         return
-    public = _read_public(disposable_objects, sign, pair[0], public_width)
+    public = _read_public(disposable_objects, sign, pair[0], public_width, recipe.generator)
     if public is None:
         return
     try:

@@ -27,7 +27,7 @@ def _version(value: list[int] | None) -> str:
     return "unknown" if value is None else ".".join(map(str, value))
 
 
-def _module(info: dict[str, Any]) -> str:
+def module_line(info: dict[str, Any]) -> str:
     parts = [f"library {_version(info['library_version'])}"]
     parts.append(f"Cryptoki {_version(info['cryptoki_version'])}")
     if info["firmware_version"] is not None:
@@ -147,7 +147,7 @@ def difference_lines(data: dict[str, Any]) -> Iterator[str]:
     different = cases["different"]
     yield "Behavior differences"
     for label, info in data["modules"].items():
-        yield f"{label}  {_module(info)}"
+        yield f"{label}  {module_line(info)}"
     yield (
         f"{cases['same'] + len(different)} cases in all reports: "
         f"{cases['same']} same, {len(different)} different."

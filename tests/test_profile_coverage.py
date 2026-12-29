@@ -3,8 +3,10 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from pkcs11_check.core.characterization.native_profile import compare_profiles, profile_report
-from tests.test_characterization_native_profile import capture, observation, phase, session
+from tests.test_characterization_native_profile import CASE, capture, observation, phase, session
 from tests.test_profile_inventory import ALIAS, SHA, VENDOR, Module, collect, listing
 
 
@@ -174,7 +176,7 @@ def test_cli_summary_and_json_keep_real_parameter_differences(tmp_path: Path, ca
     assert main([*args, "--summary"]) == 0
     text = capsys.readouterr().out
     assert "CKM_SHA256" in text and "different" in text.lower()
-    assert "CKR=0x71" in text and "C_Digest" in text
+    assert "CKR_MECHANISM_PARAM_INVALID" in text and "C_Digest" in text
     assert "Exact observed parameter tuples" not in text
 
 
@@ -255,7 +257,7 @@ def test_summary_groups_sixty_labels_by_public_values_even_with_equal_ckrs(tmp_p
         args.extend(["--report", f"build{i}={path}"])
     assert main([*args, "--summary"]) == 0
     text = capsys.readouterr().out
-    assert text.count("CKR=0x0") == 2
+    assert text.count("CKR_OK") == 2
     assert "library_major=1" in text and "library_major=2" in text
     assert "build0, build2" in text and "build1, build3" in text
     assert len(text.splitlines()) < 200
@@ -319,6 +321,289 @@ def test_followup_ckr_never_counts_as_the_producer_operation(tmp_path, capsys):
     assert merged["operation_pairs"]["measured"] == 0
     assert merged["operation_pairs"]["partial"] == 3
     assert merged["workflow_follow_up_receipts"] == 1
+
+
+def _with_a_key_of(maker, kind, *, operation="C_Encrypt", mechanism="CKM_AES_ECB"):
+    """A check of the key that ``maker`` produced, as `_key_effect` records it."""
+    from pkcs11_check.core.characterization.mechanisms import mechanism_id
+
+    item = _receipt(mechanism_id(mechanism), mechanism, operation=operation, kind=kind)
+    item["parameters"].update(input_form=maker, check_method="independent_implementation")
+    return item
+
+
+@pytest.mark.parametrize("ecb", ["right", "wrong", "unknown"])
+def test_a_wrong_key_is_charged_to_the_function_that_made_it(tmp_path, capsys, ecb):
+    """Kryoptic derived a wrong TLS key, and the profile called its AES-ECB wrong."""
+    from pkcs11_check.raw import types_std as ck
+    from pkcs11_check.report.profile import main
+
+    ikm, tls, aes = int(ck.CKM_HKDF_DERIVE), int(ck.CKM_TLS_KDF), int(ck.CKM_AES_ECB)
+    direct = {"right": ["match"], "wrong": ["mismatch"], "unknown": []}[ecb]
+    log = tmp_path / "saved.jsonl"
+    _profile(
+        log,
+        None,
+        _receipt(tls, "CKM_TLS_KDF", operation="C_DeriveKey", kind="not_applicable"),
+        _with_a_key_of("C_DeriveKey.CKM_TLS_KDF", "mismatch"),
+        *(_receipt(aes, "CKM_AES_ECB", operation="C_Encrypt", kind=kind) for kind in direct),
+        *([_with_a_key_of("C_DeriveKey.CKM_HKDF_DERIVE", "match")] if ecb == "right" else []),
+    )
+    assert main(["--report", str(log), "--json"]) == 0
+    profile = json.loads(capsys.readouterr().out)
+    rows = {r["id"]: r["profiles"]["profile"] for r in profile["mechanism_matrix"]}
+    derived = rows[tls]["operations"]["CKF_DERIVE"]
+    encrypted = rows[aes]["operations"]["CKF_ENCRYPT"]
+    pairs = profile["coverage"]["profile"]["operation_pairs"]
+    if ecb == "right":
+        assert derived["recorded"] == {"returned": 1, "mismatch": 1}
+        assert derived["checked_through"] == {"C_Encrypt": 1}
+        assert encrypted["recorded"] == {"match": 2}
+        assert rows[aes]["workflow_follow_ups"] == {"C_DeriveKey.CKM_TLS_KDF -> C_Encrypt": 1}
+        hkdf = rows[ikm]["operations"]["CKF_DERIVE"]
+        assert hkdf["passed_matches_by_method"] == {"independent_implementation": 1}
+        assert (pairs["independently_matched"], pairs["mismatched"]) == (2, 1)
+    else:  # the key can be right and AES-ECB wrong
+        assert derived["recorded"] == {"returned": 1}
+        assert encrypted["recorded"] == {"mismatch": 1 + len(direct)}
+        assert encrypted["stages"] == ["C_Encrypt"] and pairs["mismatched"] == 1
+    assert main(["--report", str(log), "--summary"]) == 0
+    text = capsys.readouterr().out
+    wrong = {
+        "right": "CKM_TLS_KDF CKF_DERIVE: 1 wrong, 0 right, checked through C_Encrypt",
+        "wrong": "CKM_AES_ECB CKF_ENCRYPT: 2 wrong, 0 right",
+        "unknown": "CKM_AES_ECB CKF_ENCRYPT: 1 wrong, 0 right",
+    }
+    assert text.splitlines().count("  Wrong results") == 1
+    assert [line for line in text.splitlines() if " wrong, " in line] == [f"    {wrong[ecb]}"]
+    assert main(["--report", str(log)]) == 0
+    said = "CKF_DERIVE mismatch=1,returned=1 | CKF_DERIVE checked through C_Encrypt ×1"
+    assert (said in capsys.readouterr().out) == (ecb == "right")
+
+
+def _together(path, *cases):
+    """Like ``_profile``, with several records for each case."""
+    log = []
+    for facts in cases:
+        log.extend(session(phase("setup"), phase("call", facts=facts), phase("teardown")))
+    return profile_report(capture(path, log))
+
+
+@pytest.mark.parametrize("answer", ["match", "mismatch", "unproved"])
+def test_a_round_trip_checks_both_of_its_calls(tmp_path, answer):
+    """A module that made a wrong signature was said to verify wrongly."""
+    from pkcs11_check.core.characterization.coverage import mechanism_matrix
+    from pkcs11_check.raw.types_std import CKM_ML_DSA
+
+    def of(operation, kind, method=None):
+        item = _receipt(int(CKM_ML_DSA), "CKM_ML_DSA", operation=operation, kind=kind)
+        if method is not None:
+            item["parameters"]["check_method"] = method
+        return item
+
+    kind = "match" if answer == "match" else "mismatch"
+    trip = of("C_Verify", kind, "same_provider_round_trip")
+    known = [] if answer == "unproved" else [[of("C_Verify", "match", "known_answer")]]
+    # The order must not matter, and a verification alone says nothing about a signature.
+    signed = [[of("C_Sign", "not_applicable"), trip], *known]
+    [row] = mechanism_matrix({"A": _together(tmp_path / "log", *signed)})
+    [alone] = mechanism_matrix({"A": _together(tmp_path / "alone", [trip], *known)})
+    sign, verify = (row["profiles"]["A"]["operations"][f] for f in ("CKF_SIGN", "CKF_VERIFY"))
+    assert set(alone["profiles"]["A"]["operations"]) == {"CKF_VERIFY"}
+    assert sign["recorded"] == {"returned": 1} | ({} if answer == "unproved" else {kind: 1})
+    assert (
+        verify["recorded"]
+        == {
+            "match": {"match": 2},
+            "mismatch": {"match": 1},
+            "unproved": {"mismatch": 1},
+        }[answer]
+    )
+    assert sign.get("checked_through") == (None if answer == "unproved" else {"C_Verify": 1})
+
+
+def test_the_summary_groups_refusals_and_has_no_raw_rows(tmp_path, capsys):
+    """BouncyHSM had 170 lines of JSON here, for what 12 lines can say."""
+    from pkcs11_check.raw import types_std as ck
+    from pkcs11_check.report.profile import main
+
+    def refused(name, stage, rv, behavior="refused"):
+        item = _receipt(int(getattr(ck, name)), name, operation="C_Verify", kind="not_applicable")
+        item.update(behavior=behavior, ckr=int(rv))
+        item["context"]["returned_stage"] = stage
+        return item
+
+    missing, wrong = ck.CKR_FUNCTION_NOT_SUPPORTED, ck.CKR_MECHANISM_PARAM_INVALID
+    log = tmp_path / "saved.jsonl"
+    rows = [
+        refused("CKM_SHA256_HMAC", "C_VerifyInit", missing),
+        refused("CKM_AES_CMAC", "C_VerifyInit", missing),
+        refused("CKM_AES_CMAC", "C_VerifyInit", missing),
+        refused("CKM_AES_GMAC", "C_VerifyInit", wrong, "rejected"),
+        _with_a_key_of("C_DeriveKey.CKM_TLS_KDF", "mismatch"),
+    ]
+    _profile(log, None, *rows)
+    assert main(["--report", f"A={log}", "--json"]) == 0
+    coverage = json.loads(capsys.readouterr().out)["coverage"]["A"]
+    assert coverage["refusals"] == [
+        {
+            "stage": "C_VerifyInit",
+            "ckr": int(missing),
+            "count": 3,
+            "mechanisms": {"CKM_AES_CMAC": 2, "CKM_SHA256_HMAC": 1},
+        },
+        {
+            "stage": "C_VerifyInit",
+            "ckr": int(wrong),
+            "count": 1,
+            "mechanisms": {"CKM_AES_GMAC": 1},
+        },
+    ]
+    [bad] = coverage["wrong_results"]
+    assert bad["cases"] == [CASE]
+    assert main(["--report", f"A={log}", "--summary"]) == 0
+    text = capsys.readouterr().out
+    assert (
+        "  Refused or rejected\n"
+        "    C_VerifyInit CKR_FUNCTION_NOT_SUPPORTED: CKM_AES_CMAC ×2, CKM_SHA256_HMAC\n"
+        "    C_VerifyInit CKR_MECHANISM_PARAM_INVALID: CKM_AES_GMAC\n"
+    ) in text
+    assert f"1 wrong, 0 right\n      {CASE}\n" in text
+    assert "{" not in text
+    # The full view still has every parameter of every call.
+    assert main(["--report", f"A={log}"]) == 0
+    assert '"mechanism": "CKM_AES_CMAC"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bytes_wrong", [False, True])
+def test_a_wrong_result_says_when_the_module_called_correct_data_invalid(
+    tmp_path, capsys, bytes_wrong
+):
+    """Kryoptic's FIPS build answers so for each RSA decryption; it returned no wrong bytes."""
+    from pkcs11_check.raw import types_std as ck
+    from pkcs11_check.report.profile import main
+
+    def decrypted(rv):
+        item = _receipt(
+            int(ck.CKM_RSA_PKCS), "CKM_RSA_PKCS", operation="C_Decrypt", kind="mismatch"
+        )
+        if rv:
+            item.update(behavior="rejected", ckr=int(rv))
+            item["oracle"]["comparison"] = "not_applicable"
+        return item
+
+    invalid = ck.CKR_ENCRYPTED_DATA_INVALID
+    log = tmp_path / "saved.jsonl"
+    _profile(log, None, *([decrypted(0)] * bytes_wrong), decrypted(invalid), decrypted(invalid))
+    assert main(["--report", f"A={log}", "--json"]) == 0
+    [bad] = json.loads(capsys.readouterr().out)["coverage"]["A"]["wrong_results"]
+    assert bad["mismatch"] == 2 + bytes_wrong
+    assert bad["called_invalid"] == {str(int(invalid)): 2}
+    assert main(["--report", f"A={log}", "--summary"]) == 0
+    text = capsys.readouterr().out
+    assert (
+        f"  CKM_RSA_PKCS CKF_DECRYPT: {2 + bytes_wrong} wrong, 0 right, "
+        "CKR_ENCRYPTED_DATA_INVALID for correct data ×2\n"
+    ) in text
+
+
+@pytest.mark.parametrize("others", [0, 1])
+def test_a_case_without_a_test_key_is_named_once_in_the_summary(tmp_path, capsys, others):
+    """The line "Not attempted" has it. With a second report it can be a difference."""
+    from pkcs11_check.raw.types_std import CKR_ATTRIBUTE_VALUE_INVALID
+    from pkcs11_check.report.profile import main
+
+    refusal = observation(None, mechanism=None, ckr=int(CKR_ATTRIBUTE_VALUE_INVALID))
+    refusal.update(
+        operation="C_CreateObject",
+        behavior="rejected",
+        parameters={"parameter_set": "ML-KEM-768", "key_encoding": "raw-public-value"},
+    )
+    del refusal["context"]["advertised"]
+    refusal["context"].update(
+        profile="disposable",
+        fixture="disposable_serial_session",
+        returned_stage="C_CreateObject",
+    )
+    log = tmp_path / "A"
+    node = "testcases/characterization_disposable/probe_pq.py::test_case"
+    outcomes = {"setup": "passed", "call": "skipped", "teardown": "passed"}
+    skipped = [
+        phase(when, outcome, node=node, facts=[refusal] * (when == "call"))
+        for when, outcome in outcomes.items()
+    ]
+    capture(log, session(*skipped))
+    args = ["--report", f"A={log}", "--summary"]
+    if others:
+        _profile(tmp_path / "B", None, _receipt(int(SHA), "CKM_SHA256"))
+        args += ["--report", f"B={tmp_path / 'B'}"]
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "  Not attempted  C_CreateObject CKR_ATTRIBUTE_VALUE_INVALID=1\n" in text
+    assert "Refused or rejected" not in text
+    assert ("{" in text) == bool(others)
+
+
+def test_the_summary_names_the_cases_that_failed_for_another_reason(tmp_path, capsys):
+    """openCryptoki reads a buffer after the call returned: 8 cases, and only a number said so."""
+    from pkcs11_check.report.profile import main
+
+    log = []
+    for number in range(7):
+        node = f"{CASE}[{number}]"
+        ends = {"setup": "passed", "call": "failed", "teardown": "passed"}
+        prose = {"longrepr": "private words of the report"}
+        log.extend(
+            phase(w, o, node=node, **(prose if o == "failed" else {})) for w, o in ends.items()
+        )
+    capture(tmp_path / "log", session(*log))
+    for extra, shown in ((["--summary"], 5), ([], 7)):
+        assert main(["--report", f"A={tmp_path / 'log'}", *extra]) == 0
+        text = capsys.readouterr().out
+        first = text.index("  Failed for another reason, which the output of the tests has: 7")
+        lines = text[first:].splitlines()
+        assert lines[1 : shown + 1] == [f"    {CASE}[{number}]" for number in range(shown)]
+        assert (lines[shown + 1] == "    and 2 more") == bool(extra)
+        assert "private words" not in text
+
+
+def test_a_run_ends_with_its_result_in_a_few_lines(tmp_path):
+    from pkcs11_check.raw import types_std as ck
+    from pkcs11_check.report.profile_coverage import short_result
+
+    log = tmp_path / "saved.jsonl"
+    ecb, cbc = int(ck.CKM_AES_ECB), int(ck.CKM_AES_CBC)
+    known = _receipt(ecb, "CKM_AES_ECB", operation="C_Encrypt")
+    known["parameters"]["check_method"] = "known_answer"
+    _profile(
+        log,
+        None,
+        known,
+        _with_a_key_of("C_DeriveKey.CKM_TLS_KDF", "mismatch"),
+        _receipt(cbc, "CKM_AES_CBC", operation="C_Encrypt", kind="rejected"),
+    )
+    assert list(short_result(log)) == [
+        "Pairs of a mechanism and an operation: 3 measured, 1 right by an independent check, "
+        "0 right by a weaker check only, 1 wrong, 1 refused or rejected",
+        "Wrong results",
+        "  CKM_TLS_KDF CKF_DERIVE: 1 wrong, 0 right, checked through C_Encrypt",
+        f"    {CASE}",
+    ]
+    _profile(log, None, _receipt(int(SHA), "CKM_SHA256", operation="C_GetMechanismInfo"))
+    assert list(short_result(log)) == []
+
+
+def test_an_attribute_can_prove_the_function_that_made_the_object(tmp_path):
+    from pkcs11_check.core.characterization.coverage import mechanism_matrix
+    from pkcs11_check.raw.types_std import CKM_HKDF_DATA
+
+    item = _with_a_key_of("C_DeriveKey.CKM_HKDF_DATA", "match", operation="C_GetAttributeValue")
+    item["mechanism"] = None
+    del item["context"]["mechanism_id"]
+    [row] = mechanism_matrix({"A": _profile(tmp_path / "log", None, item)})
+    assert row["id"] == int(CKM_HKDF_DATA)
+    op = row["profiles"]["A"]["operations"]["CKF_DERIVE"]
+    assert op["passed"] == {"match": 1} and op["checked_through"] == {"C_GetAttributeValue": 1}
 
 
 def test_observed_effect_does_not_change_the_planned_recipe(tmp_path, capsys):

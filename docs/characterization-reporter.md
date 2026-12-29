@@ -171,10 +171,13 @@ pkcs11-check-report profile --summary \
 
 The summary counts numeric IDs with operation receipts, including measured
 refusals. A separate count requires at least one match. A match for one
-operation says nothing about other parameters or directions. The compact
-text groups identical outcomes and shows the stages, CKRs and observed facts
-behind differences. Omit `--summary` for the detailed inventory and every
-parameter tuple. Use `--json` for all evidence and comparison indexes.
+operation says nothing about other parameters or directions. "Wrong results"
+names the cases that show each wrong result, so that you can run them again with
+`--target`. "Refused or rejected" lists each function and return code with its
+mechanisms. With several reports, the compact text also shows the calls that
+differ, with their stages, CKRs and observed facts. Omit `--summary` for the
+detailed inventory and every parameter tuple. Use `--json` for all evidence and
+comparison indexes.
 
 With `--results-json LABEL=PATH`, the compact view also discloses a companion
 that reports incomplete execution, even if the surviving raw log has a complete
@@ -237,6 +240,25 @@ Missing shards and unstarted cases are not provider refusals.
   fields are unknown (`null`), not zero. Even a matching segment does not
   identify a physical token. Missing metadata leaves flags unknown.
   Legacy names and native counters never supply numeric inventory.
+- A key that a module derives, unwraps or generates is checked with another call,
+  for example `C_Encrypt` with `CKM_AES_ECB`. The result counts for the call that
+  made the key, and `checked_through` of that pair names the other call. A wrong
+  result does not count for the other call as long as the same report shows it to be
+  right elsewhere and never wrong. Otherwise it counts for the other call only,
+  because the key can be right then.
+- A round trip checks two calls: the module signs and then verifies its own
+  signature, for example. If it is right, it counts for both. If it is wrong, it
+  counts for the signature only when the report shows by an independent check that
+  the module verifies correctly. Otherwise it counts for the verification.
+- `coverage[LABEL].wrong_results` lists each pair with a completed mismatch: the
+  mechanism, the operation flag, how many results were wrong and right,
+  `checked_through`, and the `cases` that show it. `called_invalid` counts the
+  results in which the module returned no wrong data but called a correct
+  signature, ciphertext or wrapped key invalid, by return code. The mode of a
+  token, such as FIPS, can be the reason.
+- `coverage[LABEL].refusals` lists what the module refused: the function
+  (`stage`), the return code, how often, and the mechanisms. A case that was
+  skipped because the module refused its test key is not part of it.
 - `coverage[LABEL].operation_pairs` counts distinct (numeric mechanism ID,
   operation flag) pairs represented in the supplied report, including operations
   outside the earlier advertised flags. It is not a count of retries or
@@ -353,7 +375,7 @@ expressions, and an unknown `schema` or field is an error.
 sha256-abc-multipart: C_DigestFinal CKM_SHA256, rfc6234-sha256-abc
   accepted checks: independent_implementation, known_answer
   A: satisfied
-    "testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2" (line 12): match, checked by known answer, CKR=0x0, stage C_DigestFinal, collection passed
+    "testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2" (line 12): match, checked by known answer, CKR_OK, stage C_DigestFinal, collection passed
   B: insufficient evidence
     the case was not selected in this run
     case that measures this: --target testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2

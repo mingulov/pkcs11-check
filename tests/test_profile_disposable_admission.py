@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import CKR_KEY_INDIGESTIBLE, CKR_OK
 
 # The inert "all" and "hold" subprocess modes intentionally cover the same
@@ -162,6 +163,18 @@ def _native_child(
         else []
     )
     native = json.loads(attempts.read_text(encoding="utf-8")) if attempts.exists() else {}
+    # The reader and the requirements of an application count a result only if it is known how it
+    # was checked.
+    unknown = {
+        value["oracle"]["id"]
+        for event in events
+        for name, value in event.get("user_properties", ())
+        if name == "pkcs11_characterization_v2"
+        and value["oracle"]
+        and value["oracle"]["comparison"] == "match"
+        and "check_method" not in value["parameters"]
+    }
+    assert unknown == set()
     return child, events, native.get("totals", {}), native.get("cases", {})
 
 
@@ -728,4 +741,4 @@ def test_secondary_stage_binds_partial_result_and_actual_rv(
     for extra in ([], ["--summary"]):
         assert main([*args, *extra]) == 0
         text = capsys.readouterr().out
-        assert stage in text and f"CKR=0x{rv:x}" in text
+        assert stage in text and ckr_name(rv) in text

@@ -44,6 +44,7 @@ from pkcs11_check.core.characterization.requirements import read_requirements_so
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 from pkcs11_check.provenance import unknown_contract
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.report.profile_coverage import mechanism_lines, membership_lines, overview
 from pkcs11_check.report.profile_differences import difference_lines
 from pkcs11_check.report.profile_requirements import requirements_document, requirements_lines
@@ -167,7 +168,7 @@ def _outcome(outcome: dict[str, Any]) -> str:
     stage = facts.pop("returned_stage", None)
     advertisement = {True: "yes", False: "no", None: "unknown"}[advertised]
     text = (
-        f"{label} (count={outcome['count']}); CKR=0x{outcome['ckr']:x}; "
+        f"{label} (count={outcome['count']}); {ckr_name(outcome['ckr'])}; "
         f"stage={stage or 'unknown'}; oracle comparison={comparison or 'none'}; "
         f"advertised={advertisement}"
     )

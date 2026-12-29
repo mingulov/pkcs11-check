@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from pkcs11_check.core.characterization.observation import valid_observation
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
 
@@ -603,13 +603,13 @@ def test_rsa_recovery_finishes_pending_buffer_refusal(
     assert outcome["observed_context"]["cleanup_stage"] == operation
     assert report_main(args) == 0
     text_output = capsys.readouterr().out
-    assert f"CKR=0x{ck.CKR_BUFFER_TOO_SMALL:x}" in text_output
+    assert "CKR_BUFFER_TOO_SMALL" in text_output
     assert f'"cleanup_stage": "{operation}"' in text_output
     assert report_main([*args, "--summary"]) == 0
     summary = capsys.readouterr().out
     assert f"{collection}=1" in summary
     if not succeeds:
-        assert f"at {cleanup_stage} CKR=0x{ckr:x}" in summary
+        assert f"at {cleanup_stage}: {ckr_name(ckr)}" in summary
 
 
 @pytest.mark.parametrize("direction", ("encrypt", "decrypt"))

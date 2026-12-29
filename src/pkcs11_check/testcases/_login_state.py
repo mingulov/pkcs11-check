@@ -17,7 +17,12 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check.classification import fail_as, record_as, xfail_as
-from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
+from pkcs11_check.raw.bootstrap import (
+    close_session_quietly,
+    login_user,
+    logout_quietly,
+    open_session,
+)
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_BYTE,
@@ -272,7 +277,7 @@ def logged_out(rs: Any, pin: bytes | None, *, sh: int | None = None) -> Iterator
         if pin is not None:
             primary = sys.exception()
             try:
-                rs.raw.C_Logout(session)  # whatever the block logged in
+                logout_quietly(rs.raw, session)  # whatever the block logged in
                 login_user(rs.raw, session, CKU_USER, pin)
             except AssertionError as exc:
                 if primary is None:
@@ -366,12 +371,12 @@ def officer_login_after(rs: Any, sh: int, so_pin: bytes) -> Iterator[None]:
     finally:
         primary = sys.exception()
         try:
-            rs.raw.C_Logout(sh)  # whatever the block logged in
+            logout_quietly(rs.raw, sh)  # whatever the block logged in
             pin_buf = (CK_UTF8CHAR * len(so_pin))(*so_pin)
             rv = rs.raw.C_Login(sh, CKU_SO, pin_buf, len(so_pin))
             if rv != CKR_USER_TYPE_INVALID:  # a token without an SO has no counter to reset
                 expect_rv(rv, CKR_OK)
-                rs.raw.C_Logout(sh)
+                logout_quietly(rs.raw, sh)
         except AssertionError as exc:
             if primary is None:
                 raise

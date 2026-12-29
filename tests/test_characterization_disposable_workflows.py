@@ -374,6 +374,7 @@ def test_key_workflow_uses_owned_handles_and_checks_independent_effect(
     assert not raw.objects
     assert raw.operations[-2:] == ["destroy", "destroy"]
     assert value["ckr"] == 0 and value["operation"] == operation
+    assert value["parameters"]["check_method"] in ("known_answer", "independent_implementation")
     assert value["oracle"]["comparison"] == ("not_applicable" if effect_missing else "match")
     if operation != "C_WrapKey":
         assert ("encrypt" in raw.operations) != effect_missing

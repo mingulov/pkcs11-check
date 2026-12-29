@@ -57,6 +57,9 @@ def test_optional_xof_availability_is_reported_per_export(
         assert main([*args, *form]) == 0
         rendered = capsys.readouterr().out
         assert "Optional XOF export availability" in rendered
+        if form:
+            assert f" in this snapshot: {resolved or 'none'}\n" in rendered
+            continue
         for name in _EXPORTS:
             state = "resolved" if name == resolved else "unavailable"
             assert f"{name}={state}" in rendered

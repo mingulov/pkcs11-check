@@ -69,7 +69,7 @@ def test_complete_workflows_survive_offline_replay_with_check_identity(
         assert main([*args, *extra]) == 0
         text = capsys.readouterr().out
         assert "C_WrapKey" in text and "CKM_RSA_PKCS" in text
-        assert "CKR=0x69" in text  # CKR_KEY_NOT_WRAPPABLE, separate from collection.
+        assert "CKR_KEY_NOT_WRAPPABLE" in text  # separate from collection.
 
 
 def test_32_operations_keep_literal_receipts_without_borrowing_legacy_flags(tmp_path, capsys):

@@ -296,14 +296,16 @@ _PRE_HASHES: dict[str, tuple[int, Callable[[bytes], bytes]]] = {
 }
 
 
-def hash_ml_dsa_mu(public_key: bytes, hash_name: str, message: bytes) -> bytes:
-    """The message representative mu of HashML-DSA with an empty context.
+def hash_ml_dsa_mu(
+    public_key: bytes, hash_name: str, message: bytes, *, context: bytes = b""
+) -> bytes:
+    """The message representative mu of HashML-DSA.
 
     FIPS 204, algorithms 4 and 7. ``ml_dsa_local`` verifies a signature over it.
     """
     last_byte, pre_hash = _PRE_HASHES[hash_name]
     identifier = bytes.fromhex("06096086480165030402") + bytes([last_byte])
-    formatted = b"\x01\x00" + identifier + pre_hash(message)
+    formatted = b"\x01" + bytes([len(context)]) + context + identifier + pre_hash(message)
     of_the_key = hashlib.shake_256(public_key).digest(64)
     return hashlib.shake_256(of_the_key + formatted).digest(64)
 

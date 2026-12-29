@@ -20,6 +20,7 @@ from pkcs11_check import classification
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
+    logout_quietly,
 )
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
@@ -525,7 +526,7 @@ def _made_in_public(rs: Any, public_sh: int, pin_bytes: bytes, label: str) -> st
 
 def _logout_safe(raw: Any, sh: int) -> None:
     """Logout ignoring not-logged-in or closed-session errors."""
-    raw.C_Logout(sh)
+    logout_quietly(raw, sh)
 
 
 @contextmanager

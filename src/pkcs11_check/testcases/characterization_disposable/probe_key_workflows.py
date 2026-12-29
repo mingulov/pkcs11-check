@@ -183,6 +183,7 @@ def test_aes_wrap_external_rfc3394_answer(
         operation="C_WrapKey",
         mechanism=CKM_AES_KEY_WRAP,
         parameters={
+            "check_method": "known_answer",
             "key_bits": 128,
             "target_key_bits": 128,
             "key_usage": "wrap",
@@ -237,6 +238,7 @@ def test_aes_unwrap_external_rfc3394_and_use_nonextractable_result(
         operation="C_UnwrapKey",
         mechanism=CKM_AES_KEY_WRAP,
         parameters={
+            "check_method": "known_answer",
             "key_bits": 128,
             "target_key_bits": 128,
             "key_usage": "unwrap",
@@ -275,6 +277,7 @@ def test_sha256_derive_full_width_and_use_nonextractable_result(
         operation="C_DeriveKey",
         mechanism=CKM_SHA256_KEY_DERIVATION,
         parameters={
+            "check_method": "independent_implementation",
             "key_bits": len(_SHA_KEY_SOURCE) * 8,
             "target_key_bits": 256,
             "key_usage": "derive",
@@ -349,6 +352,7 @@ def test_sp800_108_counter_derive_and_use_nonextractable_aes128(
         operation="C_DeriveKey",
         mechanism=CKM_SP800_108_COUNTER_KDF,
         parameters={
+            "check_method": "independent_implementation",
             "key_bits": 256,
             "target_key_bits": 128,
             "key_usage": "derive",
@@ -398,6 +402,7 @@ def test_ecdh_p256_null_kdf_derive_and_use_nonextractable_result(
         operation="C_DeriveKey",
         mechanism=CKM_ECDH1_DERIVE,
         parameters={
+            "check_method": "independent_implementation",
             "key_bits": 256,
             "target_key_bits": 256,
             "key_usage": "derive",
@@ -500,6 +505,7 @@ def test_aes_session_keygen_and_readback_public_attributes(
         operation="C_GenerateKey",
         mechanism=CKM_AES_KEY_GEN,
         parameters={
+            "check_method": "public_invariant",
             "target_key_bits": bits,
             "key_usage": "generate",
             "key_encoding": "aes",

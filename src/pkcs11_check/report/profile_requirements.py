@@ -8,6 +8,7 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from pkcs11_check.core.characterization.requirements import check_requirements
+from pkcs11_check.raw.rv import ckr_name
 
 RESULT_SCHEMA = "pkcs11-check/profile-requirements-result/1"
 _SHOWN_DIFFERENT_INPUTS = 3
@@ -79,7 +80,7 @@ def _evidence_line(item: dict[str, Any]) -> str:
     if item["check_method"] is not None:
         facts.append(f"checked by {item['check_method'].replace('_', ' ')}")
     if item["ckr"] is not None:
-        facts.append(f"CKR=0x{item['ckr']:x}")
+        facts.append(ckr_name(item["ckr"]))
     if item["stage"] is not None:
         facts.append(f"stage {item['stage']}")
     if "not_attempted_reason" in item:

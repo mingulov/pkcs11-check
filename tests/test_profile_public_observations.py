@@ -13,7 +13,7 @@ from pkcs11_check.core.characterization.observation import OBSERVATION_PROPERTY,
 from pkcs11_check.core.characterization.profile_auth import profile_user_measurement
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.api import RawPKCS11
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_SESSION_HANDLE,
     CKF_RNG,
@@ -301,7 +301,7 @@ def test_random_callable_request_keeps_exact_return_without_comparison(
     assert fact["ckr"] == rv and fact["behavior"] == behavior
     assert fact["parameters"] == {"requested_bytes": 16}
     assert fact["oracle"] is None
-    assert f"CKR=0x{rv:x}" in rendered and '"requested_bytes": 16' in rendered
+    assert f" {ckr_name(rv)};" in rendered and '"requested_bytes": 16' in rendered
 
 
 @pytest.mark.parametrize("authenticated", [False, True])

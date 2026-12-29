@@ -275,7 +275,7 @@ def test_unexpected_device_error_retains_prefix_and_cancel(
         *(["C_DestroyObject"] if cancel == "ok" else []),
         "C_CloseSession",
     ]
-    assert "C_SignMessageNext CKR=0x30" in text and f'"completed_steps": {steps}' in text
+    assert "C_SignMessageNext: CKR_DEVICE_ERROR" in text and f'"completed_steps": {steps}' in text
     assert f'"cleanup_cancel_status": "{status}"' in text
     ops = _hmac_coverage(payload)
     assert set(ops) == {"CKF_MESSAGE_SIGN"}

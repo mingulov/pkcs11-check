@@ -172,6 +172,7 @@ def test_aes_gcm_public_answer_by_call_shape(
         operation=operation,
         mechanism=CKM_AES_GCM,
         parameters={
+            "check_method": "known_answer",
             "key_bits": vector["key_bits"],
             "key_usage": direction,
             "message_length": len(plaintext),

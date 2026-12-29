@@ -205,7 +205,7 @@ def _inventory(profile: Mapping[str, Any]) -> tuple[set[int] | None, dict[int, A
     return None, {}, None
 
 
-def _module(profile: Mapping[str, Any]) -> dict[str, Any]:
+def module_versions(profile: Mapping[str, Any]) -> dict[str, Any]:
     """What tells two modules or two versions apart. Names and serial numbers are not stored."""
     readings: dict[str, dict[str, Any]] = {}
     for attempt in profile["attempts"]:
@@ -268,7 +268,7 @@ def profile_differences(
     if len(readable) < 2:
         return None
     return {
-        "modules": {label: _module(profile) for label, profile in readable.items()},
+        "modules": {label: module_versions(profile) for label, profile in readable.items()},
         "cases": _compare_cases(readable),
         "mechanisms": _compare_mechanisms(readable),
         "choices": _compare_choices(readable),

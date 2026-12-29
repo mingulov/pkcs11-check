@@ -61,6 +61,7 @@ def test_sha256_digest_session_key_public_known_answer(
         operation="C_DigestKey",
         mechanism=CKM_SHA256,
         parameters={
+            "check_method": "independent_implementation",
             "key_bits": len(_KEY) * 8,
             "message_length": len(_KEY) + sum(chunks),
             "chunk_lengths": chunks,  # Explicit C_DigestUpdate calls, not the key bytes.

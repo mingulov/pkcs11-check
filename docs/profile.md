@@ -1,5 +1,65 @@
 # Provider Behavior Profile
 
+A profile shows what a PKCS#11 module does with each mechanism: which results
+are right, wrong or refused, and with which return code. It measures. `pkcs11-check
+test` judges.
+
+## Start here
+
+**1. A first look.** It takes seconds, needs no PIN and creates nothing:
+
+```sh
+pkcs11-check profile --quick --module /path/to/module.so --slot 0 --pin '' \
+  --run-dir first-look
+```
+
+**2. The full profile.** Use a test token. `--disposable` lets the profile create
+session objects, which most mechanisms need. It writes no token objects and never
+uses the SO PIN. Set the user PIN in `P11TEST_PIN`:
+
+```sh
+pkcs11-check profile --disposable --module /path/to/module.so --slot 0 \
+  --run-dir my-module
+```
+
+Most software modules need one to three minutes. The run ends with its result, for
+example:
+
+```text
+Pairs of a mechanism and an operation: 206 measured, 180 right by an independent check, 1 right by a weaker check only, 1 wrong, 26 refused or rejected
+Wrong results
+  CKM_AES_CBC CKF_WRAP: 1 wrong, 0 right
+    testcases/characterization_disposable/probe_key_transport.py::test_classic_aes_transport[wrap-cbc]
+```
+
+An independent check compares with a published answer or a calculation outside the
+module. A weaker one uses the module itself, for example to decrypt what it
+encrypted, or looks only at properties of the result. One pair can be
+in several groups, because several cases measure it.
+
+**3. Read all of it**, without the module:
+
+```sh
+pkcs11-check-report profile --summary --report my-module
+```
+
+**4. Compare** two versions, two modules or two configurations:
+
+```sh
+pkcs11-check-report profile --differences --report old=old-run --report new=new-run
+```
+
+A wrong result and a refusal are measurements, so they do not change the exit code.
+Exit 1 means that at least one case did not finish its measurement: an
+unexpected error, a crash or a timeout. The other cases are still in the report.
+
+The [reader's guide](characterization-reporter.md) explains each part of the text and
+of the JSON output, and how to
+[check only the operations that your application needs](characterization-reporter.md#check-the-operations-that-your-application-needs).
+The rest of this page has the details of a run.
+
+## Choose what to measure
+
 Use `pkcs11-check info` for the module's reported inventory,
 `pkcs11-check profile` to measure selected behavior, and `pkcs11-check test`
 for conformance and regression tests. These are separate commands. Profile uses the
@@ -288,8 +348,8 @@ These are observations, and no test fails because of them:
 ```text
 Validation indicators, as the module reports them. They are no certificate and do not change the result of an operation.
   validation 1: flag 0x1, type software, authority NIST CMVP, level 1, version 3.0, module id "Example module, unvalidated", certificate identifier "", ...
-  C_GenerateKey CKM_AES_KEY_GEN: CKR=0x0; last operation: flags 0x0, validation 1 not indicated; new object: flags 0x1, validation 1 indicated
-  C_WrapKey CKM_AES_KEY_WRAP: CKR=0x0; last operation: flags 0x0, validation 1 not indicated
+  C_GenerateKey CKM_AES_KEY_GEN: CKR_OK; last operation: flags 0x0, validation 1 not indicated; new object: flags 0x1, validation 1 indicated
+  C_WrapKey CKM_AES_KEY_WRAP: CKR_OK; last operation: flags 0x0, validation 1 not indicated
 ```
 
 A set flag means that the module indicates this validation. It does not show

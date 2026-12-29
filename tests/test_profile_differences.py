@@ -237,6 +237,18 @@ def test_public_facts_and_the_identity_of_each_module(tmp_path: Path) -> None:
     ]
 
 
+def test_the_summary_says_which_version_it_describes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    known = _report(tmp_path / "known", _library([2, 7]), ids=[SHA])
+    bare = _report(tmp_path / "bare")
+    reports = ["--report", f"old={known}", "--report", f"new={bare}"]
+    assert main(["profile", *reports, "--summary"]) == 0
+    text = capsys.readouterr().out
+    assert "\n  Module: library 2.7, Cryptoki 3.2, 1 mechanisms" in text
+    assert text.count("  Module: ") == 1
+
+
 def test_values_that_change_by_themselves_are_no_difference(tmp_path: Path) -> None:
     def token(sessions: int) -> list[dict[str, Any]]:
         sample = {"ckr": 0, "fields": {"token_flags": 1, "session_count": sessions}}
