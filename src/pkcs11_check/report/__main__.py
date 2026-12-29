@@ -492,6 +492,11 @@ def _quality_for(results_json: Path | None) -> dict[str, Any]:
     return {} if problem else payload
 
 
+def _wrong_option(message: str) -> SystemExit:
+    print(f"pkcs11-check-report: error: {message}", file=sys.stderr)
+    return SystemExit(2)
+
+
 def _parse_named(
     values: list[str] | None, default_provider: str | None, *, kind: str
 ) -> dict[str, Path]:
@@ -509,11 +514,11 @@ def _parse_named(
         elif default_provider is not None:
             name, path = default_provider, value.strip()
         else:
-            raise SystemExit(
+            raise _wrong_option(
                 f"--report-log/--results-json need NAME=path with multiple providers: {value!r}"
             )
         if name in out:
-            raise SystemExit(f"duplicate --{kind} provider name: {name!r}")
+            raise _wrong_option(f"duplicate --{kind} provider name: {name!r}")
         out[name] = Path(path.strip())
     return out
 

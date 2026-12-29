@@ -16,8 +16,8 @@ from pkcs11_check.testcases import test_resource as resource_module
 
 _MIB = 1024 * 1024
 _BLOCK = 64 * _MIB
-#: What else may change between two readings.
-_OTHER = 8 * _MIB
+#: What else may change between two readings. In a long run on Windows it was 11 MiB.
+_OTHER = _BLOCK // 4
 
 
 def _now() -> int:

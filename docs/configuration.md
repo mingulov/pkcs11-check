@@ -40,7 +40,7 @@ key_inject = "unwrap"
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|
 | `module` | `P11TEST_MODULE` | *(required)* | CLI only | Path to the PKCS#11 shared library. Required `--module` flag; env/TOML are never read. |
-| `slot` | `P11TEST_SLOT` | `0` | CLI only | Slot **index** into the present-token slot list, not a raw slot ID. NSS uses slot 1. Only `--slot` applies; provided env/TOML values warn (in `test` runs and `--show-config`) and are ignored. |
+| `slot` | `P11TEST_SLOT` | `0` | CLI only | Slot **index** into the present-token slot list, not a raw slot ID. NSS uses slot 1. Only `--slot` applies; provided env/TOML values warn (in `test` and `scenario` runs and `--show-config`) and are ignored. |
 | `pin` | `P11TEST_PIN` | none | CLI > env > TOML | User PIN. It is tried once before the run, and a wrong one ends the run there. When unset, no test logs in as the user. `--pin` bridges into the child environment. |
 | `so_pin` | `P11TEST_SO_PIN` | none | CLI > env > TOML | Security Officer PIN, for the tests that need a genuine `CKU_SO` session. Without it those tests skip; the user PIN is never tried as SO PIN. A run with destructive tests that can use it checks it once before the first test, see [commands.md](commands.md#wrong-pins-that-a-run-sends). |
 | `other_slot` | `P11TEST_OTHER_SLOT` | none | CLI > env > TOML | A second token of the module, for the tests that use two at once: a slot index or a PKCS#11 URI. Without it those tests skip; no other slot is ever chosen for you. See [commands.md](commands.md#a-second-token-for-the-tests-that-use-two). |

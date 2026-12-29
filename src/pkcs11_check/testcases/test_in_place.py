@@ -93,10 +93,14 @@ def _run(rs: Any, function: str, data: bytes, room: int, *, same: bool) -> _Answ
 
 
 def _run_in_parts(rs: Any, function: str, parts: Sequence[bytes], *, same: bool) -> _Answer:
-    """The same in parts. Each part has a buffer of its own, and the last output shares none."""
-    output = b""
+    """The same in parts. Each part has a buffer of its own, and the last output shares none.
+
+    A module may keep any number of parts back, so each buffer has room for all input so far.
+    """
+    output, given = b"", 0
     for part in parts:
-        step = _run(rs, f"{function}Update", part, len(part) + _MORE, same=same)
+        given += len(part)
+        step = _run(rs, f"{function}Update", part, given + _MORE, same=same)
         output += step.output
         if step.rv != CKR_OK:
             return step._replace(output=output)

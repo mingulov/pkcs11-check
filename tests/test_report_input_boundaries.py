@@ -331,3 +331,17 @@ def test_legitimate_findings_still_publish(tmp_path: Path) -> None:
     assert (out / "_index.md").is_file()
     assert json.loads((out / "left-v1.jsonl").read_text(encoding="utf-8"))["outcome"] == "fail"
     assert not (out / "right_v2.jsonl").read_text(encoding="utf-8").strip()
+
+
+@pytest.mark.parametrize("option", ["--report-log", "--results-json"])
+@pytest.mark.parametrize("values", [("one=a", "one=b"), ("a",)])
+def test_a_wrong_name_is_a_mistake_in_the_options(
+    capsys: pytest.CaptureFixture[str], option: str, values: tuple[str, ...]
+) -> None:
+    given = [each for value in values for each in (option, value)]
+    if option == "--results-json":
+        given += ["--report-log", "one=log"]
+    with pytest.raises(SystemExit) as ended:
+        main(given)
+    assert ended.value.code == 2
+    assert "pkcs11-check-report: error: " in capsys.readouterr().err

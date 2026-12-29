@@ -382,7 +382,11 @@ def test_key_workflow_uses_owned_handles_and_checks_independent_effect(
 
 
 @pytest.mark.parametrize(
-    "shape", ("match", "not_session", "unavailable_length", "unproved_token", "explicit_refusal")
+    "shape",
+    (
+        *("match", "another_true", "not_sensitive", "not_session"),
+        *("unavailable_length", "unproved_token", "explicit_refusal"),
+    ),
 )
 def test_keygen_metadata_never_queries_secret_and_keeps_unknown_width(
     monkeypatch: pytest.MonkeyPatch, shape: str
@@ -402,7 +406,7 @@ def test_keygen_metadata_never_queries_secret_and_keeps_unknown_width(
                 if shape == "unavailable_length"
                 else 16,
                 CKA_TOKEN: int(shape == "not_session"),
-                CKA_SENSITIVE: 1,
+                CKA_SENSITIVE: {"another_true": 0xFF, "not_sensitive": 0}.get(shape, 1),
                 CKA_EXTRACTABLE: 0,
             }
         )
@@ -441,7 +445,9 @@ def test_keygen_metadata_never_queries_secret_and_keeps_unknown_width(
     else:
         assert value["context"]["observed_key_bits"] == 128
         assert value["context"]["observed_token"] == (shape == "not_session")
-        assert value["oracle"]["comparison"] == ("match" if shape == "match" else "mismatch")
+        assert value["context"]["observed_sensitive"] == (shape != "not_sensitive")
+        right = shape in ("match", "another_true")
+        assert value["oracle"]["comparison"] == ("match" if right else "mismatch")
 
 
 def test_valid_positive_derive_template_rejection_is_a_precise_observation() -> None:

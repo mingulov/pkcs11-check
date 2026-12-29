@@ -371,7 +371,7 @@ def test_a_probe_may_pass_a_pointer_and_a_wrong_count(wants_token: bool) -> None
     template = (ck.CK_ATTRIBUTE * 1)(ck.CK_ATTRIBUTE(ck.CKA_TOKEN, ctypes.addressof(flag), 1))
     pointer = ctypes.cast(template, ctypes.POINTER(ck.CK_ATTRIBUTE))
     monstrous = 2**31
-    token.raw._funcs["C_CreateObject"] = lambda *_args: PROTECTED
+    token.raw._funcs["C_CreateObject"] = lambda *_args: READ_ONLY_SESSION
 
     def body() -> None:
         expect_rv(token.raw.C_CreateObject(sh, pointer, monstrous, None), ck.CKR_OK)
@@ -457,16 +457,33 @@ def test_a_so_login_needs_a_writer() -> None:
 # -- session objects ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("code", [PROTECTED, READ_ONLY_SESSION])
-def test_a_refused_session_object_is_a_failure(code: int) -> None:
+def test_a_session_object_refused_for_the_kind_of_session_is_a_failure() -> None:
     """v3.2, C_CreateObject: a read-only session can create session objects."""
-    token = Token(session_object=code)
+    token = Token(session_object=READ_ONLY_SESSION)
     sh = open_session(token.raw, SLOT, READ_WRITE)
     assert _run(lambda: create_object(token.raw, sh, _data(False))).outcome == "failed"
 
 
-def test_a_refused_session_object_is_not_hidden_by_a_refused_token_object() -> None:
+def test_a_token_may_be_protected_against_any_object() -> None:
+    """v3.2, CK_TOKEN_INFO: "Creating/modifying/deleting any object on the token"."""
     token = Token(session_object=PROTECTED)
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    for on_token in (True, False):
+        assert _skipped(_run(lambda: create_object(token.raw, sh, _data(on_token))))
+        write_protection.end_of_test()
+
+
+def test_a_token_that_made_a_session_object_must_make_the_next_one() -> None:
+    token = Token()
+    sh = open_session(token.raw, SLOT, READ_WRITE)
+    create_object(token.raw, sh, _data(False))
+    write_protection.end_of_test()
+    token.session_object = PROTECTED
+    assert _run(lambda: create_object(token.raw, sh, _data(False))).outcome == "failed"
+
+
+def test_a_refused_session_object_is_not_hidden_by_a_refused_token_object() -> None:
+    token = Token(session_object=READ_ONLY_SESSION)
     sh = open_session(token.raw, SLOT, READ_WRITE)
 
     def body() -> None:

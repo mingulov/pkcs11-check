@@ -477,7 +477,8 @@ that calls `C_OpenSession` directly, but not because of the flags, takes them fr
 
 Do not check for the write protection in a test. `raw/write_protection.py` watches the calls on
 such a token: a test that ends at a properly refused write is skipped, and an accepted write is a
-finding. Tokens that open read/write sessions get no additional call.
+finding. A refused session object counts as such a write only if the code is
+`CKR_TOKEN_WRITE_PROTECTED` and the token made no session object before. Tokens that open read/write sessions get no additional call.
 
 The same holds for a token that needs a login while no user PIN is configured, see
 `raw/without_login.py`: do not check for a PIN only because the module may answer

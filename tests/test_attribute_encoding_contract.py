@@ -1800,14 +1800,15 @@ def test_minimal_templates_really_omit_usage_flags() -> None:
     _assert_cleanup(fake)
 
 
-def test_bbool_byte_0x02_is_malformed_not_true() -> None:
+def test_bbool_byte_0x02_is_true() -> None:
+    """v3.2, CK_BBOOL: "a nonzero value means true". So this is another default, no other type."""
     fake = _EncodingRaw()
     _seed_bbools(fake, derive_pub=b"\x02")
-    with pytest.raises(Failed):
-        defaults_case.TestOmittedUsageFlagDefaults().test_rsa_minimal_pair_derive_defaults_false(
-            _rs(fake)
-        )
-    assert any(rec.reason == "wrong_result" for rec in _records())
+    assert_xfails(
+        defaults_case.TestOmittedUsageFlagDefaults().test_rsa_minimal_pair_derive_defaults_false,
+        _rs(fake),
+    )
+    assert [rec.reason for rec in _records()] == ["honest_deviation"]
     _assert_cleanup(fake)
 
 

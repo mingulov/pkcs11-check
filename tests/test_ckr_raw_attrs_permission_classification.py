@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -855,33 +856,43 @@ def test_sign_probe_false_write_detected_through_real_reader(
     assert len(raw.sign_calls) == 1
 
 
-def test_sign_probe_control_twin_noncanonical_true_breaks(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("byte", [0x02, 0x80, 0xFF])
+def test_sign_probe_accepts_every_true_byte_of_the_control_twin(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], byte: int
 ) -> None:
-    """R10-1: only canonical 0x01 verifies the twin (truthy is not enough)."""
-
-    def _noncanonical_twin(
-        _raw: Any, _sh: int, handle: int, _attrs: Any, **_kwargs: Any
-    ) -> dict[int, Any]:
-        if int(handle) == 4242:
-            return {CKA_SIGN: False}
-        return {CKA_SIGN: 0xFF}
-
-    monkeypatch.setattr(raw_probe, "read_attributes", _noncanonical_twin)
+    """v3.2, CK_BBOOL: "a nonzero value means true"."""
+    monkeypatch.setattr(raw_probe, "read_attributes", _twins(byte))
     raw = _SignCaptureRaw(
         sign_rv=int(CKR_KEY_FUNCTION_NOT_PERMITTED),
         sign_rvs=[int(CKR_KEY_FUNCTION_NOT_PERMITTED), int(CKR_OK)],
     )
-    ctx = cast(ProbeContext, SimpleNamespace(raw=raw, sh=1))
+    raw_probe._sign(cast(ProbeContext, SimpleNamespace(raw=raw, sh=1)))
+    lines = capsys.readouterr().out.splitlines()
+    assert "OK" in lines and not any(line.startswith("BREAK:") for line in lines)
+    assert len(raw.sign_calls) == 2
 
-    raw_probe._sign(ctx)
 
+@pytest.mark.parametrize("value", [0x00, b"\x01\x00", None])
+def test_sign_probe_control_twin_that_is_not_true_breaks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], value: Any
+) -> None:
+    """R10-1: the twin must be proved enabled before the refusal of the other key counts."""
+    monkeypatch.setattr(raw_probe, "read_attributes", _twins(value))
+    raw = _SignCaptureRaw(
+        sign_rv=int(CKR_KEY_FUNCTION_NOT_PERMITTED),
+        sign_rvs=[int(CKR_KEY_FUNCTION_NOT_PERMITTED), int(CKR_OK)],
+    )
+    raw_probe._sign(cast(ProbeContext, SimpleNamespace(raw=raw, sh=1)))
     out = capsys.readouterr().out
     assert "BREAK:" in out
-    assert "canonical" in out
     assert "CKR:" not in out
     assert "OK" not in out.splitlines()
     assert len(raw.sign_calls) == 1
+
+
+def _twins(value: Any) -> Callable[..., dict[int, Any]]:
+    """Key 4242 says that it may not sign; ``value`` is what the other one says."""
+    return lambda _raw, _sh, handle, _attrs, **_: {CKA_SIGN: False if handle == 4242 else value}
 
 
 class _OutOfRangeWriteRaw(_SignCaptureRaw):

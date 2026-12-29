@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
 )
 from cryptography.hazmat.primitives.kdf.concatkdf import ConcatKDFHash
 from cryptography.hazmat.primitives.kdf.x963kdf import X963KDF
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.der import encode_ec_point
@@ -194,6 +195,14 @@ def public_point(curve: str, private: str) -> bytes:
     numbers = ec.derive_private_key(int(private, 16), _CURVES[curve]).public_key().public_numbers()
     size = len(private) // 2
     return b"\4" + numbers.x.to_bytes(size, "big") + numbers.y.to_bytes(size, "big")
+
+
+def _point_der_like(answer: Any, curve: str, private: str) -> bytes:
+    """The public point as CKA_EC_POINT holds it: compressed only if ``answer`` is just that."""
+    public = ec.derive_private_key(int(private, 16), _CURVES[curve]).public_key()
+    compressed = public.public_bytes(Encoding.X962, PublicFormat.CompressedPoint)
+    form = bytes([4, len(compressed)]) + compressed  # shorter than 128 bytes on every curve here
+    return form if answer == form else _point_der(public_point(curve, private))
 
 
 def _point_der(point: bytes) -> bytes:
@@ -454,7 +463,7 @@ def test_public_key_from_a_private_key(
             return
         assert_correct(
             actual=point,
-            expected=_point_der(public_point(curve, own)),
+            expected=_point_der_like(point, curve, own),
             label=label,
             operation="C_DeriveKey",
             mechanism="CKM_PUB_KEY_FROM_PRIV_KEY",

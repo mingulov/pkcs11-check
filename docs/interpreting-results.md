@@ -265,16 +265,19 @@ own. All other signals, such as SIGSEGV and SIGABRT, are crashes as before.
 ## A write-protected token
 
 A token that refuses a read/write session with `CKR_TOKEN_WRITE_PROTECTED` is tested in read-only
-sessions. These still allow session objects, so most tests run as usual. Tests that need token
+sessions. These usually allow session objects, so most tests run as usual. Tests that need token
 objects, a read/write session, a PIN change or `C_InitToken` are skipped; the reason starts with
 "the token is write-protected" and names the refused call. `doctor` says so
 before a run. The end of a run, the JUnit file and `pkcs11-check-report` give the number of skipped
-tests. Use a writable token to test the rest.
+tests. Use a writable token to test the rest. The standard also allows a token to be protected against
+any new object. If it refuses session objects with `CKR_TOKEN_WRITE_PROTECTED` from the start, most tests
+that need one are skipped as well. Some tests that generate a key, and `profile --disposable`, still
+report this refusal as a failure.
 
 Only that code has this effect. Any other refusal of a read/write session is a finding, as on every
 token. These stay findings on a write-protected token as well: a write that is accepted in a
-read-only session, a refused session object, and a write that is answered with a device error or an
-undefined code. If `CKF_WRITE_PROTECTED` is not set in the token info, the skip reason says that.
+read-only session, a session object that is refused with another code or after the token made one, and
+a write that is answered with a device error or an undefined code. If `CKF_WRITE_PROTECTED` is not set in the token info, the skip reason says that.
 
 ## A token that needs a login, and no PIN
 
