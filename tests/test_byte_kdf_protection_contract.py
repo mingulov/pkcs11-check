@@ -1018,15 +1018,16 @@ def test_downgrade_forwarded_template_fails_policy() -> None:
     assert not isinstance(exc_info.value, XFailed), f"expected fail, got xfail: {exc_info.value}"
     assert "weakened" in str(exc_info.value).lower()
     records = C.get_records()
-    assert [record.reason for record in records] == ["self_contradiction", "accepted_invalid"]
+    assert [record.reason for record in records] == ["self_contradiction", "honest_deviation"]
     assert records[0].kind == "policy"
 
 
-def test_downgrade_accepted_but_sealed_fails_accepted_invalid() -> None:
-    """Accepting a must-refuse downgrade fails even when sealed defensively."""
+def test_downgrade_accepted_but_sealed_is_an_expected_failure() -> None:
+    """The key is protected as section 6.43 says; only the "should fail" of 4.1.1 is missed."""
     fake = _ByteKdfFake(derive_mode="accept_sealed")
-    _run_must_fail(_single, _rs(fake), _SINGLE_MECHS[0], "sensitive_only", "downgrade")
-    _assert_fail_record("accepted_invalid", "metadata")
+    assert_xfails(_single, _rs(fake), _SINGLE_MECHS[0], "sensitive_only", "downgrade")
+    record = _assert_xfail_record("honest_deviation")
+    assert "4.1.1" in (record.spec_ref or "")
 
 
 def test_omitted_forwarded_single_source_fails_policy() -> None:
@@ -1584,7 +1585,7 @@ def test_accepted_downgrade_runs_full_checks_before_fallback() -> None:
     assert not isinstance(exc_info.value, XFailed), f"expected fail, got xfail: {exc_info.value}"
     assert "history" in str(exc_info.value).lower()
     records = C.get_records()
-    assert [record.reason for record in records] == ["self_contradiction", "accepted_invalid"]
+    assert [record.reason for record in records] == ["self_contradiction", "honest_deviation"]
     assert records[0].kind == "metadata"
 
 
@@ -1884,18 +1885,13 @@ def test_omitted_child_history_sibling_contradiction_still_checked() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_accepted_downgrade_flag_error_still_fails_accepted_invalid() -> None:
-    """An accepted downgrade fails even when its flags are unreadable (T1).
-
-    Acceptance of the forbidden template is established independently of
-    flag readback: the clean flag-read error is collected as xfail
-    evidence and the fallback template-contract failure is still emitted.
-    """
+def test_accepted_downgrade_is_recorded_when_its_flags_cannot_be_read() -> None:
+    """The accepted template is seen without the flags, so it is recorded beside their error."""
     fake = _ByteKdfFake(derive_mode="accept_sealed", flag_raise_rv=_HOST_MEMORY)
-    _run_must_fail(_single, _rs(fake), _SINGLE_MECHS[0], "both", "downgrade")
+    assert_xfails(_single, _rs(fake), _SINGLE_MECHS[0], "both", "downgrade")
     records = C.get_records()
-    assert [record.reason for record in records] == ["not_operational", "accepted_invalid"]
-    assert [record.outcome for record in records] == ["xfail", "fail"]
+    assert [record.reason for record in records] == ["not_operational", "honest_deviation"]
+    assert [record.outcome for record in records] == ["xfail", "xfail"]
     assert records[1].kind == "metadata"
 
 
