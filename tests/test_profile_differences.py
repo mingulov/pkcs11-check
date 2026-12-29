@@ -403,6 +403,23 @@ def test_an_error_behind_an_expected_failure_is_a_failed_measurement(tmp_path: P
     assert attempt["collection"] == "failed" and attempt["measurement_error"]["ckr"] == 0x10
 
 
+def test_an_error_behind_a_skip_is_a_failed_measurement(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The common rules skip a test after a refused key size that the token never announced."""
+    records = _failed(SIGN, 0x10)
+    for record in records:
+        if record["when"] == "call":
+            record["outcome"] = "skipped"
+            record["longrepr"] = ["file", 1, "Skipped: the token announces no key of 224 bits"]
+    path = _report(tmp_path / "one", records)
+    [attempt] = profile_report(path)["attempts"]
+    assert attempt["collection"] == "failed" and attempt["measurement_error"]["ckr"] == 0x10
+    assert main(["profile", "--summary", "--report", str(path.parent)]) == 0
+    text = capsys.readouterr().out
+    assert "measurement failed" in text and "no recorded reason" not in text
+
+
 def test_a_folder_without_a_report_is_named_as_such(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
