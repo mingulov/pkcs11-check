@@ -41,6 +41,7 @@ from pkcs11_check.raw.rv import (
     is_refusal,
     is_vendor_defined_ckr,
     note_accepted,
+    note_call_of_test,
     note_kind_accepted,
     note_request,
     note_works,
@@ -241,6 +242,8 @@ def note_uses_in_probe(path: str) -> None:
         _module, function, code, _count, mechanism = (*row, None)[:5]
         if type(code) is not int or not isinstance(function, str):
             continue
+        used = mechanism if type(mechanism) is int else None
+        note_call_of_test(function, used, code, in_probe=True)
         if code == CKR_MECHANISM_INVALID and type(mechanism) is int:
             refused_mechanisms.add((function, mechanism))
         if code == CKR_FUNCTION_NOT_SUPPORTED:

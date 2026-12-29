@@ -88,6 +88,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pkcs11_check import __version__
+from pkcs11_check.core import module_facts
 from pkcs11_check.core.call_counters import RUN_ID_ENV
 from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.testcases.data import include_selection_hash, read_fetched_versions
@@ -1168,6 +1169,15 @@ _MERGE_OPTIONAL_KEY_PATHS: tuple[tuple[str, ...], ...] = (
     ("platform", "libc"),
 )
 
+#: Facts of the module that shards may have in another form, each with its own token: a wrong PIN
+#: changes the flags of one. They never stop a merge, and the merged block has the first ones.
+_MERGE_FIRST_KEY_PATHS: tuple[tuple[str, ...], ...] = (
+    ("module", "slot"),
+    ("module", "token"),
+    ("module", "crypto_libraries"),
+    ("module", "mechanism_info"),
+)
+
 _MISSING: Any = object()
 
 
@@ -1197,7 +1207,7 @@ def provenance_compare_key(prov: Mapping[str, Any]) -> dict[str, Any]:
                 if isinstance(fetched, dict):
                     fetched.pop("fetched_at", None)
                     fetched.pop("include_sha256", None)
-    for path in _MERGE_OPTIONAL_KEY_PATHS:
+    for path in _MERGE_OPTIONAL_KEY_PATHS + _MERGE_FIRST_KEY_PATHS:
         node: Any = normalized
         for key in path[:-1]:
             if not isinstance(node, dict):
@@ -1246,7 +1256,7 @@ def merge_optional_keys(merged: dict[str, Any], known: list[dict[str, Any]]) -> 
     every present value agrees: the merged block carries the known value
     from whichever side observed it.
     """
-    for path in _MERGE_OPTIONAL_KEY_PATHS:
+    for path in _MERGE_OPTIONAL_KEY_PATHS + _MERGE_FIRST_KEY_PATHS:
         value = _MISSING
         for prov in known:
             candidate = _dig_optional(prov, path)
@@ -1439,6 +1449,17 @@ def collect_shard_runs(payloads: Sequence[Mapping[str, Any]]) -> list[dict[str, 
     return [run for _, run in direct_shard_blocks(payloads, "run")]
 
 
+def _mechanism_facts(info: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    """Key sizes and flags of each mechanism. A refused answer is an empty entry."""
+    names = ("min_key_size", "max_key_size", "flags")
+    return {
+        mechanism if mechanism.startswith(("0x", "CKM_")) else f"CKM_{mechanism}": {
+            name: row[name] for name in names if type(row.get(name)) is int
+        }
+        for mechanism, row in sorted(info.items())
+    }
+
+
 def assemble(
     *,
     env: Mapping[str, str],
@@ -1454,12 +1475,14 @@ def assemble(
     fetched_versions: Mapping[str, Any] | None = None,
     module_reported: Mapping[str, Any] | None = None,
     module_identity: dict[str, Any] | None = None,
+    mechanism_info: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the full provenance dict from all sources; omit any absent source.
 
     ``module_identity`` is a hoisted ``module_file_identity`` result: when the
     caller already hashed the file (e.g. for a usability gate), passing it
     skips the second read. ``None`` with a ``module_path`` hashes as before.
+    ``mechanism_info`` is what the check before the run read with C_GetMechanismInfo.
     """
     prov: dict[str, Any] = {
         "framework": framework_version(env=env, repo_root=repo_root, run_git=run_git)
@@ -1477,6 +1500,7 @@ def assemble(
     if module_identity is None and module_path:
         module_identity = module_file_identity(module_path)
     reported: dict[str, str] = {}
+    more: dict[str, Any] = {}
     if module_reported is not None:
         try:
             reported = module_reported_info(module_reported)
@@ -1485,11 +1509,19 @@ def assemble(
                 on_warning,
                 f"module-reported info unusable ({exc}); omitting module-reported keys",
             )
-    if module_identity is not None or reported:
+        else:
+            try:
+                more = module_facts.decoded(module_reported)
+            except ValueError as exc:
+                _emit_warning(on_warning, f"slot and token facts unusable ({exc}); omitting them")
+    if mechanism_info:
+        more["mechanism_info"] = _mechanism_facts(mechanism_info)
+    if module_identity is not None or reported or more:
         module_block: dict[str, Any] = {}
         if module_identity is not None:
             module_block["file"] = module_identity
         module_block.update(reported)
+        module_block.update(more)
         prov["module"] = module_block
     build = read_build_provenance(build_file, explicit=build_file_explicit, on_warning=on_warning)
     if isinstance(build.get("provider"), dict):

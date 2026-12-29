@@ -1797,6 +1797,13 @@ def test_smoke_softhsm_without_build_file(tmp_path: Path, monkeypatch: pytest.Mo
     assert payload["contract_version"] == "1"
     run = payload["run"]
     assert run["mode"] == "fresh"
+    facts = payload["provenance"]["module"]
+    assert facts["token"]["manufacturer"] == "SoftHSM project"
+    assert facts["token"]["model"] == "SoftHSM v2"
+    assert facts["token"]["flags"] & 0x400  # initialized
+    assert facts["slot"]["flags"] & 1  # with a token
+    assert facts["mechanism_info"]["CKM_AES_CBC"]["max_key_size"] == 32
+    assert "prov-smoke" not in json.dumps(payload["provenance"])  # the label
     assert run["isolation"] == "file"
     assert run["selection"]["slot_index"] == 0
     assert run["selection"]["targets"] == [_small_testcases_target()]
@@ -1815,6 +1822,10 @@ def test_smoke_softhsm_without_build_file(tmp_path: Path, monkeypatch: pytest.Mo
         "library_description",
         "library_version",
         "cryptoki_version",
+        "slot",
+        "token",
+        "crypto_libraries",
+        "mechanism_info",
     }
     assert "provider" not in prov
 

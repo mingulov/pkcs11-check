@@ -1,13 +1,15 @@
-"""Crash-isolated PKCS#11 library metadata (C_GetInfo) for results provenance.
+"""Crash-isolated PKCS#11 library, slot and token metadata for results provenance.
 
-The metadata child loads the module and reads ``CK_INFO`` in a short-lived
-helper process: a hostile module must never take the CLI down with it, and
-the run must proceed (module-reported keys absent) when the child dies.
+The metadata child loads the module and reads ``CK_INFO``, and then the slot
+and the token of the run (`module_facts`), in a short-lived helper process: a
+hostile module must never take the CLI down with it, and the run must proceed
+(module-reported keys absent) when the child dies. It saves ``CK_INFO`` before
+it asks more, so a crash in a later call costs only the later answers.
 This child is NOT the mandatory preflight gate -- it runs after the census,
 only on the main path, and its failure never fails the run.
 
 Counter bucketing (plan risk flag, settled here): the child's provider
-calls -- the loader traffic plus the single ``C_GetInfo`` -- count under
+calls -- the loader traffic, ``C_GetInfo`` and those for slot and token -- count under
 the existing ``module_init`` harness bucket child-side (``load_module``
 already counts there, so metadata traffic joins the loader bucket instead
 of inventing one; ``counted_bucket`` rejects anything outside the four
@@ -25,22 +27,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from ctypes import byref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pkcs11_check.core import module_end
+from pkcs11_check.core import module_end, module_facts
 from pkcs11_check.core.call_counters import (
     CounterPersistenceError,
     counted_bucket,
     flush_counters,
 )
 from pkcs11_check.core.crash_codes import death_text, is_crash_returncode
-from pkcs11_check.core.loader import load_module
+from pkcs11_check.core.loader import P11Module, load_module, positioned_slots
 from pkcs11_check.core.preflight import (
     COUNTER_PERSISTENCE_REASON,
     PreflightCounters,
@@ -52,6 +56,7 @@ from pkcs11_check.core.preflight import (
 from pkcs11_check.core.process_log import note_end_of
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.time_factor import stretched
+from pkcs11_check.raw.bootstrap import resolve_slot_id
 from pkcs11_check.raw.types_std import CK_INFO, CKR_OK
 
 #: Registry/sidecar unit key for metadata children (distinct from the CLI
@@ -75,6 +80,9 @@ METADATA_OUTPUT_BUDGET_BYTES = 1 << 20
 
 #: Raw payload keys a successful child must carry (hex strings + versions).
 _INFO_KEYS = ("manufacturer_id", "library_description", "cryptoki_version", "library_version")
+
+#: What is there only if the child was asked for a slot and came so far.
+_LATER_KEYS = ("slot", "token", "crypto_libraries")
 
 _CKR_OK_INT = int(CKR_OK)
 
@@ -108,8 +116,32 @@ def engaged_metadata_counters() -> PreflightCounters | None:
     return PreflightCounters.resolve_from_env(unit=METADATA_UNIT, attempt=_next_metadata_attempt())
 
 
-def collect_library_info(module_path: str | Path, *, interface: str = "auto") -> dict[str, Any]:
+def _slot_and_token(p11: P11Module, slot: int) -> dict[str, Any]:
+    """The facts of the slot at this position, or nothing if there is no such slot."""
+    try:
+        with counted_bucket("module_init"):
+            chosen = resolve_slot_id(positioned_slots(p11, token_present=True), slot)
+            slot_id = getattr(chosen, "slot_id", None)
+            if type(slot_id) is int:
+                return dict(module_facts.read_slot_and_token(p11.raw, slot_id))
+    except CounterPersistenceError:
+        raise
+    except Exception:  # noqa: BLE001 -- the check before the run has already told this
+        return {}
+    return {}
+
+
+def collect_library_info(
+    module_path: str | Path,
+    *,
+    interface: str = "auto",
+    slot: int | None = None,
+    save: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
     """Load the module and read ``CK_INFO``; return the raw child payload.
+
+    With ``slot``, a position among the slots with a token, it also reads that slot and its
+    token, and tells the crypto library. ``save`` gets the answer to ``C_GetInfo`` before that.
 
     Runs in the metadata child (and in-process in tests). The ``C_GetInfo``
     counts under the ``module_init`` harness bucket alongside the loader
@@ -120,6 +152,7 @@ def collect_library_info(module_path: str | Path, *, interface: str = "auto") ->
     later step is at fault); counter-persistence failures keep their own
     harness reason, mirroring the census probe.
     """
+    before = module_facts.loaded_files()
     try:
         p11 = module_end.to_close(load_module(Path(module_path), interface=interface))
     except CounterPersistenceError as exc:
@@ -155,7 +188,7 @@ def collect_library_info(module_path: str | Path, *, interface: str = "auto") ->
         }
     if rv != _CKR_OK_INT:
         return {"status": "non_ok", "rv": rv}
-    return {
+    payload: dict[str, Any] = {
         "status": "ok",
         "rv": rv,
         "manufacturer_id": bytes(info.manufacturerID).hex(),
@@ -169,6 +202,22 @@ def collect_library_info(module_path: str | Path, *, interface: str = "auto") ->
             "minor": int(info.libraryVersion.minor),
         },
     }
+    if slot is None:
+        return payload
+    if save is not None:
+        save(payload)
+    try:
+        payload |= _slot_and_token(p11, slot)
+    except CounterPersistenceError as exc:
+        return {
+            "status": "error",
+            "error": f"call-counter persistence failed: {exc}",
+            "reason": COUNTER_PERSISTENCE_REASON,
+        }
+    payload["crypto_libraries"] = module_facts.crypto_libraries(
+        Path(module_path), before, module_facts.loaded_files()
+    )
+    return payload
 
 
 @dataclass(frozen=True)
@@ -188,6 +237,8 @@ class MetadataResult:
     reason: str | None = None
     # What the module did wrong after this answer was saved, as in a CapabilityManifest.
     died_at_end: str | None = None
+    # How the child ended after C_GetInfo, when it asked for the slot and the token.
+    died_later: str | None = None
 
 
 class _OutputError(ValueError):
@@ -233,6 +284,22 @@ def _read_child_output(output_path: Path) -> dict[str, Any]:
     return data
 
 
+def _info_of(data: dict[str, Any]) -> dict[str, Any]:
+    """The part of an ``ok`` answer that the results need. ``KeyError`` for a missing one."""
+    return {key: data[key] for key in _INFO_KEYS} | {
+        key: data[key] for key in _LATER_KEYS if key in data
+    }
+
+
+def _saved_info(output_path: Path) -> dict[str, Any] | None:
+    """What the child had saved before it died in a later call, if anything."""
+    try:
+        data = _read_child_output(output_path)
+        return _info_of(data) if data.get("status") == "ok" else None
+    except (_OutputError, KeyError):
+        return None
+
+
 def _kill_and_reap(process: Any, post_kill_wait: float) -> tuple[int | None, bool]:
     """Kill the child and wait bounded; return (returncode, abandoned).
 
@@ -257,8 +324,9 @@ def run_metadata_child(
     post_kill_wait: float = METADATA_POST_KILL_WAIT_SECONDS,
     output_path: Path,
     counters: PreflightCounters | None = None,
+    slot: int | None = None,
 ) -> MetadataResult:
-    """Collect ``CK_INFO`` in a bounded helper process.
+    """Collect ``CK_INFO``, and with ``slot`` more facts, in a bounded helper process.
 
     Parent-enforced ``timeout``, then kill, then a bounded ``post_kill_wait``
     -- then ABANDON (never an indefinite wait). Counter retention mirrors
@@ -277,6 +345,8 @@ def run_metadata_child(
         "--output",
         str(output_path),
     ]
+    if slot is not None:
+        cmd += ["--slot", str(slot)]
     env = preflight_child_env(counters) | module_end.end_environment(output_path)
     process = subprocess.Popen(cmd, env=env)
     raw_pid = getattr(process, "pid", None)
@@ -326,6 +396,13 @@ def run_metadata_child(
     end = module_end.take_end(output_path, None if timed_out else returncode, stretched(timeout))
     # With a step the child had saved its answer. Without a text something else killed it.
     saved = end.step is not None and end.text is not None
+    died = timed_out or is_crash_returncode(returncode)
+    if slot is not None and died and not saved and (info := _saved_info(output_path)):
+        _retain(
+            "timeout" if timed_out else "crashed", None, returncode=returncode, timed_out=timed_out
+        )
+        text = "timed out" if timed_out else death_text(returncode)
+        return MetadataResult(status="ok", info=info, abandoned=abandoned, died_later=text)
     if timed_out and not saved:
         observation = build_process_observation(
             str(module), METADATA_PHASE, 0, returncode, timed_out=True
@@ -348,7 +425,7 @@ def run_metadata_child(
         child_status = data.get("status")
         if child_status == "ok":
             try:
-                info = {key: data[key] for key in _INFO_KEYS}
+                info = _info_of(data)
             except KeyError as exc:
                 _retain("error", None, returncode=returncode, timed_out=timed_out)
                 return MetadataResult(
@@ -421,6 +498,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--module", required=True)
     parser.add_argument("--interface", default="auto")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--slot", type=int)
     return parser.parse_args()
 
 
@@ -430,7 +508,16 @@ def main() -> None:
     output_path = Path(args.output).absolute()  # before a module can change the folder
     output_path.parent.mkdir(parents=True, exist_ok=True)
     module_end.begin()
-    payload = collect_library_info(Path(args.module), interface=args.interface)
+
+    def save(answer: dict[str, Any]) -> None:
+        text = json.dumps(answer, indent=2, sort_keys=True) + "\n"
+        part = output_path.with_name(output_path.name + ".part")
+        part.write_text(text, encoding="utf-8")
+        os.replace(part, output_path)
+
+    payload = collect_library_info(
+        Path(args.module), interface=args.interface, slot=args.slot, save=save
+    )
     try:
         flush_counters()
     except CounterPersistenceError as exc:
@@ -441,7 +528,7 @@ def main() -> None:
             "error": f"call-counter persistence failed: {exc}",
             "reason": COUNTER_PERSISTENCE_REASON,
         }
-    output_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    save(payload)
     module_end.close()
 
 

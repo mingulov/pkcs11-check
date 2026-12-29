@@ -611,6 +611,7 @@ def _collect_module_reported_info(
         interface = getattr(manifest, "requested_interface", None) or "auto"
         if not isinstance(interface, str):
             interface = "auto"
+        slot = getattr(manifest, "slot_index", None)
         counters = metadata_probe.engaged_metadata_counters()
         try:
             with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as handle:
@@ -628,6 +629,7 @@ def _collect_module_reported_info(
                 timeout=metadata_probe.METADATA_CHILD_TIMEOUT_SECONDS,
                 output_path=output_path,
                 counters=counters,
+                slot=slot if isinstance(slot, int) else None,
             )
         finally:
             try:
@@ -648,6 +650,8 @@ def _collect_module_reported_info(
         return None
     if result.died_at_end is not None and getattr(manifest, "died_at_end", None) is None:
         on_warning(note_on_end(result.died_at_end))
+    if result.died_later is not None:
+        on_warning(f"module metadata child {result.died_later}; slot and token facts omitted")
     if result.status == "ok" and result.info is not None:
         return result.info
     if result.status == "non_ok":
@@ -739,6 +743,7 @@ def _build_run_provenance(
             environment=environment,
             module_path=None,
             module_identity=module_identity,
+            mechanism_info=getattr(manifest, "mechanism_info", None),
             module_reported=_collect_module_reported_info(
                 manifest,
                 on_warning=on_warning,

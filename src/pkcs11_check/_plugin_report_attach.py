@@ -470,7 +470,7 @@ def _synthetic_unclassified_record(
     is normally part of the un-migrated backlog; direct ctypes access violations
     are instead emitted as crash findings.
     """
-    from pkcs11_check.classification import Classification
+    from pkcs11_check.classification import Classification, call_facts
     from pkcs11_check.raw.recipes import OutputLengthOverrunError
 
     excinfo = getattr(call, "excinfo", None)
@@ -526,7 +526,7 @@ def _synthetic_unclassified_record(
                 detail=_detail,
             )
 
-    return Classification(
+    raw = Classification(
         reason="unclassified",
         outcome="fail",
         severity="HIGH",
@@ -534,6 +534,8 @@ def _synthetic_unclassified_record(
         summary=_failure_text(report, excinfo) or "raw pytest.fail/xfail with no classification",
         detail={"raw": True},
     )
+    raw.call = call_facts(raw, exc)
+    return raw
 
 
 def _apply_recorded_outcome(report: Any, records: list[Any]) -> None:

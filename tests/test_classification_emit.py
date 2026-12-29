@@ -67,6 +67,7 @@ def test_record_as_serialization_is_stable_and_records_once() -> None:
         "vector_id": None,
         "params": None,
         "detail": {"key": "value"},
+        "call": None,
         "schema": 1,
     }
 

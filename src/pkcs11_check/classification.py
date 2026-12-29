@@ -33,9 +33,11 @@ from pkcs11_check.raw.rv import (
     CkrAssertionError,
     SizeAsked,
     answer_contradicts,
+    calls_of_test,
     ckr_name,
     is_undefined_ckr,
     is_vendor_defined_ckr,
+    mechanisms_of_test,
     refusal_name,
     refused_mechanisms,
     refused_uses,
@@ -130,7 +132,41 @@ class Classification:
     vector_id: str | None = None
     params: dict[str, str] | None = None
     detail: dict[str, Any] | None = None
+    #: What the module was asked and what it answered, see `call_facts`. The fields above are what
+    #: the test says, and lists of known failures compare them. This one is only for reports.
+    call: dict[str, Any] | None = None
     schema: int = 1
+
+
+#: The most mechanisms that `call_facts` names.
+_MOST_MECHANISMS = 8
+
+
+def call_facts(rec: Classification, exc: BaseException | None) -> dict[str, Any] | None:
+    """The module call that ``rec`` is about: ``function``, ``mechanism`` and ``answer``.
+
+    Only what is certain. ``exc`` is the refusal that led to the record, if there is one.
+    Without a mechanism, ``mechanisms`` are those that the test had used until then.
+    """
+    from pkcs11_check.raw.api import ckm_name
+
+    function, calls = rec.operation, calls_of_test.get(rec.operation or "", ())
+    if isinstance(exc, CkrAssertionError) and exc.called is not None:
+        if rec.actual_ckr in (None, ckr_name(exc.rv)):
+            function, calls = exc.called, ((exc.mechanism, int(exc.rv)),)
+    if rec.actual_ckr is not None:
+        calls = tuple(call for call in calls if ckr_name(call[1]) == rec.actual_ckr)
+    out: dict[str, Any] = {}
+    if calls and function is not None:
+        out["function"] = function
+        if len({rv for _mechanism, rv in calls}) == 1:
+            out["answer"] = ckr_name(calls[0][1])
+        used = {mechanism for mechanism, _rv in calls}
+        if len(used) == 1 and (mechanism := used.pop()) is not None:
+            out["mechanism"] = ckm_name(mechanism)
+    if "mechanism" not in out and mechanisms_of_test:
+        out["mechanisms"] = [ckm_name(one) for one in list(mechanisms_of_test)[-_MOST_MECHANISMS:]]
+    return out or None
 
 
 #: Attribute of a record about CKR_MECHANISM_INVALID: the calls that it may be about. It is not
@@ -288,6 +324,8 @@ def record(rec: Classification) -> None:
         setattr(rec, MISSING_FUNCTIONS, _missing_functions(rec))
     if rec.outcome == "xfail" and not hasattr(rec, REFUSED_SIZE):
         setattr(rec, REFUSED_SIZE, _refused_size(rec))
+    if rec.call is None:
+        rec.call = call_facts(rec, sys.exc_info()[1])
     _records.append(rec)
 
 
@@ -443,6 +481,8 @@ def clear() -> None:
     _records.clear()
     refused_mechanisms.clear()
     unsupported_functions.clear()
+    calls_of_test.clear()
+    mechanisms_of_test.clear()
     _active_params = None
     _active_source = None
     _active_vector_id = None

@@ -823,3 +823,46 @@ def test_a_choice_of_the_tests_is_not_a_missing_capability(reason: str) -> None:
 )
 def test_a_missing_mechanism_stays_a_missing_capability(reason: str) -> None:
     assert classify_skip_reason(reason) == "missing_capability"
+
+
+@pytest.mark.parametrize(
+    ("reason", "category"),
+    [
+        ("ML_DSA: CKF_ENCRYPT not advertised", "missing_capability"),
+        ("none of AES_ECB, AES_CBC, AES_CBC_PAD is advertised", "missing_capability"),
+        ("none of the mechanisms of the module fits this test", "missing_capability"),
+        (
+            "the token does not take CKD_SHA1_KDF with CKM_ECDH1_DERIVE: "
+            "CKR_MECHANISM_PARAM_INVALID",
+            "missing_capability",
+        ),
+        ("Module does not implement C_CreateObject", "missing_capability"),
+        ("C_GetInterfaceList not in function list", "missing_capability"),
+        ("module did not negotiate v3.2", "missing_capability"),
+        ("the token lists no AES_KEY_GEN, AES_ECB or AES_CBC", "missing_capability"),
+        ("the token is write-protected, says its token info", "missing_capability"),
+        ("AES_CBC: wraps and unwraps, see test_mech_wrap.py", "framework_constraint"),
+        ("DSA_SHA1: dsa requires external domain parameters", "framework_constraint"),
+        (
+            "ML_DSA_KEY_PAIR_GEN: no generator of secret keys in the registry",
+            "framework_constraint",
+        ),
+        (
+            "no user PIN is configured, and the token requires a login (CKF_LOGIN_REQUIRED) "
+            "(C_EncryptInit: CKR_USER_NOT_LOGGED_IN)",
+            "framework_constraint",
+        ),
+        ("No KAT vectors for this mechanism", "test_data_missing"),
+        (
+            "DSA: derive param construction not yet implemented in this generic test",
+            "not_implemented",
+        ),
+        (
+            "AES_CBC_PAD: CKF_DIGEST unknown, C_GetMechanismInfo could not confirm it",
+            "unknown",
+        ),
+        ("Cannot open additional session required by this test: CKR_SESSION_COUNT", "unknown"),
+    ],
+)
+def test_the_usual_reasons_have_a_category(reason: str, category: str) -> None:
+    assert classify_skip_reason(reason) == category
