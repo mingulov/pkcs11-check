@@ -129,9 +129,9 @@ def _unwrap(
     *,
     params: PackedMechanism | None = None,
     supply_length: bool = False,
-    other_form: tuple[str, bytes] | None = None,
+    other_forms: dict[str, bytes] | None = None,
 ) -> None:
-    """``other_form`` is what to offer if the module refuses the first form of the input."""
+    """``other_forms`` are the inputs to offer, by mode, if the module refuses the first one."""
     session = objects.session
     attrs = {**_AES_EFFECT}
     if supply_length:
@@ -148,14 +148,11 @@ def _unwrap(
         try:
             key = unwrap(wrapped)
         except CkrAssertionError:
-            if other_form is None:
-                raise
-            mode, data = other_form
-            try:
-                key = unwrap(data)
-            except CkrAssertionError:
-                pass
-            else:
+            for mode, data in (other_forms or {}).items():
+                try:
+                    key = unwrap(data)
+                except CkrAssertionError:
+                    continue
                 changed = {**obs.parameters, "mode": mode, "input_length": len(data)}
                 measure_produced_aes_effect(
                     objects, replace(obs, parameters=changed), key, _WRAP_TARGET
@@ -234,16 +231,18 @@ def test_aes_transport_direction(
     )
     # PKCS #11 v2.40 calls the legacy PAD mechanism "RFC5649", v3.0 pads with PKCS #7 instead,
     # without a block size, and v3.1 only deprecates it. Each of these forms follows the standard.
-    rfc5649 = _host_wrapped("kwp", data) if variant == "pad" else None
+    others = {}
+    if variant == "pad" and direction in ("wrap", "unwrap"):
+        others = {
+            "rfc5649": _host_wrapped("kwp", data),
+            "pkcs7-16": _host_wrapped("pkcs7-16", data),
+        }
     if direction == "wrap":
-        forms = None
-        if rfc5649 is not None:
-            wide = _host_wrapped("pkcs7-16", data)
-            forms = {"pkcs7": wrapped, "pkcs7-16": wide, "rfc5649": rfc5649}
+        forms = {"pkcs7": wrapped, **others} if others else None
         _wrap(disposable_objects, obs, kek, wrapped, capacity, forms=forms)
     elif direction == "unwrap":
-        other = ("pad-rfc5649", rfc5649) if rfc5649 is not None else None
-        _unwrap(disposable_objects, obs, kek, wrapped, other_form=other)
+        by_mode = {f"{variant}-{form}": value for form, value in others.items()}
+        _unwrap(disposable_objects, obs, kek, wrapped, other_forms=by_mode)
     else:
         supplied, reference = (data, wrapped) if direction == "encrypt" else (wrapped, data)
         cipher_once(

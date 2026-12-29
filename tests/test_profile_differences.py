@@ -238,6 +238,28 @@ def test_a_case_that_failed_after_its_result_is_a_difference(
     assert row["kind"] == "failed"
 
 
+@pytest.mark.parametrize("both", (True, False))
+def test_a_merged_report_has_only_the_calls_and_is_no_failure(tmp_path: Path, both: bool) -> None:
+    """merge-shards does not join the set-up and the teardown, so each case is "inconclusive"."""
+    right = _report(tmp_path / "right", _case(WRAP, _wrap("match")))
+    wrong = _report(tmp_path / "wrong", _case(WRAP, _wrap("mismatch")))
+    failed = _report(tmp_path / "failed", _case(WRAP, _wrap("match"), outcome="failed"))
+    merged = profile_report(right, merged_unbound=True)
+    assert merged["attempts"][0]["collection"] == "inconclusive"
+
+    def against(path: Path) -> dict[str, Any]:
+        return profile_differences(
+            {"one": profile_report(path, merged_unbound=both), "merged": merged}
+        )["cases"]
+
+    same = against(right)
+    assert (same["same"], same["different"]) == (1, [])
+    other = against(wrong)
+    assert [row["kind"] for row in other["different"]] == ["wrong"]
+    assert other["right_only_in"] == {"one": [], "merged": [WRAP]}
+    assert [row["kind"] for row in against(failed)["different"]] == ["failed"]
+
+
 def test_missing_cases_are_not_called_no_difference(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

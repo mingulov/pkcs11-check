@@ -100,8 +100,11 @@ def _answers(attempt: Mapping[str, Any]) -> Answers:
         )
     if not answers:
         return [{"result": NO_ANSWER, "collection": attempt["collection"]}]
-    # A reading of public fields without another record is never more than "inconclusive".
-    ended_well = {"passed", "skipped"} | (set() if attempt["observations"] else {"inconclusive"})
+    ended_well = {"passed", "skipped"}
+    if not attempt["observations"] or attempt["phases"] == {"call": "passed"}:
+        # A reading of public fields without another record is never more than "inconclusive", and
+        # neither is a case of a merged report, which has no set-up and no teardown.
+        ended_well.add("inconclusive")
     if attempt["collection"] not in ended_well and error is None:
         # The result is there, but the case did not end well: a session that did not close,
         # memory that the module read too late, or a report that ends before the teardown.

@@ -261,18 +261,19 @@ def test_every_reading_of_the_legacy_padding_is_right(form):
     assert "wrap_padding" not in wrong["context"]
 
 
-def test_unwrap_offers_the_other_reading_of_the_legacy_padding():
-    raw = Module("pad", "unwrap", form="kwp")
+@pytest.mark.parametrize(("form", "tries"), [("kwp", 2), ("pkcs7-16", 3)])
+def test_unwrap_offers_the_other_readings_of_the_legacy_padding(form, tries):
+    raw = Module("pad", "unwrap", form=form)
     _, item = _measure(raw)
-    assert raw.calls[:4] == ["create", "unwrap", "unwrap", "init"]
+    assert raw.calls[: tries + 2] == ["create", *["unwrap"] * tries, "init"]
     assert item["operation"] == "C_Encrypt" and item["oracle"]["comparison"] == "match"
-    assert item["parameters"]["mode"] == "pad-rfc5649"
+    assert item["parameters"]["mode"] == {"kwp": "pad-rfc5649", "pkcs7-16": "pad-pkcs7-16"}[form]
 
 
-def test_unwrap_that_refuses_both_readings_reports_the_first_answer():
+def test_unwrap_that_refuses_every_reading_reports_the_first_answer():
     raw = Module("pad", "unwrap", "refusal")
     _, item = _measure(raw)
-    assert raw.calls[:3] == ["create", "unwrap", "unwrap"]
+    assert raw.calls == ["create", "unwrap", "unwrap", "unwrap", ("destroy", 19)]
     assert item["operation"] == "C_UnwrapKey" and item["ckr"] == ck.CKR_WRAPPED_KEY_INVALID
     assert item["parameters"]["mode"] == "pad"
 
