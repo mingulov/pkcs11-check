@@ -6,6 +6,7 @@ and objects that end with their session. A correct token gets no finding. A faul
 
 from __future__ import annotations
 
+import hashlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -130,9 +131,9 @@ def _fake(monkeypatch: pytest.MonkeyPatch, token: Token) -> None:
         state = (3 if token.logged_in else 2) if flags else (1 if token.logged_in else 0)
         return {"flags": flags, "state": state, "slot_id": 0}
 
-    def digest(_raw: Any, sh: int, *_: Any) -> bytes:
+    def digest(_raw: Any, sh: int, _mechanism: int, data: bytes) -> bytes:
         assert sh in token.sessions
-        return bytes(32)
+        return hashlib.sha256(data).digest()
 
     def rand(_raw: Any, sh: int, size: int) -> bytes:
         assert sh in token.sessions
@@ -298,10 +299,10 @@ def test_a_token_that_wants_a_login_for_digests(
     token = Token(*limits)
     _fake(monkeypatch, token)
 
-    def digest(*_args: Any) -> bytes:
+    def digest(_raw: Any, _sh: int, _mechanism: int, data: bytes) -> bytes:
         if broken or not token.logged_in:
             raise CkrAssertionError("refused", int(CKR_USER_NOT_LOGGED_IN), "C_DigestInit")
-        return bytes(32)
+        return hashlib.sha256(data).digest()
 
     monkeypatch.setattr(machine, "digest_single", digest)
     monkeypatch.setattr(machine, "skip_unless_mechanism", lambda *_a: None)

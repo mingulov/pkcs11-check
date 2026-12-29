@@ -15,8 +15,10 @@ from ctypes import byref
 from typing import Any, NoReturn
 
 import pytest
+from cryptography.hazmat.primitives import hashes
 
 from pkcs11_check.classification import Classification, classify, raise_for_record, record_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import (
     create_object,
@@ -76,6 +78,7 @@ from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._invalid_key_size import judge_accepted_aes_size
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
+from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS, judge_named_length
 from pkcs11_check.testcases._rsa_rejection import (
@@ -85,6 +88,7 @@ from pkcs11_check.testcases._rsa_rejection import (
     observe_v15_sample,
     sample_evidence,
 )
+from pkcs11_check.testcases._signature_schemes import rsa_public_key
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._usable_sizes import gen_aes_key, rsa_len
 from pkcs11_check.testcases.conftest import (
@@ -222,6 +226,33 @@ def _xfail_if_advertised_function_unavailable(rv: int, mechanism: str, purpose: 
             actual=rv,
             summary=f"{mechanism} advertised but {purpose} is not operational: {ckr_name(rv)}",
         )
+
+
+def _judge_signature_of_nothing(rs: Any, public: int, signature: bytes, needed: int) -> None:
+    """Fail unless ``signature`` is the one of an empty message under SHA256-RSA-PKCS."""
+    host_key = rsa_public_key(rs, public)
+    if len(signature) == needed and host_key is None:
+        note(
+            "the module does not tell the public key, so nobody checked the bytes of its "
+            "signature of an empty message",
+            ComplianceLevel.STANDARD,
+        )
+        return
+    if (
+        len(signature) == needed
+        and host_key is not None
+        and rsa_pkcs15_local(host_key, b"", signature, hashes.SHA256())
+    ):
+        return
+    classify(
+        "wrong_result",
+        kind="crypto",
+        label="C_Sign of empty data under SHA256-RSA-PKCS",
+        operation="C_Sign",
+        mechanism="SHA256_RSA_PKCS",
+        actual=f"{len(signature)} bytes",
+        summary=f"the {len(signature)} bytes that C_Sign gave are no signature of an empty message",
+    )
 
 
 def _xfail_on_empty_input_reject(rv: int, *, label: str, operation: str, mechanism: str) -> None:
@@ -789,7 +820,10 @@ class TestEmptyInputs:
             # Two-call pattern: query length, then sign
             out_len = CK_ULONG(0)
             rv = rs.raw.C_Sign(rs.sh, None, 0, None, byref(out_len))
-            if rv == CKR_OK and out_len.value == rsa_len(priv):
+            named, needed = out_len.value, rsa_len(priv)
+            if rv == CKR_OK and named >= needed:
+                # A query may name more than the output needs (section 5.2).
+                out_len.value = min(named, needed + MAX_QUERY_EXCESS)
                 out_buf = (ctypes.c_ubyte * out_len.value)()
                 rv = rs.raw.C_Sign(
                     rs.sh,
@@ -799,7 +833,15 @@ class TestEmptyInputs:
                     byref(out_len),
                 )
                 if rv == CKR_OK:
-                    assert out_len.value == rsa_len(priv)
+                    signature = output_bytes("C_Sign", out_buf, out_len.value)
+                    _judge_signature_of_nothing(rs, pub, signature, needed)
+                    judge_named_length(
+                        named,
+                        needed,
+                        after="for a query",
+                        operation="C_Sign",
+                        mechanism="SHA256_RSA_PKCS",
+                    )
                 else:
                     _xfail_on_empty_input_reject(
                         rv,

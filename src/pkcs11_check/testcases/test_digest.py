@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import DIGEST_RUNTIME_REJECT_RVS
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
@@ -219,6 +220,7 @@ class TestDigestLengths:
         rs = p11_raw_session
         digest = _digest_or_xfail(rs, mechanism, b"test data")
         assert len(digest) == expected_len
+        require_digest(digest, b"test data", mechanism)
 
 
 class TestDigestProperties:

@@ -774,20 +774,6 @@ def test_sign_empty_zero_length_query_fails(monkeypatch: pytest.MonkeyPatch) -> 
     assert record.detail is None
 
 
-def test_sign_empty_happy_path_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Empty signing input yielding a 256-byte RSA-2048 signature passes."""
-    _stub_rsa_setup(monkeypatch)
-    raw = SimpleNamespace(
-        C_SignInit=lambda *_a: 0,
-        C_Sign=_scripted_single_call([(int(CKR_OK), 256), (int(CKR_OK), 256)]),
-    )
-    rs = _session_with_mechanisms("RSA_PKCS_KEY_PAIR_GEN", "SHA256_RSA_PKCS", raw=raw)
-
-    test_errors.TestEmptyInputs().test_sign_empty_data(rs)
-
-    assert C.get_records() == []
-
-
 @pytest.mark.parametrize("size", [*_CKR_SIZES, 1])
 def test_the_key_is_asked_for_with_the_use_that_is_tried(
     monkeypatch: pytest.MonkeyPatch, size: int

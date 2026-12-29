@@ -84,6 +84,7 @@ from pkcs11_check.testcases._genuine_data import (
     fail_if_called_invalid,
     require_verified,
 )
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._object_labels import new_object_label
@@ -692,7 +693,7 @@ class TestROCryptoOperations:
         _login_ro(rs.raw, ro_sh, pin_bytes)
         try:
             digest = digest_single(rs.raw, ro_sh, CKM_SHA256, b"RO session restriction test data")
-            assert len(digest) == 32
+            require_digest(digest, b"RO session restriction test data")
         finally:
             close_session_quietly(rs.raw, ro_sh)
 

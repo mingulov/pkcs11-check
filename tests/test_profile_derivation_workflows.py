@@ -34,12 +34,15 @@ _BLAKE_AES = {
     "blake2b-512": bytes.fromhex("5c52920a7263e39d57920ca0cb752ac6"),
 }
 
+_USUAL_BASE = (ck.CKK_GENERIC_SECRET, bytes(range(32)))
+
 
 class Module:
-    def __init__(self, mechanism, digest=None, mode="ok"):
+    def __init__(self, mechanism, digest=None, mode="ok", base=_USUAL_BASE):
         self.mechanism = mechanism
         self.digest = digest
         self.mode = mode
+        self.base = base
         self.calls = []
         self.secret = b""
 
@@ -72,7 +75,7 @@ class Module:
         self.calls.append("create")
         fields = _fields(ptr, n)
         assert sh == 3 and fields[ck.CKA_DERIVE] == b"\1"
-        assert int.from_bytes(fields[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_GENERIC_SECRET
+        assert int.from_bytes(fields[ck.CKA_KEY_TYPE], sys.byteorder) == self.base[0]
         assert fields[ck.CKA_SENSITIVE] == b"\1" and fields[ck.CKA_EXTRACTABLE] == b"\0"
         self.secret = fields[ck.CKA_VALUE]
         if self.mode == "import":
@@ -97,7 +100,7 @@ class Module:
             p = ctypes.cast(abi.pParameter, ctypes.POINTER(ck.CK_HKDF_PARAMS)).contents
             assert (p.bExtract, p.bExpand, p.prfHashMechanism) == (1, 1, ck.CKM_SHA256)
             assert p.ulSaltType == ck.CKF_HKDF_SALT_DATA and p.hSaltKey == 0
-            assert self.secret == bytes(range(32))
+            assert self.secret == self.base[1]
             salt = ctypes.string_at(p.pSalt, p.ulSaltLen)
             info = ctypes.string_at(p.pInfo, p.ulInfoLen)
             assert salt == bytes(range(13)) and info == bytes(range(0xF0, 0xFA))
@@ -139,7 +142,7 @@ class Module:
         return ck.CKR_OK
 
 
-def _measure(raw, digest=None):
+def _measure(raw, digest=None, case=None):
     assert find_spec(_PROBE) is not None, "Missing dedicated derivation workflow probe"
     from pkcs11_check.testcases.characterization_disposable import probe_derivation_workflows as p
 
@@ -152,7 +155,10 @@ def _measure(raw, digest=None):
     objects = OwnedObjects(session)
     records = []
     record = lambda k, v: records.append([k, v])  # noqa: E731
-    case = p.test_hkdf_derive_public_effect if digest is None else p.test_hash_derive_public_effect
+    if case is None:
+        case = (
+            p.test_hkdf_derive_public_effect if digest is None else p.test_hash_derive_public_effect
+        )
     args = () if digest is None else (digest,)
     try:
         try:
@@ -772,3 +778,21 @@ def test_tls_finished_has_distinct_explicit_sign_and_verify_oracles(kind, role, 
     assert receipts[0]["parameters"]["check_method"] == "independent_implementation"
     assert receipts[0]["oracle"]["comparison"] == "match"
     assert raw.calls == ["create", "init", direction, ("destroy", 19)]
+
+
+@pytest.mark.parametrize("name", ["shorter", "longer", "type-hkdf", "type-aes"])
+@pytest.mark.parametrize("mode", ["ok", "wrong", "derive"])
+def test_hkdf_is_tried_with_other_base_keys(name: str, mode: str) -> None:
+    from pkcs11_check.testcases.characterization_disposable import probe_derivation_workflows as p
+
+    key_type, encoding, value = p.OTHER_BASE_KEYS[name]
+    raw = Module(ck.CKM_HKDF_DERIVE, mode=mode, base=(key_type, value))
+    records = _measure(raw, case=lambda *given: p.test_hkdf_derive_from_other_keys(*given, name))
+    first = records[0][1]
+    assert first["parameters"]["key_encoding"] == encoding
+    assert first["parameters"]["key_bits"] == 8 * len(value)
+    if mode == "derive":
+        assert first["ckr"] == ck.CKR_MECHANISM_PARAM_INVALID and len(records) == 1
+    else:
+        expected = "match" if mode == "ok" else "mismatch"
+        assert records[1][1]["oracle"]["comparison"] == expected

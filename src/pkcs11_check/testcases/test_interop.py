@@ -49,6 +49,7 @@ from pkcs11_check.testcases._ec_export import nist_curve, read_ec_public_key_or_
 from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair, gen_rsa_keypair
+from pkcs11_check.testcases._param_fidelity import judge_pss_signature
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational
 from pkcs11_check.testcases._usable_sizes import rsa_len
@@ -134,11 +135,14 @@ class TestRSAInterop:
 
             pub_crypto = read_rsa_public_key_or_xfail(rs, pub_h)
 
-            pub_crypto.verify(
-                sig,
+            judge_pss_signature(
+                pub_crypto,
                 data,
-                padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32),
+                sig,
                 hashes.SHA256(),
+                label="CKM_SHA256_RSA_PKCS_PSS: signature for another implementation",
+                operation="C_Sign",
+                mechanism="CKM_SHA256_RSA_PKCS_PSS",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_h)

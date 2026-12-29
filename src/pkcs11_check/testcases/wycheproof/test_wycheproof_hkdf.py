@@ -7,6 +7,7 @@ Skips on modules without HKDF support.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -35,9 +36,13 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA512,
     CKM_SHA_1,
     CKO_SECRET_KEY,
-    CKR_KEY_SIZE_RANGE,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._known_answers import HKDF_TOO_LONG_RVS, hkdf_base_key
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -76,7 +81,12 @@ _SHA_OUTPUT_BYTES: dict[str, int] = {
 
 # Wycheproof's only HKDF invalid vectors request an output larger than the
 # mechanism permits; C_DeriveKey specifies CKR_KEY_SIZE_RANGE for that case.
-_HKDF_NEGATIVE_REJECT_CKRS = (CKR_KEY_SIZE_RANGE,)
+_LOST_RVS = (
+    CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_KEY_HANDLE_INVALID,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
+)
 
 
 def _load_hkdf_vectors() -> list[tuple[str, dict[str, Any]]]:
@@ -176,22 +186,30 @@ def test_hkdf(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None
     derived = None
     try:
         try:
-            derived = derive_key(
-                rs.raw,
-                rs.sh,
-                ikm_key,
-                CKM_HKDF_DERIVE,
-                attrs={
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                    CKA_VALUE_LEN: okm_size,
-                    CKA_SENSITIVE: False,
-                    CKA_EXTRACTABLE: True,
-                    CKA_TOKEN: False,
-                },
-                mech_param=hkdf_param,
-            )
+            # An invalid vector asks for too many bytes, so its refusal is judged below.
+            with (
+                nullcontext()
+                if hash_bytes is None or result != "valid"
+                else hkdf_base_key(len(ikm), hash_bytes)
+            ):
+                derived = derive_key(
+                    rs.raw,
+                    rs.sh,
+                    ikm_key,
+                    CKM_HKDF_DERIVE,
+                    attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
+                        CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                        CKA_VALUE_LEN: okm_size,
+                        CKA_SENSITIVE: False,
+                        CKA_EXTRACTABLE: True,
+                        CKA_TOKEN: False,
+                    },
+                    mech_param=hkdf_param,
+                )
         except CkrAssertionError as exc:
+            if exc.rv in _LOST_RVS:
+                raise  # the key was made a moment ago, in this session
             if result == "valid":
                 if not is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv):
                     reject_or_classify(exc, (), label=f"HKDF:{vec_id}")
@@ -205,7 +223,7 @@ def test_hkdf(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None
             else:
                 reject_or_classify(
                     exc,
-                    _HKDF_NEGATIVE_REJECT_CKRS,
+                    HKDF_TOO_LONG_RVS,
                     label=f"HKDF:{vec_id}",
                 )
             return

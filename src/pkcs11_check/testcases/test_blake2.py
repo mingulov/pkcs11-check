@@ -88,6 +88,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
@@ -454,6 +455,7 @@ class TestBlake2bDigestLength:
             pytest.skip(f"CKM_{mech_name_str} not supported")
         digest = digest_single(rs.raw, rs.sh, mechanism, b"test data")
         assert len(digest) == expected_len
+        require_digest(digest, b"test data", mechanism)
 
 
 class TestBlake2bCrossVerify:

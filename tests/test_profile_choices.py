@@ -9,6 +9,11 @@ from typing import Any
 import pytest
 
 from pkcs11_check.core.characterization.choices import module_choices
+from pkcs11_check.raw.types_std import (
+    CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
+)
 from pkcs11_check.report.__main__ import main
 from tests.test_characterization_native_profile import phase
 from tests.test_profile_differences import SIGN, _case, _report
@@ -220,3 +225,38 @@ def test_a_module_that_makes_no_session_object_says_so_for_each_call() -> None:
     for ckr in (0x54, 0x30, 0x70, 0x62):
         assert name not in _choices(_made("C_GenerateKeyPair", ckr))
         assert name not in _choices(refused, _made("C_GenerateKeyPair", ckr))
+
+
+def _hkdf(encoding: str, size: int, ckr: int = 0, stage: str = "C_DeriveKey") -> dict[str, Any]:
+    return _seen(
+        "C_DeriveKey",
+        ckr=ckr,
+        mechanism="CKM_HKDF_DERIVE",
+        parameters={"key_encoding": encoding, "key_bits": 8 * size, "digest_name": "sha256"},
+        returned_stage=stage,
+    )
+
+
+def test_the_base_keys_that_hkdf_takes() -> None:
+    right = _hkdf("generic-secret", 32)
+    found = _choices(
+        right,
+        _hkdf("generic-secret", 16),
+        _hkdf("generic-secret", 64, CKR_KEY_SIZE_RANGE),
+        _hkdf("hkdf", 32),
+        _hkdf("aes", 32, CKR_KEY_TYPE_INCONSISTENT),
+    )
+    assert {name: answer for name, answer in found.items() if name.startswith("HKDF")} == {
+        "HKDF base keys shorter than the hash": "taken",
+        "HKDF base keys longer than the hash": "refused with CKR_KEY_SIZE_RANGE",
+        "HKDF base keys of type CKK_HKDF": "taken",
+        "HKDF base keys of type CKK_AES": "refused with CKR_KEY_TYPE_INCONSISTENT",
+    }
+
+
+def test_a_refused_base_key_is_a_choice_only_if_hkdf_works_and_got_the_key() -> None:
+    refused = _hkdf("hkdf", 32, CKR_MECHANISM_INVALID)
+    no_key = _hkdf("hkdf", 32, CKR_MECHANISM_INVALID, stage="C_CreateObject")
+    right = _hkdf("generic-secret", 32)
+    for seen in ((refused,), (right, no_key), (_hkdf("generic-secret", 32, 5), refused)):
+        assert not [name for name in _choices(*seen) if name.startswith("HKDF")]

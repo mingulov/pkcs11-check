@@ -77,6 +77,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
@@ -409,27 +410,27 @@ class TestCreateObjectErrors:
             else:
                 claimed = allowed_mechanisms == []
             mech = mech_simple(CKM_AES_ECB)
-            init_rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), handle.value)
-            encrypted = False
-            if init_rv == CKR_OK:
+            answer = int(rs.raw.C_EncryptInit(rs.sh, mech.byref(), handle.value))
+            step = "C_EncryptInit"
+            if answer == CKR_OK:
                 plaintext = (c_ubyte * 16)(*range(16))
                 ciphertext = (c_ubyte * 32)()
                 ciphertext_len = CK_ULONG(32)
-                encrypt_rv = rs.raw.C_Encrypt(
-                    rs.sh,
-                    plaintext,
-                    16,
-                    ciphertext,
-                    byref(ciphertext_len),
+                answer = int(
+                    rs.raw.C_Encrypt(rs.sh, plaintext, 16, ciphertext, byref(ciphertext_len))
                 )
-                encrypted = encrypt_rv == CKR_OK
-            classify_policy_enforcement(
-                claimed=claimed,
-                violated=encrypted,
-                label=(
-                    "CKA_ALLOWED_MECHANISMS empty-array enforcement for C_EncryptInit/C_Encrypt"
-                ),
-            )
+                step = "C_Encrypt"
+            label = "CKA_ALLOWED_MECHANISMS empty-array enforcement for C_EncryptInit/C_Encrypt"
+            encrypted = answer == CKR_OK
+            classify_policy_enforcement(claimed=claimed, violated=encrypted, label=label)
+            if not encrypted:
+                classify_refusal(
+                    answer,
+                    (CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_MECHANISM_INVALID),
+                    label=label,
+                    operation=step,
+                    mechanism="CKM_AES_ECB",
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, handle.value)
 

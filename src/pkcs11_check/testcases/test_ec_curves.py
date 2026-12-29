@@ -331,6 +331,51 @@ def _subgroup_on_curve(curve: _SubgroupCurve, x: int, y: int) -> bool:
     return lhs == rhs
 
 
+def _prime_root(value: int, p: int) -> int | None:
+    """A square root modulo the prime ``p`` (Tonelli and Shanks), or None if there is none."""
+    value %= p
+    if value == 0:
+        return 0
+    if pow(value, (p - 1) // 2, p) != 1:
+        return None
+    odd, twos = p - 1, 0
+    while odd % 2 == 0:
+        odd, twos = odd // 2, twos + 1
+    no_square = next(z for z in range(2, p) if pow(z, (p - 1) // 2, p) == p - 1)
+    root, rest = pow(value, (odd + 1) // 2, p), pow(value, odd, p)
+    factor = pow(no_square, odd, p)
+    while rest != 1:
+        order, power = 0, rest
+        while power != 1:
+            order, power = order + 1, power * power % p
+        step = pow(factor, 1 << (twos - order - 1), p)
+        root, factor, twos = root * step % p, step * step % p, order
+        rest = rest * factor % p
+    return root
+
+
+def _y_of(curve: _SubgroupCurve, x: int, odd: int) -> int | None:
+    """The y of a compressed point (SEC 1 v2.0, section 2.3.4), or None if no point has ``x``."""
+    field = curve.field
+    if isinstance(field, _PrimeField):
+        root = _prime_root(x * x * x + field.a * x + field.b, field.p)
+        return root if root is None or root % 2 == odd else field.p - root
+    m, k = field.m, field.k
+    if x == 0:
+        return None  # a point of order two is no public key
+    inverse = _gf2m_inv(x, m, k)
+    beta = x ^ field.a ^ _gf2m_mul(field.b, _gf2m_mul(inverse, inverse, m, k), m, k)
+    # The half-trace solves z**2 + z = beta if there is a solution, because m is odd.
+    z = power = beta
+    for _ in range((m - 1) // 2):
+        power = _gf2m_mul(power, power, m, k)
+        power = _gf2m_mul(power, power, m, k)
+        z ^= power
+    if _gf2m_mul(z, z, m, k) ^ z != beta:
+        return None
+    return _gf2m_mul(x, z ^ (z & 1 ^ odd), m, k)
+
+
 def _ecdsa_truncate(digest: bytes, order: int) -> int:
     """Leftmost bit_length(order) bits of the digest (FIPS 186-5 section 6.4)."""
     excess = 8 * len(digest) - order.bit_length()
@@ -364,23 +409,29 @@ def _ecdsa_verify_subgroup(
 
 
 def _parse_subgroup_point(data: bytes, curve: _SubgroupCurve) -> tuple[int, int]:
-    """Parse an uncompressed SEC1 point sized by FIELD width (never the order).
+    """Parse a SEC1 point sized by FIELD width (never the order).
 
-    Exact-length raw uncompressed SEC1 is recognized before DER because a
+    Exact-length raw SEC1 is recognized before DER because a
     valid raw coordinate may also look like a DER length; other inputs must
-    be a strict DER OCTET STRING wrapping uncompressed SEC1. Compressed
-    points are not decoded (ValueError -> the caller xfails visibly).
+    be a strict DER OCTET STRING wrapping SEC1. The result for a compressed x
+    without a point is no point of the curve either: that is a wrong key.
     """
-    expected_raw_len = 1 + 2 * curve.field_width
-    candidate = data
-    if not (len(data) == expected_raw_len and data.startswith(b"\x04")):
-        candidate = decode_ec_point(data)
-    if len(candidate) != expected_raw_len or not candidate.startswith(b"\x04"):
-        raise ValueError(
-            f"expected {expected_raw_len}-byte uncompressed SEC1 for {curve.name}, "
-            f"got {len(candidate)} bytes"
-        )
     w = curve.field_width
+
+    def shaped(point: bytes) -> bool:
+        return (len(point) == 1 + 2 * w and point[:1] == b"\x04") or (
+            len(point) == 1 + w and point[:1] in (b"\x02", b"\x03")
+        )
+
+    candidate = data if shaped(data) else decode_ec_point(data)
+    if not shaped(candidate):
+        raise ValueError(
+            f"expected a SEC1 point of {1 + 2 * w} bytes, or of {1 + w} if it is compressed, for "
+            f"{curve.name}, got {len(candidate)} bytes"
+        )
+    if len(candidate) == 1 + w:
+        x = int.from_bytes(candidate[1:], "big")
+        return x, _y_of(curve, x, candidate[0] & 1) or 0
     return (
         int.from_bytes(candidate[1 : 1 + w], "big"),
         int.from_bytes(candidate[1 + w :], "big"),

@@ -15,6 +15,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw.pack import attr_auto
 from pkcs11_check.raw.rv import is_refusal, refusal_name
+from pkcs11_check.raw.same_object import truth
 from pkcs11_check.raw.types_std import (
     CKA_DECAPSULATE_TEMPLATE,
     CKA_DERIVE_TEMPLATE,
@@ -148,7 +149,10 @@ class _Judge:
         partial = step["step"] != "values"
         fault = "was not given, though it has room" if partial else "is not the one given"
         for kind, value in _WANTED.items():
-            if (kind != _NAME or not partial) and inside[kind][3] != value.hex():
+            told = bytes.fromhex(inside[kind][3])
+            given = INNER[kind]
+            same = truth(told) is given if isinstance(given, bool) else told == value
+            if (kind != _NAME or not partial) and not same:
                 self.tell(reason, step, f"the value of {attribute_name(kind)} {fault}")
 
     def _small(self, step: dict[str, Any], inside: dict[int, Any]) -> None:

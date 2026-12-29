@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -1730,7 +1731,9 @@ def test_mech_lifecycle_digest_aes_keygen_reject_is_xfail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rs = _session_with_mechanisms("SHA256", "AES_ECB", "AES_KEY_GEN")
-    monkeypatch.setattr(test_mech_lifecycle, "digest_single", lambda *_args: b"\x00" * 32)
+    monkeypatch.setattr(
+        test_mech_lifecycle, "digest_single", lambda *args: hashlib.sha256(args[-1]).digest()
+    )
     monkeypatch.setattr(raw_recipes, "gen_aes_key", _raise_function_not_supported)
 
     with pytest.raises(pytest.xfail.Exception, match="AES_KEY_GEN advertised"):
