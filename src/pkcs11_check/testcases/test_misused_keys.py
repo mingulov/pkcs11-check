@@ -350,10 +350,11 @@ class Keys(KeptKeys):
         made: tuple[bytes] = self._once(f"what {use.name} needs", make)
         return made[0]
 
-    def require_the_right_key(self, use: Use, mechanism: int) -> None:
-        """Return if the operation works with its own kind of key."""
+    def mechanism_for(self, use: Use) -> int:
+        """The mechanism to use, if the operation works with its own kind of key."""
         if self.stopped_by is not None:
             pytest.skip(f"the token does not work any more since {self.stopped_by}")
+        mechanism = mechanism_of(self.rs, use)
         key = self.handle(use.right, use)
 
         def works() -> tuple[str]:
@@ -367,6 +368,7 @@ class Keys(KeptKeys):
             return ("works",)  # no number: what is kept as one is a handle to destroy
 
         self._once(f"{use.name}, which has to work first", works)
+        return mechanism
 
     def has_to_work_still(self, use: Use, mechanism: int, words: str) -> None:
         """Fail if a wrong key stopped the token: some devices then refuse all until a reset."""
@@ -441,8 +443,7 @@ def keys(p11_module_session: Any, _p11_module_session_holder: Any, _kept_keys: K
 @pytest.mark.parametrize("name", CASES)
 def test_misused_key(keys: Keys, name: str) -> None:
     use, wrong = CASES[name]
-    mechanism = mechanism_of(keys.rs, use)
-    keys.require_the_right_key(use, mechanism)
+    mechanism = keys.mechanism_for(use)
     key = keys.handle(wrong, use)
     rv, function = int(CKR_OK), use.function
     try:
@@ -469,8 +470,7 @@ def test_misused_key(keys: Keys, name: str) -> None:
 def test_public_key_is_not_wrapped(keys: Keys, kind: str) -> None:
     """Section 5.18.3 names secret and private keys only, so nobody can tell what is in the blob."""
     use, _ = CASES["C_WrapKey CKM_AES_KEY_WRAP: rsa-public"]
-    mechanism = mechanism_of(keys.rs, use)
-    keys.require_the_right_key(use, mechanism)
+    mechanism = keys.mechanism_for(use)
     label = f"C_WrapKey of {_in_words(kind)}"
     wrapping, key = keys.handle("aes", use), keys.handle(kind, use)
     try:

@@ -116,8 +116,23 @@ def test_a_token_that_a_wrong_key_stops_is_told_once_and_of_the_right_call(ends:
     failed = [name for name, end in found.items() if end != "skip"]
     assert failed == [stopped[0]] == [next(iter(misuse.CASES))]
     assert found[failed[0]] == "fail"
-    (record,) = [each for each in classification.get_records() if each.outcome == "fail"]
-    assert "right key" in record.summary
+
+
+def test_a_stopped_token_is_not_asked_for_its_mechanisms(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_args: Any) -> None:
+        raise CkrAssertionError("C_GetMechanismInfo", int(CKR_GENERAL_ERROR), "C_GetMechanismInfo")
+
+    monkeypatch.setattr(misuse, "mechanism_of", refuse)
+    monkeypatch.setattr(misuse, "send", refuse)
+    monkeypatch.setattr(misuse.Keys, "handle", lambda *_args: 1)
+    kept = misuse.Keys()
+    kept.use(SimpleNamespace(raw=object(), sh=1), lambda: 1)
+    use, _ = misuse.CASES["C_Encrypt CKM_AES_CBC: ec-public"]
+    with pytest.raises(pytest.fail.Exception, match="after a wrong key .* the right key too"):
+        kept.has_to_work_still(use, use.mechanisms[0], "a wrong key")
+    for name in ("C_Encrypt CKM_AES_CBC: ec-public", "C_Sign CKM_ECDSA_SHA256: ec-public"):
+        assert outcome(lambda name=name: misuse.test_misused_key(kept, name)) == "skip"  # type: ignore[misc]
+    assert outcome(lambda: misuse.test_public_key_is_not_wrapped(kept, "ec-public")) == "skip"
 
 
 def test_each_half_of_each_pair_is_tried_in_the_place_of_the_other() -> None:
@@ -146,7 +161,8 @@ def test_only_own_keys_are_given_back(monkeypatch: pytest.MonkeyPatch) -> None:
     kept = misuse.Keys()
     kept.use(SimpleNamespace(raw=object(), sh=1), lambda: 1)
     use, _ = misuse.CASES["C_Encrypt CKM_AES_CBC: ec-public"]
-    kept.require_the_right_key(use, use.mechanisms[0])
+    monkeypatch.setattr(misuse, "mechanism_of", lambda _rs, use: use.mechanisms[0])
+    kept.mechanism_for(use)
     kept.use(kept.rs, lambda: 1)  # the next test, which uses none of this
     assert kept.give_back()
     assert gone == [77]
