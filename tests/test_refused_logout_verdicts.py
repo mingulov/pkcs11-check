@@ -115,6 +115,7 @@ def run(monkeypatch: pytest.MonkeyPatch, test: Callable[..., None], token: Token
         "open_session": lambda *_a, **_k: 2,
         "gen_aes_key": lambda _raw, _sh, *_a, attrs, **_k: token.make(attrs),
         "gen_aes_key_or_xfail": lambda _rs, *_a, attrs, **_k: token.make(attrs),
+        "make_hkdf_base": lambda _rs, attrs: token.make(attrs),
         "create_object": lambda _raw, _sh, attrs: token.make(attrs),
         "_raw_create_object": lambda _raw, _sh, attrs: token.make(attrs),
         "copy_object": lambda _raw, _sh, _source, attrs: token.make(attrs),

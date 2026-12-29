@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -28,16 +29,15 @@ from pkcs11_check.raw.types_std import (
     CKM_IKE2_PRF_PLUS_DERIVE,
     CKM_IKE_PRF_DERIVE,
     CKM_SHA256,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_KEY_SIZE_RANGE,
     CKR_OK,
-    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._known_answers import (
+    HKDF_TOO_LONG_RVS,
     HMAC_OF,
     acvp_selection,
     check_derivation,
     derived_key_attrs,
+    hkdf_base_key,
     import_base_key,
     value_of,
     without_an_answer,
@@ -195,23 +195,36 @@ HKDF_EXPANDED = bytes.fromhex(
 HKDF_LONGEST = 255 * 32
 
 
+#: A base key of the length that the standard asks for: the size of the hash.
+HKDF_FULL_SECRET = bytes(range(32))
+#: The base key and the answer of each step.
+HKDF_STEPS = {
+    "extract": (HKDF_SECRET, HKDF_EXTRACTED),
+    "extract-hash-length": (HKDF_FULL_SECRET, hmac.digest(HKDF_SALT, HKDF_FULL_SECRET, "sha256")),
+    "expand": (HKDF_EXTRACTED, HKDF_EXPANDED),
+    "longest": (
+        HKDF_EXTRACTED,
+        HKDFExpand(SHA256(), HKDF_LONGEST, HKDF_INFO).derive(HKDF_EXTRACTED),
+    ),
+}
+
+
 def _expand_parameter() -> PackedMechanism:
     return mech_hkdf(CKM_HKDF_DERIVE, hash_mech=CKM_SHA256, extract=False, info=HKDF_INFO)
 
 
-@pytest.mark.parametrize("step", ["extract", "expand", "longest"])
+@pytest.mark.parametrize("step", HKDF_STEPS)
 def test_one_step_of_hkdf(p11_module_session: Any, step: str) -> None:
     rs = p11_module_session
     skip_unless_mechanism(rs, "HKDF_DERIVE")
-    secret, expected, parameter = HKDF_EXTRACTED, HKDF_EXPANDED, _expand_parameter()
-    if step == "extract":
-        secret, expected = HKDF_SECRET, HKDF_EXTRACTED
+    secret, expected = HKDF_STEPS[step]
+    parameter = _expand_parameter()
+    if step.startswith("extract"):
         parameter = mech_hkdf(CKM_HKDF_DERIVE, hash_mech=CKM_SHA256, expand=False, salt=HKDF_SALT)
-    elif step == "longest":
-        expected = HKDFExpand(SHA256(), HKDF_LONGEST, HKDF_INFO).derive(HKDF_EXTRACTED)
     with (
         _keys(rs, (secret, CKK_GENERIC_SECRET)) as keys,
         without_an_answer(f"CKM_HKDF_DERIVE: {step}"),
+        hkdf_base_key(len(secret), SHA256.digest_size),
     ):
         check_derivation(
             rs,
@@ -250,7 +263,7 @@ def test_hkdf_does_not_expand_beyond_its_limit(p11_module_session: Any) -> None:
             rv = exc.rv
     classify_negative_rv(
         rv,
-        (CKR_ATTRIBUTE_VALUE_INVALID, CKR_KEY_SIZE_RANGE, CKR_TEMPLATE_INCONSISTENT),
+        HKDF_TOO_LONG_RVS,
         label="CKM_HKDF_DERIVE: a key longer than 255 blocks",
         operation="C_DeriveKey",
         mechanism="CKM_HKDF_DERIVE",
