@@ -469,7 +469,7 @@ def _generated_point(
         fail_as(
             "wrong_result",
             kind="crypto",
-            label=label,
+            label=f"ECDH1_DERIVE:{curve} (producer_mechanism=CKM_EC_KEY_PAIR_GEN)",
             operation="C_GetAttributeValue",
             inherit_mechanism=False,
             summary=(
@@ -509,7 +509,9 @@ def _agreed_secret(rs: RawSession, private: int, peer: bytes, curve: str) -> byt
             reason="not_operational",
             inherit_mechanism=False,
         )
-        return None if value is MISSING_ATTRIBUTE else cast(bytes, value)
+        if value is MISSING_ATTRIBUTE:
+            return None
+        return cast(bytes, value)
     finally:
         destroy_quietly(rs.raw, rs.sh, secret)
 
