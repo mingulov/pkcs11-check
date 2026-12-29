@@ -9,8 +9,10 @@ import pytest
 
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.profile_auth import (
+    PROFILE_NO_SESSION,
     PROFILE_USER_SETUP_FAILURE,
     ProfileAuthenticationError,
+    ProfileSessionError,
     attempt_profile_user_login,
     cleanup_profile_session,
     profile_user_measurement,
@@ -24,7 +26,7 @@ from pkcs11_check.fixtures import (
     _record_fixture_cleanup,
 )
 from pkcs11_check.raw.recipes import consume_session_reopen_request
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKR_OK
 
 #: A case of this process could not verify its login. No later one may use up another try.
@@ -89,6 +91,12 @@ def profile_ro_session(
             yielded = True
             yield RawSession(raw, sh, slot_id, bootstrap_call_counts=bootstrap)
     except Exception as exc:
+        if authenticated and opened is None and isinstance(exc, CkrAssertionError):
+            request.node.user_properties.append((PROFILE_NO_SESSION, True))
+            raise ProfileSessionError(
+                "The case got no session: "
+                f"{exc.called or exc.operation or 'a call'} returned {ckr_name(exc.rv)}."
+            ) from None
         if authenticated and not yielded:
             request.config.stash[_LOGIN_FAILED] = True
             request.node.user_properties.append((PROFILE_USER_SETUP_FAILURE, True))

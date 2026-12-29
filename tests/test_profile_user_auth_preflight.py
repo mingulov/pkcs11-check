@@ -396,6 +396,90 @@ def test_a_module_that_never_worked_is_not_initialized_again(monkeypatch, dispos
         with pytest.raises(ProfileAuthenticationError, match="logout"):
             case(breaks=True)
     works[0] = False
-    with pytest.raises(ProfileAuthenticationError, match="could not be verified"):
+    with pytest.raises(ValueError, match="CKR_GENERAL_ERROR"):
         case()
     assert "again" not in calls
+
+
+@pytest.mark.parametrize("disposable", [True, False])
+def test_a_refused_session_is_no_failed_login(monkeypatch, tmp_path, disposable):
+    """No PIN was sent, so the later cases can go on."""
+    raw = _Fake()
+    raw.call_log = {}
+    raw.reset_call_log = raw.reset_used_mechanisms = lambda: None
+    answers = [ck.CKR_SESSION_COUNT, ck.CKR_OK]
+
+    def open_session(*_args, **_kwargs):
+        if (rv := answers.pop(0)) != ck.CKR_OK:
+            raise CkrAssertionError("Unexpected CK_RV", rv=rv, operation="C_OpenSession")
+        return raw, 11, 44, False
+
+    monkeypatch.setattr(_profile_session, "_open_raw_session", open_session)
+    monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
+    config = SimpleNamespace(stash=pytest.Stash())
+    nodes = [SimpleNamespace(user_properties=[]) for _ in range(2)]
+
+    def session(node):
+        return _profile_session.profile_ro_session(
+            None,
+            P11TestConfig(module=Path("nonexistent-inert"), pin="fixture"),
+            authenticated=True,
+            disposable=disposable,
+            fixture_name="fixture",
+            request=SimpleNamespace(node=node, config=config),
+        )
+
+    with pytest.raises(ValueError) as refused, session(nodes[0]):
+        pass
+    assert "C_OpenSession returned CKR_SESSION_COUNT" in str(refused.value)
+    assert "login" not in str(refused.value) and "login" not in raw.calls
+    with session(nodes[1]):
+        pass
+    assert raw.calls.count("login") == 1
+
+    def stops(properties):
+        report = tmp_path / "report.jsonl"
+        rows = [
+            {
+                "$report_type": "TestReport",
+                "when": "setup",
+                "nodeid": f"{_FILE}::{name}",
+                "outcome": outcome,
+                "user_properties": each,
+            }
+            for name, outcome, each in (("test_a", "failed", properties), ("test_b", "passed", []))
+        ]
+        report.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return profile_auth.profile_user_setup_unverified(report, _FILE)
+
+    assert not stops([list(each) for each in nodes[0].user_properties])
+    assert stops([[profile_auth.PROFILE_USER_SETUP_FAILURE, True]]) and stops([])
+
+
+def test_an_error_of_the_module_after_the_login_still_stops(monkeypatch):
+    raw = _Fake()
+    monkeypatch.setattr(
+        _profile_session, "_open_raw_session", lambda *_a, **_k: (raw, 11, 44, False)
+    )
+    monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
+
+    def login(*_args):
+        raise CkrAssertionError("Unexpected CK_RV", rv=ck.CKR_DEVICE_ERROR, operation="C_Login")
+
+    raw.C_Login = login
+    request = SimpleNamespace(
+        node=SimpleNamespace(user_properties=[]), config=SimpleNamespace(stash=pytest.Stash())
+    )
+    with (
+        pytest.raises(ProfileAuthenticationError, match="could not be verified"),
+        _profile_session.profile_ro_session(
+            None,
+            P11TestConfig(module=Path("nonexistent-inert"), pin="fixture"),
+            authenticated=True,
+            disposable=True,
+            fixture_name="fixture",
+            request=request,
+        ),
+    ):
+        pass
+    assert request.node.user_properties == [(profile_auth.PROFILE_USER_SETUP_FAILURE, True)]

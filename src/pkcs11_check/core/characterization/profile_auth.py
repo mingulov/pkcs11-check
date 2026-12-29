@@ -34,12 +34,18 @@ if TYPE_CHECKING:
 
 PROFILE_USER_PYTEST_OPTION = "--p11-profile-user-auth"
 PROFILE_USER_SETUP_FAILURE = "pkcs11_profile_user_setup_failed"
+#: The module refused a call before C_Login, so the case used no try of the PIN.
+PROFILE_NO_SESSION = "pkcs11_profile_no_session"
 _PROFILE_USER: ContextVar[bool] = ContextVar("pkcs11_profile_user", default=False)
 _OWNED_USER: ContextVar[bool] = ContextVar("pkcs11_profile_owned_user", default=False)
 
 
 class ProfileAuthenticationError(ValueError):
     """The dedicated RO authentication or cleanup could not be verified."""
+
+
+class ProfileSessionError(ValueError):
+    """The module refused a call that comes before C_Login."""
 
 
 @contextmanager
@@ -68,7 +74,10 @@ def profile_user_fixture_enabled(config: pytest.Config) -> bool:
 
 
 def profile_user_setup_unverified(path: Path, target: str) -> bool:
-    """Stop when the setup of a case of this worker failed or no valid phase survived."""
+    """Stop when the setup of a case of this worker failed or no valid phase survived.
+
+    A case that got no session did not reach its login, so it does not stop the others.
+    """
     verified: set[str] = set()
     expected = testcases_tail(target)
     whole_file = "::" not in target
@@ -84,7 +93,10 @@ def profile_user_setup_unverified(path: Path, target: str) -> bool:
             ):
                 # A call failure or crash after a valid setup is not itself
                 # an authentication failure. A completed skip is terminal.
-                if case in verified or row.get("outcome") not in ("passed", "skipped"):
+                fine = row.get("outcome") in ("passed", "skipped") or (
+                    [PROFILE_NO_SESSION, True] in (row.get("user_properties") or [])
+                )
+                if case in verified or not fine:
                     return True
                 verified.add(case)
     except OSError:

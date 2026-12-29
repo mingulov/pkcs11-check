@@ -182,7 +182,9 @@ cases then use fresh read-only serial USER sessions; a verified USER state
 is identified in their observations. SO PIN is never used. A refused login
 preflight starts no cases. A failed or unverified setup in an authenticated
 native worker stops later units without assigning them a behavior result, and
-the later cases of the same worker do not try the login again.
+the later cases of the same worker do not try the login again. If the module refuses
+a call before `C_Login`, such as `C_OpenSession`, only that case fails. The error names
+the function and its answer, and the other cases go on.
 On a disposable target, a module that worked before and now cannot open a session is
 initialized again before the login of the next case.
 With `--disposable`, a module that reports the session wrongly (as read/write, as
