@@ -87,6 +87,7 @@ from pkcs11_check.testcases._local_verify import (
     rsa_pkcs15_local,
     rsa_pss_local_recover_mgf,
 )
+from pkcs11_check.testcases._param_fidelity import judge_pss_signature
 from pkcs11_check.testcases._usable_sizes import (
     ML_DSA,
     SIZES,
@@ -168,6 +169,8 @@ class SigningKey(NamedTuple):
     #: Size of a signature in bytes.
     size: int
     check: HostCheck
+    #: The public key, if it is one of RSA and the module told it.
+    rsa_public: rsa.RSAPublicKey | None = None
 
 
 def _host_cannot_tell(_scheme: Scheme, _data: bytes, _signature: bytes) -> None:
@@ -189,36 +192,40 @@ def _told(rs: Any, handle: int, *attributes: int) -> list[bytes] | None:
     return found if len(found) == len(attributes) else None
 
 
-def _rsa_check(rs: Any, handle: int) -> HostCheck:
+def rsa_public_key(rs: Any, handle: int) -> rsa.RSAPublicKey | None:
+    """The public key ``handle`` for this host, or None if the module does not tell it."""
     told = _told(rs, handle, CKA_MODULUS, CKA_PUBLIC_EXPONENT)
     if told is None:
-        return _host_cannot_tell
+        return None
     modulus, exponent = (int.from_bytes(value, "big") for value in told)
     try:
-        public = rsa.RSAPublicNumbers(exponent, modulus).public_key()
+        return rsa.RSAPublicNumbers(exponent, modulus).public_key()
     except ValueError:
-        return _host_cannot_tell
+        return None
 
-    def raw(padded: padding.AsymmetricPadding, data: bytes, signature: bytes) -> bool:
-        try:
-            if isinstance(padded, padding.PKCS1v15):
-                return public.recover_data_from_signature(signature, padded, None) == data
-            public.verify(signature, data, padded, utils.Prehashed(hashes.SHA256()))
-        except (InvalidSignature, ValueError):
-            return False
-        return True
+
+def _rsa_digest(scheme: Scheme) -> hashes.HashAlgorithm:
+    sha512 = scheme.mechanism in (CKM_SHA512_RSA_PKCS, CKM_SHA512_RSA_PKCS_PSS)
+    return hashes.SHA512() if sha512 else hashes.SHA256()
+
+
+def _rsa_check(public: rsa.RSAPublicKey | None) -> HostCheck:
+    if public is None:
+        return _host_cannot_tell
 
     def check(scheme: Scheme, data: bytes, signature: bytes) -> bool | None:
         if scheme.mechanism == CKM_RSA_PKCS:
-            return raw(padding.PKCS1v15(), data, signature)
-        if scheme.mechanism == CKM_RSA_PKCS_PSS:
-            mgf = padding.MGF1(hashes.SHA256())
-            return raw(padding.PSS(mgf, padding.PSS.AUTO), data, signature)
-        sha512 = scheme.mechanism in (CKM_SHA512_RSA_PKCS, CKM_SHA512_RSA_PKCS_PSS)
-        digest: hashes.HashAlgorithm = hashes.SHA512() if sha512 else hashes.SHA256()
+            try:
+                return (
+                    public.recover_data_from_signature(signature, padding.PKCS1v15(), None) == data
+                )
+            except (InvalidSignature, ValueError):
+                return False
+        digest = _rsa_digest(scheme)
         if scheme.mechanism in _PSS:
-            # Another salt or MGF than the asked one is the question of other tests.
-            return rsa_pss_local_recover_mgf(public, data, signature, digest) is not None
+            # `Signer.judge_parameters` looks at the salt and at the hash of MGF1.
+            hashed = utils.Prehashed(digest) if scheme.mechanism == CKM_RSA_PKCS_PSS else digest
+            return rsa_pss_local_recover_mgf(public, data, signature, hashed) is not None
         return rsa_pkcs15_local(public, data, signature, digest)
 
     return check
@@ -360,8 +367,8 @@ def _make_key(rs: Any, family: str, scheme: Scheme) -> SigningKey:
         return _hmac_key(rs, scheme)
     if family in ("RSA_PKCS", "RSA_PSS"):
         public, private = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN, usage=RSAUsage.SIGN)
-        size = rsa_len(public)
-        return SigningKey(private, public, size, _rsa_check(rs, public))
+        told = rsa_public_key(rs, public)
+        return SigningKey(private, public, rsa_len(public), _rsa_check(told), told)
     if family == "ECDSA":
         public, private = gen_nist_keypair_or_xfail(rs, _FOR_VERIFYING, _FOR_SIGNING)
         curve = nist_curve(public)
@@ -511,6 +518,27 @@ class Signer:
                 return
         if not genuine:
             self._wrong(scheme, signature, operation, what, judge)
+
+    def judge_parameters(
+        self, scheme: Scheme, data: bytes, signature: bytes, operation: str, what: str
+    ) -> None:
+        """Judge the salt and the MGF1 of a genuine signature of RSA-PSS.
+
+        Another one than the asked one ends the test as an expected failure, so call this when
+        everything else of the test is judged.
+        """
+        public = self.key(scheme).rsa_public
+        if scheme.mechanism in _PSS and public is not None:
+            judge_pss_signature(
+                public,
+                data,
+                signature,
+                _rsa_digest(scheme),
+                label=f"{scheme.name}: {what}",
+                operation=operation,
+                mechanism=scheme.name,
+                prehashed=scheme.mechanism == CKM_RSA_PKCS_PSS,
+            )
 
     def _host_accepts(
         self, scheme: Scheme, data: bytes, signature: bytes, operation: str, what: str

@@ -162,6 +162,8 @@ class _Token:
         return rv
 
     def C_SignMessageBegin(self, _session: int, _p: Any, _pl: int) -> int:  # noqa: N802
+        if "onemsg" in self.faults and self.active["sign"].messages:
+            return int(CKR_OPERATION_NOT_INITIALIZED)
         self.active["sign"].data = b""
         return int(CKR_OK)
 
@@ -175,6 +177,7 @@ class _Token:
             return int(CKR_OK)
         whole = operation.data
         operation.data = None
+        operation.messages += 1
         return self._put(self._made(operation, whole, changed="wrong" in self.faults), out, length)
 
     def C_MessageSignFinal(self, _session: int) -> int:  # noqa: N802
@@ -379,6 +382,14 @@ _FAULTS = [
     ("vso", 4, "C_VerifySignature", _FORGERY),
     ("vsf", 5, "C_VerifySignatureFinal", _FORGERY),
 ]
+
+
+@pytest.mark.parametrize(("case", "function"), [(0, "C_SignMessage"), (1, "C_SignMessageNext")])
+def test_a_refused_message_does_not_hide_a_wrong_signature_before_it(
+    case: int, function: str
+) -> None:
+    found = _run(_BY_FAMILY[case][0], _Token("wrong", "onemsg"), "ECDSA")
+    assert found == [("wrong_result", function, "fail")]
 
 
 def test_a_module_that_reads_past_a_short_signature_is_found() -> None:

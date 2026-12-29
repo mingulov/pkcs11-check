@@ -14,10 +14,11 @@ from typing import Any
 
 from cryptography.exceptions import InvalidSignature, InvalidTag, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric import padding, rsa, utils
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.testcases._local_verify import rsa_pss_local, rsa_pss_local_recover_mgf
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,7 @@ def recover_pss_salt_len(
     data: bytes,
     sig: bytes,
     mgf_hash: hashes.HashAlgorithm,
-    hash_alg: hashes.HashAlgorithm,
+    hash_alg: hashes.HashAlgorithm | utils.Prehashed,
 ) -> int | None:
     """Return the exact PSS salt length under which *sig* verifies, or None.
 
@@ -118,6 +119,43 @@ def recover_pss_salt_len(
         except InvalidSignature:
             continue
     return None
+
+
+def judge_pss_signature(
+    pub: rsa.RSAPublicKey,
+    data: bytes,
+    sig: bytes,
+    digest: hashes.HashAlgorithm,
+    *,
+    label: str,
+    operation: str,
+    mechanism: str,
+    prehashed: bool = False,
+) -> None:
+    """Judge an RSA-PSS signature that was asked for with MGF1 and a salt of ``digest``.
+
+    A signature that is no RSA-PSS signature of ``data`` is a wrong result, one with another salt
+    or another hash of MGF1 a deviation. ``prehashed``: ``data`` is the digest of the message.
+    """
+    hashed = utils.Prehashed(digest) if prehashed else digest
+    asked = {"mgf": digest.name, "salt": digest.digest_size}
+    if rsa_pss_local(pub, data, sig, hashed, digest, digest.digest_size):
+        return
+    mgf = rsa_pss_local_recover_mgf(pub, data, sig, hashed)
+    salt = None if mgf is None else recover_pss_salt_len(pub, data, sig, mgf, hashed)
+    classify_fidelity(
+        FidelityResult(
+            valid=salt is not None,
+            conforms=False,
+            interpretable=True,
+            requested=asked,
+            actual={"mgf": mgf.name if mgf else None, "salt": salt},
+            detail="parameters of RSA-PSS",
+        ),
+        label=label,
+        operation=operation,
+        mechanism=mechanism,
+    )
 
 
 def build_gcm_fidelity(

@@ -66,7 +66,7 @@ def rsa_pss_local(
     pub: rsa.RSAPublicKey,
     data: bytes,
     sig: bytes,
-    hash_alg: hashes.HashAlgorithm,
+    hash_alg: hashes.HashAlgorithm | utils.Prehashed,
     mgf_hash: hashes.HashAlgorithm,
     salt_len: int,
 ) -> bool:
@@ -129,7 +129,7 @@ def rsa_pss_local_recover_mgf(
     pub: rsa.RSAPublicKey,
     data: bytes,
     sig: bytes,
-    hash_alg: hashes.HashAlgorithm,
+    hash_alg: hashes.HashAlgorithm | utils.Prehashed,
 ) -> hashes.HashAlgorithm | None:
     """Return the MGF1 hash under which *sig* verifies as RSA-PSS (any salt), or None.
 

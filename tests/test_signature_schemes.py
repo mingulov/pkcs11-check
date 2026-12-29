@@ -76,7 +76,7 @@ def test_rsa(monkeypatch: pytest.MonkeyPatch, rsa_key: rsa.RSAPrivateKey) -> Non
         monkeypatch,
         {CKA_MODULUS: numbers.n.to_bytes(256, "big"), CKA_PUBLIC_EXPONENT: b"\x01\x00\x01"},
     )
-    check = schemes._rsa_check(_RS, 1)
+    check = schemes._rsa_check(schemes.rsa_public_key(_RS, 1))
     sha256, sha512 = hashes.SHA256(), hashes.SHA512()
     pkcs = padding.PKCS1v15()
     _judge(check, CKM_SHA256_RSA_PKCS, rsa_key.sign(_DATA, pkcs, sha256))
@@ -151,7 +151,11 @@ def test_a_key_that_is_not_told_leaves_the_question_open(
     _tell(monkeypatch, values)
     scheme = schemes.Scheme(int(CKM_ECDSA_SHA256))
     ecdsa = schemes._ecdsa_check(_RS, 1, _ec_export._NIST_CURVES["secp256r1"])
-    for check in (schemes._rsa_check(_RS, 1), ecdsa, schemes._eddsa_check(_RS, 1)):
+    for check in (
+        schemes._rsa_check(schemes.rsa_public_key(_RS, 1)),
+        ecdsa,
+        schemes._eddsa_check(_RS, 1),
+    ):
         assert check(scheme, _DATA, b"") is None
 
 

@@ -13,14 +13,12 @@ from typing import Any
 import pytest
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding as rsa_padding
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from pkcs11_check.classification import (
     Classification,
-    fail_as,
     raise_strongest,
     record_as,
     xfail_as,
@@ -85,6 +83,7 @@ from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_r
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import rsa_pss_local_any_salt, rsa_pss_local_recover_mgf
 from pkcs11_check.testcases._oaep import oaep_encrypt
+from pkcs11_check.testcases._param_fidelity import judge_pss_signature
 from pkcs11_check.testcases._rsa_export import (
     read_rsa_private_key_or_xfail,
     read_rsa_public_key_or_xfail,
@@ -275,26 +274,15 @@ class TestRSAPSSCrossVerify:
             # Reconstruct public key in cryptography
             crypto_pub = read_rsa_public_key_or_xfail(rs, pub)
 
-            # Verify with cryptography (PSS with SHA-256)
-            try:
-                crypto_pub.verify(
-                    sig,
-                    data,
-                    rsa_padding.PSS(
-                        mgf=rsa_padding.MGF1(hashes.SHA256()),
-                        salt_length=rsa_padding.PSS.AUTO,
-                    ),
-                    hashes.SHA256(),
-                )
-            except Exception as exc:
-                fail_as(
-                    "wrong_result",
-                    kind="crypto",
-                    label="RSA-PSS:cross-verify",
-                    operation="C_Sign",
-                    mechanism="CKM_SHA256_RSA_PKCS_PSS",
-                    summary=f"cryptography failed to verify PKCS#11 RSA-PSS signature: {exc}",
-                )
+            judge_pss_signature(
+                crypto_pub,
+                data,
+                sig,
+                hashes.SHA256(),
+                label="RSA-PSS:cross-verify",
+                operation="C_Sign",
+                mechanism="CKM_SHA256_RSA_PKCS_PSS",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
