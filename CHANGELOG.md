@@ -5,63 +5,17 @@ publication dates. Follow the links for compatibility notes and technical detail
 
 ## [0.5.0] - 2026-12-29
 
-pkcs11-check calls a PKCS#11 module as an application does and shows what works, what is wrong and what is missing. This version adds two big things, **behavior profiles** and **memory guards**, many new tests, and more than 220 merged pull requests with fixes since 0.3.5.
+See what your PKCS#11 module really does, and catch its memory errors.
 
-### Behavior profile: see what a module really does
+- **Behavior profile:** `pkcs11-check profile` tries the mechanisms of your module and shows what is right, wrong or refused. Compare two versions and see only the differences.
+- **Memory guards:** tests now notice when a module writes outside a buffer or changes your data. On Linux they also notice reads outside a buffer.
+- **Many more tests:** post-quantum mechanisms, wrapped and copied keys, data in many parts, several processes.
+- **Fewer false alarms:** many fixes, so that correct modules are not blamed.
+- **Clearer reports:** a failure names the function, the key and the request. PINs are hidden.
+- **Faster runs:** `--workers` uses several tokens at once.
+- **Known failures:** list them with `--expected-failures`, and new ones stand out.
 
-A module lists its mechanisms. The new command `profile` tries them, for each use, and compares the results with independent answers. In one to three minutes for most software modules you see what is right, what is wrong, and what is refused with which return code:
-
-```text
-$ pkcs11-check profile --disposable --module ./my-module.so --slot 0 --run-dir my-module
-
-Pairs of a mechanism and an operation: 206 measured, 180 right by an independent check, 1 right by a weaker check only, 1 wrong, 26 refused or rejected
-Wrong results
-  CKM_AES_CBC CKF_WRAP: 1 wrong, 0 right
-```
-
-- Compare two versions of a module, or two modules, and see only the differences.
-- See which way a module goes where the standard permits more than one, for example the padding of `CKM_AES_KEY_WRAP_PAD`.
-- Compare the profile with the operations that your application needs.
-
-### Memory guards: find memory errors in every test
-
-Calls now run with guards around their buffers, without a special build of the module. A test fails and names the call if the module
-
-- writes beside an output buffer,
-- changes data that it may only read,
-- reports output that it did not write,
-- on Linux, reads beside its input or still uses the data after the call has returned.
-
-```text
-wrote behind argument 4 (CK_BYTE_PTR), which has 32 bytes: byte 1 behind it
-```
-
-### Many more tests
-
-- 337 of 482 mechanism names now have a known answer from another source, 58 more than before. New are ML-KEM, HashML-DSA, HSS and XMSS checks, TLS and password-based keys, and many MACs and ciphers.
-- New kinds of tests: input and output in the same buffer, data in many parts, wrapped and copied keys opened by another implementation, calls in the wrong order, several processes, and what is left after a refused call.
-- Faults that were fixed in other PKCS#11 modules during December 2026 are now tests for every module.
-- `scenario` runs call sequences from XML files in the format of the OASIS PKCS#11 Profiles.
-
-### Fewer false alarms
-
-- A correct module is blamed less often. Tests now accept limits and choices that the standard allows, and tokens that need no login.
-- If a module makes keys only with a label, or only on the token, the tests of its mechanisms ask for them that way and say so.
-- A failure names the function, the key and the request. After a crash the report names the last call and what the module printed, also for a crash in `C_Finalize` or while the module is unloaded.
-
-### Faster runs and easier CI
-
-- `--workers` shares a run across several tokens. `plan-shards` and `merge-shards` share it across CI jobs.
-- `--expected-failures` takes a list of known failures, so that a new one stands out. `compare-results` shows what became better or worse between two runs.
-- `cleanup` lists objects that earlier runs left on a token, and removes them with `--remove`.
-- PINs from your settings are hidden in the reports, also where the module prints them. `psutil` is no longer needed.
-- pkcs11-check itself is now also tested on 32-bit Linux, Alpine Linux (musl), big-endian s390x and Windows on ARM64.
-
-### Before you upgrade
-
-- **Use `--destructive` only with throwaway tokens.** It can change PINs, use up PIN attempts and erase a token.
-- The same module can get more failures than with 0.3.5, because many tests are new or stricter. Look at the first run before you compare it with older ones.
-- Some exit codes and settings changed. The release notes list them.
+**Upgrading:** tests are stricter, so the same module can show new failures. Use `--destructive` only with throwaway tokens.
 
 [Release notes](docs/releases/0.5.0.md)
 
