@@ -47,11 +47,18 @@ from pkcs11_check.raw.types_std import (
     CKK_DES2,
     CKK_DES3,
     CKO_SECRET_KEY,
+    CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CURVE_NOT_SUPPORTED,
+    CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_OPERATION_NOT_VALIDATED,
+    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_SESSION_READ_ONLY,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -92,6 +99,16 @@ IMPORT_STORAGE_SHAPE_REJECTS: tuple[int, ...] = refusal_codes(
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_ATTRIBUTE_READ_ONLY,
+)
+
+#: Clean refusals of an import that are about its type, size, curve or parameter set, or about
+#: the policy of the token. The standard lists CKR_KEY_SIZE_RANGE and CKR_KEY_TYPE_INCONSISTENT
+#: for other functions only, but it has no better code for a size or a type of key that the
+#: token does not have.
+_IMPORT_LIMITS = frozenset(
+    {CKR_KEY_TYPE_INCONSISTENT, CKR_KEY_SIZE_RANGE}
+    | {CKR_CURVE_NOT_SUPPORTED, CKR_DOMAIN_PARAMS_INVALID}
+    | {CKR_PARAMETER_SET_NOT_SUPPORTED, CKR_ACTION_PROHIBITED, CKR_OPERATION_NOT_VALIDATED}
 )
 
 _NO_TOKEN_OBJECTS_HERE: tuple[int, ...] = (CKR_SESSION_READ_ONLY, CKR_TOKEN_WRITE_PROTECTED)
@@ -332,6 +349,15 @@ def _accepts_ordinary_key(
             _learn(rs, forms[0], attrs, index)
             return True
     return False
+
+
+def refuses_import(rv: int) -> bool:
+    """Whether C_CreateObject cleanly refused an object with ``rv``, or does not exist."""
+    return (
+        rv == CKR_FUNCTION_NOT_SUPPORTED
+        or rv in IMPORT_STORAGE_SHAPE_REJECTS
+        or rv in _IMPORT_LIMITS
+    )
 
 
 def _kinds(rs: Any, base: Mapping[Any, Any]) -> tuple[tuple[Any, ...], tuple[Any, ...], int]:

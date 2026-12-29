@@ -833,12 +833,13 @@ def _describe_template(attrs: Mapping[Any, Any]) -> tuple[object, ...]:
 def size_asked(
     function: str, mechanism: int | None, *templates: Mapping[Any, Any] | None
 ) -> SizeAsked | None:
-    """The size of the key that ``templates`` describe, or None if they do not tell it."""
+    """The key that ``templates`` describe, or None if they tell neither its size nor its type."""
     attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
-    bits, key_type = _announced_bits(attrs), attrs.get(CKA_KEY_TYPE)
-    if bits is None:
+    bits, given = _announced_bits(attrs), attrs.get(CKA_KEY_TYPE)
+    key_type = given if isinstance(given, int) else None
+    if bits is None and (mechanism is not None or key_type is None):
         return None
-    return SizeAsked(function, mechanism, key_type if isinstance(key_type, int) else None, bits)
+    return SizeAsked(function, mechanism, key_type, bits)
 
 
 def _announced_bits(attrs: Mapping[int, object]) -> int | None:

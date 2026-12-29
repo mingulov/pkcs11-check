@@ -705,12 +705,12 @@ def _session_of(item: pytest.Item) -> Any:
         return None  # the verdict of the test stays, and the tests of sessions judge this
 
 
-def _size_never_offered(item: pytest.Item, asked: Any, named: str | None) -> str | None:
-    """Why the token of ``item`` never offered a key of the size ``asked``, or None."""
-    from pkcs11_check.testcases._announced_sizes import never_offered
+def _size_never_offered(item: pytest.Item, asked: Any, named: str | None, rv: int) -> str | None:
+    """Why the token of ``item``, which said ``rv``, never offered the key ``asked``, or None."""
+    from pkcs11_check.testcases._announced_sizes import why_never_offered
 
     session = _session_of(item)
-    return None if session is None else never_offered(session, asked, named)
+    return None if session is None else why_never_offered(session, rv, asked, named)
 
 
 def _skip_refused_write(report: Any, call: pytest.CallInfo[Any]) -> None:
@@ -906,7 +906,7 @@ def _judge_unjudged_refusal(item: pytest.Item, report: Any, call: pytest.CallInf
         excinfo.value,
         lambda mechanism: _token_offers(item, mechanism),
         lambda mechanism, flag: _token_has_flag(item, mechanism, flag),
-        lambda asked, named: _size_never_offered(item, asked, named),
+        lambda asked, named, rv: _size_never_offered(item, asked, named, rv),
     )
     if verdict is None:
         record_called_invalid(excinfo.value)
@@ -956,8 +956,8 @@ def _skip_size_never_offered(item: pytest.Item, report: Any, call: pytest.CallIn
     from pkcs11_check import classification
     from pkcs11_check.testcases._unjudged_refusal import refused_size_never_offered
 
-    def never_offered(asked: Any, named: str | None) -> str | None:
-        return _size_never_offered(item, asked, named)
+    def never_offered(asked: Any, named: str | None, rv: int) -> str | None:
+        return _size_never_offered(item, asked, named, rv)
 
     ended_by = getattr(getattr(call, "excinfo", None), "value", None)
     own = getattr(ended_by, "_pkcs11_check_classification", None)

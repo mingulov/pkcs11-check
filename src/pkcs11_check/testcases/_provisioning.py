@@ -133,12 +133,12 @@ from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._import_negotiation import (
     RefusedImportError,
     create_object_negotiated,
+    refuses_import,
 )
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._unjudged_refusal import (
     MissingCall,
     missing_call,
-    refuses_import,
     skip_missing,
 )
 

@@ -61,8 +61,8 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
-from pkcs11_check.testcases._import_negotiation import create_object_negotiated
-from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal, refuses_import
+from pkcs11_check.testcases._import_negotiation import create_object_negotiated, refuses_import
+from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 
 _KEYGEN = {
     int(key_type): int(mechanism)

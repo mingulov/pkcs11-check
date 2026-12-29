@@ -102,14 +102,15 @@ class Work(NamedTuple):
 
 
 class SizeAsked(NamedTuple):
-    """The size of the key that a call was to make or to use."""
+    """The size and type of the key that a call was to make or to use."""
 
     function: str
     #: None for an import, which names no mechanism.
     mechanism: int | None
     #: The type of an imported key. For any other call the mechanism tells it.
     key_type: int | None
-    bits: int
+    #: None for an imported key of a known type if the template does not tell its size.
+    bits: int | None
 
 
 class CkrAssertionError(AssertionError):
