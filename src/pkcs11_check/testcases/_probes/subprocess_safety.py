@@ -121,26 +121,30 @@ def _pin_bytes() -> bytes | None:
     return pin.encode() if pin is not None else None
 
 
+def _step(what: str, rv: int) -> None:
+    """Tell the parent the code of one call. It judges them in this order."""
+    print(f"STEP:{what}:0x{int(rv):08x}", flush=True)
+
+
 def _post_finalize_get_slot_list(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """C_GetSlotList after C_Finalize must not crash."""
     raw = ctx.raw
-    raw.C_Initialize(None)
+    _step("C_Initialize", raw.C_Initialize(None))
     get_slot_ids(raw)
-    raw.C_Finalize(None)
-    try:
-        count = CK_ULONG(0)
-        raw.C_GetSlotList(1, None, byref(count))
-        print("OK: returned after finalize")
-    except Exception as e:  # noqa: BLE001 - crash-safety: a survivable post-finalize error is the finding, not a swallow
-        print(f"OK: raised {type(e).__name__}")
+    _step("C_Finalize", raw.C_Finalize(None))
+    # An exception is a crash that Windows told to ctypes. It ends this child, and the parent
+    # sees it. ckr/test_ckr_universal.py judges the code that a module gives here.
+    count = CK_ULONG(0)
+    _step("C_GetSlotList", raw.C_GetSlotList(1, None, byref(count)))
+    print("OK: returned after finalize")
 
 
 def _reinitialize_after_finalize(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """C_Initialize after C_Finalize must work."""
     raw = ctx.raw
-    raw.C_Initialize(None)
-    raw.C_Finalize(None)
-    raw.C_Initialize(None)
+    _step("C_Initialize", raw.C_Initialize(None))
+    _step("C_Finalize", raw.C_Finalize(None))
+    _step("the second C_Initialize", raw.C_Initialize(None))
     slots = get_slot_ids(raw)
     print(f"OK: reinit, {len(slots)} slots")
     raw.C_Finalize(None)

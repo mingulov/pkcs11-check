@@ -37,6 +37,7 @@ from pkcs11_check.testcases._operability import (
     classify_kat_clean_error,
     probe_operability,
     refused_control,
+    refused_staging,
     xfail_vacuous_reject,
 )
 from pkcs11_check.testcases.conftest import (
@@ -97,9 +98,7 @@ def _canonical_aead_probe(rs: Any, mech_name: str, direction: str) -> Operabilit
         try:
             key = _import_aes_key(rs, PROBE_KEY, encrypt=True, decrypt=True)
         except CkrAssertionError as exc:
-            return OperabilityResult(
-                Operability.INCONCLUSIVE, f"canonical {mech_name} key import failed: {exc}"
-            )
+            return refused_staging(exc, f"canonical {mech_name} key import")
         try:
             if direction == "encrypt":
                 overhead = 16 if mech_name == "AES_GCM" else 0

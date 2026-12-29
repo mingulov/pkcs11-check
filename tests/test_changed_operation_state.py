@@ -94,6 +94,8 @@ class Module:
         if not good and self.fault == "":
             return self.code
         self.damaged = self.damaged or not good
+        if self.fault == "forgets":
+            given = given[:8] + bytes(32)
         self.data[session] = given[8:-32]
         return 0
 
@@ -134,6 +136,8 @@ def _outcome(monkeypatch: pytest.MonkeyPatch) -> str:
         ("", UNDEFINED, "fail"),
         # The changed state is taken, and gives another digest.
         ("no check", 0, "pass"),
+        # The state came back unchanged, and the digest is wrong.
+        ("forgets", 0, "fail"),
         ("late code", int(ck.CKR_FUNCTION_FAILED), "pass"),
         ("long", 0, "fail"),
         ("writes behind", 0, "fail"),

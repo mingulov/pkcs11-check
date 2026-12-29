@@ -101,6 +101,22 @@ def test_module_key_handle_invalid_returns_none(monkeypatch: pytest.MonkeyPatch)
     assert get_records() == []
 
 
+@pytest.mark.parametrize("may_be_wrong", [False, True])
+def test_a_lost_key_is_not_a_module_that_cannot_verify(
+    monkeypatch: pytest.MonkeyPatch, may_be_wrong: bool
+) -> None:
+    """The module made the key and must still have it. The good signature does not excuse that."""
+    clear()
+    lost = _ckr(CKR_KEY_HANDLE_INVALID)
+    lost.wanted_ok = True
+    lost.lost_a_key()
+    lost.may_be_wrong = may_be_wrong  # nobody knew that the signature is right: now it is known
+    _patch_verify_single(monkeypatch, lost)
+    with pytest.raises(Failed):
+        _call(lambda: True)
+    assert (get_records()[-1].reason, get_records()[-1].outcome) == ("self_contradiction", "fail")
+
+
 # (e) module raises OPERATION_ACTIVE -> routes through judge_refused_genuine
 # (NOT a bare re-raise of CkrAssertionError). Asserted via spy + xfail outcome.
 def test_module_operation_active_routes_to_policy(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -102,10 +102,18 @@ def _sign_eddsa(rs: Any, priv: int, data: bytes) -> bytes:
     return _sign_eddsa_params(rs, priv, data, mech_simple(CKM_EDDSA))
 
 
-def _sign_of_length(rs: Any, priv: int, size: int) -> bytes:
+def _sign_of_length(rs: Any, priv: int, size: int, signature_length: int) -> None:
     """Sign ``size`` bytes. A module may have a limit on that."""
-    return large_request(
-        lambda length: _sign_eddsa(rs, priv, b"a" * length), size, "C_Sign", mechanism=CKM_EDDSA
+
+    def check(signature: bytes, _size: int) -> None:
+        assert len(signature) == signature_length
+
+    large_request(
+        lambda length: _sign_eddsa(rs, priv, b"a" * length),
+        size,
+        "C_Sign",
+        mechanism=CKM_EDDSA,
+        check=check,
     )
 
 
@@ -296,7 +304,7 @@ class TestEdDSASignVerify:
         rs = p11_raw_session
         _, priv = ed25519_keypair
         for size in (0, 1, 1000):
-            assert len(_sign_of_length(rs, priv, size)) == 64
+            _sign_of_length(rs, priv, size, 64)
 
     def test_different_data_different_signatures(
         self, p11_raw_session: Any, ed25519_keypair: tuple[int, int]
@@ -478,7 +486,7 @@ class TestEd448:
         rs = p11_raw_session
         _, priv = ed448_keypair
         for size in (0, 1, 1000):
-            assert len(_sign_of_length(rs, priv, size)) == 114
+            _sign_of_length(rs, priv, size, 114)
 
 
 # ---------------------------------------------------------------------------

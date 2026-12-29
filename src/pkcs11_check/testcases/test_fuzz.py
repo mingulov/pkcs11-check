@@ -144,6 +144,7 @@ def _digest_or_xfail(rs: Any, mechanism: Any, mechanism_name: str, data: bytes) 
             len(data),
             "C_Digest",
             mechanism=mechanism,
+            check=lambda digest, size: require_digest(digest, data[:size], mechanism),
         )
     except AssertionError as exc:
         xfail_if_known_ckr(

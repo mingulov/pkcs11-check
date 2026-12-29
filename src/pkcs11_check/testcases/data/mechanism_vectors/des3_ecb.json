@@ -8,7 +8,7 @@
       "id": "des3_ecb_192_2blocks",
       "type": "positive",
       "key_bits": 192,
-      "key_hex": "96dea09d832e4609742ccd800a8958caecdb70730c27d8b1",
+      "key_hex": "97dfa19d832f4608752ccd800b8958cbecda70730d26d9b0",
       "params": {},
       "plaintext_hex": "0cb1c9965ea202b0dce66d08a2185ad8",
       "ciphertext_hex": "2bc46d1df3349c3baa1505b8603995cc"

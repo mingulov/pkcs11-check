@@ -103,7 +103,12 @@ def test_public_mac_known_answer(
                 output_size_hint=length,
             )
         except CkrAssertionError as exc:
-            if not obs.refusal_if_measured(int(exc.rv), exc.operation or "C_SignInit", facts=facts):
+            if not obs.refusal_after_steps(
+                int(exc.rv),
+                exc.operation or "C_SignInit",
+                facts=facts,
+                wrong_before=mask != (1 << index) - 1,
+            ):
                 raise
             return
         if actual == expected[:length]:

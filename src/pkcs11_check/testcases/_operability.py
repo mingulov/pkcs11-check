@@ -31,7 +31,8 @@ operation per (mechanism, direction) per process and reuse the verdict:
 - ``INCONCLUSIVE``    the canonical op could not be staged (key import or
                       parameter packing failed). No mechanism evidence (the
                       import path may be broken, see triage H6) -> fall back
-                      to the legacy param-shape rules.
+                      to the legacy param-shape rules. An undefined CK_RV of
+                      that call is WRONG_OUTPUT too (``refused_staging``).
 
 Non-CKR exceptions from the probe or the vector are harness bugs and always
 propagate. See the classification model's positive-op row.
@@ -90,6 +91,16 @@ def refused_control(exc: CkrAssertionError, what: str) -> OperabilityResult:
         f"{what} rejected: {exc}",
         called_invalid=calls_data_invalid(exc),
     )
+
+
+def refused_staging(exc: CkrAssertionError, what: str) -> OperabilityResult:
+    """The result if the module refused a call that only prepares the control, as for its key.
+
+    That says nothing about the mechanism, unless nobody defined the code.
+    """
+    if is_undefined_ckr(exc.rv):
+        return refused_control(exc, what)
+    return OperabilityResult(Operability.INCONCLUSIVE, f"{what} failed: {exc}")
 
 
 # Request-shape rejects that remain xfail material when the probe is

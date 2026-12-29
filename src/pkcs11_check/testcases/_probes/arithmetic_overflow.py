@@ -46,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_RSA_PKCS_PSS_PARAMS,
     CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
     CKA_APPLICATION,
     CKA_CLASS,
     CKA_DECAPSULATE,
@@ -676,7 +677,7 @@ def _run_template_count_overflow_valid_handles(ctx: ProbeContext, extra: dict[st
 
     if op == "C_GetAttributeValue":
         try:
-            out_class = CK_ULONG(0)
+            out_class = CK_ULONG(CK_UNAVAILABLE_INFORMATION)
             attr = CK_ATTRIBUTE()
             attr.type = CKA_CLASS
             attr.pValue = ctypes.cast(ctypes.pointer(out_class), ctypes.c_void_p)
@@ -694,6 +695,7 @@ def _run_template_count_overflow_valid_handles(ctx: ProbeContext, extra: dict[st
             note_large_request("C_GetAttributeValue")
             rv = raw.C_GetAttributeValue(sh, base_object, tmpl, count)
             print(f"rv={int(rv)}")
+            print(f"class_of_the_object={out_class.value}")
         finally:
             destroy_quietly(raw, sh, base_object)
 

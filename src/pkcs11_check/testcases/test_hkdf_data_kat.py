@@ -16,6 +16,7 @@ from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DERIVE,
+    CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_SENSITIVE,
     CKA_TOKEN,
@@ -370,7 +371,12 @@ class _DataRun:
         derived = 0
         try:
             try:
-                attrs = {CKA_DERIVE: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
+                attrs = {
+                    CKA_DERIVE: True,
+                    CKA_TOKEN: False,
+                    CKA_SENSITIVE: False,
+                    CKA_EXTRACTABLE: True,
+                }
                 if self.case is None:
                     base_key = import_secret_key_negotiated(
                         rs,

@@ -44,7 +44,8 @@ class TestGetMechanismInfoErrors:
         """Query info for non-existent mechanism -> CKR_MECHANISM_INVALID."""
         rs = p11_raw_session
         info = CK_MECHANISM_INFO()
-        rv = rs.raw.C_GetMechanismInfo(rs.slot_id, 0xDEADBEEF, byref(info))
+        unassigned = 0x7EADBEEF  # below the numbers of the vendors
+        rv = rs.raw.C_GetMechanismInfo(rs.slot_id, unassigned, byref(info))
         classify_negative_rv(
             rv,
             (CKR_MECHANISM_INVALID,),

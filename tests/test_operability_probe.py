@@ -18,6 +18,7 @@ which error code a vector run happened to return.
 from __future__ import annotations
 
 import hashlib
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,11 +27,16 @@ from pkcs11_check.classification import get_records
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKG_MGF1_SHA1,
+    CKG_MGF1_SHA256,
+    CKM_RSA_PKCS_PSS,
+    CKM_SHA256,
     CKM_SHA512_224,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases import _aes_operability as aes
+from pkcs11_check.testcases import _rsa_pss_operability as pss
 from pkcs11_check.testcases._operability import (
     Operability,
     OperabilityResult,
@@ -38,6 +44,9 @@ from pkcs11_check.testcases._operability import (
     probe_operability,
     reset_operability_cache,
 )
+from pkcs11_check.testcases.acvp import test_acvp_rsa
+from pkcs11_check.testcases.acvp.aes import base_runner_aead, test_gcm, test_wrap, test_xts
+from pkcs11_check.testcases.wycheproof import test_wycheproof_chacha as chacha
 from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_oaep as oaep
 
 
@@ -418,3 +427,62 @@ def test_missing_host_hash_does_not_make_negative_reject_vacuous(
 
     assert calls == 1
     assert get_records() == []
+
+
+_MAKES_THE_KEY = {
+    "AES-GCM": (base_runner_aead, "_import_aes_key"),
+    "AES-CCM": (base_runner_aead, "_import_aes_key"),
+    "AES-GCM-SIV": (test_gcm, "_import_aes_key"),
+    "AES-KW": (test_wrap, "_import_aes_key"),
+    "AES-XTS": (test_xts, "import_secret_key"),
+    "RSA": (test_acvp_rsa, "import_rsa_public_key_negotiated"),
+    "ChaCha20": (chacha, "import_secret_key_negotiated"),
+    "XTS, short": (aes, "import_secret_key_negotiated"),
+    "KW, unwrap": (aes, "import_secret_key_negotiated"),
+    "PSS": (pss, "gen_rsa_keypair"),
+    "PSS of a digest": (pss, "gen_rsa_keypair"),
+}
+
+
+def _control_without_a_key(name: str, rv: int, monkeypatch: pytest.MonkeyPatch) -> Any:
+    def refuse(*_args: Any, **_kwargs: Any) -> int:
+        raise _ckr(rv)
+
+    module, function = _MAKES_THE_KEY[name]
+    monkeypatch.setattr(module, function, refuse)
+    monkeypatch.setattr(module, "destroy_quietly", lambda *_args: None)
+    data: dict[str, Any] = {"key": bytes(16), "iv": bytes(12), "test_passed": True}
+    monkeypatch.setattr(test_gcm, "_GCM_SIV_DECRYPT_VECTORS", [("one", data)])
+    signature = {"mech_name": "SHA256_RSA_PKCS", "expected_pass": True, "n": bytes(256), "e": b"3"}
+    monkeypatch.setattr(test_acvp_rsa, "_PKCS15_VER", [("one", signature)])
+    monkeypatch.setattr(chacha, "_CHACHA_CANONICAL_VECTOR", {"key": "00" * 32})
+    rs: Any = SimpleNamespace(raw=None, sh=1, has_mechanism=lambda _name: True)
+    sha256, mgf = int(CKM_SHA256), int(CKG_MGF1_SHA256)
+    return {
+        "AES-GCM": lambda: base_runner_aead._aead_operability(rs, "AES_GCM", "encrypt"),
+        "AES-CCM": lambda: base_runner_aead._aead_operability(rs, "AES_CCM", "decrypt"),
+        "AES-GCM-SIV": lambda: test_gcm._gcm_siv_operability(rs),
+        "AES-KW": lambda: test_wrap._wrap_operability(rs, "AES_KEY_WRAP", "encrypt"),
+        "AES-XTS": lambda: test_xts._canonical_xts_probe(rs, "encrypt"),
+        "RSA": lambda: test_acvp_rsa._pkcs15_sigver_operability(rs, "SHA256_RSA_PKCS", 2048),
+        "ChaCha20": lambda: chacha._chacha_decrypt_operability(rs),
+        "XTS, short": lambda: aes.xts_encrypt_operability(rs),
+        "KW, unwrap": lambda: aes.kw_unwrap_operability(rs),
+        "PSS": lambda: pss.pss_combo_operability(rs, int(CKM_RSA_PKCS_PSS), sha256, mgf, 32),
+        "PSS of a digest": lambda: pss.pss_raw_operability(rs, sha256, mgf, 32, "SHA-256"),
+    }[name]()
+
+
+@pytest.mark.parametrize("name", _MAKES_THE_KEY)
+def test_an_undefined_code_for_the_key_of_a_control_is_a_fault(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused key says nothing about the mechanism. An undefined code is no refusal."""
+    refused = _control_without_a_key(name, int(CKR_GENERAL_ERROR), monkeypatch)
+    expected = "NOT_OPERATIONAL" if name == "AES-GCM-SIV" else "INCONCLUSIVE"
+    assert refused.status is Operability[expected]
+    reset_operability_cache()
+    wrong = _control_without_a_key(name, 0x1234, monkeypatch)
+    assert wrong.status is Operability.WRONG_OUTPUT and "undefined" in wrong.detail
+    with pytest.raises(pytest.fail.Exception):
+        classify_kat_clean_error(_ckr(CKR_MECHANISM_PARAM_INVALID), result=wrong, label="a vector")

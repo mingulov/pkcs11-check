@@ -186,10 +186,7 @@ def _gcm_siv_operability(rs: Any) -> OperabilityResult:
             try:
                 key = _import_aes_key(rs, canonical["key"], decrypt=True)
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.NOT_OPERATIONAL,
-                    f"canonical AES-GCM-SIV key import rejected: {exc}",
-                )
+                return refused_control(exc, "canonical AES-GCM-SIV key import")
             try:
                 plaintext = decrypt_single(
                     rs.raw,

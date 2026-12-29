@@ -32,6 +32,7 @@ from pkcs11_check.testcases._operability import (
     classify_kat_clean_error,
     probe_operability,
     refused_control,
+    refused_staging,
 )
 from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_acvp_vectors
 from pkcs11_check.testcases.conftest import assert_correct, import_secret_key_negotiated
@@ -75,9 +76,7 @@ def _canonical_xts_probe(rs: Any, direction: str) -> OperabilityResult:
                 },
             )
         except CkrAssertionError as exc:
-            return OperabilityResult(
-                Operability.INCONCLUSIVE, f"canonical AES_XTS key import failed: {exc}"
-            )
+            return refused_staging(exc, "canonical AES_XTS key import")
         mech = mech_bytes(CKM_AES_XTS, PROBE_XTS_TWEAK)
         try:
             if direction == "encrypt":

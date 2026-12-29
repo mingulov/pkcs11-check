@@ -778,14 +778,14 @@ def test_des_family_fixed_mac_mechanisms_have_half_block_kat_vectors() -> None:
         int(CKM_DES_MAC): (
             "des_mac.json",
             "CKM_DES_MAC",
-            "ae7a5bff9a66ccd4",
+            "ae7a5bfe9b67cdd5",
             "6614a40c7202bad0",
             "795b284f",
         ),
         int(CKM_DES3_MAC): (
             "des3_mac.json",
             "CKM_DES3_MAC",
-            "96dea09d832e4609742ccd800a8958caecdb70730c27d8b1",
+            "97dfa19d832f4608752ccd800b8958cbecda70730d26d9b0",
             "0cb1c9965ea202b0",
             "2bc46d1d",
         ),
@@ -948,7 +948,7 @@ def test_des3_cmac_mechanisms_have_kat_vectors() -> None:
         for vec in vectors:
             assert vec["type"] == "positive"
             assert vec["mechanism_name"] == mechanism_name
-            assert vec["key_hex"] == "96dea09d832e4609742ccd800a8958caecdb70730c27d8b1"
+            assert vec["key_hex"] == "97dfa19d832f4608752ccd800b8958cbecda70730d26d9b0"
             assert vec["input_hex"] == "0546f43bf28360e17bdeb5648f3ab9ab94424219eca9da"
             assert vec["mac_hex"] == expected_mac
             assert len(bytes.fromhex(vec["mac_hex"])) == 8

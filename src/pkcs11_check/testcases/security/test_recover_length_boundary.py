@@ -54,10 +54,10 @@ def _parse_output_value(output: str, prefix: str) -> int:
 
 
 def _skip_if_recover_init_not_supported(rs: Any, stdout: str, flag: int) -> None:
-    """Skip when the child probe hit CKR_FUNCTION_NOT_SUPPORTED at C_SignRecoverInit /
-    C_VerifyRecoverInit (see _probes/recover_length.py -- capability absence unless
-    the token sets the flag) before racing into assert_subprocess_no_crash, which only recognizes
-    SETUP_XFAIL and would otherwise treat the missing CKR: line as a harness error.
+    """Skip if C_SignRecoverInit or C_VerifyRecoverInit is not supported in the child.
+
+    Capability absence unless the token sets the flag (see _probes/recover_length.py). To call
+    after `assert_subprocess_no_crash`: a crash counts also after such an answer.
     """
     for line in stdout.splitlines():
         if line.startswith("SKIP:"):
@@ -95,13 +95,13 @@ class TestRecoverInputLengthBoundary:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_SIGN_RECOVER)
         assert_subprocess_no_crash(
             result.returncode,
             result.stdout,
             result.stderr,
             context=f"C_SignRecover(ulDataLen={data_len:#x})",
         )
+        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_SIGN_RECOVER)
         rv = _parse_output_value(result.stdout, "CKR:")
         classify_negative_rv(
             rv,
@@ -135,13 +135,13 @@ class TestRecoverInputLengthBoundary:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_VERIFY_RECOVER)
         assert_subprocess_no_crash(
             result.returncode,
             result.stdout,
             result.stderr,
             context=f"C_VerifyRecover(ulSignatureLen={sig_len:#x})",
         )
+        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_VERIFY_RECOVER)
         rv = _parse_output_value(result.stdout, "CKR:")
         classify_negative_rv(
             rv,
@@ -185,7 +185,6 @@ class TestRecoverOutputLengthBoundary:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_VERIFY_RECOVER)
         # The probe prints what it sent, 2^32 more than the length of its modulus.
         sent = re.search(r"^INFLATED_LEN:(0x[0-9a-f]+)$", result.stdout, re.MULTILINE)
         inflated = sent[1] if sent else "2^32 and more"
@@ -195,6 +194,7 @@ class TestRecoverOutputLengthBoundary:
             result.stderr,
             context=f"C_VerifyRecover(*pulDataLen={inflated})",
         )
+        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_VERIFY_RECOVER)
         rv = _parse_output_value(result.stdout, "CKR:")
         classify_negative_rv(
             rv,
@@ -241,7 +241,6 @@ class TestRecoverOutputLengthBoundary:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_VERIFY_RECOVER)
         if handle_child_provider_finding(
             result.returncode,
             result.stdout,
@@ -259,6 +258,7 @@ class TestRecoverOutputLengthBoundary:
             result.stderr,
             context="C_VerifyRecover one-byte output buffer guard",
         )
+        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_VERIFY_RECOVER)
         rv = _parse_output_value(result.stdout, "CKR:")
         if rv == CKR_BUFFER_TOO_SMALL:
             needed = _parse_output_value(result.stdout, "NEEDED:")
@@ -321,7 +321,6 @@ class TestRecoverOutputLengthBoundary:
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
-        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_SIGN_RECOVER)
         if handle_child_provider_finding(
             result.returncode,
             result.stdout,
@@ -339,6 +338,7 @@ class TestRecoverOutputLengthBoundary:
             result.stderr,
             context="C_SignRecover one-byte output buffer guard",
         )
+        _skip_if_recover_init_not_supported(rs, result.stdout, CKF_SIGN_RECOVER)
         rv = _parse_output_value(result.stdout, "CKR:")
         if rv == CKR_BUFFER_TOO_SMALL:
             needed = _parse_output_value(result.stdout, "NEEDED:")
