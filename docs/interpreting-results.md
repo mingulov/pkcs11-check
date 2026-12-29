@@ -180,6 +180,15 @@ A use that the flags of `C_GetMechanismInfo` do not offer is not in this bucket.
 
 A key size outside the range of `C_GetMechanismInfo` is not in this bucket either. If a token announces `CKM_SHA256_RSA_PKCS` for 2048 to 2048 bits and refuses a key of 3072 bits, for example with `CKR_KEY_SIZE_RANGE`, the test is a skip that names the range. For an EC key the size is that of the curve. An import names no mechanism: then it is the one that the test names, or no mechanism for such keys may announce the size. A refused size within the range stays an expected failure.
 
+The same goes for two more things that a token does not offer:
+
+- a type of key. If a token lists no mechanism for DSA keys and cleanly refuses to import one, the test is a skip that names the type.
+- a key derivation function of `CKM_ECDH1_DERIVE` other than `CKD_NULL`, if the token refuses it with `CKR_MECHANISM_PARAM_INVALID`. The standard says that the supported values of a parameter vary from token to token. Any other code stays an expected failure.
+
+## Nonce length of ChaCha20-Poly1305 in bytes
+
+PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bits. Many modules count bytes and refuse 96. The tests ask with bits first. After a refusal they ask with bytes and stay with the unit that works, so the cipher itself is tested. The deviation is one expected failure of `test_length_of_the_nonce_counts_bits`, and each test that used bytes has a note.
+
 **Read the reasoned buckets, not the raw xfail total:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 
 ## Notes that name a client
