@@ -27,7 +27,10 @@ from pkcs11_check.testcases.characterization_disposable._message_ops import (
     SignatureForm,
     SignatureShape,
 )
-from pkcs11_check.testcases.characterization_disposable.probe_verify import public_vector
+from pkcs11_check.testcases.characterization_disposable.probe_verify import (
+    public_vector,
+    with_either_point,
+)
 
 
 @dataclass(frozen=True)
@@ -130,21 +133,20 @@ def test_eddsa_call_forms(
     if not sign:
         signature = bytes.fromhex(row["signature_hex"])
         assert len(signature) == width
-        form.verify_checked(
-            disposable_objects,
+        with_either_point(
             obs,
-            partial(
-                import_ec_public_key,
+            lambda value: import_ec_public_key(
                 s.raw,
                 s.sh,
                 ec_params=ec_params,
-                ec_point=bytes.fromhex(row["public_hex"]),
+                ec_point=value,
                 key_type=int(ck.CKK_EC_EDWARDS),
                 attrs=_VERIFY,
             ),
-            packed,
-            parts,
-            signature,
+            bytes.fromhex(row["public_hex"]),
+            lambda shown, create: form.verify_checked(
+                disposable_objects, shown, create, packed, parts, signature
+            ),
         )
         return
 

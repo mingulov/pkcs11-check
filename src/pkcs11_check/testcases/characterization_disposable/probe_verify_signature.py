@@ -42,7 +42,10 @@ from pkcs11_check.testcases.characterization_disposable.probe_pq_vectors import 
     _KEYS,
     load_positive_vector,
 )
-from pkcs11_check.testcases.characterization_disposable.probe_verify import public_vector
+from pkcs11_check.testcases.characterization_disposable.probe_verify import (
+    public_vector,
+    with_either_point,
+)
 
 _VECTORS = {
     "hmac": (ck.CKM_SHA256_HMAC, "hmac-sha256-short"),
@@ -64,6 +67,8 @@ class _VerificationInput:
     packed: PackedMechanism
     create: Callable[[], int]
     parameters: PublicFields
+    #: The public key of an Edwards curve, and how to import it in one of its forms.
+    point: tuple[bytes, Callable[[bytes], int]] | None = None
 
 
 def _mac_input(s: RawSession, vector_id: str) -> _VerificationInput:
@@ -95,6 +100,7 @@ def _classical_input(s: RawSession, mechanism: ck.CKM, vector_id: str) -> _Verif
     params: PublicFields
     create: Callable[[], int]
     packed = mech_simple(mechanism)
+    edwards_point = None
     if mechanism in (ck.CKM_SHA256_RSA_PKCS, ck.CKM_SHA256_RSA_PKCS_PSS):
         create = partial(
             import_rsa_public_key,
@@ -120,15 +126,19 @@ def _classical_input(s: RawSession, mechanism: ck.CKM, vector_id: str) -> _Verif
     else:
         edwards = mechanism == ck.CKM_EDDSA
         point = bytes.fromhex(row["public_hex"])
-        create = partial(
-            import_ec_public_key,
-            s.raw,
-            s.sh,
-            ec_params=encode_named_curve_parameters("Ed25519" if edwards else "P-256"),
-            ec_point=point if edwards else der_wrap_eddsa_public_key(point),
-            key_type=int(ck.CKK_EC_EDWARDS if edwards else ck.CKK_EC),
-            attrs=_VERIFY,
-        )
+
+        def create_point(value: bytes) -> int:
+            return import_ec_public_key(
+                s.raw,
+                s.sh,
+                ec_params=encode_named_curve_parameters("Ed25519" if edwards else "P-256"),
+                ec_point=value,
+                key_type=int(ck.CKK_EC_EDWARDS if edwards else ck.CKK_EC),
+                attrs=_VERIFY,
+            )
+
+        create = partial(create_point, point if edwards else der_wrap_eddsa_public_key(point))
+        edwards_point = (point, create_point) if edwards else None
         params = {
             "key_type": "CKK_EC_EDWARDS" if edwards else "CKK_EC",
             "key_bits": 255 if edwards else 256,
@@ -143,6 +153,7 @@ def _classical_input(s: RawSession, mechanism: ck.CKM, vector_id: str) -> _Verif
         packed,
         create,
         params,
+        edwards_point,
     )
 
 
@@ -217,6 +228,14 @@ def test_public_verify_signature_forms(
         record_property,
         call_shape=shape,
     )
-    form.verify_checked(
-        disposable_objects, obs, vector.create, vector.packed, parts, vector.signature
-    )
+
+    def verify(shown: CryptoObservation, create: Callable[[], int]) -> None:
+        form.verify_checked(
+            disposable_objects, shown, create, vector.packed, parts, vector.signature
+        )
+
+    if vector.point is None:
+        verify(obs, vector.create)
+    else:
+        point, create_point = vector.point
+        with_either_point(obs, create_point, point, verify)

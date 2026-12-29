@@ -455,6 +455,8 @@ def test_rfc8032_verify_keeps_public_fixture_context_and_provider_message(
             assert int.from_bytes(fields[ck.CKA_KEY_TYPE], sys.byteorder) == ck.CKK_EC_EDWARDS
             assert ck.CKA_VALUE not in fields
             assert fields[ck.CKA_EC_PARAMS] == curve_name
+            if fields[ck.CKA_EC_POINT][:2] == bytes([4, width]):
+                return ck.CKR_ATTRIBUTE_VALUE_INVALID  # Not in the DER form.
             self.public = fields[ck.CKA_EC_POINT]
             assert len(self.public) == width
             out._obj.value = 19
@@ -500,7 +502,7 @@ def test_rfc8032_verify_keeps_public_fixture_context_and_provider_message(
         ),
         (
             "verify-refused",
-            ["create", "init", "verify", "destroy"],
+            ["create", "init", "verify", "create", "destroy"],
             ck.CKR_SIGNATURE_INVALID,
             "C_Verify",
         ),
