@@ -49,6 +49,7 @@ from pkcs11_check.testcases.mechanism_helpers import (
     gen_keypair_for_mech,
     gen_symmetric_key,
     needs_domain_params,
+    skip_if_judged_with_the_generator,
 )
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.keygen]
@@ -223,6 +224,7 @@ class TestKeyAttributes:
             pytest.skip(f"{entry.mech_name}: domain parameter generation -- skipped")
         if needs_domain_params(config):
             pytest.skip(f"{entry.mech_name}: requires domain parameters -- skipped")
+        skip_if_judged_with_the_generator(rs, entry, config)
 
         if config.is_keypair:
             pub, priv = gen_keypair_for_mech(rs, entry, config)

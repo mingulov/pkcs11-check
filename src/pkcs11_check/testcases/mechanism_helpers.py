@@ -904,6 +904,20 @@ def _generates_own_key(entry: MechEntry, config: MechConfig) -> bool:
     return not config.expected_flags or bool(config.expected_flags & CKF_GENERATE)
 
 
+def skip_if_judged_with_the_generator(rs: Any, entry: MechEntry, config: MechConfig) -> None:
+    """Skip a property of generated keys for a mechanism that generates none.
+
+    A module may set a generate flag for a mechanism such as CKM_ECDSA. The key then comes from
+    the generator of the registry, and one fault of that would count for each such mechanism.
+    """
+    import pytest
+
+    maker = config.keygen_mech
+    if maker is None or _generates_own_key(entry, config) or not _session_has_mechanism(rs, maker):
+        return
+    pytest.skip(f"{entry.mech_name}: its keys come from {ckm_name(maker)}, which has a case here")
+
+
 def gen_symmetric_key(
     rs: Any,
     entry: MechEntry,
