@@ -363,8 +363,9 @@ class Keys(KeptKeys):
             except CkrAssertionError as exc:
                 if exc.rv == CKR_OPERATION_NOT_INITIALIZED or exc.operation != use.function:
                     raise  # it contradicts the start, or was not started
-                claim_refusal_passes(exc, self.rs, probe_key=use.name)
-                pytest.skip(f"the token does not allow {use.name} with a key of this test")
+                asked = f"{use.function} {ckm_name(mechanism)}"
+                claim_refusal_passes(exc, self.rs, probe_key=asked)
+                pytest.skip(f"the token does not allow {asked} with a key of this test")
             return ("works",)  # no number: what is kept as one is a handle to destroy
 
         self._once(f"{use.name}, which has to work first", works)
