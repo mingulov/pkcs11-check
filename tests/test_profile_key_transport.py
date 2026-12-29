@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pkcs11_check.core.characterization.observation import valid_observation
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
 
@@ -44,6 +45,7 @@ class Module:
         self.handles = {}
         self.calls = []
         self.mode = mode
+        self.answers = []  # what C_UnwrapKey says, one for each call
 
     def available_function_names(self):
         names = {
@@ -134,8 +136,11 @@ class Module:
         self._parameter(packed)
         if self.mode == "refusal":
             return ck.CKR_WRAPPED_KEY_INVALID
-        if self.form != self.variant and bytes(data[:n]) != _wrapped(self.form, _TARGET):
-            return ck.CKR_GENERAL_ERROR
+        if self.answers:
+            if (rv := self.answers.pop(0)) != ck.CKR_OK:
+                return rv
+        elif self.form != self.variant and bytes(data[:n]) != _wrapped(self.form, _TARGET):
+            return ck.CKR_WRAPPED_KEY_INVALID
         assert bytes(data[:n]) == _wrapped(self.form, _TARGET)
         fields = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in ptr[:count]}
         assert ck.CKA_VALUE not in fields
@@ -182,6 +187,10 @@ class Module:
 
 
 def _measure(raw):
+    return _measure_all(raw)[-1]
+
+
+def _measure_all(raw, records=None):
     assert find_spec(_PROBE) is not None, "Missing dedicated key transport probe"
     from pkcs11_check.testcases.characterization_disposable import probe_key_transport as p
 
@@ -192,7 +201,7 @@ def _measure(raw):
         has_mechanism=lambda _: True,
     )
     objects = OwnedObjects(session)
-    records = []
+    records = [] if records is None else records
     try:
         try:
             p.test_aes_transport_direction(
@@ -207,13 +216,14 @@ def _measure(raw):
         if tag == "pkcs11_characterization_v2":
             assert valid_observation(item), item
             assert _TARGET.hex() not in repr(item)
-    if raw.direction == "unwrap" and len(records) == 2:
+    rejected = [item for _, item in records if item.get("behavior") == "rejected"]
+    if raw.direction == "unwrap" and len(records) == 2 and not rejected:
         assert records[0][1]["operation"] == "C_UnwrapKey" and records[0][1]["ckr"] == ck.CKR_OK
         assert records[1][1]["operation"] == "C_Encrypt"
         assert records[1][1]["parameters"]["input_form"] == (
             f"C_UnwrapKey.{_VARIANTS[raw.variant]}"
         )
-    return records[-1]
+    return records
 
 
 @pytest.mark.parametrize(
@@ -276,6 +286,31 @@ def test_unwrap_that_refuses_every_reading_reports_the_first_answer():
     assert raw.calls == ["create", "unwrap", "unwrap", "unwrap", ("destroy", 19)]
     assert item["operation"] == "C_UnwrapKey" and item["ckr"] == ck.CKR_WRAPPED_KEY_INVALID
     assert item["parameters"]["mode"] == "pad"
+
+
+def test_unwrap_keeps_an_unexpected_answer_to_one_of_the_readings():
+    """The next reading can work, but the answer to the one before must not get lost."""
+    raw = Module("pad", "unwrap", form="pkcs7-16")
+    raw.answers = [ck.CKR_WRAPPED_KEY_INVALID, ck.CKR_DEVICE_ERROR, ck.CKR_OK]
+    unexpected, unwrapped, used = [item for _, item in _measure_all(raw)]
+    assert (unexpected["operation"], unexpected["ckr"]) == ("C_UnwrapKey", ck.CKR_DEVICE_ERROR)
+    assert unexpected["behavior"] == "rejected"
+    assert unexpected["parameters"]["mode"] == "pad-rfc5649"
+    assert unwrapped["ckr"] == ck.CKR_OK
+    assert used["oracle"]["comparison"] == "match"
+
+
+def test_unwrap_that_no_reading_works_for_fails_with_the_unexpected_answer():
+    """A clean refusal of the first reading does not hide what the module said to the next."""
+    raw = Module("pad", "unwrap")
+    raw.answers = [ck.CKR_WRAPPED_KEY_INVALID, ck.CKR_DEVICE_ERROR, 0x1234]
+    records = []
+    with pytest.raises(CkrAssertionError) as failed:
+        _measure_all(raw, records)
+    assert failed.value.rv == ck.CKR_DEVICE_ERROR
+    (_, other), (name, error) = records
+    assert other["ckr"] == 0x1234 and other["parameters"]["mode"] == "pad-pkcs7-16"
+    assert name == "pkcs11_profile_error_v1" and error["ckr"] == ck.CKR_DEVICE_ERROR
 
 
 def test_other_mechanisms_have_one_reading_only():

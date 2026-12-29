@@ -154,6 +154,19 @@ def disposable_objects(
         objects.close()
 
 
+def refusal_kind(rv: int, stage: str, extra_rejections: tuple[int, ...] = ()) -> Behavior | None:
+    """What a clean refusal with ``rv`` is called; None if the answer is no such refusal."""
+    rejections = _IMPORT_REJECTIONS if stage in _TEMPLATE_STAGES else _OP_REJECTIONS
+    if stage == "C_Decrypt":
+        rejections = rejections | {
+            int(CKR_ENCRYPTED_DATA_INVALID),
+            int(CKR_ENCRYPTED_DATA_LEN_RANGE),
+        }
+    if rv in _REFUSALS:
+        return "refused"
+    return "rejected" if rv in rejections or rv in extra_rejections else None
+
+
 @dataclass
 class CryptoObservation:
     operation: str
@@ -205,18 +218,8 @@ class CryptoObservation:
         error_context: PublicFields | None = None,
     ) -> bool:
         is_import = stage == "C_CreateObject"
-        rejections = _IMPORT_REJECTIONS if stage in _TEMPLATE_STAGES else _OP_REJECTIONS
-        if stage == "C_Decrypt":
-            rejections = rejections | {
-                int(CKR_ENCRYPTED_DATA_INVALID),
-                int(CKR_ENCRYPTED_DATA_LEN_RANGE),
-            }
-        behavior: Behavior
-        if rv in _REFUSALS:
-            behavior = "refused"
-        elif rv in rejections or rv in extra_rejections:
-            behavior = "rejected"
-        else:
+        behavior = refusal_kind(rv, stage, extra_rejections)
+        if behavior is None:
             record_error(
                 self.record_property,
                 stage if is_import else self.operation,
@@ -253,6 +256,19 @@ class CryptoObservation:
             comparison=comparison,
         )
         return True
+
+    def keep_answer(self, rv: int, stage: str) -> None:
+        """Record an answer to one of several forms of the input, whatever code it is."""
+        emit(
+            self.record_property,
+            operation=self.operation,
+            mechanism=self.mechanism,
+            parameters=self.parameters,
+            context=self.context(stage),
+            ckr=rv,
+            behavior=refusal_kind(rv, stage) or "rejected",
+            oracle_id=self.oracle_id,
+        )
 
     def effect_error(self, exc: CkrAssertionError, stage: str, completed: int) -> None:
         """Attach an effect refusal or keep the successful prefix beside an error."""
