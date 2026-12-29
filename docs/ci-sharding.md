@@ -805,8 +805,9 @@ tail only.
 - The plan binds the module SHA-256, corpus receipt, product tree,
   and the full node roster; a merge against a different plan than
   the workers executed refuses.
-- Merge output aliasing a shard dir or the plan dir is refused, as
-  is publishing over a populated non-bundle directory.
+- Merge output aliasing a shard dir or the plan dir is refused. A merge
+  with `--plan` replaces the whole output folder, so it takes only a new or
+  empty folder, or one that holds nothing but an earlier planned merge.
 
 ## Examples
 

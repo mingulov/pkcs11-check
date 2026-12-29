@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from pkcs11_check.core import artifact_bundle, merge
 from pkcs11_check.core import shard_execution as se
 from tests._plain_cli_runner import PlainCliRunner
 from tests.test_shard_execution import _plan
@@ -723,6 +725,48 @@ def test_shard_plan_merge_nonbundle_output_refused(tmp_path: Path) -> None:
     assert result.exit_code == 2, result.output
     assert (out / "keep.txt").read_text(encoding="utf-8") == "precious\n"
     assert not (out / "results.json").exists()
+
+
+def test_every_file_of_a_planned_merge_is_known_to_the_next_one() -> None:
+    """A new output file would make a second merge refuse the folder of the first."""
+    core = Path(merge.__file__).parent
+    names = set()
+    for source in ("merge.py", "vector_checks.py", "vector_receipts.py", "vector_costs.py"):
+        text = (core / source).read_text(encoding="utf-8")
+        names |= set(re.findall(r'(?:staging|output_dir) / "([^"]+)"', text))
+        for constant in re.findall(r"staging / ([A-Z_]+)\b", text):
+            names |= set(re.findall(rf'^{constant} = "([^"]+)"', text, re.MULTILINE))
+    assert {"results.json", "vector-checks.json"} <= names
+    assert names - {"plan.json"} <= artifact_bundle._FILES
+
+
+@pytest.mark.parametrize(
+    ("results", "other", "why"),
+    [
+        ('{"totals": "another project"}', None, "not the result of an earlier planned merge"),
+        ("not JSON", None, "not the result of an earlier planned merge"),
+        ('{"shards": {"plan": {}}}', "notes.txt", "notes.txt"),
+        ('{"shards": {"plan": {}}}', "history/old.json", "history"),
+    ],
+)
+def test_a_planned_merge_replaces_only_its_own_files(
+    tmp_path: Path, results: str, other: str | None, why: str
+) -> None:
+    """The name results.json is common, so it does not show whose folder that is."""
+    plan, plan_file = _plan_file(tmp_path)
+    shards = [str(_planned_shard(tmp_path, plan, n)) for n in (0, 1)]
+    out = tmp_path / "merged"
+    out.mkdir()
+    (out / "results.json").write_text(results, encoding="utf-8")
+    if other is not None:
+        (out / other).parent.mkdir(exist_ok=True)
+        (out / other).write_text("precious", encoding="utf-8")
+    result = _merge_cli(["--plan", str(plan_file), *shards, "--output", str(out)])
+    assert result.exit_code == 2, result.output
+    assert why in " ".join(result.output.split())
+    assert (out / "results.json").read_text(encoding="utf-8") == results
+    if other is not None:
+        assert (out / other).read_text(encoding="utf-8") == "precious"
 
 
 def test_shard_plan_merge_duplicate_resource_refused(tmp_path: Path) -> None:
