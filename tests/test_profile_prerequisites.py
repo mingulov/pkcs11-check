@@ -161,8 +161,10 @@ def test_unclassified_ckr_is_a_literal_failed_call_without_ordinary_verdict(tmp_
     assert diagnostic["mechanism_id"] == int(CKM_AES_GCM)
     failed = _report(tmp_path, values, "failed")
     assert failed["collection"] == "failed" and failed["measurement_error"] == diagnostic
-    for status in ("passed", "skipped"):
-        assert not _report(tmp_path, values, status).get("measurement_error")
+    # The common rules skip a test after some answers, such as CKR_TOKEN_WRITE_PROTECTED.
+    skipped = _report(tmp_path, values, "skipped")
+    assert skipped["collection"] == "failed" and skipped["measurement_error"] == diagnostic
+    assert not _report(tmp_path, values, "passed").get("measurement_error")
     assert not _report(tmp_path, values, "failed", setup=values).get("measurement_error")
     for extra in ({"payload": "secret"}, {"ckr": True}, {"stage": "invalid"}, {"ckr": 0}):
         assert not _report(tmp_path, [[tag, {**diagnostic, **extra}]], "failed").get(
