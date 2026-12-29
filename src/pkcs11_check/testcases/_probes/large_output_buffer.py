@@ -9,6 +9,8 @@ first and then with untouched memory of 64 MiB, declared with its real size.
   TARGET_RV:0x%08x  -- the answer to the call with the large buffer
   LENGTH:<small>/<large> -- the length that the module gave with each buffer
   SAME:0|1          -- whether both results are the same (always 1 for a randomized one)
+  RESULT:<hex>      -- the result with the small buffer, if this computer can check it
+  EC_POINT:<hex>, SIGNATURE:<hex> -- the public key, and each signature that it must verify
   BEHIND:<n>        -- how many bytes behind the result are not zero any more
   PAGES:<n>/<all>   -- how many pages of the buffer are in memory now, if the host tells it
   SECONDS:<small>/<large> -- the shortest of up to three calls with each buffer
@@ -36,6 +38,7 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_ULONG,
+    CKA_EC_POINT,
     CKA_LABEL,
     CKM_ECDSA,
     CKM_SHA256,
@@ -45,10 +48,13 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes._emit import emit_setup_refused
 from pkcs11_check.testcases._probes.ckr_raw_buffer import labelled_object
+from pkcs11_check.testcases._probes.operation_state_uaf import _read_public
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 LARGE = 64 << 20
+DIGESTED = b"large output buffer"
+SIGNED = bytes(range(1, 33))
 _SMALL = 1024
 _ROUNDS = 3
 #: A module on another machine may send the whole buffer: one such call is enough then.
@@ -83,7 +89,7 @@ def _output(call: Callable[[Any, Any], int]) -> Call:
 
 def _digest(ctx: ProbeContext) -> tuple[str, Call, list[int], bool]:
     raw, sh = ctx.raw, ctx.sh
-    mechanism, data = mech_simple(CKM_SHA256), to_ubyte_buf(b"large output buffer")
+    mechanism, data = mech_simple(CKM_SHA256), to_ubyte_buf(DIGESTED)
 
     def call(out: Any, length: Any) -> int:
         _started("C_DigestInit", raw.C_DigestInit(sh, mechanism.byref()))
@@ -99,8 +105,10 @@ def _sign(ctx: ProbeContext, *, rsa: bool) -> tuple[str, Call, list[int], bool]:
         keys = gen_rsa_keypair(raw, sh, 2048, usage=RSAUsage.SIGN)
     else:
         keys = gen_ec_keypair(raw, sh, encode_named_curve_parameters("secp256r1"))
+        point = _read_public(raw, sh, keys[0], CKA_EC_POINT)
+        print("EC_POINT:" + ("" if point is None else point[0].hex()))
     mechanism = mech_simple(CKM_SHA256_RSA_PKCS if rsa else CKM_ECDSA)
-    data = to_ubyte_buf(bytes(range(1, 33)))
+    data = to_ubyte_buf(SIGNED)
 
     def call(out: Any, length: Any) -> int:
         _started("C_SignInit", raw.C_SignInit(sh, mechanism.byref(), keys[1]))
@@ -200,6 +208,10 @@ def measure(which: str, ctx: ProbeContext) -> None:
             small_seconds.append(time.perf_counter() - begun)
             _started(function, rv)
             result = bytes(room[: min(small_length, _SMALL)])
+            if not same_each_time:
+                print(f"SIGNATURE:{result.hex()}")
+        if which == "digest":
+            print(f"RESULT:{result.hex()}")
 
         for number in range(_ROUNDS):
             memory = _untouched()
@@ -209,8 +221,11 @@ def measure(which: str, ctx: ProbeContext) -> None:
             begun = time.perf_counter()
             rv, length = call(view, LARGE)
             large_seconds.append(time.perf_counter() - begun)
-            if number and rv == CKR_OK:
-                continue  # judged after the first call
+            same = not same_each_time or memory[: len(result)] == result
+            if rv == CKR_OK and not same_each_time:
+                print(f"SIGNATURE:{memory[: min(length, _SMALL)].hex()}")
+            if number and rv == CKR_OK and same and length == small_length:
+                continue  # as with the first call
             print(f"TARGET_RV:0x{rv:08x}", flush=True)
             if rv != CKR_OK:
                 return
@@ -218,10 +233,9 @@ def measure(which: str, ctx: ProbeContext) -> None:
             pages = _pages_in_memory(ctypes.addressof(view), LARGE)
             if pages is not None:
                 print(f"PAGES:{pages}/{LARGE // mmap.PAGESIZE}")
-            same = not same_each_time or memory[: len(result)] == result
             print(f"SAME:{int(same)}")
             print(f"BEHIND:{_not_zero_behind(memory, min(length, LARGE))}", flush=True)
-            if large_seconds[0] > _SLOW_CALL_SECONDS:
+            if number or large_seconds[0] > _SLOW_CALL_SECONDS:
                 break
         print(f"SECONDS:{min(small_seconds):.6f}/{min(large_seconds):.6f}")
     except _RefusedError:

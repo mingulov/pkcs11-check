@@ -8,6 +8,8 @@ import hashlib
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.compliance import clear_notes, get_notes
@@ -135,6 +137,8 @@ def test_the_refusal_of_everything_is_told(capsys: pytest.CaptureFixture[str]) -
 # --- Much too large -------------------------------------------------------------------------
 
 CLEARS, WRITES_BEHIND, WRONG_LENGTH, OTHER, LIMIT = "clears", "behind", "length", "other", "limit"
+#: The second large call goes wrong; and every call, also with a small buffer.
+LATER, ALWAYS = "later", "always"
 
 
 class Digests(Module):
@@ -157,7 +161,9 @@ class Digests(Module):
             ctypes.memset(out, 0, declared)
         if fault == WRITES_BEHIND:
             ctypes.memset(ctypes.addressof(out.contents) + 5000, 7, 100)
-        ctypes.memmove(out, bytes(32) if fault == OTHER else result, 32)
+        wrong = fault == OTHER or self.fault == ALWAYS
+        wrong = wrong or (fault == LATER and self.large_calls == 2)
+        ctypes.memmove(out, bytes(32) if wrong else result, 32)
         length._obj.value = declared if fault == WRONG_LENGTH else 32
         return 0
 
@@ -176,10 +182,43 @@ def _judge_large(module: Any, which: str, capsys: pytest.CaptureFixture[str]) ->
 @pytest.mark.parametrize(
     ("fault", "wanted"),
     [("", "pass"), (CLEARS, "pass"), (WRITES_BEHIND, "pass"), (WRONG_LENGTH, "fail")]
-    + [(OTHER, "fail"), (LIMIT, "fail")],
+    + [(OTHER, "fail"), (LIMIT, "fail"), (LATER, "fail"), (ALWAYS, "fail")],
 )
 def test_a_buffer_of_64_mib(capsys: pytest.CaptureFixture[str], fault: str, wanted: str) -> None:
     assert _judge_large(Digests(fault), "digest", capsys) == wanted
+
+
+class Signatures(Module):
+    """ECDSA with a new nonce each time. ``fault``: zeros in the large buffer."""
+
+    key = ec.generate_private_key(ec.SECP256R1())
+
+    def C_GenerateKeyPair(self, *args: Any) -> int:
+        point = self.key.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+        )
+        rv = super().C_GenerateKeyPair(*args)
+        self.objects[args[-2]._obj.value][int(ck.CKA_EC_POINT)] = b"\x04\x41" + point
+        return rv
+
+    def C_SignInit(self, *_args: Any) -> int:
+        return 0
+
+    def C_Sign(self, _s: int, data: Any, size: int, out: Any, length: Any) -> int:
+        digest = utils.Prehashed(hashes.SHA256())
+        der = self.key.sign(ctypes.string_at(data, size), ec.ECDSA(digest))
+        signature = b"".join(n.to_bytes(32) for n in utils.decode_dss_signature(der))
+        zeros = self.fault == OTHER and length._obj.value > 1 << 20
+        ctypes.memmove(out, bytes(64) if zeros else signature, 64)
+        length._obj.value = 64
+        return 0
+
+
+@pytest.mark.parametrize(("fault", "wanted"), [("", "pass"), (OTHER, "fail")])
+def test_each_signature_is_verified(
+    capsys: pytest.CaptureFixture[str], fault: str, wanted: str
+) -> None:
+    assert _judge_large(Signatures(fault), "sign_ec", capsys) == wanted
 
 
 @pytest.mark.parametrize(("slow_from", "calls"), [(-1.0, 1), (1e9, 3)])

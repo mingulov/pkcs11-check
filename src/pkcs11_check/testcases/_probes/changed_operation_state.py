@@ -248,8 +248,9 @@ def _main(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         _accepted(restore.function, restore.rv)
         return
     fitting("C_DigestFinal", _ROOM, restore.length)
-    if result != hashlib.sha256(FIRST + SECOND).digest():
-        print("SETUP_XFAIL:the unchanged state gives a wrong digest", flush=True)
+    right = hashlib.sha256(FIRST + SECOND).digest()
+    if result != right:
+        print(f"UNCHANGED:{result.hex()}:{right.hex()}", flush=True)
         return
     print(f"STATE:{len(state)}", flush=True)
     found = addresses(state, ranges)
