@@ -20,7 +20,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import known_state
-from .rv import CkrAssertionError, last_call, refusal_name
+from .rv import NO_REASON_RVS, CkrAssertionError, is_undefined_ckr, last_call, refusal_name
 from .types_std import (
     CK_ATTRIBUTE,
     CK_BBOOL,
@@ -114,7 +114,8 @@ def log_in(raw: Any, session: int, key: int, send: Callable[..., int] | None = N
 
     If the token refuses the login, the operation gets its answer: it refuses that too.
     CKR_OPERATION_NOT_INITIALIZED is not about the PIN: the token sees no operation, as it may
-    happen with those of the message API only.
+    happen with those of the message API only. An error of the module itself, or a code that is
+    not defined, goes on record at once: the operation may succeed all the same.
     """
     slot = _slot(session)
     pin = None if slot is None or key not in known_state.wants_login else _pins.get(slot)
@@ -125,6 +126,26 @@ def log_in(raw: Any, session: int, key: int, send: Callable[..., int] | None = N
     if rv not in (CKR_OK, CKR_OPERATION_NOT_INITIALIZED):
         _pins.pop(slot, None)
         _refused[slot] = int(rv)
+        if _is_a_fault(rv):
+            _record("not_operational", rv, "for the use of a key")
+
+
+def _is_a_fault(rv: int) -> bool:
+    return rv in NO_REASON_RVS or is_undefined_ckr(rv)
+
+
+def _record(reason: str, rv: int, what: str) -> None:
+    from pkcs11_check.classification import record_as
+
+    record_as(
+        reason,
+        kind="lifecycle",
+        label="C_Login(CKU_CONTEXT_SPECIFIC)",
+        operation="C_Login",
+        inherit_mechanism=False,
+        actual=int(rv),
+        summary=f"C_Login(CKU_CONTEXT_SPECIFIC) returned {refusal_name(rv)} {what}",
+    )
 
 
 def _tell_the_login(refused: CkrAssertionError, session: int) -> None:
@@ -138,21 +159,32 @@ def with_login[**P, T](use: Callable[P, T]) -> Callable[P, T]:
     """For a recipe ``use(raw, session, key, ...)`` that calls `log_in` after its C_*Init.
 
     If the token refuses the operation because the key wants a login, it runs again. If it
-    refused that login too, the error of the operation says so: its own code does not.
+    refused that login too, the error of the operation says so: its own code does not. An
+    operation that works after a refused login is on record: one of the two answers is wrong.
     """
+
+    def compared(session: int, *args: P.args, **kwargs: P.kwargs) -> T:
+        slot = _slot(session)
+        before = slot in _refused
+        result = use(*args, **kwargs)
+        if slot is not None and slot in _refused and not before:
+            if not _is_a_fault(_refused[slot]):
+                what = "for a key that wants this login, but then the operation succeeded"
+                _record("self_contradiction", _refused[slot], what)
+        return result
 
     @functools.wraps(use)
     def again(*args: P.args, **kwargs: P.kwargs) -> T:
+        given: dict[str, Any] = dict(zip(("raw", "session", "key"), args, strict=False))
+        given |= kwargs
         try:
-            return use(*args, **kwargs)
+            return compared(given["session"], *args, **kwargs)
         except CkrAssertionError as exc:
-            given: dict[str, Any] = dict(zip(("raw", "session", "key"), args, strict=False))
-            given |= kwargs
             if not wanted(given["raw"], given["session"], given["key"], exc.rv):
                 _tell_the_login(exc, given["session"])
                 raise
         try:
-            return use(*args, **kwargs)
+            return compared(given["session"], *args, **kwargs)
         except CkrAssertionError as exc:
             _tell_the_login(exc, given["session"])
             raise
