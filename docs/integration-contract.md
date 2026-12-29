@@ -680,7 +680,9 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   `skipped` now. A test that passes now is in it only if the report log of the current run is
   usable. It does not change the verdict.
 - `newly_xfailed`: present only when not empty. `[{target, number, baseline}]`: tests that are
-  `xfailed` now and were `skipped` or absent in the baseline; `baseline` is `skipped` or null.
+  `xfailed` now and were `skipped` or absent in the baseline, also those of a file that only the
+  current run has; `baseline` is `skipped` or null. A moved file whose cases could not be
+  compared is left out.
   It does not change the verdict.
 - `missing_tests`: present only when not empty. `[{target, number, baseline}]`: tests without
   a result now, in a file that both runs have: renamed, removed or not run. They do not fire

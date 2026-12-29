@@ -863,6 +863,11 @@ def follow_moved_files(
         _names_after_the_move(moved, rename),
     )
     mapped = _with_case_changes(mapped, baseline, current, moved, rename)
+    # A file that moved is not new, also if nothing more is known about its tests.
+    unknown = {name for file in files if file.problems for name in (file.old, file.new)}
+    first = mapped.cases.newly_xfailed
+    first = tuple(change for change in first if change.name.partition("::")[0] not in unknown)
+    mapped = replace(mapped, cases=replace(mapped.cases, newly_xfailed=first))
     comparison = replace(
         mapped,
         has_regressions=mapped.has_regressions

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from pkcs11_check.core.moved_tests import shipped_moved_tests
 from tests.test_compare_lost_passes import _ALL_PASS, _FILE, _compare, _run
 
 _NAME = "test_digest.py::test_a"
@@ -69,3 +70,28 @@ def test_equal_runs_have_neither_list(tmp_path: Path) -> None:
     )
     assert not {"no_longer_failing", "newly_xfailed"} & report.keys()
     assert "XFAILED" not in text
+
+
+def test_the_xfailed_tests_of_a_new_file_are_named(tmp_path: Path) -> None:
+    new = "src/pkcs11_check/testcases/test_new.py"
+    tests = {"test_a": "xfailed", "test_b": "passed", "test_c": "skipped"}
+    base = _run(tmp_path / "a", {_FILE: _ALL_PASS})
+    curr = _run(tmp_path / "b", {_FILE: _ALL_PASS, new: tests})
+    code, report, text = _compare(base, curr)
+    assert code == 0
+    assert report["added"] == ["test_new.py"]
+    assert report["newly_xfailed"] == [
+        {"target": "test_new.py::test_a", "number": 1, "baseline": None}
+    ]
+    assert "XFAILED NOW, SKIPPED OR ABSENT BEFORE (1):\n  test_new.py::test_a\n" in text
+
+
+@pytest.mark.parametrize("log", [True, False], ids=["cases-known", "cases-unknown"])
+def test_a_moved_file_is_no_new_one(tmp_path: Path, log: bool) -> None:
+    old, new = next(iter(shipped_moved_tests().files.items()))
+    tests = {"test_a": "xfailed", "test_b": "passed"}
+    base = _run(tmp_path / "a", {f"src/pkcs11_check/{old}": tests}, log=log)
+    curr = _run(tmp_path / "b", {f"src/pkcs11_check/{new}": tests}, log=log)
+    _, report, _ = _compare(base, curr)
+    assert report["moved_files"][0]["cases"] == ("same" if log else "unknown")
+    assert "newly_xfailed" not in report

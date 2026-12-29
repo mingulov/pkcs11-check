@@ -393,6 +393,9 @@ def compare_cases(
         ):
             found.extend(more)
     pairs = [(base.files[name], curr.files[name]) for name in counted]
+    # A file that the baseline does not have: each of its tests was absent.
+    nothing = _File(passed_named=True)
+    added = [(nothing, file) for name, file in curr.files.items() if name not in base.files]
     if len(counted) < len(common):
         for side in (base, curr):
             side.problem = side.problem or "the results have files without test counts"
@@ -445,7 +448,7 @@ def compare_cases(
             if side.not_proven
         },
         no_longer_failing=tuple(change for pair in pairs for change in _better(*pair)),
-        newly_xfailed=tuple(change for pair in pairs for change in _first_xfails(*pair)),
+        newly_xfailed=tuple(change for pair in (*pairs, *added) for change in _first_xfails(*pair)),
         fewer_by_number=tuple(
             CaseChange(name, "", "", fewer)
             for name in by_number
