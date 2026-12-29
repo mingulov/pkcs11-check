@@ -29,6 +29,14 @@ def _fixed_bytes(n: int, seed: int = 42) -> bytes:
     return result[:n]
 
 
+def _des_key(n: int, seed: int) -> bytes:
+    """A DES key: each byte has an odd number of ones, as PKCS#11 v3.2, 6.18.3 asks.
+
+    The lowest bit of a byte is only its parity, so the results do not depend on it.
+    """
+    return bytes(b if b.bit_count() % 2 else b ^ 1 for b in _fixed_bytes(n, seed))
+
+
 def generate_aes_ecb() -> dict:
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -262,7 +270,7 @@ def generate_des3_ecb() -> dict:
     from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
     from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-    key = _fixed_bytes(24, seed=1800)  # 24-byte (3-key) Triple-DES key
+    key = _des_key(24, seed=1800)  # 24-byte (3-key) Triple-DES key
     plaintext = _fixed_bytes(16, seed=1900)  # 2 DES blocks (8 bytes each)
     cipher = Cipher(TripleDES(key), modes.ECB())
     enc = cipher.encryptor()
@@ -291,7 +299,7 @@ def generate_des3_cbc() -> dict:
     from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
     from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-    key = _fixed_bytes(24, seed=2000)  # 24-byte (3-key) Triple-DES key
+    key = _des_key(24, seed=2000)  # 24-byte (3-key) Triple-DES key
     iv = _fixed_bytes(8, seed=2100)  # 8-byte DES IV
     plaintext = _fixed_bytes(16, seed=2200)  # 2 DES blocks
     cipher = Cipher(TripleDES(key), modes.CBC(iv))
@@ -321,7 +329,7 @@ def generate_des3_cbc_pad() -> dict:
     """3DES-CBC-PAD vector via cryptography plus PKCS#7 padding."""
     from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
 
-    key = _fixed_bytes(24, seed=2000)
+    key = _des_key(24, seed=2000)
     iv = _fixed_bytes(8, seed=2100)
     plaintext = _fixed_bytes(15, seed=2200)
     source = (
@@ -355,7 +363,7 @@ def generate_des3_mac_general() -> dict:
     from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
     from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-    key = _fixed_bytes(24, seed=1800)
+    key = _des_key(24, seed=1800)
     plaintext = _fixed_bytes(8, seed=1900)
     cipher = Cipher(TripleDES(key), modes.ECB())
     enc = cipher.encryptor()
@@ -391,7 +399,7 @@ def generate_des3_mac() -> dict[str, object]:
     from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
     from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-    key = _fixed_bytes(24, seed=1800)
+    key = _des_key(24, seed=1800)
     plaintext = _fixed_bytes(8, seed=1900)
     cipher = Cipher(TripleDES(key), modes.ECB())
     enc = cipher.encryptor()
@@ -428,7 +436,7 @@ def _des3_cmac_material() -> tuple[bytes, bytes, bytes]:
     from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
     from cryptography.hazmat.primitives.cmac import CMAC
 
-    key = _fixed_bytes(24, seed=1800)
+    key = _des_key(24, seed=1800)
     data = _fixed_bytes(23, seed=1950)
     cmac = CMAC(TripleDES(key))
     cmac.update(data)
@@ -1901,7 +1909,7 @@ def generate_des_ecb() -> dict:
     from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
     from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-    key8 = _fixed_bytes(8, seed=8000)  # 8-byte DES key
+    key8 = _des_key(8, seed=8000)  # 8-byte DES key
     key24 = key8 * 3  # K1=K2=K3 → equivalent to single DES
     pt = _fixed_bytes(16, seed=8100)  # 2 DES blocks (8 bytes each)
     cipher = Cipher(TripleDES(key24), modes.ECB())
@@ -1939,7 +1947,7 @@ def generate_des_cbc() -> dict:
     from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
     from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-    key8 = _fixed_bytes(8, seed=8200)  # 8-byte DES key
+    key8 = _des_key(8, seed=8200)  # 8-byte DES key
     key24 = key8 * 3  # K1=K2=K3
     iv = _fixed_bytes(8, seed=8300)  # 8-byte DES IV
     pt = _fixed_bytes(16, seed=8400)  # 2 DES blocks
@@ -1972,7 +1980,7 @@ def generate_des_cbc_pad() -> dict:
     """DES-CBC-PAD vector via TripleDES(K1=K2=K3) plus PKCS#7 padding."""
     from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
 
-    key8 = _fixed_bytes(8, seed=8200)
+    key8 = _des_key(8, seed=8200)
     key24 = key8 * 3
     iv = _fixed_bytes(8, seed=8300)
     plaintext = _fixed_bytes(15, seed=8400)
@@ -2008,7 +2016,7 @@ def generate_des_mac_general() -> dict:
     from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
     from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-    key8 = _fixed_bytes(8, seed=8000)
+    key8 = _des_key(8, seed=8000)
     plaintext = _fixed_bytes(8, seed=8100)
     cipher = Cipher(TripleDES(key8 * 3), modes.ECB())
     enc = cipher.encryptor()
@@ -2044,7 +2052,7 @@ def generate_des_mac() -> dict[str, object]:
     from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
     from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-    key8 = _fixed_bytes(8, seed=8000)
+    key8 = _des_key(8, seed=8000)
     plaintext = _fixed_bytes(8, seed=8100)
     cipher = Cipher(TripleDES(key8 * 3), modes.ECB())
     enc = cipher.encryptor()

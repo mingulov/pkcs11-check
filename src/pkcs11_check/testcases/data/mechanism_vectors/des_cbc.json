@@ -10,7 +10,7 @@
       "mechanism_name": "CKM_DES_CBC",
       "key_type": "symmetric",
       "key_bits": 64,
-      "key_hex": "540b316b5cd417e5",
+      "key_hex": "540b316b5dd516e5",
       "params": {
         "iv_hex": "0552d668d3319583"
       },
