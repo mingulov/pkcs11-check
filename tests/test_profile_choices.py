@@ -195,3 +195,25 @@ def test_the_summary_counts_a_case_that_was_skipped_without_a_reason(
     run = _report(tmp_path / "run", silent)
     assert main(["profile", "--summary", "--report", f"run={run.parent}"]) == 0
     assert "Not attempted  no recorded reason=1" in capsys.readouterr().out
+
+
+def _made(operation: str, ckr: int) -> dict[str, Any]:
+    behavior = "returned" if ckr == 0 else "rejected"
+    return {**_seen(operation, ckr=ckr), "operation": operation, "behavior": behavior}
+
+
+def test_a_module_without_session_objects_says_so_for_each_call() -> None:
+    """The profile asks for session objects only, so it cannot show that token objects work."""
+    name = "Session objects from C_GenerateKeyPair"
+    refused = _made("C_GenerateKeyPair", 0x13)
+    assert _choices(refused, refused)[name] == "refused with CKR_ATTRIBUTE_VALUE_INVALID"
+    other = _made("C_GenerateKeyPair", 0xD1)
+    assert _choices(refused, other)[name] == (
+        "refused with CKR_ATTRIBUTE_VALUE_INVALID, refused with CKR_TEMPLATE_INCONSISTENT"
+    )
+    assert name not in _choices(refused, _made("C_GenerateKeyPair", 0))
+    assert name in _choices(refused, _made("C_CreateObject", 0))
+    # These say nothing about the kind of the object.
+    for ckr in (0x54, 0x30, 0x70, 0x62):
+        assert name not in _choices(_made("C_GenerateKeyPair", ckr))
+        assert name not in _choices(refused, _made("C_GenerateKeyPair", ckr))

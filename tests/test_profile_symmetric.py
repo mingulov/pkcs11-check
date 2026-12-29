@@ -226,7 +226,8 @@ def test_symmetric_families_require_explicit_public_inputs_and_keep_stages():
         raw, item = measure(name, "sign", "init-refusal")
         assert item["context"]["returned_stage"] == "C_SignInit"
     raw, item = measure("aes_ofb", "encrypt", "failed-import")
-    assert raw.calls == ["create"] and item["operation"] == "C_CreateObject"
+    # The second one with a label, which such a code may ask for.
+    assert raw.calls == ["create", "create"] and item["operation"] == "C_CreateObject"
     _, item = measure("aes_ofb", "decrypt", "refusal")
     assert item["ckr"] == 0x71 and item["context"]["returned_stage"] == "C_Decrypt"
     with pytest.raises(CkrAssertionError):

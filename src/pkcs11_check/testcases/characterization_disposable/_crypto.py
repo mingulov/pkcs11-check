@@ -137,9 +137,15 @@ def defer_owned_key_destruction(session: RawSession, handle: int) -> None:
     raw.defer_destroy_until_session_close(handle)
 
 
-def read_write_fact() -> PublicFields:
-    """What an observation says when the module refused its objects in a read-only session."""
-    return {"observed_rw": True} if SessionObjectGuard.in_read_write else {}
+def object_facts() -> PublicFields:
+    """What an observation says if the module refused its objects at first.
+
+    That is in a read-only session, or without a label.
+    """
+    facts: PublicFields = {"observed_rw": True} if SessionObjectGuard.in_read_write else {}
+    if SessionObjectGuard.unlabelled_ckr is not None:
+        facts["unlabelled_ckr"] = SessionObjectGuard.unlabelled_ckr
+    return facts
 
 
 @pytest.fixture
@@ -184,7 +190,7 @@ class CryptoObservation:
             "call_shape": self.call_shape,
             "advertised": True,
             "returned_stage": stage,
-            **read_write_fact(),
+            **object_facts(),
             **(facts or {}),
         }
 

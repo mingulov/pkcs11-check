@@ -120,6 +120,7 @@ CHECK_METHODS = frozenset(
 # The allowed keys describe measurement shapes, never returned bytes, PINs, key
 # material, handles, native pointers, paths, provider names or arbitrary prose.
 _INTEGER_FIELDS = {
+    "unlabelled_ckr",
     "message_length",
     "context_length",
     "signature_length",
@@ -264,6 +265,7 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
         "effect",
         "observed_serial",
         "observed_rw",
+        "unlabelled_ckr",
         "slot_consistent",
         "session_handle_confirmed",
         "session_state",  # Preserve the legacy 53-bit enum bound alongside uint64 flag bitmasks.

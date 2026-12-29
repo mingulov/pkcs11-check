@@ -28,7 +28,7 @@ from pkcs11_check.testcases.characterization_disposable._cipher import cipher_on
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
     OwnedObjects,
-    read_write_fact,
+    object_facts,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     disposable_objects as disposable_objects,  # pytest fixture
@@ -83,7 +83,7 @@ def _observe(
             "fixture": "disposable_serial_session",
             "call_shape": "sequence",
             "returned_stage": operation,
-            **read_write_fact(),
+            **object_facts(),
             **(facts or {}),
         },
         ckr=rv,
