@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.cli import fetch_cmd
+from pkcs11_check.cli import fetch_cmd, scenario_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.scenario import runner as scenario_runner
 from pkcs11_check.scenario import source
@@ -410,6 +410,37 @@ def test_the_command_needs_a_file_and_a_module(tmp_path: Path) -> None:
     result = command(str(case), "--module", str(broken))
     assert result.exit_code == 3
     assert "cannot be loaded" in result.stderr
+
+
+@pytest.mark.parametrize(("options", "slot"), [((), 0), (("--slot", "2"), 2)])
+@pytest.mark.parametrize("place", ["variable", "file"])
+def test_only_the_option_chooses_the_slot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    place: str,
+    options: tuple[str, ...],
+    slot: int,
+) -> None:
+    """As for `doctor`, `test` and `profile`: no scenario reaches another token than they do."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("P11TEST_SLOT", raising=False)
+    if place == "variable":
+        monkeypatch.setenv("P11TEST_SLOT", "1")
+    else:
+        (tmp_path / "pkcs11_check.toml").write_text("slot = 1\n", encoding="utf-8")
+    seen: list[Target] = []
+
+    def stop(goal: Target, *_: Any, **__: Any) -> dict[str, Any]:
+        seen.append(goal)
+        raise TargetError("not needed here", is_selection=True)
+
+    monkeypatch.setattr(scenario_cmd, "run", stop)
+    case, module = tmp_path / "case.xml", tmp_path / "module.so"
+    case.write_bytes(document(*INFO))
+    module.write_bytes(b"module")
+    result = command(str(case), "--module", str(module), *options)
+    assert [goal.slot for goal in seen] == [slot]
+    assert "only --slot applies" in result.stderr
 
 
 # ---- the archive --------------------------------------------------------------------------------

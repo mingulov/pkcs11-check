@@ -768,6 +768,8 @@ A test of a race, such as one with several processes, can fail in another way
 from run to run. Add one `[[case.or]]` table for each further way, right after
 its case, with the reason and all signature fields of that failure. It takes
 nothing from the case above it, and only these ways count as expected.
+The entry of a test that failed with more than one classification record never matches: it
+stays `changed`.
 Path prefixes before the suite's `testcases/` root are layout-dependent;
 parameter spelling remains exact. Never include secrets. Policy entries,
 including notes, go into the JSON result.

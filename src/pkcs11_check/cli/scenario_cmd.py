@@ -16,7 +16,7 @@ from pkcs11_check.cli._choices import InterfaceChoice, StatusOutputChoice, absol
 from pkcs11_check.cli._selection import warn_unknown_variables
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config import ConfigurationError
-from pkcs11_check.config_layers import load_config
+from pkcs11_check.config_layers import find_ignored_settings, load_config, read_toml_settings
 from pkcs11_check.core.time_factor import stretched, use_time_factor
 from pkcs11_check.scenario import source
 from pkcs11_check.scenario.report import ReportError, exit_code, load, text_lines
@@ -135,13 +135,16 @@ def scenario_command(
     if not files or module is None:
         raise _fail("give at least one scenario file and --module, or --report")
     target_uri = canonical_uri(ctx, uri) if uri is not None else None
-    given: dict[str, Any] = {"slot": slot, "pin": pin, "so_pin": so_pin}
+    # Only the option chooses the slot, as in `test`: a PIN must not reach another token.
+    given: dict[str, Any] = {"slot": slot or 0, "pin": pin, "so_pin": so_pin}
     try:
         settings = load_config(module, **{k: v for k, v in given.items() if v is not None})
     except ConfigurationError as exc:
         raise _fail(str(exc)) from None
     ctx.call_on_close(use_time_factor(settings.time_factor))
     warn_unknown_variables(errors)
+    for text in find_ignored_settings(env=os.environ, toml=read_toml_settings()):
+        errors.print(f"[yellow]Warning:[/yellow] {escape(text)}", soft_wrap=True)
     if not module.is_file():
         raise _fail(f"module not found: {module}", 3)
     paths = _files(files)
