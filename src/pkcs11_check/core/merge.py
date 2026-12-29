@@ -51,6 +51,7 @@ from pkcs11_check.core._file_replace import (
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
+from pkcs11_check.core._run_guard import RunArtifactsLockedError, run_artifact_guard
 from pkcs11_check.core.artifact_bundle import publish_bundle
 from pkcs11_check.core.case_junit import CaseReport
 from pkcs11_check.core.counters_schema import (
@@ -1589,13 +1590,63 @@ def merge_shard_dirs(
             plan=expected_plan,
             testcases_root=testcases_root,
         )
-    return _merge_shard_bundle(
-        shard_dirs,
-        output_dir,
-        testcases_root=testcases_root,
-        planned_payloads=None,
-        expected_count=expected_count,
-    )
+    _reject_output_alias(shard_dirs, output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        # A run or a second merge may write the same files.
+        with run_artifact_guard(output_dir / "results.json", output_dir / "report.jsonl"):
+            return _merge_all_or_nothing(shard_dirs, output_dir, testcases_root, expected_count)
+    except RunArtifactsLockedError as exc:
+        raise ValueError(
+            f"another run or merge is writing to {output_dir}; wait for it or choose another folder"
+        ) from exc
+
+
+def _merge_all_or_nothing(
+    shard_dirs: list[Path],
+    output_dir: Path,
+    testcases_root: Path | None,
+    expected_count: int | None,
+) -> dict[str, Any]:
+    """The old files are replaced when all new ones are there.
+
+    The new ones are written inside ``output_dir``, which can be a mount of its own.
+    """
+    with tempfile.TemporaryDirectory(prefix=".merge-", dir=output_dir) as folder:
+        staging = Path(folder)
+        merged = _merge_shard_bundle(
+            shard_dirs,
+            staging,
+            testcases_root=testcases_root,
+            planned_payloads=None,
+            expected_count=expected_count,
+        )
+        _replace_together(staging, output_dir)
+    return merged
+
+
+def _replace_together(staging: Path, output_dir: Path) -> None:
+    """Replace all files of a merge, or none.
+
+    An old file without a new one goes too: an old coverage.json tells about other results.
+    """
+    old = Path(tempfile.mkdtemp(dir=staging))
+    begun: list[tuple[Path, Path]] = []
+    try:
+        for name in _MERGED_FILES:
+            target, kept = (output_dir / name).resolve(), old / name
+            if target.exists():
+                replace_when_free(target, kept)
+            begun.append((target, kept))
+            if (staging / name).exists():
+                replace_when_free(staging / name, target)
+    except OSError:
+        for target, kept in begun:
+            if kept.exists():
+                replace_when_free(kept, target)
+            else:
+                target.unlink(missing_ok=True)
+        raise
 
 
 def _merge_shard_bundle(

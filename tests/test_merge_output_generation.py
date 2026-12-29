@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import json
 from pathlib import Path
 
 import pytest
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.core import merge
+from pkcs11_check.core._run_guard import run_artifact_guard
 from tests._plain_cli_runner import PIPED, PlainCliRunner
 from tests.test_merge_sharding import _coverage_report, _testreport, _write_shard
 
@@ -77,3 +80,72 @@ def test_merged_coverage_agrees_across_public_inputs(
     assert _compare(baseline, summary) == expected
     assert _compare(baseline, dest) == expected, "directory answers for a different generation"
     assert (dest / "coverage.json").exists() is (mechanism is not None)
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in folder.iterdir() if p.suffix != ".lock"}
+
+
+def test_a_merge_that_stops_half_way_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a full disk the results of one run would stand beside the log of another."""
+    first, second, dest = (tmp_path / name for name in ("first", "second", "dest"))
+    _shard(first, "CKM_SHA256")
+    _shard(second, "CKM_SHA384")
+    _merge(first, dest, 0)
+    before = _files(dest)
+
+    def full(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(merge, "write_quality_json_report", full)
+    run = PlainCliRunner().invoke(app, ["merge-shards", str(second), "-o", str(dest)])
+    assert run.exit_code == 2
+    assert "No space left on device" in run.output
+    assert _files(dest) == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["dest", "first", "second"]
+
+
+@pytest.mark.parametrize("name", ["report.jsonl", "results.json", "coverage.json"])
+@pytest.mark.parametrize("had_files", [True, False])
+def test_a_file_that_cannot_be_replaced_brings_the_old_ones_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, had_files: bool
+) -> None:
+    first, second, dest = (tmp_path / each for each in ("first", "second", "dest"))
+    _shard(first, "CKM_SHA256")
+    _shard(second, "CKM_SHA384")
+    if had_files:
+        _merge(first, dest, 0)
+    else:
+        dest.mkdir()
+    before = _files(dest)
+    replace = merge.replace_when_free
+    refused: list[Path] = []
+
+    def busy(source: Path, target: Path) -> None:
+        if target == dest / name and not refused:
+            refused.append(target)
+            raise PermissionError(errno.EACCES, "The file is in use", str(target))
+        replace(source, target)
+
+    monkeypatch.setattr(merge, "replace_when_free", busy)
+    run = PlainCliRunner().invoke(app, ["merge-shards", str(second), "-o", str(dest)])
+    assert refused and run.exit_code == 2, run.output
+    assert _files(dest) == before
+
+
+@pytest.mark.parametrize("name", ["results.json", "report.jsonl"])
+def test_a_merge_does_not_write_while_another_run_does(tmp_path: Path, name: str) -> None:
+    first, second, dest = (tmp_path / each for each in ("first", "second", "dest"))
+    _shard(first, "CKM_SHA256")
+    _shard(second, "CKM_SHA384")
+    _merge(first, dest, 0)
+    before = _files(dest)
+    with run_artifact_guard(dest / name):
+        run = PlainCliRunner().invoke(app, ["merge-shards", str(second), "-o", str(dest)])
+    assert run.exit_code == 2
+    assert "another run" in " ".join(run.output.split())
+    assert _files(dest) == before
+    _merge(second, dest, 0)
+    assert _files(dest) != before
