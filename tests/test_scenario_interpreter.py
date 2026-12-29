@@ -375,13 +375,39 @@ def test_a_length_larger_than_the_buffer_is_a_failure() -> None:
             "observed": "4096"} in last.differences  # fmt: skip
 
 
-def test_a_length_of_the_module_does_not_take_the_memory() -> None:
+@pytest.mark.parametrize(
+    ("size", "status", "reason"),
+    [
+        (1 << 25, "incomplete", "more than this command allows"),
+        (1 << 31, "failed", "a length that no caller could use"),
+    ],
+)
+def test_a_length_of_the_module_does_not_take_the_memory(
+    size: int, status: str, reason: str
+) -> None:
     module = ScenarioModule()
-    module.claimed_length = 1 << 31
+    module.claimed_length = size
     ask = pair("C_Sign", f'{SESSION}<Data value="00"/><Signature/>', '<Signature length="8"/>')
     last = run(module, OPEN, search("x"), ask, sign(length='length="${Signature.length}"'))[-1][1]
-    assert last.status == "incomplete"
-    assert "more than this command allows" in last.reason
+    assert last.status == status
+    assert reason in last.reason
+    assert (str(size) in str(last.differences)) == (status == "failed")
+    assert len(module.calls("C_Sign")) == 1
+
+
+@pytest.mark.parametrize("expected", ["OK", "OPERATION_NOT_INITIALIZED"])
+@pytest.mark.parametrize("worked_before", [False, True])
+def test_a_missing_function_is_no_failure_unless_it_worked_before(
+    expected: str, worked_before: bool
+) -> None:
+    digest = f'{SESSION}<Data value="00"/><Digest length="32"/>'
+    module = ScenarioModule()
+    codes = [int(std.CKR_OK)] * worked_before + [int(std.CKR_FUNCTION_NOT_SUPPORTED)]
+    module._Digest = lambda *_: codes.pop(0)  # type: ignore[attr-defined]
+    steps = [pair("C_Digest", digest)] * worked_before + [pair("C_Digest", digest, "", expected)]
+    last = run(module, OPEN, *steps)[-1][1]
+    assert last.status == ("failed" if worked_before else "skipped")
+    assert "CKR_FUNCTION_NOT_SUPPORTED" in last.reason + str(last.differences)
 
 
 @pytest.mark.parametrize(("exact", "status"), [(False, "passed"), (True, "failed")])

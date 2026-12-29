@@ -101,10 +101,10 @@ Not supported: `C_GetFunctionList`, `C_GetInterface`, `C_GetInterfaceList`, the 
 | Verdict | Meaning |
 |---|---|
 | `passed` | Every call was made and answered as expected |
-| `failed` | Another return value, another value, an output that no caller could use, or a write to memory next to the output |
+| `failed` | Another return value, another value, an output or a length that no caller could use, or a write to memory next to the output |
 | `crashed`, `hung` | The process ended, or gave no answer within `--timeout` seconds, in the named step |
 | `incomplete` | Something is missing: the PIN, an object that a search asks for, `--destructive`, a token in the right state; or the scenario needs more than the limits below |
-| `skipped` | The module does not have the function, or the token does not list the mechanism |
+| `skipped` | The module does not have the function, or the token does not list the mechanism. `CKR_FUNCTION_NOT_SUPPORTED` says so, whatever the file expects, unless the function worked before in the same scenario |
 | `error` | The file is wrong, or this command cannot run it |
 
 After another return value the rest is not run. After another value the scenario goes on.
