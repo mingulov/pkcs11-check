@@ -544,3 +544,19 @@ def test_discovery_only_roster_counts_exact_cases_and_never_admits_session_actio
         "test_sha256_abc_single",
     ):
         assert not any(n.endswith("::" + sensitive) for n in SESSION_INDEPENDENT_NODES)
+
+
+@pytest.mark.parametrize(
+    ("windows", "path", "shown"),
+    (
+        (False, "/run/report.jsonl", "/run/report.jsonl"),
+        (False, "/my run/report.jsonl", "'/my run/report.jsonl'"),
+        (True, r"C:\run\report.jsonl", r"C:\run\report.jsonl"),
+        (True, r"C:\my run\report.jsonl", r'"C:\my run\report.jsonl"'),
+    ),
+)
+def test_the_command_at_the_end_can_be_copied(windows: bool, path: str, shown: str) -> None:
+    """cmd.exe takes single quotes as a part of the name."""
+    from pkcs11_check.cli.profile_cmd import _argument
+
+    assert _argument(path, windows=windows) == shown
