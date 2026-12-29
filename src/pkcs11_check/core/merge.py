@@ -2347,7 +2347,14 @@ def _recompute_planned_shard(
             continue
         if _outcome_is_higher(effective, _winning.get(nodeid_value)):
             _winning[nodeid_value] = effective
-    for outcome_name in _winning.values():
+    # A worker names a test from its own root, so the same test can have another path here.
+    _winning_by_owner: dict[str, str] = {}
+    for raw, winner in _winning.items():
+        owners = _assigned_owners(raw, _ledger_outcome_by_node)
+        owner = owners[0] if len(owners) == 1 else raw
+        if _outcome_is_higher(winner, _winning_by_owner.get(owner)):
+            _winning_by_owner[owner] = winner
+    for outcome_name in _winning_by_owner.values():
         report_counts[outcome_name] = report_counts.get(outcome_name, 0) + 1
     # The other direction for a shard that is not completed: its summary may differ from
     # the evidence, but a failure that only the evidence has must not end in a clean merge.
@@ -2405,7 +2412,7 @@ def _recompute_planned_shard(
     _allowance: dict[str, int] = {}
     for row_nodeid in assignment.nodeids:
         ledger_outcome = _ledger_outcome_by_node.get(row_nodeid)
-        if ledger_outcome is not None and _winning.get(row_nodeid) != ledger_outcome:
+        if ledger_outcome is not None and _winning_by_owner.get(row_nodeid) != ledger_outcome:
             _allowance[ledger_outcome] = _allowance.get(ledger_outcome, 0) + 1
     for outcome_name in RESULT_OUTCOME_KEYS:
         if outcome_name not in summary:
