@@ -28,6 +28,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM, ChaCha20
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
+from pkcs11_check.raw.nonce_units import start_cipher
 from pkcs11_check.raw.pack import (
     PackedMechanism,
     mech_ccm,
@@ -859,7 +860,7 @@ class TestAeadWithoutData:
             size = max(0, size - 16)  # without the tag
         param = _AEADS[name].pack(nonce, size)
         operation = f"C_{direction}Init"
-        rv = getattr(rs.raw, operation)(rs.sh, param.byref(), key)
+        rv = start_cipher(rs.raw, operation, rs.sh, param, key)
         output = b""
         for part in (*parts, None):
             if rv != CKR_OK:

@@ -54,17 +54,12 @@ from pkcs11_check.raw.rv import (
 from pkcs11_check.raw.types_std import (
     CKR_ACTION_PROHIBITED,
     CKR_ATTRIBUTE_READ_ONLY,
-    CKR_CURVE_NOT_SUPPORTED,
-    CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_NOT_WRAPPABLE,
-    CKR_KEY_SIZE_RANGE,
-    CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_VALIDATED,
-    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_UNWRAPPING_KEY_SIZE_RANGE,
     CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
     CKR_WRAPPING_KEY_SIZE_RANGE,
@@ -72,10 +67,9 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases import _parameter_sets
-from pkcs11_check.testcases._announced_sizes import may_be_about_the_size
 from pkcs11_check.testcases._import_negotiation import (
-    IMPORT_STORAGE_SHAPE_REJECTS,
     RefusedImportError,
+    refuses_import,
 )
 from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
 from pkcs11_check.testcases._size_limit import signs_no_such_length
@@ -140,16 +134,6 @@ _POLICY_REFUSALS = {
         {CKR_ACTION_PROHIBITED, CKR_ATTRIBUTE_READ_ONLY, CKR_OPERATION_NOT_VALIDATED}
     ),
 }
-#: Clean refusals of an import that are about its type, size, curve or parameter set, or about
-#: the policy of the token. The standard lists CKR_KEY_SIZE_RANGE and CKR_KEY_TYPE_INCONSISTENT
-#: for other functions only, but it has no better code for a size or a type of key that the
-#: token does not have.
-_IMPORT_LIMITS = frozenset(
-    {CKR_KEY_TYPE_INCONSISTENT, CKR_KEY_SIZE_RANGE}
-    | {CKR_CURVE_NOT_SUPPORTED, CKR_DOMAIN_PARAMS_INVALID}
-    | {CKR_PARAMETER_SET_NOT_SUPPORTED, CKR_ACTION_PROHIBITED, CKR_OPERATION_NOT_VALIDATED}
-)
-
 _WITHOUT_KEY = frozenset({"C_DigestInit", "C_DigestXofInit"})
 #: The origins of a key that the module made by itself, see `_refuses_the_use`.
 _GENERATES_KEY = frozenset({"C_GenerateKey", "C_GenerateKeyPair"})
@@ -159,7 +143,7 @@ Verdict = tuple[Literal["skip", "xfail"], str]
 HasFlag = Callable[[int, int], bool | None]
 #: Why the token never offered a key of this size, for the named mechanism if there is one. None
 #: if it did, or if that is not known. See `_announced_sizes`.
-NeverOffered = Callable[[SizeAsked, str | None], str | None]
+NeverOffered = Callable[[SizeAsked, str | None, int], str | None]
 
 
 def is_clean_refusal(exc: BaseException) -> bool:
@@ -180,15 +164,6 @@ def is_clean_refusal(exc: BaseException) -> bool:
             return False
         earlier = earlier.__context__
     return True
-
-
-def refuses_import(rv: int) -> bool:
-    """Whether C_CreateObject cleanly refused an object with ``rv``, or does not exist."""
-    return (
-        rv == CKR_FUNCTION_NOT_SUPPORTED
-        or rv in IMPORT_STORAGE_SHAPE_REJECTS
-        or rv in _IMPORT_LIMITS
-    )
 
 
 def _says_no(exc: BaseException) -> bool:
@@ -338,9 +313,7 @@ def refused_size_never_offered(
     refused: RefusedSize | None = getattr(record, REFUSED_SIZE, None)
     if record is None or refused is None:
         return None
-    if not may_be_about_the_size(refused.asked.function, refused.rv):
-        return None
-    text = never_offered(refused.asked, record.mechanism)
+    text = never_offered(refused.asked, record.mechanism, refused.rv)
     if text is not None:
         note_request(ASSUMED_NEW, *refused.unless_before)
     return text
@@ -365,7 +338,7 @@ def judge(
     exc: BaseException,
     offers: Callable[[int], bool | None],
     has_flag: HasFlag = lambda _mechanism, _flag: None,
-    never_offered: NeverOffered = lambda _asked, _named: None,
+    never_offered: NeverOffered = lambda _asked, _named, _rv: None,
 ) -> Verdict | None:
     """Return the verdict and its text, or None if ``exc`` must stay a failure.
 
@@ -375,9 +348,9 @@ def judge(
         return None
     if (absent := _parameter_sets.skip_reason(exc)) is not None:
         return "skip", absent
-    if exc.key_size is not None and may_be_about_the_size(exc.key_size.function, exc.rv):
-        if (other_sizes := never_offered(exc.key_size, None)) is not None:
-            return "skip", other_sizes
+    if exc.key_size is not None:
+        if (other_keys := never_offered(exc.key_size, None, int(exc.rv))) is not None:
+            return "skip", other_keys
     if exc.operation == "C_CreateObject" and exc.rv != CKR_FUNCTION_NOT_SUPPORTED:
         return _refused_import(exc)
     function, code = exc.called or exc.operation, int(exc.rv)

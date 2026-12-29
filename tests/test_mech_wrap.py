@@ -6,11 +6,14 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import compliance
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_AES_CCM_PARAMS,
     CK_AES_CTR_PARAMS,
+    CK_AES_GCM_PARAMS,
     CK_CCM_WRAP_PARAMS,
     CK_GCM_WRAP_PARAMS,
     CKA_CLASS,
@@ -24,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CTR,
     CKM_AES_GCM,
     CKO_SECRET_KEY,
+    CKR_ARGUMENTS_BAD,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_MECHANISM_PARAM_INVALID,
@@ -272,3 +276,58 @@ def test_another_parameter_opens_with_what_it_wrapped() -> None:
     param, seen = object(), list[Any]()
     test_mech_wrap._open_with(entry, param, lambda each: seen.append(each) or 7)
     assert seen == [param]
+
+
+@pytest.mark.parametrize("name", ["AES_GCM", "AES_CCM"])
+@pytest.mark.parametrize("rv", [CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD])
+def test_a_module_may_take_the_structure_of_older_versions(name: str, rv: int) -> None:
+    """Before v3.2 the structure for encryption was the only one, also for C_WrapKey."""
+    mech_id = int(getattr(types_std, f"CKM_{name}"))
+    entry = MechEntry(mech_id, name, 0, 0, 0, MECHANISM_REGISTRY[mech_id])
+    param = test_mech_wrap._make_wrap_mech_param(entry)
+    older = {"AES_GCM": CK_AES_GCM_PARAMS, "AES_CCM": CK_AES_CCM_PARAMS}[name]
+    sent: list[Any] = []
+
+    def wrap(packed: Any) -> bytes:
+        sent.append(packed.params)
+        if not isinstance(packed.params, older):
+            raise CkrAssertionError("refused", int(rv), "C_WrapKey")
+        return b"wrapped"
+
+    compliance.clear_notes()
+    used, blob = test_mech_wrap._wrap_with(entry, param, wrap)
+    assert blob == b"wrapped" and used.params is sent[1] and len(sent) == 2
+    assert [name in item.description for item in compliance.get_notes()] == [True]
+    size = "ulNonceLen" if name == "AES_CCM" else "ulIvLen"
+    nonce = "pNonce" if name == "AES_CCM" else "pIv"
+    first, second = (ctypes.string_at(getattr(each, nonce), getattr(each, size)) for each in sent)
+    assert first == second
+    opened: list[Any] = []
+    test_mech_wrap._open_with(entry, used, lambda each: opened.append(each.params) or 7)
+    assert isinstance(opened[0], older)
+
+
+@pytest.mark.parametrize(
+    ("name", "rv", "calls"),
+    [
+        ("AES_GCM", CKR_MECHANISM_PARAM_INVALID, 2),  # the older one is refused too
+        ("AES_GCM", CKR_DEVICE_ERROR, 1),
+        ("AES_GCM", CKR_WRAPPED_KEY_INVALID, 1),  # not about the parameter
+        ("AES_CBC", CKR_MECHANISM_PARAM_INVALID, 1),  # has no older one
+    ],
+)
+def test_the_first_refusal_of_the_structure_counts(name: str, rv: int, calls: int) -> None:
+    mech_id = int(getattr(types_std, f"CKM_{name}"))
+    entry = MechEntry(mech_id, name, 0, 0, 0, MECHANISM_REGISTRY[mech_id])
+    param = test_mech_wrap._make_wrap_mech_param(entry)
+    raised: list[CkrAssertionError] = []
+
+    def refuse(_packed: Any) -> bytes:
+        raised.append(CkrAssertionError("refused", int(rv), "C_WrapKey"))
+        raise raised[-1]
+
+    compliance.clear_notes()
+    with pytest.raises(CkrAssertionError) as refused:
+        test_mech_wrap._wrap_with(entry, param, refuse)
+    assert refused.value is raised[0] and len(raised) == calls
+    assert not compliance.get_notes()

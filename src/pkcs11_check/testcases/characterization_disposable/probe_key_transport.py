@@ -23,6 +23,7 @@ from pkcs11_check.testcases.characterization_disposable._cipher import cipher_on
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
     OwnedObjects,
+    refusal_kind,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     disposable_objects as disposable_objects,  # pytest fixture
@@ -131,7 +132,11 @@ def _unwrap(
     supply_length: bool = False,
     other_forms: dict[str, bytes] | None = None,
 ) -> None:
-    """``other_forms`` are the inputs to offer, by mode, if the module refuses the first one."""
+    """``other_forms`` are the inputs to offer, by mode, if the module refuses the first one.
+
+    A module may cleanly refuse a form that it does not use. Any other answer goes into the
+    report, also if a later form works. If none works, such an answer comes before a refusal.
+    """
     session = objects.session
     attrs = {**_AES_EFFECT}
     if supply_length:
@@ -144,28 +149,35 @@ def _unwrap(
             )
         )
 
-    try:
+    tries = [(obs, wrapped)]
+    for mode, data in (other_forms or {}).items():
+        changed = {**obs.parameters, "mode": mode, "input_length": len(data)}
+        tries.append((replace(obs, parameters=changed), data))
+    key = None
+    refused: list[tuple[CryptoObservation, CkrAssertionError]] = []
+    for form, data in tries:
         try:
-            key = unwrap(wrapped)
-        except CkrAssertionError:
-            for mode, data in (other_forms or {}).items():
-                try:
-                    key = unwrap(data)
-                except CkrAssertionError:
-                    continue
-                changed = {**obs.parameters, "mode": mode, "input_length": len(data)}
-                measure_produced_aes_effect(
-                    objects, replace(obs, parameters=changed), key, _WRAP_TARGET
-                )
-                return
-            raise
-    except CkrAssertionError as exc:
-        if not obs.refusal_if_measured(
-            int(exc.rv), "C_UnwrapKey", extra_rejections=_UNWRAP_REFUSALS
+            key = unwrap(data)
+            break
+        except CkrAssertionError as exc:
+            refused.append((form, exc))
+    unexpected = [
+        (each, answer)
+        for each, answer in refused
+        if refusal_kind(int(answer.rv), "C_UnwrapKey", _UNWRAP_REFUSALS) is None
+    ]
+    ended_by = None if key is not None else (unexpected or refused)[0]
+    for each, answer in unexpected:
+        if ended_by is None or answer is not ended_by[1]:
+            each.keep_answer(int(answer.rv), "C_UnwrapKey")
+    if key is not None:
+        measure_produced_aes_effect(objects, form, key, _WRAP_TARGET)
+    elif ended_by is not None:
+        each, answer = ended_by
+        if not each.refusal_if_measured(
+            int(answer.rv), "C_UnwrapKey", extra_rejections=_UNWRAP_REFUSALS
         ):
-            raise
-        return
-    measure_produced_aes_effect(objects, obs, key, _WRAP_TARGET)
+            raise answer
 
 
 @pytest.mark.parametrize(("variant", "direction"), _CASES)

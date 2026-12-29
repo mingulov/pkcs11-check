@@ -18,6 +18,7 @@ from typing import Any
 from pkcs11_check.raw import pack, red_zones, types_std
 from pkcs11_check.raw.mechanism_evidence import observe_mechanism_list
 from pkcs11_check.raw.pointer_fields import pointer_fields
+from pkcs11_check.raw.recipes import DEFAULT_MAX_MODULE_OUTPUT_BYTES as MOST_OUTPUT
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.scenario.calls import (
     CHANGING_OBJECTS,
@@ -135,6 +136,18 @@ _VARIABLE_ATTRIBUTES = frozenset(
 
 class UnresolvedError(Exception):
     """A value for the call is missing: no call was made."""
+
+
+class _UnusableLengthError(Exception):
+    """The module named a length for the next call that no caller could use."""
+
+    def __init__(self, item: str, length: int) -> None:
+        super().__init__("the module returned a length that no caller could use")
+        self.difference = {
+            "item": f"{item} (length)",
+            "expected": f"at most {MOST_OUTPUT}",
+            "observed": str(length),
+        }
 
 
 @dataclass
@@ -262,6 +275,8 @@ class Interpreter:
         self._initialized = False
         self._sessions: set[int] = set()
         self._refused = set(settings.refused)
+        #: The functions that returned CKR_OK, so the module has them.
+        self._worked: set[str] = set()
         #: By the handle, as long as the handle surely names this object.
         self._made: dict[int, _Made] = {}
         #: Objects that are surely on the token, but whose handle ended.
@@ -311,6 +326,9 @@ class Interpreter:
             call = self._prepare(step)
         except UnresolvedError as exc:
             return outcome.end("incomplete", str(exc))
+        except _UnusableLengthError as exc:
+            outcome.differences.append(exc.difference)
+            return outcome.end("failed", str(exc))
         except ScenarioError as exc:
             return outcome.end("error", str(exc))
         # Whatever the file expects: each more try could lock the token. So the PIN counts as
@@ -326,6 +344,8 @@ class Interpreter:
             self._refused.discard(owner)
             self._note({"pin_usable": owner})
         self._follow(step, rv, call)
+        if rv == OK:
+            self._worked.add(step.function)
         if rv != step.rv:
             return self._other_return_value(step, rv, outcome)
         observed: dict[str, Observed] = {}
@@ -348,6 +368,8 @@ class Interpreter:
 
     def _other_return_value(self, step: Step, rv: int, outcome: Outcome) -> Outcome:
         name = ckr_name(rv)
+        if rv == _NO_FUNCTION and step.function not in self._worked:
+            return outcome.end("skipped", f"the module does not support {step.function}: {name}")
         if step.rv == OK:
             if step.function in WITH_PIN and rv in _PIN_REFUSED:
                 return outcome.end(
@@ -357,10 +379,6 @@ class Interpreter:
                 return outcome.end("incomplete", f"the state of the token: {name}")
             if rv == _NOT_LOGGED_IN and self._user is None:
                 return outcome.end("incomplete", f"the scenario has no login before this: {name}")
-            if rv == _NO_FUNCTION:
-                return outcome.end(
-                    "skipped", f"the module does not support {step.function}: {name}"
-                )
             if rv == _NO_MECHANISM and self._is_absent(step):
                 return outcome.end("skipped", f"the token does not list the mechanism: {name}")
         expected = {"item": "return value", "expected": ckr_name(step.rv), "observed": name}
@@ -417,6 +435,8 @@ class Interpreter:
         if isinstance(length, int):
             number = self._lengths.get((item, length), number)
         call.memory += number * size
+        if number > MOST_OUTPUT:  # only the module can name it: a file with it is refused
+            raise _UnusableLengthError(item, number)
         if call.memory > MAX_CALL_MEMORY:
             raise UnresolvedError(f"a length of {number} is more than this command allows")
         return number

@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from io import StringIO
 from pathlib import Path
 from typing import Any, Literal
@@ -51,6 +51,7 @@ from pkcs11_check.core.report_log import (
 )
 from pkcs11_check.core.run_metrics import (
     RESULT_OUTCOME_KEYS,
+    child_subprocess_findings,
     compute_child_subprocess_counts,
     run_is_incomplete,
     unit_has_no_test,
@@ -383,6 +384,8 @@ class ResultsComparison:
     """The comparison without any mapping, when a file moved."""
     new_failing_tests: tuple[str, ...] = ()
     """Tests that fail or crash now and did not before, in files that ran in both."""
+    newly_crashing_tests: tuple[str, ...] = ()
+    """Tests that failed before and also crash or hang now, themselves or in a probe."""
     cases: CaseChanges = CaseChanges()
     """Tests that no longer pass or have no result, in files that ran in both."""
 
@@ -438,13 +441,68 @@ def _failing_tests(
     return {file: (found, not unnamed[file]) for file, found in names.items()}
 
 
+@dataclass
+class _Crashes:
+    """The failing tests of one file, by whether they or their probes crashed or hung."""
+
+    crashed: set[str] = field(default_factory=set)
+    only_failed: set[str] = field(default_factory=set)
+    named: bool = True
+    """Whether every crash has the name of its test."""
+
+
+def _crashes(data: Mapping[str, Any], normalize: Callable[[str], str]) -> dict[str, _Crashes]:
+    files: dict[str, _Crashes] = {}
+    for unit in data.get("units", []):
+        name = normalize(str(unit.get("target", ""))).partition("::")[0]
+        file = files.setdefault(name, _Crashes())
+        tests = [(str(t.get("nodeid") or ""), t.get("outcome")) for t in unit.get("tests") or ()]
+        own = [nodeid for nodeid, outcome in tests if outcome in ("crashed", "timeout")]
+        crashed = [*own, *(nodeid for nodeid, _kind in child_subprocess_findings([unit]))]
+        counts = unit.get("counts") or {}
+        counted = (counts.get("crashed") or 0) + (counts.get("timeout") or 0)
+        if unit.get("status") in ("crashed", "timeout"):
+            counted = max(counted, 1)
+        file.named = file.named and all(crashed) and len(own) >= counted
+        file.crashed.update(map(normalize, crashed))
+        file.only_failed.update(
+            normalize(n) for n, outcome in tests if outcome in _FAILING_OUTCOMES
+        )
+    for file in files.values():
+        file.only_failed -= file.crashed
+    return files
+
+
+def _with_newly_crashing_tests(
+    comparison: ResultsComparison,
+    base: Mapping[str, Any],
+    curr: Mapping[str, Any],
+    normalize: Callable[[str], str],
+) -> ResultsComparison:
+    """Add the tests that failed before and crash now: their number can stay the same."""
+    before = _crashes(base, normalize)
+    new = tuple(
+        sorted(
+            name
+            for file, now in _crashes(curr, normalize).items()
+            # A crash without a name may be the one that has a name now.
+            if file in before and before[file].named
+            for name in now.crashed & before[file].only_failed
+        )
+    )
+    if not new:
+        return comparison
+    return replace(comparison, newly_crashing_tests=new, has_regressions=True)
+
+
 def _with_new_failing_tests(
     comparison: ResultsComparison,
     base: Mapping[str, Any],
     curr: Mapping[str, Any],
     normalize: Callable[[str], str] = normalize_target,
 ) -> ResultsComparison:
-    """Add the tests that began to fail: a file that stays red hides them otherwise."""
+    """Add the tests that began to fail or crash: a file that stays red hides them otherwise."""
+    comparison = _with_newly_crashing_tests(comparison, base, curr, normalize)
     before = _failing_tests(base, normalize)
     new = tuple(
         sorted(
@@ -805,6 +863,11 @@ def follow_moved_files(
         _names_after_the_move(moved, rename),
     )
     mapped = _with_case_changes(mapped, baseline, current, moved, rename)
+    # A file that moved is not new, also if nothing more is known about its tests.
+    unknown = {name for file in files if file.problems for name in (file.old, file.new)}
+    first = mapped.cases.newly_xfailed
+    first = tuple(change for change in first if change.name.partition("::")[0] not in unknown)
+    mapped = replace(mapped, cases=replace(mapped.cases, newly_xfailed=first))
     comparison = replace(
         mapped,
         has_regressions=mapped.has_regressions
@@ -914,6 +977,11 @@ def render_text(
     if cmp.new_failing_tests:
         p(f"\nNEW FAILING TESTS ({len(cmp.new_failing_tests)}):")
         for name in cmp.new_failing_tests:
+            p(f"  REGRESSION: {name}")
+
+    if cmp.newly_crashing_tests:
+        p(f"\nFAILING TESTS THAT CRASH OR HANG NOW ({len(cmp.newly_crashing_tests)}):")
+        for name in cmp.newly_crashing_tests:
             p(f"  REGRESSION: {name}")
 
     def list_cases(changes: tuple[CaseChange, ...], label: str = "") -> None:
@@ -1034,6 +1102,8 @@ def render_text(
             reasons.append(f"{len(cmp.lost_coverage)} lost-coverage target(s)")
         if cmp.new_failing_tests:
             reasons.append(f"{len(cmp.new_failing_tests)} new failing test(s)")
+        if cmp.newly_crashing_tests:
+            reasons.append(f"{len(cmp.newly_crashing_tests)} failing test(s) with a new crash")
         if worse:
             reasons.append(f"{total(worse)} test(s) no longer passing")
         if fail_increase:
@@ -1141,6 +1211,8 @@ def render_json(
     }
     if cmp.new_failing_tests:
         payload["new_failing_tests"] = list(cmp.new_failing_tests)
+    if cmp.newly_crashing_tests:
+        payload["newly_crashing_tests"] = list(cmp.newly_crashing_tests)
     if worse := cmp.cases.no_longer_passing:
         payload["no_longer_passing"] = [
             {"target": c.name, "number": c.number, "baseline": c.before, "current": c.after}

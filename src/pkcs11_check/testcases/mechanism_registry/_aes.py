@@ -262,7 +262,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         block_size=None,
         input_constraint="any",
         param_required=True,
-        param_recipe=ParamRecipe("ccm", {"nonce_len": 7, "data_len": 32, "mac_len": 16}),
+        # Some modules take only 12 or 13 of the 7 to 13 bytes that the standard allows.
+        param_recipe=ParamRecipe("ccm", {"nonce_len": 12, "data_len": 32, "mac_len": 16}),
         keygen_recipe=_sym,
         multi_part_supported=False,
         auth_tag_included=True,

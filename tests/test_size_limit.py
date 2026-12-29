@@ -197,6 +197,62 @@ def test_a_limit_of_c_generate_random_may_be_bad_arguments() -> None:
         _ask(_Module(2000, BAD, "C_GenerateRandom"), 4096, None)
 
 
+class _Least(_Module):
+    """Takes at least ``most`` bytes in one call."""
+
+    def send(self, size: int) -> int:
+        self.sizes.append(size)
+        code = OK if size >= self.most else self.code
+        rv.expect_rv(code, ck.CKR_OK, operation=self.function)
+        return size
+
+
+def test_c_generate_random_may_have_a_lower_limit_too() -> None:
+    module = _Least(8, BAD, "C_GenerateRandom")
+    assert _ask(module, 1024, None) == 1024  # more than that was taken before: no contradiction
+    with pytest.raises(pytest.xfail.Exception, match="refused 1 byte .*accepts 32 bytes"):
+        _ask(module, 1, None)
+    assert module.sizes == [1024, 1, 32, 1]
+    assert _records() == [("not_operational", "LOW")]
+
+
+@pytest.mark.parametrize(
+    ("least", "code", "function"),
+    [
+        (64, BAD, "C_GenerateRandom"),  # refuses 32 bytes as well
+        (8, FAILED, "C_GenerateRandom"),  # says nothing about the length
+        (8, int(ck.CKR_DEVICE_MEMORY), "C_GenerateRandom"),  # one byte is never too much
+        (8, int(ck.CKR_HOST_MEMORY), "C_GenerateRandom"),
+        (8, TOO_LONG, "C_Digest"),  # a hash of one byte is no question of taste
+    ],
+)
+def test_any_other_refusal_of_few_bytes_keeps_its_verdict(
+    least: int, code: int, function: str
+) -> None:
+    with pytest.raises(CkrAssertionError):
+        _ask(_Least(least, code, function), 1, None)
+
+
+def test_few_bytes_that_are_refused_only_once_show_no_limit() -> None:
+    class Once(_Module):
+        def send(self, size: int) -> int:
+            self.sizes.append(size)
+            code = self.code if len(self.sizes) == 1 else OK
+            rv.expect_rv(code, ck.CKR_OK, operation=self.function)
+            return size
+
+    with pytest.raises(CkrAssertionError):
+        _ask(Once(1, BAD, "C_GenerateRandom"), 1, None)
+
+
+def test_few_bytes_that_were_given_before_must_come_again() -> None:
+    module = _Least(1, BAD, "C_GenerateRandom")
+    _ask(module, 1, None)
+    module.most = 8
+    with pytest.raises(pytest.fail.Exception, match="refused 1 bytes? .*after it accepted"):
+        _ask(module, 1, None)
+
+
 # --- Statistical tests need data, not one large call -----------------------------------------
 
 

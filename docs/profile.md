@@ -167,7 +167,11 @@ best effort; do not reuse a receipt left by an interrupted run. The added
 cases create and use only case-owned public session objects, and can record
 refusal as measured behavior. If a module answers `CKR_SESSION_READ_ONLY` for
 such a session object, the case continues in an additional read/write session,
-and its measurements say `observed_rw`. If a module has no usable mechanism list or no
+and its measurements say `observed_rw`. If a module refuses the template of such an object
+with `CKR_ARGUMENTS_BAD` or `CKR_TEMPLATE_INCOMPLETE`, it gets the same one with a label. If it takes that,
+its measurements have the first answer as `unlabelled_ckr`. No case makes an object on the
+token. If a module takes no session object from a call at all, the choices say "Session objects
+from C_GenerateKeyPair: refused with ...". If a module has no usable mechanism list or no
 `C_GetMechanismInfo`, a case tries its operation, and the answer of the module is the
 measurement. Profiling never provisions a module or token
 or runs external provisioning/recovery.
@@ -182,7 +186,9 @@ cases then use fresh read-only serial USER sessions; a verified USER state
 is identified in their observations. SO PIN is never used. A refused login
 preflight starts no cases. A failed or unverified setup in an authenticated
 native worker stops later units without assigning them a behavior result, and
-the later cases of the same worker do not try the login again.
+the later cases of the same worker do not try the login again. If the module refuses
+a call before `C_Login`, such as `C_OpenSession`, only that case fails. The error names
+the function and its answer, and the other cases go on.
 On a disposable target, a module that worked before and now cannot open a session is
 initialized again before the login of the next case.
 With `--disposable`, a module that reports the session wrongly (as read/write, as
@@ -288,7 +294,8 @@ per distinct ID and retains the CKRs, stable flags and unconverted key size
 fields. Changing or unwritten fields are separate from stable facts; a bounded sample may still be useful. The probe never invokes
 a vendor operation based on its ID. It records the selected slot index,
 requested and negotiated interface, inspected function table entries, NULL
-slots, available functions and a file digest and size where available.
+slots, available functions and a file digest and size where available. The report
+names the NULL slots as a deviation from the standard.
 A callable entry can still return a refusal.
 
 In the offline JSON, `profiles[LABEL].inventories` preserves each snapshot
@@ -427,11 +434,11 @@ pkcs11-check profile --disposable --full --list \
 | `probe_tls_master_dh.py`, `probe_tls_master_version.py` | Start from fixed public pre-master input. A master derivation, a public version output where applicable, the exporter return and the AES check have distinct meanings. This does not establish a DH exchange or open a TLS connection. |
 | `probe_public_derived_output.py` | With fixed public HKDF data or a published Ed25519 test fixture, distinguish the derive return, delivered public object identity, and a known-answer output. Only a fresh, confirmed public data object or public point is compared. The private input and any unproved output are not read or exported. |
 | `probe_encrypt_data_derivations.py` | On a fixed public ECB or CBC input, check the derived key through a separate AES operation. Keep the primary derive return if the follow-up cannot run. |
-| `probe_ordinary_aead_transport.py` | On a confirmed PKCS #11 3.2 interface, measure ordinary AES-GCM/CCM `C_WrapKey` and `C_UnwrapKey` with the published appended-tag layout. An unproved wrap buffer is not a mismatch. A successful unwrap return and the separate AES check on its opaque output are not the same observation. |
+| `probe_ordinary_aead_transport.py` | On a confirmed PKCS #11 3.2 interface, measure ordinary AES-GCM/CCM `C_WrapKey` and `C_UnwrapKey` with the published appended-tag layout. A module that refuses the parameter structure of 3.2 (`CK_GCM_WRAP_PARAMS`, `CK_CCM_WRAP_PARAMS`) with `CKR_MECHANISM_PARAM_INVALID` or `CKR_ARGUMENTS_BAD` is asked once more with the one for encryption, which was used before. `wrap_parameters` names the structure of the result, and `other_parameters_ckr` is the answer to the other one. An unproved wrap buffer is not a mismatch. A successful unwrap return and the separate AES check on its opaque output are not the same observation. |
 | `probe_authenticated_transport.py` | Select the actual PKCS #11 3.2 interface to exercise the separate GCM/CCM authenticated wrap and unwrap entries. Compare the returned ciphertext **and separate tag** on wrap; use an independently prepared ciphertext/tag and check the new opaque key on unwrap. These are not ordinary wrap/unwrap results. |
-| `probe_key_transport.py` | Compare wrap with an independently produced result. Unwrap starts from an external positive input and checks whether the new key works. Where offered, encrypt and decrypt are separate calls, not substitutes for wrap and unwrap. `CKM_AES_KEY_WRAP_PAD` may use the padding of RFC 5649 (PKCS #11 2.40) or of PKCS #7 (3.0, to 8 or 16 bytes): each matches, and `wrap_padding` or the mode of the unwrap names the one that the module uses. |
+| `probe_key_transport.py` | Compare wrap with an independently produced result. Unwrap starts from an external positive input and checks whether the new key works. Where offered, encrypt and decrypt are separate calls, not substitutes for wrap and unwrap. `CKM_AES_KEY_WRAP_PAD` may use the padding of RFC 5649 (PKCS #11 2.40) or of PKCS #7 (3.0, to 8 or 16 bytes): each matches, and `wrap_padding` or the mode of the unwrap names the one that the module uses. If the module answers one of these forms with something else than a clean refusal, such as `CKR_GENERAL_ERROR`, the report keeps that answer as well, with the mode of the form. |
 | `probe_rsa_transport.py` | Wrap a known session key and check the returned ciphertext against an independent host reference. Unwrap an externally generated positive input and check the returned key with AES. These cases are separate from RSA message encryption. |
-| `probe_classical_signatures.py` | DSA, ECDSA and EdDSA: separate signature creation from verification on the exact curve, digest and input form. A host library that cannot perform the reference control leaves that case unmeasured. |
+| `probe_classical_signatures.py` | DSA, ECDSA and EdDSA: separate signature creation from verification on the exact curve, digest and input form. The EdDSA cases that check a published signature import the raw public key. If the module then calls the signature invalid, they try the DER encoded key, and `point_encoding` names the form that was used. `probe_verify.py` measures both forms separately. A host library that cannot perform the reference control leaves that case unmeasured. |
 | `probe_classical_roundtrip.py` | Generated EdDSA and XEdDSA check the actual one-shot signature with the matching owned public key. An accepted signature is a same-provider result; separate fixed public vectors supply independent Verify controls. |
 | `probe_cts.py` | The encryption classifier and fixed-ciphertext decryption checks report separate operations. Test distinct aligned and unaligned variant layouts for each key width; neither direction implies wrapping support. PKCS #11 allows CS1, CS2 and CS3, so the correct result of another variant than the one of a decryption case is `not_applicable`, and `cts_variant` names it. |
 | `probe_pq.py`, `probe_pq_vectors.py` | Compare a generated-key round trip with an independent host check where available. Fixed public NIST vectors cover verification on every standardized SLH-DSA parameter set and representative prehash inputs. The named prehash receives the message; the generic form receives its digest. |

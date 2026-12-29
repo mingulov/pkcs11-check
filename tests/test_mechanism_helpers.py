@@ -557,7 +557,7 @@ def test_keypair_helper_does_not_classify_plain_assertion_with_ckr_name() -> Non
                 config=None,
             ),
             int(CKM_RSA_PKCS_KEY_PAIR_GEN),
-            lambda: (_ for _ in ()).throw(
+            lambda _attrs: (_ for _ in ()).throw(
                 AssertionError("binding assertion mentions CKR_ARGUMENTS_BAD")
             ),
         )

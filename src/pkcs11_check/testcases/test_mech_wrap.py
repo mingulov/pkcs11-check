@@ -27,9 +27,18 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.raw.pack import mech_bytes, mech_ccm_wrap, mech_ctr, mech_gcm_wrap
+from pkcs11_check.raw.pack import (
+    PackedMechanism,
+    mech_bytes,
+    mech_ccm,
+    mech_ccm_wrap,
+    mech_ctr,
+    mech_gcm,
+    mech_gcm_wrap,
+)
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
@@ -40,6 +49,8 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_CCM_WRAP_PARAMS,
+    CK_GCM_WRAP_PARAMS,
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -404,6 +415,46 @@ def _make_wrap_mech_param(entry: MechEntry, target: int = 0) -> Any:
     return None
 
 
+def _structure_before_3_2(param: PackedMechanism | None) -> PackedMechanism | None:
+    """The same request with the structure for encryption, which was the only one before v3.2."""
+    if param is None:
+        return None
+    given, mechanism = param.params, CKM(param.ck.mechanism)
+    if isinstance(given, CK_GCM_WRAP_PARAMS):
+        iv = ctypes.string_at(given.pIv, given.ulIvLen)
+        return mech_gcm(mechanism, iv, tag_bits=int(given.ulTagBits))
+    if isinstance(given, CK_CCM_WRAP_PARAMS):
+        nonce = ctypes.string_at(given.pNonce, given.ulNonceLen)
+        data_len, mac_len = int(given.ulDataLen), int(given.ulMACLen)
+        return mech_ccm(mechanism, nonce, data_len=data_len, mac_len=mac_len)
+    return None
+
+
+def _wrap_with(
+    entry: MechEntry, param: Any, wrap: Callable[[Any], bytes]
+) -> tuple[PackedMechanism | None, bytes]:
+    """``wrap`` with ``param``, or with the structure of older versions after a refusal of it."""
+    try:
+        return with_usable_param(entry.mech_id, param, wrap, asked="wrapping")
+    except CkrAssertionError as exc:
+        older = _structure_before_3_2(param)
+        if older is None or exc.rv not in (CKR_ARGUMENTS_BAD, CKR_MECHANISM_PARAM_INVALID):
+            raise
+        first = exc
+    try:
+        blob = wrap(older)
+    except CkrAssertionError as exc:
+        if not refuses_the_request(exc.rv):
+            raise  # the token is broken, whatever it said before
+        raise first from None
+    note(
+        f"C_WrapKey with {entry.mech_name} refuses the parameter structure for wrapping and takes "
+        "the one for encryption, as in older versions of the standard",
+        ComplianceLevel.STANDARD,
+    )
+    return older, blob
+
+
 def _open_with(entry: MechEntry, wrapped_with: Any, unwrap: Callable[[Any], int]) -> int:
     """``unwrap`` with the parameter that wrapped the key, for CCM with the length it wants."""
     if entry.config is None or entry.config.param_recipe.style != "ccm":
@@ -411,11 +462,10 @@ def _open_with(entry: MechEntry, wrapped_with: Any, unwrap: Callable[[Any], int]
     params = wrapped_with.params
     nonce = ctypes.string_at(params.pNonce, params.ulNonceLen)
     mac_len = int(params.ulMACLen)
+    pack = mech_ccm_wrap if isinstance(params, CK_CCM_WRAP_PARAMS) else mech_ccm
     return open_with_ccm_length(
         int(params.ulDataLen),
-        lambda length: unwrap(
-            mech_ccm_wrap(CKM(entry.mech_id), nonce, data_len=length, mac_len=mac_len)
-        ),
+        lambda length: unwrap(pack(CKM(entry.mech_id), nonce, data_len=length, mac_len=mac_len)),
     )
 
 
@@ -768,8 +818,8 @@ class TestMechWrapRoundtrip:
 
             # Wrap the target key
             try:
-                mech_param, wrapped_blob = with_usable_param(
-                    mech_id,
+                mech_param, wrapped_blob = _wrap_with(
+                    entry,
                     mech_param,
                     lambda param: wrap_key(
                         rs.raw,
@@ -780,7 +830,6 @@ class TestMechWrapRoundtrip:
                         mech_param=param,
                         output_size_hint=_wrap_output_size_hint(entry),
                     ),
-                    asked="wrapping",
                 )
             except AssertionError as exc:
                 if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:wrap"):

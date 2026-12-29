@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from importlib.resources import files
 from typing import Any, Literal
 
@@ -53,7 +54,11 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases._eddsa_public_key import der_wrap_eddsa_public_key
-from pkcs11_check.testcases.characterization._measure import RecordProperty, public_vector_or_skip
+from pkcs11_check.testcases.characterization._measure import (
+    OBSERVATION_PROPERTY,
+    RecordProperty,
+    public_vector_or_skip,
+)
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
     OwnedObjects,
@@ -152,6 +157,52 @@ def verify_positive(
             expect_rv(rv, CKR_OK, operation="C_Verify")
         return
     obs.complete(comparison="match")
+
+
+def with_either_point(
+    obs: CryptoObservation,
+    create: Callable[[bytes], int],
+    point: bytes,
+    verify: Callable[[CryptoObservation, Callable[[], int]], None],
+) -> None:
+    """``verify`` with the raw public key of an Edwards curve, and with a DER encoded one if needed.
+
+    Some modules import both forms and can use only the DER encoded one. They call a correct
+    signature invalid with the other. If neither form works, the first answer is the result.
+    """
+    raw: list[tuple[str, object]] = []
+    der: list[tuple[str, object]] = []
+
+    def attempt(form: str, value: bytes, seen: list[tuple[str, object]]) -> None:
+        verify(
+            replace(
+                obs,
+                parameters={**obs.parameters, "point_encoding": form},
+                record_property=lambda name, record: seen.append((name, record)),
+            ),
+            lambda: create(value),
+        )
+
+    def outcomes(seen: list[tuple[str, object]]) -> list[dict[str, Any]]:
+        return [each for name, each in seen if name == OBSERVATION_PROPERTY and type(each) is dict]
+
+    kept = raw
+    try:
+        attempt("raw", point, raw)
+        if any(each["ckr"] == CKR_SIGNATURE_INVALID for each in outcomes(raw)):
+            kept = [*raw]
+            try:
+                attempt("der", der_wrap_eddsa_public_key(point), der)
+            except pytest.skip.Exception:
+                return  # The module takes no key in this form.
+            except BaseException:
+                kept = [*raw, *der]
+                raise
+            if any((each["oracle"] or {}).get("comparison") == "match" for each in outcomes(der)):
+                kept = der
+    finally:
+        for name, record in kept:
+            obs.record_property(name, record)
 
 
 @pytest.mark.parametrize("vector_id", _PSS_IDS)
@@ -365,20 +416,25 @@ def test_eddsa_verify_rfc8032_public_signature(
     )
     obs.no_operation_if_unadvertised(s)
     obs.require_functions(s, "C_CreateObject", "C_DestroyObject", "C_VerifyInit", "C_Verify")
-    verify_positive(
-        disposable_objects,
+    with_either_point(
         obs,
-        lambda: import_ec_public_key(
+        lambda value: import_ec_public_key(
             s.raw,
             s.sh,
             ec_params=_EDWARDS_CURVE_NAME[curve],
-            ec_point=point,
+            ec_point=value,
             key_type=int(CKK_EC_EDWARDS),
             attrs=_VERIFY_USAGE,
         ),
-        mech_eddsa(CKM_EDDSA, context_data=context or None, prehash=prehash),
-        data,
-        signature,
+        point,
+        lambda form, create: verify_positive(
+            disposable_objects,
+            form,
+            create,
+            mech_eddsa(CKM_EDDSA, context_data=context or None, prehash=prehash),
+            data,
+            signature,
+        ),
     )
 
 

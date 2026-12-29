@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Literal
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_from_stderr
 
@@ -61,14 +61,17 @@ _CHILD_TIMEOUT_MARKERS = (
 )
 
 
-def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple[int, int]:
-    """Count child-subprocess crash/timeout findings across ``units``.
+type _ChildFinding = tuple[str, Literal["crash", "timeout"]]
+
+
+def child_subprocess_findings(units: Iterable[Mapping[str, Any]]) -> list[_ChildFinding]:
+    """The failed tests in ``units`` whose child process crashed or hung.
 
     Associates nested structured executions with failed ``tests[]`` by parent nodeid. The
     contributing row per parent comes from the D7 occurrence rule (counted occurrence
     decides; keyless parents keep the historical latest-wins). Unmatched failed tests
-    fall back to legacy ``longrepr`` markers. Returns ``(child_crash, child_timeout)``;
-    these are a SUBSET of ``failed`` and must never be added to ``summary["total"]``.
+    fall back to legacy ``longrepr`` markers. Returns the nodeid and the kind of each;
+    the nodeid is empty if the artifact does not have it.
     """
     # Deferred import: _report_records pulls _run_units/quality_audit, which import
     # this module; a top-level import would cycle.
@@ -78,8 +81,7 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
         counted_execution_for_parent,
     )
 
-    child_crash = 0
-    child_timeout = 0
+    found: list[_ChildFinding] = []
     for unit in units:
         tests = unit.get("tests")
         test_records = (
@@ -128,11 +130,11 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
             if winner is not None:
                 structured_by_parent[parent_nodeid] = winner
         if structured_by_parent:
-            for record in structured_by_parent.values():
+            for parent, record in structured_by_parent.items():
                 termination = record.get("termination")
                 kind = termination.get("kind") if isinstance(termination, Mapping) else None
                 if kind in {"signal", "exception", "external-kill"}:
-                    child_crash += 1
+                    found.append((parent, "crash"))
                 elif (
                     isinstance(termination, Mapping)
                     and kind == "exit"
@@ -142,15 +144,15 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
                             failed_records_last
                             if _occurrence_index(record) is None
                             else failed_records
-                        ).get(str(record.get("parent_nodeid") or ""))
+                        ).get(parent)
                     )
                     is not None
                     and ctypes_access_violation_from_stderr(str(parent_record.get("longrepr", "")))
                     is not None
                 ):
-                    child_crash += 1
+                    found.append((parent, "crash"))
                 elif kind == "timeout":
-                    child_timeout += 1
+                    found.append((parent, "timeout"))
         counted_fallback_nodeids: set[str] = set()
         for record in test_records:
             if record.get("outcome") != "failed":
@@ -169,10 +171,19 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
                 counted_fallback_nodeids.add(nodeid)
             longrepr = str(record.get("longrepr", "")).lower()
             if any(marker in longrepr for marker in _CHILD_CRASH_MARKERS):
-                child_crash += 1
+                found.append((nodeid, "crash"))
             elif any(marker in longrepr for marker in _CHILD_TIMEOUT_MARKERS):
-                child_timeout += 1
-    return child_crash, child_timeout
+                found.append((nodeid, "timeout"))
+    return found
+
+
+def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple[int, int]:
+    """Count :func:`child_subprocess_findings`. Returns ``(child_crash, child_timeout)``.
+
+    These are a SUBSET of ``failed`` and must never be added to ``summary["total"]``.
+    """
+    kinds = [kind for _nodeid, kind in child_subprocess_findings(units)]
+    return kinds.count("crash"), kinds.count("timeout")
 
 
 def unit_is_evidence_only(unit: Mapping[str, Any]) -> bool:

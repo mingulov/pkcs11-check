@@ -4,6 +4,9 @@ C_GetMechanismInfo gives the smallest and the largest key of a mechanism. A toke
 "RSA from 2048 to 2048 bits" and refuses a key of 3072 bits keeps its word, so a test that needs
 such a key does not apply. The call is always made: only a refusal is compared with the range,
 which is wrong in some modules. A size within the range stays offered, whatever the token says.
+
+The same goes for a type of key: if a token lists no mechanism that uses DSA keys and refuses to
+import one, nothing that it offers is missing.
 """
 
 from __future__ import annotations
@@ -14,22 +17,28 @@ import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.metadata_std import KEY_TYPE_NAMES
 from pkcs11_check.raw.rv import CkrAssertionError, SizeAsked
 from pkcs11_check.raw.types_std import (
+    CKK_AES,
+    CKK_DES2,
     CKK_DH,
     CKK_DSA,
     CKK_EC,
+    CKK_GENERIC_SECRET,
     CKK_RSA,
     CKK_X9_42_DH,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DOMAIN_PARAMS_INVALID,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_SIZE_RANGE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_UNWRAPPING_KEY_SIZE_RANGE,
     CKR_WRAPPING_KEY_SIZE_RANGE,
 )
 from pkcs11_check.testcases._capability import cached_info
+from pkcs11_check.testcases._import_negotiation import refuses_import
 from pkcs11_check.testcases._key_size_limits import uses_key_sizes
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY, get_config
 
@@ -45,7 +54,8 @@ _ABOUT_A_KEY = frozenset(
 #: The standard counts these keys in bits. For the others it says bytes, but some modules give
 #: bits, so a size is only outside if it is so in both.
 _IN_BITS = frozenset(int(each) for each in (CKK_RSA, CKK_EC, CKK_DSA, CKK_DH, CKK_X9_42_DH))
-
+#: Mechanisms for other keys take these as well, so no list of mechanisms rules them out.
+_FOR_OTHER_TYPES_TOO = frozenset({int(CKK_GENERIC_SECRET), int(CKK_DES2)})
 
 #: What a test over several vectors says of one with a key that the token does not offer.
 NOT_ANNOUNCED = "key size not announced by the token"
@@ -62,6 +72,8 @@ def never_offered(rs: Any, asked: SizeAsked, named: str | None = None) -> str | 
     An import says nothing of a mechanism. Then it is the one that the test names, or else each
     that the token lists for such a key.
     """
+    if asked.bits is None:
+        return None
     ranges: list[str] = []
     try:
         for mechanism in _mechanisms(rs, asked, named):
@@ -82,9 +94,38 @@ def never_offered(rs: Any, asked: SizeAsked, named: str | None = None) -> str | 
     )
 
 
+def why_never_offered(rs: Any, rv: int, asked: SizeAsked, named: str | None = None) -> str | None:
+    """Why a test that needs the key ``asked``, refused with ``rv``, does not apply, or None."""
+    if refuses_import(rv) and rv != CKR_FUNCTION_NOT_SUPPORTED:
+        if (other_type := _type_never_offered(rs, asked)) is not None:
+            return other_type
+    return never_offered(rs, asked, named) if may_be_about_the_size(asked.function, rv) else None
+
+
+def _type_never_offered(rs: Any, asked: SizeAsked) -> str | None:
+    """The reason if the token lists no mechanism for the type of an imported key."""
+    key_type = asked.key_type
+    if asked.mechanism is not None or key_type is None or key_type in _FOR_OTHER_TYPES_TOO:
+        return None
+    if all(_type_of(mechanism) != key_type for mechanism in MECHANISM_REGISTRY):
+        return None  # nothing is known about this type
+    try:
+        listed = [
+            each for each in MECHANISM_REGISTRY if rs.advertised_mechanism_id(each) is not None
+        ]
+    except (AttributeError, AssertionError):
+        return None  # the token does not tell its mechanisms
+    if any(_type_of(each) == key_type for each in listed):
+        return None
+    if key_type == CKK_AES and any("_AES_" in ckm_name(each) for each in listed):
+        return None  # it wraps with AES, for a key of another type
+    name = KEY_TYPE_NAMES[key_type]
+    return f"{asked.function}: the token lists no mechanism for {name}"
+
+
 def skip_if_never_offered(rs: Any, rv: int, asked: SizeAsked) -> None:
-    """Skip if ``rv`` may be about the size of the key and the token announces only others."""
-    if may_be_about_the_size(asked.function, rv) and (text := never_offered(rs, asked)):
+    """Skip if the token never offered the key that it refused with ``rv``."""
+    if text := why_never_offered(rs, rv, asked):
         pytest.skip(text)
 
 

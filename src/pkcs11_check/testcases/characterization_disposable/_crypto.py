@@ -137,9 +137,15 @@ def defer_owned_key_destruction(session: RawSession, handle: int) -> None:
     raw.defer_destroy_until_session_close(handle)
 
 
-def read_write_fact() -> PublicFields:
-    """What an observation says when the module refused its objects in a read-only session."""
-    return {"observed_rw": True} if SessionObjectGuard.in_read_write else {}
+def object_facts() -> PublicFields:
+    """What an observation says if the module refused its objects at first.
+
+    That is in a read-only session, or without a label.
+    """
+    facts: PublicFields = {"observed_rw": True} if SessionObjectGuard.in_read_write else {}
+    if SessionObjectGuard.unlabelled_ckr is not None:
+        facts["unlabelled_ckr"] = SessionObjectGuard.unlabelled_ckr
+    return facts
 
 
 @pytest.fixture
@@ -152,6 +158,19 @@ def disposable_objects(
         yield objects
     finally:
         objects.close()
+
+
+def refusal_kind(rv: int, stage: str, extra_rejections: tuple[int, ...] = ()) -> Behavior | None:
+    """What a clean refusal with ``rv`` is called; None if the answer is no such refusal."""
+    rejections = _IMPORT_REJECTIONS if stage in _TEMPLATE_STAGES else _OP_REJECTIONS
+    if stage == "C_Decrypt":
+        rejections = rejections | {
+            int(CKR_ENCRYPTED_DATA_INVALID),
+            int(CKR_ENCRYPTED_DATA_LEN_RANGE),
+        }
+    if rv in _REFUSALS:
+        return "refused"
+    return "rejected" if rv in rejections or rv in extra_rejections else None
 
 
 @dataclass
@@ -171,7 +190,7 @@ class CryptoObservation:
             "call_shape": self.call_shape,
             "advertised": True,
             "returned_stage": stage,
-            **read_write_fact(),
+            **object_facts(),
             **(facts or {}),
         }
 
@@ -205,18 +224,8 @@ class CryptoObservation:
         error_context: PublicFields | None = None,
     ) -> bool:
         is_import = stage == "C_CreateObject"
-        rejections = _IMPORT_REJECTIONS if stage in _TEMPLATE_STAGES else _OP_REJECTIONS
-        if stage == "C_Decrypt":
-            rejections = rejections | {
-                int(CKR_ENCRYPTED_DATA_INVALID),
-                int(CKR_ENCRYPTED_DATA_LEN_RANGE),
-            }
-        behavior: Behavior
-        if rv in _REFUSALS:
-            behavior = "refused"
-        elif rv in rejections or rv in extra_rejections:
-            behavior = "rejected"
-        else:
+        behavior = refusal_kind(rv, stage, extra_rejections)
+        if behavior is None:
             record_error(
                 self.record_property,
                 stage if is_import else self.operation,
@@ -253,6 +262,19 @@ class CryptoObservation:
             comparison=comparison,
         )
         return True
+
+    def keep_answer(self, rv: int, stage: str) -> None:
+        """Record an answer to one of several forms of the input, whatever code it is."""
+        emit(
+            self.record_property,
+            operation=self.operation,
+            mechanism=self.mechanism,
+            parameters=self.parameters,
+            context=self.context(stage),
+            ckr=rv,
+            behavior=refusal_kind(rv, stage) or "rejected",
+            oracle_id=self.oracle_id,
+        )
 
     def effect_error(self, exc: CkrAssertionError, stage: str, completed: int) -> None:
         """Attach an effect refusal or keep the successful prefix beside an error."""

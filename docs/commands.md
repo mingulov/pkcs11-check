@@ -1016,7 +1016,9 @@ that this version does not know (a file without one is from an earlier release a
 `results.json`, or the `quality.json` next to it, is from another run than the report log: give
 the files of one run directory. Files of an earlier release do not name their run. They are
 still combined, with a warning and a line `NOT PROVEN` in the report, also after
-`merge-shards`. The report names one
+`merge-shards`. If the log lacks failures or xfails that `results.json` has, for example because
+the copy ends early, there is a warning and a line `INCOMPLETE` in the report. The two lists then
+name the missing tests, and `<provider>.jsonl` lacks them. The exit code stays 0. The report names one
 version of pkcs11-check only if it ran all the tests. Otherwise it says `mixed`, with the
 versions if the results name them, or `not recorded`. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).

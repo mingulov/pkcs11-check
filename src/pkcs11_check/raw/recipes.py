@@ -48,6 +48,7 @@ from .known_state import (
     unusual,
 )
 from .metadata_std import ATTR_NAMES, KEY_TYPE_NAMES, MECHANISM_NAMES, OBJECT_CLASS_NAMES
+from .nonce_units import start_cipher
 from .pack import (
     PackedMechanism,
     TemplateArg,
@@ -331,9 +332,13 @@ def _alloc_module_output(
     bad length report stays diagnosable.  Sizes over the cap (1 GiB by default,
     ``PKCS11_CHECK_MAX_MODULE_OUTPUT_BYTES`` to override) are rejected before
     allocating, so a garbage length cannot OOM the runner.
+
+    The caller asks for no output then, so its operation stays active. The next test must not
+    meet it, and gets another session.
     """
     cap = _max_module_output_bytes()
     if size > cap:
+        request_session_reopen()
         raise ImplausibleModuleLengthError(
             f"{what}: module reported an implausible output length ({size} bytes; "
             f"cap is {cap} bytes, override with {MAX_MODULE_OUTPUT_BYTES_ENV})"
@@ -341,6 +346,7 @@ def _alloc_module_output(
     try:
         return (ctypes.c_ubyte * size)() if zeros else _unwritten(size)
     except (OverflowError, MemoryError) as exc:
+        request_session_reopen()
         raise ImplausibleModuleLengthError(
             f"{what}: module reported an implausible output length ({size} bytes)"
         ) from exc
@@ -827,12 +833,13 @@ def _describe_template(attrs: Mapping[Any, Any]) -> tuple[object, ...]:
 def size_asked(
     function: str, mechanism: int | None, *templates: Mapping[Any, Any] | None
 ) -> SizeAsked | None:
-    """The size of the key that ``templates`` describe, or None if they do not tell it."""
+    """The key that ``templates`` describe, or None if they tell neither its size nor its type."""
     attrs = {int(attr): _plain(value) for each in templates for attr, value in (each or {}).items()}
-    bits, key_type = _announced_bits(attrs), attrs.get(CKA_KEY_TYPE)
-    if bits is None:
+    bits, given = _announced_bits(attrs), attrs.get(CKA_KEY_TYPE)
+    key_type = given if isinstance(given, int) else None
+    if bits is None and (mechanism is not None or key_type is None):
         return None
-    return SizeAsked(function, mechanism, key_type if isinstance(key_type, int) else None, bits)
+    return SizeAsked(function, mechanism, key_type, bits)
 
 
 def _announced_bits(attrs: Mapping[int, object]) -> int | None:
@@ -1771,7 +1778,7 @@ def encrypt_single(
     rv = _init_or_recover(
         raw,
         session,
-        lambda: raw.C_EncryptInit(session, mech.byref(), key),
+        lambda: start_cipher(raw, "C_EncryptInit", session, mech, key),
         operation="C_EncryptInit",
     )
     expect_rv(rv, CKR_OK, context="C_EncryptInit", operation="C_EncryptInit")
@@ -1925,7 +1932,7 @@ def decrypt_single(
     rv = _init_or_recover(
         raw,
         session,
-        lambda: raw.C_DecryptInit(session, mech.byref(), key),
+        lambda: start_cipher(raw, "C_DecryptInit", session, mech, key),
         operation="C_DecryptInit",
     )
     expect_rv(rv, CKR_OK, context="C_DecryptInit", operation="C_DecryptInit")
@@ -3946,7 +3953,8 @@ def _multipart_output(
     init_fn: str,
     update_fn: str,
     final_fn: str,
-    init_args: tuple[Any, ...],
+    mech: PackedMechanism,
+    key: int,
     chunks: list[bytes] | tuple[bytes, ...],
     *,
     cancel_flag: int,
@@ -3967,10 +3975,10 @@ def _multipart_output(
     ``final_size_hint`` is the buffer for the Final call. With 0 the module is asked for the
     size first, as most clients do.
     """
-    rv = getattr(raw, init_fn)(session, *init_args)
+    rv = start_cipher(raw, init_fn, session, mech, key)
     expect_rv(rv, CKR_OK, context=init_fn)
     _note_operation_started(session, init_fn)
-    key_login.log_in(raw, session, init_args[1])
+    key_login.log_in(raw, session, key)
     try:
         parts: list[bytes] = []
         for chunk in chunks:
@@ -4027,7 +4035,8 @@ def encrypt_multipart(
         "C_EncryptInit",
         "C_EncryptUpdate",
         "C_EncryptFinal",
-        (mech.byref(), key),
+        mech,
+        key,
         chunks,
         cancel_flag=int(CKF_ENCRYPT),
         final_size_hint=final_size_hint,
@@ -4053,7 +4062,8 @@ def decrypt_multipart(
         "C_DecryptInit",
         "C_DecryptUpdate",
         "C_DecryptFinal",
-        (mech.byref(), key),
+        mech,
+        key,
         chunks,
         cancel_flag=int(CKF_DECRYPT),
         final_size_hint=final_size_hint,

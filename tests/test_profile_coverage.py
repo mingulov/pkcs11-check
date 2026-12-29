@@ -504,6 +504,43 @@ def test_a_wrong_signature_is_not_charged_to_the_key_pair_generation(tmp_path):
     assert wrong == {(rsa, "CKF_SIGN")}
 
 
+@pytest.mark.parametrize("signs", ["unknown", "right"])
+def test_a_wrong_signature_names_its_own_mechanism(tmp_path, signs):
+    """The record is about the generation of the key pair, but the signature can be the fault."""
+    from pkcs11_check.core.characterization.coverage import mechanism_matrix
+    from pkcs11_check.core.characterization.observation import valid_observation
+    from pkcs11_check.raw import types_std as ck
+
+    generated = _receipt(
+        int(ck.CKM_EC_KEY_PAIR_GEN),
+        "CKM_EC_KEY_PAIR_GEN",
+        operation="C_GenerateKeyPair",
+        kind="mismatch",
+        stage="C_Sign",
+    )
+    generated["context"]["effect_mechanism_id"] = int(ck.CKM_ECDSA)
+    assert valid_observation(generated)
+    known = _receipt(int(ck.CKM_ECDSA), "CKM_ECDSA", operation="C_Sign")
+    known["parameters"]["check_method"] = "independent_implementation"
+    cases = [[generated], *([[known]] if signs == "right" else [])]
+    rows = mechanism_matrix({"A": _together(tmp_path / "log", *cases)})
+    wrong = {
+        (row["id"], flag)
+        for row in rows
+        for flag, op in row["profiles"]["A"]["operations"].items()
+        if "mismatch" in op["recorded"]
+    }
+    assert (
+        wrong
+        == {
+            "unknown": {(int(ck.CKM_ECDSA), "CKF_SIGN")},
+            "right": {(int(ck.CKM_EC_KEY_PAIR_GEN), "CKF_GENERATE_KEY_PAIR")},
+        }[signs]
+    )
+    generated["parameters"]["effect_mechanism_id"] = int(ck.CKM_ECDSA)
+    assert not valid_observation(generated)
+
+
 def test_the_summary_groups_refusals_and_has_no_raw_rows(tmp_path, capsys):
     """BouncyHSM had 170 lines of JSON here, for what 12 lines can say."""
     from pkcs11_check.raw import types_std as ck
@@ -805,6 +842,34 @@ def test_summary_distinguishes_table_slots_callable_fallbacks_and_unindexed_expo
         assert "callable despite NULL slot: C_Sign" in text
         assert "callable outside selected table: C_DigestXof, C_GetInterface" in text
         assert "unindexed exports: C_DigestXof" in text
+
+
+def test_the_functions_that_are_null_in_the_table_are_named(tmp_path, capsys):
+    """The standard wants an entry that returns CKR_FUNCTION_NOT_SUPPORTED."""
+    from pkcs11_check.report.profile import main
+
+    class WithoutGaps(Module):
+        def available_function_names(self):
+            return super().available_function_names() | {"C_Sign"}
+
+        def missing_function_list_names(self):
+            return set()
+
+    for name, module in (("gaps", Module), ("whole", WithoutGaps)):
+        raw = []
+        collect(module(*listing()), raw)
+        args = ["--report", f"{name}={capture(tmp_path / f'{name}.jsonl', raw)}"]
+        for extra in ([], ["--summary"]):
+            assert main([*args, *extra]) == 0
+            text = capsys.readouterr().out
+            line = (
+                "NULL in the function table, but the standard wants a function that returns "
+                "CKR_FUNCTION_NOT_SUPPORTED: C_Sign"
+            )
+            assert (line in text) is (name == "gaps")
+        assert main([*args, "--json"]) == 0
+        [snapshot] = json.loads(capsys.readouterr().out)["coverage"][name]["inventories"]
+        assert snapshot["null_functions"] == (["C_Sign"] if name == "gaps" else [])
 
 
 def test_checked_operation_pairs_do_not_promote_round_trips_partial_or_legacy_oracles(

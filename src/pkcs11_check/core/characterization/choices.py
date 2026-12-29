@@ -11,6 +11,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from itertools import chain
 from typing import Any
 
+from pkcs11_check.core.characterization.observation import OLDER_WRAP_STRUCTURES
 from pkcs11_check.raw.rv import ckr_name
 
 _EFFECTS = {
@@ -26,6 +27,19 @@ _POINTS = {"raw": "raw", "der": "DER"}
 _REFUSED = "refused with "
 _SESSION_OBJECTS = "Session objects"
 _NEEDS_READ_WRITE = "only in a read/write session"
+_UNLABELLED = "Objects without a label"
+_TAKEN = "taken"
+# A call that makes objects, and the codes that speak of its template.
+_MAKES_OBJECTS = frozenset({"C_CreateObject", "C_GenerateKey", "C_GenerateKeyPair"})
+_ABOUT_THE_TEMPLATE = frozenset(
+    {
+        "CKR_ARGUMENTS_BAD",
+        "CKR_ATTRIBUTE_TYPE_INVALID",
+        "CKR_ATTRIBUTE_VALUE_INVALID",
+        "CKR_TEMPLATE_INCOMPLETE",
+        "CKR_TEMPLATE_INCONSISTENT",
+    }
+)
 
 
 def _curves_by_name(items: Iterable[Mapping[str, Any]]) -> Iterator[tuple[str, str]]:
@@ -60,6 +74,17 @@ def _curves_by_name(items: Iterable[Mapping[str, Any]]) -> Iterator[tuple[str, s
             yield f"{curve} given by its name", f"refuses to {action}"
 
 
+def _no_session_objects(items: Iterable[Mapping[str, Any]]) -> Iterator[tuple[str, str]]:
+    """Calls whose template was refused each time. The profile asks for session objects only."""
+    seen: dict[str, set[str | None]] = {}
+    for item in items:
+        if item["operation"] in _MAKES_OBJECTS and item["ckr"] is not None:
+            seen.setdefault(item["operation"], set()).add(ckr_name(item["ckr"]))
+    for operation, codes in seen.items():
+        if codes <= _ABOUT_THE_TEMPLATE:
+            yield from ((f"Session objects from {operation}", f"{_REFUSED}{x}") for x in codes)
+
+
 def _of(item: Mapping[str, Any]) -> Iterator[tuple[str, str]]:
     context, parameters = item["context"], item["parameters"]
     returned = item["behavior"] == "returned"
@@ -68,6 +93,9 @@ def _of(item: Mapping[str, Any]) -> Iterator[tuple[str, str]]:
         yield "CKM_AES_CTS", f"{_REFUSED}{ckr_name(item['ckr'])}" if refused else variant
     if (padding := context.get("wrap_padding")) in _PADDINGS:
         yield "CKM_AES_KEY_WRAP_PAD", _PADDINGS[padding]
+    if returned and (structure := context.get("wrap_parameters")) is not None:
+        older = " as before version 3.2" if structure in OLDER_WRAP_STRUCTURES else ""
+        yield f"{item['mechanism']} parameters for wrapping", f"{structure}{older}"
     if (effect := context.get("effect")) in _EFFECTS:
         yield "Ed25519 with a parameter but no context", _EFFECTS[effect]
     encoding = str(parameters.get("key_encoding", ""))
@@ -85,6 +113,9 @@ def _of(item: Mapping[str, Any]) -> Iterator[tuple[str, str]]:
     elif context.get("profile") == "disposable" and returned:
         needed = context.get("observed_rw") is True
         yield _SESSION_OBJECTS, _NEEDS_READ_WRITE if needed else "also in a read-only session"
+        refused = context.get("unlabelled_ckr")
+        answer = _TAKEN if refused is None else f"{_REFUSED}{ckr_name(refused)}, taken with a label"
+        yield _UNLABELLED, answer
 
 
 def module_choices(profile: Mapping[str, Any] | None) -> dict[str, str]:
@@ -92,11 +123,16 @@ def module_choices(profile: Mapping[str, Any] | None) -> dict[str, str]:
     found: dict[str, set[str]] = {}
     attempts = () if profile is None else profile["attempts"]
     items = [item for attempt in attempts for item in attempt["observations"]]
-    for name, answer in (*chain.from_iterable(map(_of, items)), *_curves_by_name(items)):
+    seen = chain(
+        chain.from_iterable(map(_of, items)), _curves_by_name(items), _no_session_objects(items)
+    )
+    for name, answer in seen:
         found.setdefault(name, set()).add(answer)
     if _NEEDS_READ_WRITE in found.get(_SESSION_OBJECTS, ()):
         # Some cases make no object of their own, so they work in every session.
         found[_SESSION_OBJECTS] = {_NEEDS_READ_WRITE}
+    if len(found.get(_UNLABELLED, ())) > 1:
+        found[_UNLABELLED].discard(_TAKEN)  # The same holds here.
     for answers in found.values():
         if len(answers) > 1:  # An input of one block more fits two variants.
             answers.discard("unknown")

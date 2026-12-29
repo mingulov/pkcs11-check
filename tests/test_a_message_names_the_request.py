@@ -48,7 +48,7 @@ def test_a_refused_key_pair_names_its_generator() -> None:
     record = _only_summary(
         pytest.xfail.Exception,
         lambda: mechanism_helpers._generate_keypair_or_xfail(
-            rs, entry, int(ck.CKM_RSA_PKCS_KEY_PAIR_GEN), lambda: _raise(refusal)
+            rs, entry, int(ck.CKM_RSA_PKCS_KEY_PAIR_GEN), lambda _attrs: _raise(refusal)
         ),
     )
     assert record.summary == (

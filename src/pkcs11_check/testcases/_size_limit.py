@@ -113,6 +113,51 @@ def _fail_if_accepted_before(function: str, mechanism: int | None, size: int, rv
         )
 
 
+#: What a generator with a lower limit should give: a key of 256 bits.
+_ENOUGH_RANDOM = 32
+
+
+def _judge_refused_few_bytes(send: Callable[[int], object], size: int, rv: int) -> None:
+    """Judge C_GenerateRandom, which refused ``size`` bytes, as `judge_refused_length` does.
+
+    The standard names no least length either, so a module that gives more bytes has a limit.
+    A lack of memory is no limit here, and neither is a refusal that comes only once.
+    """
+    if rv in NO_ROOM_RVS:
+        return
+    function = "C_GenerateRandom"
+    refused = f"{function} refused {size} {'byte' if size == 1 else 'bytes'} with {ckr_name(rv)}"
+    if same_was_accepted(_kind(function, None, size)):
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label=f"{function}: {size} bytes in one call",
+            operation=function,
+            inherit_mechanism=False,
+            actual=rv,
+            summary=f"{refused} after it accepted this length",
+        )
+    try:
+        send(_ENOUGH_RANDOM)
+    except _NOT_SENT:
+        return
+    try:
+        send(size)
+    except _NOT_SENT:
+        pass
+    else:
+        return
+    xfail_as(
+        "not_operational",
+        kind="lifecycle",
+        label=f"{function}: {size} bytes in one call",
+        operation=function,
+        inherit_mechanism=False,
+        actual=rv,
+        summary=f"{refused}, but accepts {_ENOUGH_RANDOM} bytes: the module has a lower limit",
+    )
+
+
 def judge_refused_length(
     send: Callable[[int], object],
     size: int,
@@ -127,7 +172,11 @@ def judge_refused_length(
     ``send(small)`` sends the same request with fewer bytes and raises if that does not work.
     Returns if nothing shows that the length is the reason of the refusal.
     """
-    if size <= small or not _is_about_the_length(function, rv):
+    if not _is_about_the_length(function, rv):
+        return
+    if size <= small:
+        if function == "C_GenerateRandom":
+            _judge_refused_few_bytes(send, size, rv)
         return
     _fail_if_accepted_before(function, mechanism, size, rv)
     try:

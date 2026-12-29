@@ -516,7 +516,7 @@ class TestOldHandles:
         before = old
         if how == "C_Logout":  # what the module calls public outlives it
             private = [read_or_none(rs.raw, rs.sh, own.handle, CKA_PRIVATE) for own in old]
-            old = [own for own, told in zip(old, private, strict=True) if told == b"\x01"]
+            old = [own for own, told in zip(old, private, strict=True) if told not in (None, b"\0")]
         if not old:
             pytest.skip("the module makes none of the objects of this test")
         _end(rs, how, old, pin)

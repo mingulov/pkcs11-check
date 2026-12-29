@@ -150,7 +150,10 @@ from pkcs11_check.testcases._so_login import (
 )
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._usable_sizes import AES, normal_size
-from pkcs11_check.testcases._well_formed import token_has_no_generator
+from pkcs11_check.testcases._well_formed import (
+    is_device_or_general_error,
+    token_has_no_generator,
+)
 from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -216,9 +219,11 @@ def _told_private(raw: Any, sh: int, handle: int) -> Any:
         return None
 
 
-def _xfail_if_aes_setup_rv(rv: int, context: str) -> None:
+def _xfail_if_aes_setup_rv(rs: Any, rv: int, context: str) -> None:
     """Classify key-generation setup rejects returned directly as CK_RV."""
     if lists_refusal(rv, AES_KEYGEN_RUNTIME_REJECT_RVS):
+        if not (rs.has_mechanism("AES_KEY_GEN") or is_device_or_general_error(rv)):
+            pytest.skip(f"the token does not list CKM_AES_KEY_GEN and refused: {ckr_name(rv)}")
         classify(
             "not_operational",
             label=context,
@@ -1825,6 +1830,7 @@ class TestROvsRWSessionState:
                 happened=lambda: made_with_label(rs, own, CKA_TOKEN),
             )
             _xfail_if_aes_setup_rv(
+                rs,
                 rv,
                 "AES_KEY_GEN advertised but RO token-object setup is not operational",
             )

@@ -93,6 +93,7 @@ ones that the profile measured:
 ```text
   Choices where the standard permits more than one
     CKM_AES_CTS: CS1
+    CKM_AES_GCM parameters for wrapping: CK_GCM_PARAMS as before version 3.2
     CKM_AES_KEY_WRAP_PAD: pads as RFC 5649
     Ed25519 with a parameter but no context: signs as Ed25519ctx
     Ed25519 given by its name: generates key pairs, refuses to import public keys
@@ -194,7 +195,10 @@ Missing shards and unstarted cases are not provider refusals.
   `size_unit` describes the standard mechanism's unit where mapped. Bounds
   are unchanged. `unknown` leaves the raw numbers uninterpreted.
 - The per-snapshot function counts describe what the loader inspected, not
-  which functions ran. `callable_with_null_slot` lists callable names whose
+  which functions ran. `null_functions` names the entries that are NULL. That is a
+  deviation from the standard: it wants a function there that returns
+  `CKR_FUNCTION_NOT_SUPPORTED`. The profile goes on.
+  `callable_with_null_slot` lists callable names whose
   inspected slot was NULL. `callable_outside_selected_table` lists available
   names without an inspected slot; its `callable_unindexed_exports` subset
   has no slot index in the binding at all. These overlapping lists must not
@@ -245,7 +249,8 @@ Missing shards and unstarted cases are not provider refusals.
   made the key, and `checked_through` of that pair names the other call. A wrong
   result does not count for the other call as long as the same report shows it to be
   right elsewhere and never wrong. Otherwise it counts for the other call only,
-  because the key can be right then. If the record names only the call that made
+  because the key can be right then. A record of the call that made the key can name
+  the mechanism of the other call in `effect_mechanism_id`. If the record names only the call that made
   the key and not the mechanism of the other call, the result always counts for
   the call that made it.
 - A round trip checks two calls: the module signs and then verifies its own

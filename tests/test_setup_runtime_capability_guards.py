@@ -8,7 +8,9 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check import compliance
 from pkcs11_check.raw import recipes as raw_recipes
+from pkcs11_check.raw import types_std
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_ALWAYS_AUTHENTICATE,
@@ -104,7 +106,8 @@ from pkcs11_check.testcases.ckr import (
     test_ckr_verify,
     test_ckr_wrap,
 )
-from pkcs11_check.testcases.mechanism_registry import ParamRecipe
+from pkcs11_check.testcases.mechanism_catalog import MechEntry
+from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY, ParamRecipe
 from pkcs11_check.testcases.security import (
     test_api_security,
     test_nonce_quality,
@@ -1791,7 +1794,8 @@ def test_mech_keygen_local_read_value_invalid_is_xfail(
 ) -> None:
     entry = SimpleNamespace(
         mech_name="HKDF_KEY_GEN",
-        config=SimpleNamespace(is_param_gen=False, is_keypair=False),
+        mech_id=1,
+        config=SimpleNamespace(is_param_gen=False, is_keypair=False, keygen_mech=1),
     )
     rs = SimpleNamespace(raw=object(), sh=1)
 
@@ -1813,7 +1817,8 @@ def test_mech_keygen_local_false_is_hard_failure(
     """N-005: present CKA_LOCAL=False after successful generation -> fail."""
     entry = SimpleNamespace(
         mech_name="AES_KEY_GEN",
-        config=SimpleNamespace(is_param_gen=False, is_keypair=False),
+        mech_id=1,
+        config=SimpleNamespace(is_param_gen=False, is_keypair=False, keygen_mech=1),
     )
     rs = SimpleNamespace(raw=object(), sh=1)
 
@@ -1833,13 +1838,46 @@ def test_mech_keygen_local_false_is_hard_failure(
     assert record.outcome == "fail"
 
 
+@pytest.mark.parametrize("generator", ["with its flag", "without its flag", "not listed"])
+@pytest.mark.parametrize("file", ["keygen", "attribute"])
+def test_the_local_flag_is_judged_once_for_each_generator(
+    monkeypatch: pytest.MonkeyPatch, file: str, generator: str
+) -> None:
+    """A module may set CKF_GENERATE_KEY_PAIR for CKM_ECDSA, which generates nothing."""
+    module, test = {
+        "keygen": (test_mech_keygen, test_mech_keygen.TestMechKeygen().test_local_flag),
+        "attribute": (
+            test_mech_attribute,
+            test_mech_attribute.TestKeyAttributes().test_local_flag_on_generated_key,
+        ),
+    }[file]
+    mechanism = int(types_std.CKM_ECDSA)
+    entry = MechEntry(mechanism, "ECDSA", 0, 256, 256, MECHANISM_REGISTRY[mechanism])
+    rs = SimpleNamespace(
+        raw=object(),
+        sh=1,
+        has_mechanism=lambda _name: generator != "not listed",
+        has_mechanism_flag=lambda _name, _flag: generator == "with its flag",
+    )
+    monkeypatch.setattr(module, "gen_keypair_for_mech", lambda *_: (1, 2))
+    monkeypatch.setattr(module, "destroy_quietly", lambda *_: None)
+    monkeypatch.setattr(module, "read_attributes", lambda *_: {types_std.CKA_LOCAL: False})
+    if generator == "with its flag":
+        with pytest.raises(pytest.skip.Exception, match="KEY_PAIR_GEN, which has a case"):
+            test(rs, entry)
+    else:  # nothing else shows the fault then
+        with pytest.raises(pytest.fail.Exception, match="CKA_LOCAL=False"):
+            test(rs, entry)
+
+
 def test_mechanism_attribute_local_false_is_hard_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """N-005: present CKA_LOCAL=False after successful generation -> fail."""
     entry = SimpleNamespace(
         mech_name="AES_KEY_GEN",
-        config=SimpleNamespace(is_param_gen=False, is_keypair=False, key_type=None),
+        mech_id=1,
+        config=SimpleNamespace(is_param_gen=False, is_keypair=False, key_type=None, keygen_mech=1),
     )
     rs = SimpleNamespace(raw=object(), sh=1)
 
@@ -2151,8 +2189,9 @@ def test_mechanism_attribute_local_malformed_bool_is_hard_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     entry = SimpleNamespace(
+        mech_id=1,
         mech_name="DES3_KEY_GEN",
-        config=SimpleNamespace(is_param_gen=False, is_keypair=False),
+        config=SimpleNamespace(keygen_mech=1, is_param_gen=False, is_keypair=False),
     )
     rs = SimpleNamespace(raw=object(), sh=1)
 
@@ -2654,19 +2693,34 @@ def test_aead_skip_when_aes_keygen_not_advertised() -> None:
     )
 
 
-def test_mech_flags_missing_expected_flags_are_xfail() -> None:
+@pytest.mark.parametrize(
+    ("flags", "deviates"),
+    [
+        (types_std.CKF_ENCRYPT, False),  # a token need not offer both
+        (types_std.CKF_DECRYPT, False),
+        (0, True),  # listed, but for nothing
+        (types_std.CKF_DIGEST, True),  # listed for something else
+    ],
+)
+def test_mech_flags_missing_expected_flags_are_xfail(flags: int, deviates: bool) -> None:
     entry = SimpleNamespace(
         mech_name="PARTIAL_RSA_PKCS",
         info_error=None,
-        flags=int(CKF_ENCRYPT),
+        flags=int(flags),
         config=SimpleNamespace(expected_flags=int(CKF_ENCRYPT) | int(CKF_DECRYPT)),
     )
+    compliance.clear_notes()
 
-    with pytest.raises(pytest.xfail.Exception, match="missing expected mechanism capability"):
-        test_mech_flags.TestMechFlags().test_expected_flags_present(
-            SimpleNamespace(),
-            entry,
-        )
+    def check() -> None:
+        test_mech_flags.TestMechFlags().test_expected_flags_present(SimpleNamespace(), entry)
+
+    if deviates:
+        with pytest.raises(pytest.xfail.Exception, match="missing expected mechanism capability"):
+            check()
+    else:
+        check()
+        assert not C.get_records()
+    assert ["missing expected" in each.description for each in compliance.get_notes()] == [True]
 
 
 # ---------------------------------------------------------------------------

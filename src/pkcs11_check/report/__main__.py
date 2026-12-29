@@ -43,7 +43,7 @@ from urllib.parse import quote
 
 from pkcs11_check.core._file_replace import UNENCODABLE, output_problem
 from pkcs11_check.core._jsonl_extract import extract_run_ids_from_jsonl
-from pkcs11_check.core.compare_results import counts_problem, missing_results
+from pkcs11_check.core.compare_results import counts_problem, missing_results, normalize_target
 from pkcs11_check.core.process_log import said_not_returned
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker as _SessionCompletionTracker,
@@ -53,6 +53,9 @@ from pkcs11_check.core.report_log import (
 )
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_records,
+)
+from pkcs11_check.core.report_log import (
+    map_report_record_outcome,
 )
 from pkcs11_check.provenance import known_run_ids, same_runs, unknown_contract, versions_used
 from pkcs11_check.report import health
@@ -64,6 +67,8 @@ from pkcs11_check.report.extract import (
     extract_groups,
 )
 from pkcs11_check.report.render import (
+    NotInLog,
+    describe_not_in_log,
     fail_file_name,
     render_failures,
     render_provider,
@@ -571,6 +576,40 @@ def _pair_problems(
     return other, unproven
 
 
+def _not_in_log(payload: Mapping[str, Any], report_log: Path) -> tuple[NotInLog, NotInLog]:
+    """The failed and the xfailed tests of the results without such a record in the log.
+
+    A log that was cut between two sessions looks complete. Crashes are not looked at: the
+    runner adds them to the results, and the report takes them from there.
+    """
+    kinds = {"failed": "failed", "error": "failed", "xfailed": "xfailed"}
+    in_log: dict[str, set[str]] = {"failed": set(), "xfailed": set()}
+    in_results: dict[str, set[str]] = {"failed": set(), "xfailed": set()}
+    for record in _iter_report_records(report_log):
+        if record.get("$report_type", "TestReport") == "TestReport":
+            outcome = map_report_record_outcome(record)
+            if kind := "failed" if outcome == "crashed" else kinds.get(outcome):
+                in_log[kind].add(normalize_target(str(record.get("nodeid", ""))))
+    unnamed = {"failed": 0, "xfailed": 0}
+    for outcome, kind in kinds.items():
+        unnamed[kind] += (payload.get("summary") or {}).get(outcome) or 0
+    for unit in payload.get("units") or ():
+        for test in unit.get("tests") or ():
+            if (kind := kinds.get(str(test.get("outcome")), "")) and test.get("nodeid"):
+                unnamed[kind] -= 1
+                # An entry of the runner itself, as for C_Finalize, is no test.
+                if ".py::" in (nodeid := str(test["nodeid"])):
+                    in_results[kind].add(normalize_target(nodeid))
+
+    def lost(kind: str) -> NotInLog:
+        tests = tuple(sorted(in_results[kind] - in_log[kind]))
+        # Without names, only a log that has none at all is known to be too short.
+        only_counted = 0 if in_log[kind] or in_results[kind] else max(0, unnamed[kind])
+        return NotInLog(len(tests) + only_counted, tests)
+
+    return lost("failed"), lost("xfailed")
+
+
 def _attribution(payload: Mapping[str, Any], report_log: Path) -> dict[str, Any] | None:
     """Who made these results, from ``results.json`` or, for an older run, from its log.
 
@@ -649,6 +688,7 @@ def _write_provider(
     quality: dict[str, Any] | None = None,
     provenance: dict[str, Any] | None = None,
     pair_warning: str | None = None,
+    not_in_log: tuple[NotInLog, NotInLog] = (NotInLog(), NotInLog()),
 ) -> None:
     md = render_provider(
         provider,
@@ -659,13 +699,14 @@ def _write_provider(
         quality=quality,
         provenance=provenance,
         pair_warning=pair_warning,
+        log_gap=describe_not_in_log(*not_in_log),
     )
     (out_dir / f"{provider}.md").write_text(
         _DISCLAIMER + "\n\n" + md, encoding="utf-8", errors=UNENCODABLE
     )
     for name, text in (
-        (fail_file_name(provider), render_failures(provider, groups)),
-        (xfail_file_name(provider), render_xfails(provider, groups)),
+        (fail_file_name(provider), render_failures(provider, groups, not_in_log[0])),
+        (xfail_file_name(provider), render_xfails(provider, groups, not_in_log[1])),
     ):
         (out_dir / name).write_text(
             _DISCLAIMER + "\n\n" + text, encoding="utf-8", errors=UNENCODABLE
@@ -836,6 +877,7 @@ def _main(argv: list[str] | None) -> int:
     skipped_lines: dict[str, int] = {}
     qualities: dict[str, dict[str, Any]] = {}
     unproven_pairs: dict[str, str] = {}
+    not_in_log: dict[str, tuple[NotInLog, NotInLog]] = {}
     for provider, report_path in report_logs.items():
         results_json = results_jsons.get(provider)
         payload, results_error = (
@@ -869,6 +911,11 @@ def _main(argv: list[str] | None) -> int:
             print(
                 f"pkcs11-check-report: warning: provider {provider!r}: {unproven_pairs[provider]}",
                 file=sys.stderr,
+            )
+        not_in_log[provider] = _not_in_log(payload or {}, report_path)
+        if log_gap := describe_not_in_log(*not_in_log[provider]):
+            print(
+                f"pkcs11-check-report: warning: provider {provider!r}: {log_gap}", file=sys.stderr
             )
         skipped_lines[provider] = invalid
         if payload is not None:
@@ -921,6 +968,7 @@ def _main(argv: list[str] | None) -> int:
                 units=payload.get("units") or [],
                 quality=qualities[provider],
                 pair_warning=unproven_pairs.get(provider),
+                not_in_log=not_in_log[provider],
                 provenance=provenance,
             )
 

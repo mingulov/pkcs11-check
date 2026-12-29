@@ -5,6 +5,8 @@ src/pkcs11_check/testcases/test_mech_sign.py::TestMechSignKAT::test_kat_vector[E
 # The length query of C_Encrypt with CKM_AES_GCM leaves out the tag: with a buffer of that length the
 # next call returns CKR_BUFFER_TOO_SMALL.
 src/pkcs11_check/testcases/test_mech_encrypt.py::TestMechEncryptLengthQuery::test_query_names_enough[AES_GCM]
+# The same with CKM_CHACHA20_POLY1305: the query names 32 bytes, the output needs 48.
+src/pkcs11_check/testcases/test_mech_encrypt.py::TestMechEncryptLengthQuery::test_query_names_enough[CHACHA20_POLY1305]
 # The length query of C_Sign with CKM_TLS_MAC names 0 bytes: with a buffer of that length the next
 # call returns CKR_BUFFER_TOO_SMALL.
 src/pkcs11_check/testcases/test_mech_sign.py::TestMechSignRoundtrip::test_roundtrip[TLS_MAC]

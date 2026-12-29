@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from typing import Any
 
 import pytest
 
 from pkcs11_check import compliance
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
     CKA_LABEL,
+    CKO_SECRET_KEY,
     CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
     CKR_HOST_MEMORY,
     CKR_TOKEN_RESOURCE_EXCEEDED,
 )
 from pkcs11_check.testcases import _many_objects, test_resource, test_search
+from tests._scripted_objects import ObjectStore, session, ulong
 
 
 class _Token:
@@ -112,3 +116,60 @@ def test_a_missing_object_still_fails(
     with pytest.raises(AssertionError):
         test(_use(monkeypatch, token))
     assert not token.keys
+
+
+class _Store(ObjectStore):
+    """Has an old secret key. A search for a class leaves out the key named ``lost``."""
+
+    def __init__(self, lost: str = "none", *, renumbers: bool = False) -> None:
+        super().__init__()
+        self.lost, self.renumbers = lost, renumbers
+        self.objects[7] = self._secret_key("an old key")
+
+    @staticmethod
+    def _secret_key(label: str) -> dict[int, bytes]:
+        return {int(CKA_CLASS): ulong(CKO_SECRET_KEY), int(CKA_LABEL): label.encode()}
+
+    def make(self, label: str) -> int:
+        self._next_handle += 1
+        self.objects[self._next_handle] = self._secret_key(label)
+        return self._next_handle
+
+    def matches(self, wanted: dict[int, bytes]) -> list[int]:
+        if int(CKA_LABEL) in wanted:
+            return super().matches(wanted)
+        if self.renumbers:
+            self.objects |= {number + 5000: each for number, each in self.objects.items()}
+            return [number for number in super().matches(wanted) if number > 5000]
+        end = self.lost.encode()
+        return [
+            number
+            for number in super().matches(wanted)
+            if not self.objects[number][int(CKA_LABEL)].endswith(end)
+        ]
+
+
+def _coexist(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
+    monkeypatch.setattr(
+        test_resource, "_aes_resource_key", lambda _rs, attrs: store.make(attrs[CKA_LABEL])
+    )
+    test_resource.TestBulkOperations().test_100_keys_coexist(session(store))
+
+
+def test_an_old_key_does_not_stand_for_a_lost_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(AssertionError, match="-003"):
+        _coexist(monkeypatch, _Store("-003"))
+    store = _Store()
+    _coexist(monkeypatch, store)
+    assert list(store.objects) == [7]
+
+
+def test_a_key_may_have_another_handle_in_a_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _Store(renumbers=True)
+    gone = MethodType(lambda self, _sh, handle: self.objects.pop(handle + 5000, 0) and 0, store)
+    monkeypatch.setattr(
+        _many_objects,
+        "destroy_quietly",
+        lambda raw, sh, handle: (gone(sh, handle), recipes.destroy_quietly(raw, sh, handle)),
+    )
+    _coexist(monkeypatch, store)

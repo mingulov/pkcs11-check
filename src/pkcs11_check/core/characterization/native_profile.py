@@ -551,7 +551,8 @@ def profile_report(
                     kept, bad, dupes, echoes = _unique_claim(
                         [v if valid_error(v) else None for v in errors],
                         current.setup_errors,
-                        accept=status in {"failed", "xfailed"} and same_setup,
+                        # The common rules skip a test after some refusals. The error stays one.
+                        accept=status in {"failed", "xfailed", "skipped"} and same_setup,
                     )
                     invalid_observations += bad
                     duplicate_observations += dupes

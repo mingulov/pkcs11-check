@@ -783,12 +783,13 @@ def gen_aes_key_or_xfail(
 
     from pkcs11_check.raw.recipes import describe_request, gen_aes_key
     from pkcs11_check.raw.types_std import CKM_AES_KEY_GEN
+    from pkcs11_check.testcases._key_forms import make_in_a_form
     from pkcs11_check.testcases._usable_sizes import AES, SIZES, remember_size, with_usable_size
     from pkcs11_check.testcases._well_formed import remembered_request
 
     session = rs.sh if sh is None else sh
     mech = CKM_AES_KEY_GEN if mechanism is None else mechanism
-    kwargs: dict[str, Any] = {"attrs": attrs}
+    kwargs: dict[str, Any] = {}
     if mechanism is not None:
         kwargs["mechanism"] = mech
     setup_message = (
@@ -797,8 +798,13 @@ def gen_aes_key_or_xfail(
     )
 
     def generate(size: int) -> int:
-        with remembered_request(session, int(mech), size, templates=(attrs,)):
-            return gen_aes_key(rs.raw, session, size, **kwargs)
+        def make(more: Mapping[Any, Any]) -> int:
+            asked_for = {**(attrs or {}), **more} if more else attrs
+            with remembered_request(session, int(mech), size, templates=(asked_for,)):
+                return gen_aes_key(rs.raw, session, size, attrs=asked_for, **kwargs)
+
+        # With a label if need be, but always as the session object that the test asks for.
+        return make_in_a_form(make, attrs or {}, mechanism=int(mech))
 
     asked = describe_request(attrs)
     try:

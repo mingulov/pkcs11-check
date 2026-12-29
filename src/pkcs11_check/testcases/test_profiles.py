@@ -43,8 +43,8 @@ from pkcs11_check.raw.types_std import (
     CKP_VENDOR_DEFINED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._import_negotiation import refuses_import
 from pkcs11_check.testcases._own_objects import new_label
-from pkcs11_check.testcases._unjudged_refusal import refuses_import
 from pkcs11_check.testcases.conftest import reject_or_classify, skip_refused
 
 # Known standard profile IDs (OASIS PKCS#11 Profiles v3.2, section 2.3):

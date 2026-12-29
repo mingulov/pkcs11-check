@@ -644,3 +644,114 @@ def test_an_error_of_the_module_is_no_size(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(secret_keys, "_answer", lambda *_args: int(ck.CKR_DEVICE_ERROR))
     with pytest.raises(pytest.xfail.Exception, match="CKR_DEVICE_ERROR"):
         secret_keys.test_create_without_value_len(rs, "aes")
+
+
+def _import_key(key_type: Any, **more: Any) -> Callable[[Any], None]:
+    """An import of a valid key of ``key_type``, through the negotiation."""
+    attrs = {ck.CKA_CLASS: int(ck.CKO_PUBLIC_KEY), ck.CKA_KEY_TYPE: int(key_type)}
+    attrs.update({getattr(ck, name): value for name, value in more.items()})
+
+    def request(rs: Any) -> None:
+        create_object_negotiated(rs, attrs, purpose="known key")
+
+    request.__name__ = f"import_{key_type!r}"
+    return request
+
+
+def _import_aes(rs: Any) -> None:
+    recipes.import_secret_key(rs.raw, rs.sh, ck.CKK_AES, bytes(range(16)))
+
+
+_PRIME = b"\xc3" * 256
+_X25519 = encode_named_curve_parameters("x25519")
+_TYPES: list[tuple[str, Callable[[Any], None], int, int]] = [
+    # What is imported, a mechanism for such keys, and a similar one that is for others.
+    ("CKK_AES", _import_aes, CBC, SHA256),
+    ("CKK_DSA", _import_key(ck.CKK_DSA, CKA_PRIME=_PRIME), int(ck.CKM_DSA_SHA1), EC_GEN),
+    ("CKK_DH", _import_key(ck.CKK_DH, CKA_PRIME=_PRIME), int(ck.CKM_DH_PKCS_DERIVE), EC_GEN),
+    (
+        "CKK_EC_MONTGOMERY",
+        _import_key(ck.CKK_EC_MONTGOMERY, CKA_EC_PARAMS=_X25519),
+        int(ck.CKM_EC_MONTGOMERY_KEY_PAIR_GEN),
+        int(ck.CKM_ECDH1_DERIVE),
+    ),
+]
+_KEY_TYPES = pytest.mark.parametrize(
+    ("name", "request_", "its_own", "similar"),
+    [(*each,) for each in _TYPES] + [(each[0], _judged(each[1]), *each[2:]) for each in _TYPES],
+    ids=[f"{each[0]}{how}" for how in ("", "-judged") for each in _TYPES],
+)
+_WIDE = (1, 100_000)
+REFUSALS = [
+    int(ck.CKR_ATTRIBUTE_VALUE_INVALID),
+    int(ck.CKR_TEMPLATE_INCONSISTENT),
+    int(ck.CKR_TEMPLATE_INCOMPLETE),
+    int(ck.CKR_KEY_TYPE_INCONSISTENT),
+    ARGUMENTS,
+]
+
+
+@_KEY_TYPES
+@pytest.mark.parametrize("code", REFUSALS)
+def test_a_type_of_key_that_no_mechanism_uses_is_a_skip(
+    name: str, request_: Any, its_own: int, similar: int, code: int
+) -> None:
+    """The token lists nothing that such a key is for, so it does not have to take one."""
+    outcome, text = _run(request_, _Session(_module("refuses_objects", {similar: _WIDE}, code)))
+    assert outcome == "skipped", text
+    assert text.endswith(f"the token lists no mechanism for {name}")
+    assert not C.get_records()
+
+
+@_KEY_TYPES
+@pytest.mark.parametrize("code", REFUSALS)
+def test_a_type_of_key_with_a_mechanism_stays_an_expected_failure(
+    name: str, request_: Any, its_own: int, similar: int, code: int
+) -> None:
+    sizes = {similar: _WIDE, its_own: _WIDE}
+    assert _run(request_, _Session(_module("refuses_objects", sizes, code)))[0] == "xfail"
+
+
+@_KEY_TYPES
+@pytest.mark.parametrize("code", [ck.CKR_GENERAL_ERROR, ck.CKR_DEVICE_ERROR])
+def test_a_fault_is_not_excused_by_the_type_of_key(
+    name: str, request_: Any, its_own: int, similar: int, code: Any
+) -> None:
+    module = _module("refuses_objects", {similar: _WIDE}, int(code))
+    assert _run(request_, _Session(module))[0] != "skipped"
+
+
+@_KEY_TYPES
+def test_an_accepted_key_of_an_unlisted_type_is_still_tested(
+    name: str, request_: Any, its_own: int, similar: int
+) -> None:
+    module = _Module({similar: _WIDE})
+    assert _run(request_, _Session(module))[0] == "passed"
+    assert module.imports == 1
+
+
+def test_a_missing_function_is_named_and_not_the_type_of_key() -> None:
+    code = int(ck.CKR_FUNCTION_NOT_SUPPORTED)
+    text = _run(_import_aes, _Session(_module("refuses_objects", {SHA256: _WIDE}, code)))[1]
+    assert "CKK_AES" not in text
+
+
+def test_the_mechanism_with_the_number_0_counts() -> None:
+    module = _module("refuses_objects", {RSA_GEN: _WIDE}, int(ck.CKR_TEMPLATE_INCONSISTENT))
+    assert _run(_import_rsa, _Session(module))[0] == "xfail"
+
+
+def test_a_key_that_wraps_with_aes_counts_as_a_use_of_aes() -> None:
+    """Such a token has AES, although this mechanism is for RSA keys."""
+    sizes = {int(ck.CKM_RSA_AES_KEY_WRAP): _WIDE}
+    module = _module("refuses_objects", sizes, int(ck.CKR_TEMPLATE_INCONSISTENT))
+    assert _run(_import_aes, _Session(module))[0] == "xfail"
+
+
+@pytest.mark.parametrize("key_type", [ck.CKK_GENERIC_SECRET, ck.CKK_DES2])
+def test_a_type_of_key_for_mechanisms_of_other_types_excuses_nothing(key_type: Any) -> None:
+    def request(rs: Any) -> None:
+        recipes.import_secret_key(rs.raw, rs.sh, key_type, bytes(range(16)))
+
+    module = _module("refuses_objects", {SHA256: _WIDE}, int(ck.CKR_TEMPLATE_INCONSISTENT))
+    assert _run(request, _Session(module))[0] == "xfail"

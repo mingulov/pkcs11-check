@@ -65,6 +65,7 @@ from pkcs11_check.testcases.mechanism_helpers import (
     ask_for_symmetric_key,
     gen_keypair_for_mech,
     gen_symmetric_key,
+    skip_if_judged_with_the_generator,
 )
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.keygen]
@@ -204,6 +205,7 @@ class TestMechKeygen:
             pytest.skip("No registry config")
         if config.is_param_gen:
             pytest.skip("Domain parameter generation not covered by this test")
+        skip_if_judged_with_the_generator(rs, entry, config)
 
         if config.is_keypair:
             pub, priv = gen_keypair_for_mech(rs, entry, config)

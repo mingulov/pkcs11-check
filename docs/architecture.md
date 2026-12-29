@@ -458,7 +458,9 @@ knows whether the bytes inside are a valid key of the type in the template: if s
 
 A refused import is remembered for the shared session of a vector file, because the
 module may be a remote one and every request costs a round trip. The number of refused
-imports is printed at the end of the run and stored in `provisioning.json`.
+imports is printed at the end of the run and stored in `provisioning.json`. So is each other
+form of a template that a module took after it refused the usual one (`_key_forms.py`,
+`_import_negotiation.py`). A new test that only needs a key gets it from a helper that uses these.
 
 The `provision_*` functions (`testcases/_provisioning.py`) try no other key first: the import
 that the test needs shows what the module takes. A refusal counts for the class and type of the

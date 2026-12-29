@@ -72,7 +72,7 @@ TEST_LAYER_TRUTH: tuple[ConfigKeyTruth, ...] = (
     ),
     ConfigKeyTruth("timeout_test", None, (), None, "there is no reader (live knob: --timeout)"),
     ConfigKeyTruth("time_factor", "--time-factor", ("cli", "env", "toml"), 1.0),
-    ConfigKeyTruth("destructive", "--destructive", ("cli", "env", "toml"), False),
+    ConfigKeyTruth("destructive", "--destructive", ("cli",), False, "only --destructive applies"),
     ConfigKeyTruth("watch_memory", None, ("env", "toml"), True),
     ConfigKeyTruth("unload_module", None, ("env", "toml"), True),
     ConfigKeyTruth("stress_seconds", None, ("env", "toml"), 0),
@@ -141,10 +141,12 @@ _KNOWN_VARIABLES = frozenset(truth.env_var for truth in TEST_LAYER_TRUTH) | OTHE
 def load_config(module: Path | str, **given: Any) -> P11TestConfig:
     """Merge the settings: ``given`` on the command line, the environment, the TOML file.
 
-    Every mistake is a `ConfigurationError` that names the setting and where it was set.
+    Every mistake is a `ConfigurationError` that names the setting and where it was set. Only the
+    command line can allow destructive tests, see `TEST_LAYER_TRUTH`.
     """
     try:
-        return P11TestConfig(module=Path(module), **given)
+        settings = P11TestConfig(module=Path(module), **given)
+        return settings.model_copy(update={"destructive": bool(given.get("destructive"))})
     except ValidationError as exc:
         errors = exc.errors(include_url=False, include_context=False, include_input=False)
         text = "; ".join(_explain(error["loc"], error["msg"], given) for error in errors)

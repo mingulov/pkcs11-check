@@ -21,6 +21,7 @@ from pkcs11_check.raw.recipes import (
     sign_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_LABEL,
@@ -295,6 +296,15 @@ class TestBulkOperations:
                 template_from_dict({CKA_CLASS: CKO_SECRET_KEY}),
             )
             assert len(found) >= len(keys)
+            # Other objects count too, so a lost one shows only by its name. The module may give
+            # it another handle in a search.
+            lost = {f"{prefix}-{i:03d}" for i, key in enumerate(keys) if key not in found}
+            if lost:
+                others = [handle for handle in found if handle not in keys]
+                names = [read_or_none(rs.raw, rs.sh, each, CKA_LABEL) for each in others]
+                lost -= {name.decode(errors="replace") for name in names if name is not None}
+                # One without a label may be the lost one.
+                assert None in names or not lost, f"not found: {sorted(lost)}"
 
         # Verify cleanup
         found = find_objects(

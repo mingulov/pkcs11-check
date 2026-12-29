@@ -50,6 +50,17 @@ def test_alloc_module_output_implausible_size_raises_typed_subclass() -> None:
         _alloc_module_output(2**63, what="C_Encrypt")
 
 
+@pytest.mark.parametrize("size", [2**40, 2**63])
+def test_the_operation_that_an_implausible_length_leaves_ends_with_its_session(size: int) -> None:
+    """The call is not repeated, so the operation stays active: that is no fault of the next one."""
+    raw_recipes.consume_session_reopen_request()
+    _alloc_module_output(64, what="C_Digest")
+    assert not raw_recipes.session_reopen_requested()
+    with pytest.raises(ImplausibleModuleLengthError):
+        _alloc_module_output(size, what="C_Digest")
+    assert raw_recipes.consume_session_reopen_request()
+
+
 def test_alloc_module_output_does_not_cap_large_but_valid_sizes() -> None:
     # a large-but-allocatable size (1 MiB, under the 1 GiB cap) must succeed
     buf = _alloc_module_output(1 << 20, what="C_WrapKey")

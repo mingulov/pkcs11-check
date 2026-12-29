@@ -153,6 +153,14 @@ def scenario_command(
             raise _fail(f"no such folder: {output_file.parent}")
         if output_file.is_dir() or any(_same(output_file, each) for each in (*paths, module)):
             raise _fail("--output-file names a folder or an input file")
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=output_file.parent, prefix=f".{output_file.name}."
+            ):
+                pass
+        except OSError as exc:
+            reason = exc.strerror or type(exc).__name__
+            raise _fail(f"cannot write {output_file}: {reason}") from None
 
     def secret(value: Any) -> bytes | None:
         return value.get_secret_value().encode("utf-8") or None if value is not None else None
@@ -171,9 +179,9 @@ def scenario_command(
         result = run(target, cases, exact=exact, destructive=destructive)
     except TargetError as exc:
         raise _fail(str(exc), 2 if exc.is_selection else 3) from None
+    _show(result, output)  # first: these calls cannot always be made again
     if output_file is not None:
         _save(result, output_file)
-    _show(result, output)
     raise typer.Exit(code=exit_code(result))
 
 

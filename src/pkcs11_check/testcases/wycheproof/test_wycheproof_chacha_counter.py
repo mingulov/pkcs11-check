@@ -27,8 +27,9 @@ from pkcs11_check.raw.types_std import (
     CKM_CHACHA20,
     CKR_DATA_LEN_RANGE,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_MECHANISM_PARAM_INVALID,
 )
-from pkcs11_check.testcases._known_answers import without_an_answer
+from pkcs11_check.testcases._known_answers import nonce_choice, without_an_answer
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_secret_key_negotiated,
@@ -78,11 +79,15 @@ def test_chacha20_counter(p11_module_session: Any, case: dict[str, Any]) -> None
         result: bytes = function(rs.raw, rs.sh, key, CKM_CHACHA20, data, mech_param=parameter)
         return result
 
+    choice = nonce_choice(CKM_CHACHA20, 8 * len(nonce))
     try:
         if not valid:
             try:
                 run(encrypt_single, text)
             except CkrAssertionError as exc:
+                if choice is not None and exc.rv == CKR_MECHANISM_PARAM_INVALID:
+                    with without_an_answer(name, choice=choice):
+                        raise
                 reject_or_classify(
                     exc,
                     _LENGTH_REFUSALS,
@@ -102,7 +107,9 @@ def test_chacha20_counter(p11_module_session: Any, case: dict[str, Any]) -> None
             ("C_Encrypt", encrypt_single, text, answer),
             ("C_Decrypt", decrypt_single, answer, text),
         ):
-            with without_an_answer(f"{name}: {operation}", *_LENGTH_REFUSALS):
+            # Who encrypts with such a nonce has to take it for the decryption too.
+            only_here = choice if operation == "C_Encrypt" else None
+            with without_an_answer(f"{name}: {operation}", *_LENGTH_REFUSALS, choice=only_here):
                 result = run(function, data)
             assert_correct(
                 actual=result,

@@ -10,6 +10,7 @@ from pkcs11_check.core.characterization.disposable_admission import AdmissionErr
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import open_session
+from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import create_object, import_ec_private_key, import_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
@@ -48,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._dh_fixture import DH_GEN, DH_PRIME_2048, GROUP14_ALICE_PUBLIC
+from pkcs11_check.testcases._import_negotiation import next_label
 from pkcs11_check.testcases._x942_positive_fixture import (
     X942_APPENDIX_A3_BOB,
     X942_GEN,
@@ -152,6 +154,9 @@ _KEYS = {
     "C_CopyObject": (1,),
     "C_SetAttributeValue": (1,),
 }
+# What a module may say to a template without a label. The other codes are about what it has.
+_SOMETHING_IS_MISSING = frozenset({int(ck.CKR_ARGUMENTS_BAD), int(ck.CKR_TEMPLATE_INCOMPLETE)})
+_FROM_A_TEMPLATE = frozenset({"C_CreateObject", "C_GenerateKey", "C_GenerateKeyPair"})
 # (template pointer argument, count argument) for each distinct output.
 _TEMPLATES = {
     "C_CreateObject": ((1, 2),),
@@ -471,9 +476,21 @@ def _ordinary_aead_transport_shape(
         raise AdmissionError("Ordinary AEAD transport requires the confirmed PKCS #11 3.2 slot.")
     gcm = mechanism.mechanism == ck.CKM_AES_GCM
     p_type = ck.CK_GCM_WRAP_PARAMS if gcm else ck.CK_CCM_WRAP_PARAMS
-    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(p_type):
+    older_type = ck.CK_GCM_PARAMS if gcm else ck.CK_CCM_PARAMS
+    size = mechanism.ulParameterLen
+    if not mechanism.pParameter or size not in map(ctypes.sizeof, (p_type, older_type)):
         raise AdmissionError("Unexpected ordinary AEAD wrap ABI.")
-    if gcm:
+    if size == ctypes.sizeof(older_type) and gcm:
+        old_gcm = ck.CK_GCM_PARAMS.from_address(mechanism.pParameter)
+        nonce, nonce_width = old_gcm.pIv, old_gcm.ulIvLen
+        aad, aad_width = old_gcm.pAAD, old_gcm.ulAADLen
+        valid = old_gcm.ulIvBits == 8 * nonce_width and old_gcm.ulTagBits == 128
+    elif size == ctypes.sizeof(older_type):
+        old_ccm = ck.CK_CCM_PARAMS.from_address(mechanism.pParameter)
+        nonce, nonce_width = old_ccm.pNonce, old_ccm.ulNonceLen
+        aad, aad_width = old_ccm.pAAD, old_ccm.ulAADLen
+        valid = old_ccm.ulDataLen == len(fixture.target) and old_ccm.ulMACLen == 16
+    elif gcm:
         gcm_p = ck.CK_GCM_WRAP_PARAMS.from_address(mechanism.pParameter)
         nonce, nonce_width = gcm_p.pIv, gcm_p.ulIvLen
         aad, aad_width = gcm_p.pAAD, gcm_p.ulAADLen
@@ -1112,8 +1129,11 @@ class SessionObjectGuard:
     #: The running case needed a read/write session. There is one case at a time, and its
     #: observations do not know the session.
     in_read_write: ClassVar[bool] = False
+    #: What the module refused an object of the running case with until it got a label.
+    unlabelled_ckr: ClassVar[int | None] = None
 
     def __init__(self, raw: RawPKCS11, *, session: int, slot: int) -> None:
+        SessionObjectGuard.unlabelled_ckr = None
         self._raw = raw
         self._session = session
         self._read_write: int | None = None
@@ -1159,6 +1179,37 @@ class SessionObjectGuard:
             return False
         SessionObjectGuard.in_read_write = True
         return True
+
+    def _new_object(self, name: str, args: tuple[Any, ...]) -> int:
+        """Make an object, in a read/write session or with a label if the module insists.
+
+        If a label does not help either, the refusal of the template of the case counts.
+        """
+
+        def ask(more: tuple[Any, ...]) -> int:
+            call = getattr(self._raw, name)
+            rv = int(call(self._current_session, *more))
+            if rv == ck.CKR_SESSION_READ_ONLY and self._continue_read_write():
+                rv = int(call(self._current_session, *more))
+            return rv
+
+        rv = ask(args[1:])
+        # The other calls also have a mechanism or a source that the code may be about.
+        if name not in _FROM_A_TEMPLATE or rv not in _SOMETHING_IS_MISSING:
+            return rv
+        label = template_from_dict({ck.CKA_LABEL: next_label()})
+        labelled = list(args)
+        for index, count in _TEMPLATES[name]:
+            entries = _attrs(args[index], _int(args[count]))
+            if any(entry.type == ck.CKA_LABEL for entry in entries):
+                return rv
+            entries.append(label.ptr[0])
+            labelled[index] = (CK_ATTRIBUTE * len(entries))(*entries)
+            labelled[count] = len(entries)
+        if ask(tuple(labelled[1:])) != CKR_OK:
+            return rv
+        SessionObjectGuard.unlabelled_ckr = rv
+        return int(CKR_OK)
 
     def close_read_write(self) -> int:
         """Close the additional session, if there is one."""
@@ -1685,9 +1736,7 @@ class SessionObjectGuard:
             if name == "C_CreateObject"
             else None
         )
-        rv = getattr(self._raw, name)(*args)
-        if rv == ck.CKR_SESSION_READ_ONLY and templates and self._continue_read_write():
-            rv = getattr(self._raw, name)(self._current_session, *args[1:])
+        rv = self._new_object(name, args) if templates else getattr(self._raw, name)(*args)
         if rv == CKR_OK and templates:
             handles = [
                 ctypes.cast(arg, ctypes.POINTER(CK_OBJECT_HANDLE)).contents.value

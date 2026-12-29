@@ -1,12 +1,13 @@
 """PKCS #11 3.2 ordinary GCM/CCM transport, with the tag in the one blob."""
 
+from collections.abc import Callable
 from ctypes import byref
 from typing import Literal
 
 import pytest
 
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.pack import PackedMechanism, mech_ccm_wrap, mech_gcm_wrap
+from pkcs11_check.raw.pack import PackedMechanism, mech_ccm, mech_ccm_wrap, mech_gcm, mech_gcm_wrap
 from pkcs11_check.raw.recipes import import_secret_key, unwrap_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases.characterization._measure import (
@@ -39,12 +40,34 @@ from pkcs11_check.testcases.characterization_disposable.probe_key_workflows impo
     _WRAP_REFUSALS,
 )
 
+#: The parameter of version 3.2 for wrapping and the one for encryption, each with its name.
+type _Structures = tuple[tuple[str, PackedMechanism], tuple[str, PackedMechanism]]
+#: With one of these a module can refuse a structure that it does not know.
+_ABOUT_PARAMETERS = (int(ck.CKR_MECHANISM_PARAM_INVALID), int(ck.CKR_ARGUMENTS_BAD))
+
+
+def _with_either[Made](
+    structures: _Structures, call: Callable[[PackedMechanism], tuple[int, Made]]
+) -> tuple[int, Made, PublicFields]:
+    """The answer of ``call``, with the older structure if the module refuses the one of 3.2.
+
+    The facts name the structure of the answer, and what the module said to the other one.
+    """
+    (name, packed), (older_name, older) = structures
+    rv, made = call(packed)
+    if rv not in _ABOUT_PARAMETERS:
+        return rv, made, {"wrap_parameters": name}
+    older_rv, older_made = call(older)
+    if older_rv in _ABOUT_PARAMETERS:
+        return rv, made, {"wrap_parameters": name, "other_parameters_ckr": older_rv}
+    return older_rv, older_made, {"wrap_parameters": older_name, "other_parameters_ckr": rv}
+
 
 def _wrap(
     objects: OwnedObjects,
     obs: CryptoObservation,
     kek: int,
-    packed: PackedMechanism,
+    structures: _Structures,
     vector: OrdinaryAeadVector,
 ) -> None:
     s = objects.session
@@ -63,30 +86,34 @@ def _wrap(
     )
     capacity = len(vector.wrapped)
     sentinel = bytes(v ^ 0xFF for v in vector.wrapped)
-    out = (ck.CK_BYTE * capacity).from_buffer_copy(sentinel)
-    count = ck.CK_ULONG(capacity)
-    rv = int(s.raw.C_WrapKey(s.sh, packed.byref(), kek, target, out, byref(count)))
-    facts: PublicFields = {"output_pointer_present": True}
+
+    def call(packed: PackedMechanism) -> tuple[int, tuple[bytes, int]]:
+        out = (ck.CK_BYTE * capacity).from_buffer_copy(sentinel)
+        size = ck.CK_ULONG(capacity)
+        rv = int(s.raw.C_WrapKey(s.sh, packed.byref(), kek, target, out, byref(size)))
+        return rv, (bytes(out), int(size.value))
+
+    rv, (returned, count), facts = _with_either(structures, call)
+    facts["output_pointer_present"] = True
     if rv != ck.CKR_OK:
-        if rv == ck.CKR_BUFFER_TOO_SMALL and count.value > capacity:
-            facts["returned_length"] = int(count.value)
+        if rv == ck.CKR_BUFFER_TOO_SMALL and count > capacity:
+            facts["returned_length"] = count
         if not obs.refusal_if_measured(
             rv, obs.operation, facts=facts, extra_rejections=_WRAP_REFUSALS
         ):
             raise unexpected_return(obs.operation, rv)
         return
-    if count.value != capacity:
-        facts["returned_length"] = int(count.value)
+    if count != capacity:
+        facts["returned_length"] = count
         obs.complete(comparison="mismatch", facts=facts)
         return
-    returned = bytes(out)
     # A byte equal to the prefill may be untouched or a genuine collision.
     # Treat full delivery at caller capacity as unproved in either case.
     if any(value == fill for value, fill in zip(returned, sentinel, strict=True)):
         facts["effect"] = "output-delivery-unproven"
         obs.complete(comparison="not_applicable", facts=facts)
         return
-    facts["returned_length"] = int(count.value)
+    facts["returned_length"] = count
     obs.complete(comparison="match" if returned == vector.wrapped else "mismatch", facts=facts)
 
 
@@ -94,23 +121,29 @@ def _unwrap(
     objects: OwnedObjects,
     obs: CryptoObservation,
     kek: int,
-    params: PackedMechanism,
+    structures: _Structures,
     vector: OrdinaryAeadVector,
 ) -> None:
     s = objects.session
-    try:
-        key = objects.add(
-            lambda: unwrap_key(
-                s.raw, s.sh, kek, vector.wrapped, obs.mechanism, _AES_EFFECT, mech_param=params
+
+    def call(packed: PackedMechanism) -> tuple[int, int | CkrAssertionError]:
+        try:
+            return int(ck.CKR_OK), objects.add(
+                lambda: unwrap_key(
+                    s.raw, s.sh, kek, vector.wrapped, obs.mechanism, _AES_EFFECT, mech_param=packed
+                )
             )
-        )
-    except CkrAssertionError as exc:
+        except CkrAssertionError as exc:
+            return int(exc.rv), exc
+
+    rv, key, facts = _with_either(structures, call)
+    if isinstance(key, CkrAssertionError):
         if not obs.refusal_if_measured(
-            int(exc.rv), obs.operation, extra_rejections=_UNWRAP_REFUSALS
+            rv, obs.operation, facts=facts, extra_rejections=_UNWRAP_REFUSALS
         ):
-            raise
+            raise key
         return
-    measure_produced_aes_effect(objects, obs, key, vector.target)
+    measure_produced_aes_effect(objects, obs, key, vector.target, facts=facts)
 
 
 @pytest.mark.parametrize("mechanism", tuple(ORDINARY_AEAD_VECTORS))
@@ -169,14 +202,22 @@ def test_ordinary_aead_key_transport(
     )
     # OASIS 3.2 §§6.13.3, 6.13.5: AAD belongs to the wrap parameters.
     # CCM derives ulDataLen itself for both ordinary transport calls.
-    packed = (
-        mech_gcm_wrap(mechanism, vector.nonce, aad=vector.aad)
+    # Before 3.2 a module took the structure for encryption, with the length of the key in CCM.
+    nonce, aad = vector.nonce, vector.aad
+    structures: _Structures = (
+        (
+            (abi, mech_gcm_wrap(mechanism, nonce, aad=aad)),
+            ("CK_GCM_PARAMS", mech_gcm(mechanism, nonce, aad=aad)),
+        )
         if gcm
-        else mech_ccm_wrap(mechanism, vector.nonce, data_len=0, aad=vector.aad)
+        else (
+            (abi, mech_ccm_wrap(mechanism, nonce, data_len=0, aad=aad)),
+            ("CK_CCM_PARAMS", mech_ccm(mechanism, nonce, data_len=len(vector.target), aad=aad)),
+        )
     )
     kek = obs.import_handle(
         disposable_objects,
         lambda: import_secret_key(s.raw, s.sh, ck.CKK_AES, vector.kek, {**_OWNED, role: True}),
     )
     run = _wrap if wrap else _unwrap
-    run(disposable_objects, obs, kek, packed, vector)
+    run(disposable_objects, obs, kek, structures, vector)

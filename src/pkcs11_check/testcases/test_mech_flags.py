@@ -162,12 +162,11 @@ class TestMechFlags:
     def test_expected_flags_present(
         self, p11_module_session: RawSession, mech_any_entry: MechEntry
     ) -> None:
-        """Report registry-expected CKF_* flags missing from actual flags.
+        """A listed mechanism can be used for one of its operations at least.
 
-        The registry records the expected capability surface for each mechanism.
-        Missing flags are useful interoperability evidence, but PKCS#11
-        mechanism flags are capability reports from the module rather than a
-        universal requirement that every implementation expose every operation.
+        The registry has the operations that the standard allows for each mechanism. A token
+        need not offer all of them, for example only the decryption with RSA. That is noted. A
+        mechanism that is listed with none of them is a deviation.
         """
         entry = mech_any_entry
         if entry.info_error is not None:
@@ -197,6 +196,7 @@ class TestMechFlags:
                     "PKCS#11 C_GetMechanismInfo flags report operations supported by this module"
                 ),
             )
+        if missing == expected:
             classify(
                 "honest_deviation",
                 kind="metadata",

@@ -104,3 +104,102 @@ def test_a_failed_test_whose_probe_crashes_now(
     assert result.exit_code == code, result.output
     assert ("crashes/timeouts in probes +1" in result.output) is bool(code)
     assert "Failed:      1 -> 1 (+0)" in result.output
+
+
+_CRASH = "module crashed with signal 11"
+_WRONG = "AssertionError: wrong result"
+
+
+def _failures(path: Path, tests: dict[str, str], *, crashed: int = 0, file: str = _FILE) -> str:
+    """A run of failed tests. A text is the reason of a failure, or else an outcome."""
+    outcomes = {
+        name: said if said in ("crashed", "timeout") else "failed" for name, said in tests.items()
+    }
+    values = [*outcomes.values(), *["crashed"] * crashed]
+    counts = {outcome: values.count(outcome) for outcome in set(values)}
+    unit = {
+        "target": file,
+        "status": "crashed" if "crashed" in values else "failed",
+        "counts": counts,
+        "tests": [
+            {"nodeid": f"{file}::{name}", "outcome": outcomes[name], "longrepr": said}
+            for name, said in tests.items()
+        ],
+    }
+    summary: dict[str, Any] = {"total": len(values), **counts}
+    path.write_text(json.dumps({"summary": summary, "units": [unit]}), encoding="utf-8")
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ({"test_a": _CRASH, "test_b": _WRONG}, {"test_a": _WRONG, "test_b": _CRASH}),
+        ({"test_a": _CRASH, "test_b": _WRONG}, {"test_a": _WRONG, "test_b": "module hung"}),
+        ({"test_a": "crashed", "test_b": _WRONG}, {"test_a": _WRONG, "test_b": _CRASH}),
+        ({"test_a": _CRASH, "test_b": _WRONG}, {"test_a": _WRONG, "test_b": "crashed"}),
+        ({"test_a": "timeout", "test_b": _WRONG}, {"test_a": _WRONG, "test_b": "crashed"}),
+    ],
+    ids=["probe", "probe-hangs", "file-to-other-probe", "probe-to-other-file", "file"],
+)
+def test_a_crash_that_moves_to_another_failing_test(
+    tmp_path: Path, before: dict[str, str], after: dict[str, str]
+) -> None:
+    """Both tests fail in both runs, and the number of the crashes is the same."""
+    paths = [
+        _failures(tmp_path / "base.json", before),
+        _failures(tmp_path / "curr.json", after),
+    ]
+    result = PlainCliRunner().invoke(app, ["compare-results", *paths, "--output", "json"])
+
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.output)["newly_crashing_tests"] == ["test_rng.py::test_b"]
+    text = PlainCliRunner().invoke(app, ["compare-results", *paths]).output
+    assert "FAILING TESTS THAT CRASH OR HANG NOW (1):\n  REGRESSION: test_rng.py::test_b\n" in text
+    assert "RESULT: REGRESSIONS DETECTED (1 failing test(s) with a new crash" in text
+
+
+@pytest.mark.parametrize(
+    ("before", "unnamed", "after"),
+    [
+        ({"test_a": "crashed"}, 0, {"test_a": _CRASH}),
+        ({"test_a": "timeout"}, 0, {"test_a": _CRASH}),
+        ({"test_a": _WRONG}, 1, {"test_a": _CRASH}),
+        ({"test_a": _CRASH, "test_b": _WRONG}, 0, {"test_a": _WRONG, "test_b": _WRONG}),
+    ],
+    ids=["file-to-probe", "hang-to-probe", "crash-without-a-name", "repaired"],
+)
+def test_the_same_crash_in_another_place_is_no_regression(
+    tmp_path: Path, before: dict[str, str], unnamed: int, after: dict[str, str]
+) -> None:
+    paths = [
+        _failures(tmp_path / "base.json", before, crashed=unnamed),
+        _failures(tmp_path / "curr.json", after),
+    ]
+    result = PlainCliRunner().invoke(app, ["compare-results", *paths, "--output", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert "newly_crashing_tests" not in json.loads(result.output)
+
+
+@pytest.mark.parametrize(("now", "code"), [("test_b", 1), ("test_a", 0)], ids=["other", "same"])
+def test_a_crash_that_moves_to_another_test_of_a_moved_file(
+    tmp_path: Path, now: str, code: int
+) -> None:
+    old, new = next(iter(shipped_moved_tests().files.items()))
+    paths = []
+    for folder, file, crashing in (("a", old, "test_a"), ("b", new, now)):
+        path = _run(
+            tmp_path / folder,
+            {f"src/pkcs11_check/{file}": {"test_a": "failed", "test_b": "failed"}},
+        )
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for test in data["units"][0]["tests"]:
+            test["longrepr"] = _CRASH if test["nodeid"].endswith(crashing) else _WRONG
+        path.write_text(json.dumps(data), encoding="utf-8")
+        paths.append(str(path))
+    result = PlainCliRunner().invoke(app, ["compare-results", *paths, "--output", "json"])
+
+    assert result.exit_code == code, result.output
+    name = f"{new.removeprefix('testcases/')}::test_b"
+    assert json.loads(result.output).get("newly_crashing_tests", []) == ([name] if code else [])

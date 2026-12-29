@@ -10,6 +10,7 @@ import signal
 import sys
 import threading
 import time
+import warnings
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import IO, Any
@@ -835,6 +836,7 @@ def pytest_configure(config: pytest.Config) -> None:
     # unconditionally: every hook self-guards on --p11-module + testcase items,
     # so meta-test runs pass through untouched.
     config.pluginmanager.register(_plugin_counters, "pkcs11-call-counters")
+    config.pluginmanager.register(_HidePinsInWarnings(config), "pkcs11-pins-in-warnings")
     # Vendor mechanism code points must register before the first session builds
     # its (cached) mechanism set, so this runs unconditionally at configure time.
     specs = config.getoption("p11_vendor_mechanism", default=None)
@@ -1377,6 +1379,21 @@ def _hide_pins_in_the_report(report: pytest.TestReport, secrets: set[Secret]) ->
     records = hide_pins_in_properties(report.user_properties, secrets)
     if records != report.user_properties:
         report.user_properties = records
+
+
+class _HidePinsInWarnings:
+    """The hook for warnings does not get the configuration, so this object has it."""
+
+    def __init__(self, config: pytest.Config) -> None:
+        self._config = config
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_warning_recorded(self, warning_message: warnings.WarningMessage) -> None:
+        """Before the console, the report log and pytest-xdist read the warning."""
+        text = str(warning_message.message)
+        if (hidden := hide_pins(text, _secrets_of(self._config))) != text:
+            # A plain warning: the arguments of the original one can have the PIN too.
+            warning_message.message = Warning(hidden)
 
 
 @pytest.hookimpl(hookwrapper=True)

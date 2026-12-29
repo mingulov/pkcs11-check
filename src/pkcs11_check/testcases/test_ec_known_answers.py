@@ -78,6 +78,7 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA_SHA224,
     CKM_PUB_KEY_FROM_PRIV_KEY,
     CKO_PUBLIC_KEY,
+    CKR_CURVE_NOT_SUPPORTED,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_OK,
     CKR_PUBLIC_KEY_INVALID,
@@ -240,7 +241,8 @@ def _check_ecdh(
 ) -> None:
     key = _import_private(rs, config, parameters, private)
     try:
-        with without_an_answer(f"{mechanism} with {kdf}"):
+        choice = None if kdf == CKD_NULL else f"{kdf} with {mechanism}"
+        with without_an_answer(f"{mechanism} with {kdf}", choice=choice):
             check_derivation(
                 rs,
                 lambda: derive_key(
@@ -285,20 +287,26 @@ def test_cofactor_ecdh_on_a_prime_curve(
 def test_cofactor_ecdh_on_a_curve_with_the_cofactor_2(
     p11_module_session: Any, p11_config: Any, row: dict[str, Any]
 ) -> None:
+    """Binary curves, which few modules have. No module can announce its curves."""
     rs = p11_module_session
     if not rs.has_mechanism("ECDH1_COFACTOR_DERIVE"):
         pytest.skip("CKM_ECDH1_COFACTOR_DERIVE not supported")
-    _check_ecdh(
-        rs,
-        p11_config,
-        CKM_ECDH1_COFACTOR_DERIVE,
-        parameters=_SMALL_COFACTOR_CURVES[row["curve"]],
-        private=value_of(row, "privateIut"),
-        peer=b"\4" + value_of(row, "publicServerX") + value_of(row, "publicServerY"),
-        expected=value_of(row, "z"),
-        source="ACVP KAS-ECC-CDH-Component",
-        vector_id=row["id"],
-    )
+    try:
+        _check_ecdh(
+            rs,
+            p11_config,
+            CKM_ECDH1_COFACTOR_DERIVE,
+            parameters=_SMALL_COFACTOR_CURVES[row["curve"]],
+            private=value_of(row, "privateIut"),
+            peer=b"\4" + value_of(row, "publicServerX") + value_of(row, "publicServerY"),
+            expected=value_of(row, "z"),
+            source="ACVP KAS-ECC-CDH-Component",
+            vector_id=row["id"],
+        )
+    except CkrAssertionError as exc:
+        if exc.rv != CKR_CURVE_NOT_SUPPORTED or exc.accepted_before:
+            raise
+        pytest.skip(f"the token does not have the curve {row['curve']}: CKR_CURVE_NOT_SUPPORTED")
 
 
 @pytest.mark.parametrize(
@@ -307,16 +315,21 @@ def test_cofactor_ecdh_on_a_curve_with_the_cofactor_2(
 def test_ecdh_with_a_key_derivation_function(
     p11_module_session: Any,
     p11_config: Any,
+    p11_interface_version: str,
     kdf: int,
     function: _Kdf,
     hash_alg: hashes.HashAlgorithm,
 ) -> None:
-    """The key is longer than each of the hashes, so the counter of the function counts."""
+    """The key is longer than each of the hashes, so the counter of the function counts.
+
+    v2.40 allows shared data only with SHA-1. Later versions allow it with each function.
+    """
     rs = p11_module_session
     if not rs.has_mechanism("ECDH1_DERIVE"):
         pytest.skip("CKM_ECDH1_DERIVE not supported")
     own, peer, secret = RFC5903["secp256r1"]
-    info = b"shared information"
+    takes_data = p11_interface_version != "2.40" or kdf == CKD_SHA1_KDF
+    info = b"shared information" if takes_data else None
     _check_ecdh(
         rs,
         p11_config,
@@ -324,7 +337,7 @@ def test_ecdh_with_a_key_derivation_function(
         parameters=encode_named_curve_parameters("secp256r1"),
         private=bytes.fromhex(own),
         peer=public_point("secp256r1", peer),
-        expected=function(hash_alg, 72, info, bytes.fromhex(secret)),
+        expected=function(hash_alg, 72, info or b"", bytes.fromhex(secret)),
         source=f"{RFC} and the key derivation of `cryptography`",
         vector_id=str(kdf),
         kdf=kdf,

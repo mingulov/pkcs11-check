@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from pkcs11_check.classification import HARNESS_REASONS
@@ -447,9 +448,44 @@ def fail_file_name(provider: str | None) -> str:
     return f"{provider}.fail.md"
 
 
-def render_failures(provider: str, groups: list[dict[str, Any]]) -> str:
+@dataclass(frozen=True)
+class NotInLog:
+    """Results of one kind that ``results.json`` has and the report log does not."""
+
+    number: int = 0
+    tests: tuple[str, ...] = ()
+    """Their names, or none if ``results.json`` only counts them."""
+
+    def section(self, what: str) -> list[str]:
+        if not self.number:
+            return []
+        lines = [f"The report log has no record of {self.number} {what} of results.json."]
+        return ["## not in the report log", "", *lines, "", *(f"- {test}" for test in self.tests)]
+
+
+FAILED_TESTS, EXPECTED_FAILURES = "failed test(s)", "expected failure(s)"
+
+
+def describe_not_in_log(failed: NotInLog, xfailed: NotInLog) -> str:
+    """What an incomplete report log lacks, or an empty string."""
+    parts = [
+        f"{lost.number} {what}"
+        for lost, what in ((failed, FAILED_TESTS), (xfailed, EXPECTED_FAILURES))
+        if lost.number
+    ]
+    if not parts:
+        return ""
+    return (
+        f"the report log is incomplete: it has no record of {' and '.join(parts)} of results.json"
+    )
+
+
+def render_failures(
+    provider: str, groups: list[dict[str, Any]], not_in_log: NotInLog = NotInLog()
+) -> str:
     """Render the complete list of the failures and crashes of one provider."""
-    lines = _failure_sections(groups, None) or ["no failures and no crashes"]
+    lines = _failure_sections(groups, None) + not_in_log.section(FAILED_TESTS)
+    lines = lines or ["no failures and no crashes"]
     return "\n".join([f"# {provider} - failures and crashes", "", _LIST_NOTE, "", *lines]) + "\n"
 
 
@@ -525,9 +561,12 @@ def xfail_file_name(provider: str | None) -> str:
     return f"{provider}.xfail.md"
 
 
-def render_xfails(provider: str, groups: list[dict[str, Any]]) -> str:
+def render_xfails(
+    provider: str, groups: list[dict[str, Any]], not_in_log: NotInLog = NotInLog()
+) -> str:
     """Render the complete list of the expected failures of one provider."""
-    lines = _xfail_section(groups, None) or ["no expected failures"]
+    lines = _xfail_section(groups, None) + not_in_log.section(EXPECTED_FAILURES)
+    lines = lines or ["no expected failures"]
     return "\n".join([f"# {provider} - expected failures", "", *lines]).rstrip() + "\n"
 
 
@@ -770,6 +809,7 @@ def render_provider(
     quality: dict[str, Any] | None = None,
     provenance: dict[str, Any] | None = None,
     pair_warning: str | None = None,
+    log_gap: str = "",
 ) -> str:
     """Render the noise-reduced markdown report for one provider.
 
@@ -777,7 +817,8 @@ def render_provider(
     unit list (for the incomplete banner); ``quality`` the quality.json payload (for
     the not-supported skip counts and, when present, the ``classification_observability``
     section); ``provenance`` the results.json provenance block (for the compact header
-    attribution line); ``pair_warning`` says that these files may be from different runs.
+    attribution line); ``pair_warning`` says that these files may be from different runs;
+    ``log_gap`` which results the report log lacks.
     All are optional so callers can render from groups alone.
     """
     summary = summary or {}
@@ -791,6 +832,7 @@ def render_provider(
         *health.lost_target_banners(summary),
         *([banner] if banner else ()),
         *([f"NOT PROVEN: {pair_warning}"] if pair_warning else ()),
+        *([f"INCOMPLETE: {log_gap}. The lists of failures below lack them."] if log_gap else ()),
         *(f"NOT EVERYTHING WAS TESTED: {limit}" for limit in limits if limit),
     ]
     for text in notices:

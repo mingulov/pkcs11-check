@@ -6,7 +6,11 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import pytest
+
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DERIVE,
@@ -93,18 +97,39 @@ _REFUSALS = (
 
 
 @contextmanager
-def without_an_answer(label: str, *more: int) -> Iterator[None]:
+def without_an_answer(label: str, *more: int, choice: str | None = None) -> Iterator[None]:
     """An expected failure if the module refuses the request inside, for it gave no wrong answer.
 
     For one of several choices of a mechanism, such as a hash. The module may take the others,
     so the common rule for refusals does not judge this one. ``more`` are codes that also mean a
     refusal at this place.
+
+    ``choice`` names a value of the parameter that a token need not take, of a mechanism that
+    other tests use with a value that each must take. No module can announce it, and for
+    CKR_MECHANISM_PARAM_INVALID the standard says: "Which parameter values are supported by a
+    given mechanism can vary from token to token." So that answer is a skip.
     """
     try:
         yield
     except AssertionError as exc:
+        if (
+            choice is not None
+            and isinstance(exc, CkrAssertionError)
+            and exc.rv == CKR_MECHANISM_PARAM_INVALID
+            and not exc.accepted_before
+        ):
+            pytest.skip(f"the token does not take {choice}: CKR_MECHANISM_PARAM_INVALID")
         xfail_if_known_ckr(exc, (*_REFUSALS, *more), f"{label} is refused")
         raise
+
+
+def nonce_choice(mechanism: int, bits: int) -> str | None:
+    """The ``choice`` of `without_an_answer` for a nonce of ``bits`` bits with ChaCha20.
+
+    The standard has three variants: "64 for original, 96 for IETF and 192 for xchacha20". A
+    module with the mechanism should take the one of the IETF, the others are extras.
+    """
+    return None if bits == 96 else f"a nonce of {bits} bits for {ckm_name(mechanism)}"
 
 
 def acvp_selection(name: str) -> list[dict[str, Any]]:

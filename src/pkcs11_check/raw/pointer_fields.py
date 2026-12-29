@@ -14,6 +14,7 @@ from functools import cache
 from typing import Any, NamedTuple
 
 from . import types_std as ck
+from .nonce_units import NONCE_BYTES
 
 _POINTERS = (ctypes._Pointer, ctypes.c_void_p, ctypes.c_char_p)
 _BYTES, _BITS = 8, 1
@@ -32,6 +33,8 @@ class PointerField(NamedTuple):
     lengths: tuple[tuple[int, int], ...]
     #: Or it is always so many bytes.
     size: int = 0
+    #: A number up to this one counts bytes all the same, see `nonce_units`.
+    in_bytes_up_to: int = 0
 
 
 def _items(kind: Any) -> int:
@@ -44,6 +47,7 @@ _CBC_DATA = {"pData": {"length": _BYTES}}
 _GCM = {"pIv": {"ulIvLen": _BYTES, "ulIvBits": _BITS}}
 #: "ulNonceLen is the length of the nonce in bits."
 _POLY1305 = {"pNonce": {"ulNonceLen": _BITS}}
+_COUNT_NONCES = (ck.CK_SALSA20_CHACHA20_POLY1305_PARAMS, ck.CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS)
 _SECOND_KEY = {"pPublicData2": {"ulPublicDataLen2": _BYTES}}
 _ITEMS_OF_KDF = {
     "pDataParams": {"ulNumberOfDataParams": _items(ck.CK_PRF_DATA_PARAM)},
@@ -167,7 +171,8 @@ def pointer_fields(kind: Any) -> tuple[PointerField, ...]:
         given = _LENGTHS.get(kind, {}).get(name, {f"ul{name[1:]}Len": _BYTES})
         if all(types.get(length) is ck.CK_ULONG for length in given):
             lengths = tuple((getattr(kind, each).offset, bits) for each, bits in given.items())
-            found.append(PointerField(name, offset, lengths))
+            small = max(NONCE_BYTES) if kind in _COUNT_NONCES and name == "pNonce" else 0
+            found.append(PointerField(name, offset, lengths, in_bytes_up_to=small))
     return tuple(found)
 
 

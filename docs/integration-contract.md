@@ -657,13 +657,17 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code
   new-failures -- including skip->fail and newly-appearing failures -- lost
   previously-passing coverage, failure-count increase, crash/timeout-count
-  increase, more crashes or timeouts in the probes of failed tests, unknown statuses, new failing tests, tests no longer passing), else
+  increase, more crashes or timeouts in the probes of failed tests, unknown statuses, new failing tests, failing tests that crash now, tests no longer passing), else
   `no-regressions`. `no-regressions` does not mean that every test of the baseline still
   has a result: see `missing_tests` and `lost`.
 - `new_failing_tests`: present only when not empty. Tests that fail or crash now
   and did not in the baseline, in a file that both runs have, also when the file's
   status and counts did not change. A file whose baseline has a failure without a
   test name is left out.
+- `newly_crashing_tests`: present only when not empty. Tests that failed in the baseline without
+  a crash and crash or hang now, themselves or in a probe, in a file that both runs have, also
+  when the number of crashes did not change. A file whose baseline has a crash without a test
+  name is left out; its crashes are compared by number.
 - `no_longer_passing`: present only when not empty. `[{target, number, baseline, current}]`:
   tests that passed in the baseline and are `xfailed` or `skipped` now, in a file that both
   runs have. `target` is a test only if its earlier result is known; `number` is then 1.
@@ -676,7 +680,9 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
   `skipped` now. A test that passes now is in it only if the report log of the current run is
   usable. It does not change the verdict.
 - `newly_xfailed`: present only when not empty. `[{target, number, baseline}]`: tests that are
-  `xfailed` now and were `skipped` or absent in the baseline; `baseline` is `skipped` or null.
+  `xfailed` now and were `skipped` or absent in the baseline, also those of a file that only the
+  current run has; `baseline` is `skipped` or null. A moved file whose cases could not be
+  compared is left out.
   It does not change the verdict.
 - `missing_tests`: present only when not empty. `[{target, number, baseline}]`: tests without
   a result now, in a file that both runs have: renamed, removed or not run. They do not fire

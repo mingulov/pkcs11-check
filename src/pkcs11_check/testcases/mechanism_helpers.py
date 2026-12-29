@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from ctypes import byref
 from dataclasses import replace
 from typing import Any
@@ -56,7 +56,7 @@ from pkcs11_check.raw.recipes import (
     verify_multipart,
     verify_single,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_OTP_COUNTER,
     CK_OTP_PARAM,
@@ -73,6 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKF_GENERATE,
+    CKF_GENERATE_KEY_PAIR,
     CKK_AES,
     CKK_CDMF,
     CKK_DES,
@@ -111,6 +112,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._gost_keys import KEY_FORMS, OTHER_TEMPLATE_RVS
+from pkcs11_check.testcases._key_forms import ask_in_a_form, make_in_a_form
 from pkcs11_check.testcases._key_pairs import (
     KeyUse,
     gen_pqc_keypair,
@@ -419,11 +421,26 @@ def _generate_keypair_or_xfail(
     rs: Any,
     entry: MechEntry,
     keygen_mech: int,
-    callback: Callable[[], tuple[int, int]],
+    generate: Callable[[Mapping[Any, Any]], tuple[int, int]],
+    *,
+    is_a_means: bool = False,
 ) -> tuple[int, int]:
+    """``generate`` gets the attributes for both keys, besides their uses.
+
+    ``is_a_means``: the test is not about the generation, so another form will do.
+    """
     _skip_if_keygen_mechanism_absent(rs, keygen_mech, entry.mech_name)
+    usual = {CKA_TOKEN: False}
     try:
-        return callback()
+        if not is_a_means:
+            return generate(usual)
+        return make_in_a_form(
+            lambda more: generate({**usual, **more}),
+            usual,
+            mechanism=int(keygen_mech),
+            function="C_GenerateKeyPair",
+            on_token=True,
+        )
     except CkrAssertionError as exc:
         _xfail_if_keypair_runtime_reject(exc, entry.mech_name, keygen_mech)
         raise
@@ -904,6 +921,24 @@ def _generates_own_key(entry: MechEntry, config: MechConfig) -> bool:
     return not config.expected_flags or bool(config.expected_flags & CKF_GENERATE)
 
 
+def skip_if_judged_with_the_generator(rs: Any, entry: MechEntry, config: MechConfig) -> None:
+    """Skip a property of generated keys for a mechanism that generates none.
+
+    A module may set a generate flag for a mechanism such as CKM_ECDSA. The key then comes from
+    the generator of the registry, and one fault of that would count for each such mechanism.
+    """
+    import pytest
+
+    maker = config.keygen_mech
+    if maker is None or _generates_own_key(entry, config) or not _session_has_mechanism(rs, maker):
+        return
+    # The generator has a case only if it has its flag.
+    flag = CKF_GENERATE_KEY_PAIR if config.is_keypair else CKF_GENERATE
+    if not rs.has_mechanism_flag(ckm_name(maker), flag):
+        return
+    pytest.skip(f"{entry.mech_name}: its keys come from {ckm_name(maker)}, which has a case here")
+
+
 def gen_symmetric_key(
     rs: Any,
     entry: MechEntry,
@@ -927,7 +962,7 @@ def gen_symmetric_key(
 
     rv, handle_value = ask_for_symmetric_key(rs, entry, config, extra_attrs=extra_attrs)
     _xfail_if_keygen_runtime_reject(rv, entry.mech_name)
-    assert rv == CKR_OK, f"C_GenerateKey failed: {ckr_name(rv)} for {entry.mech_name}"
+    expect_rv(rv, CKR_OK, context=entry.mech_name, operation="C_GenerateKey")
     return handle_value
 
 
@@ -1056,15 +1091,16 @@ def gen_keypair_for_mech(
             rs,
             entry,
             keygen_mech,
-            lambda: gen_rsa_keypair(
+            lambda place: gen_rsa_keypair(
                 rs.raw,
                 rs.sh,
                 key_size,
                 needs,
-                public_attrs={CKA_VERIFY: True, CKA_ENCRYPT: True, CKA_TOKEN: False},
-                private_attrs={CKA_SIGN: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+                public_attrs={CKA_VERIFY: True, CKA_ENCRYPT: True, **place},
+                private_attrs={CKA_SIGN: True, CKA_DECRYPT: True, **place},
                 mechanism=CKM(keygen_mech),
             ),
+            is_a_means=needs is not None,
         )
 
     if kt in EC_KEY_TYPES:
@@ -1081,28 +1117,30 @@ def gen_keypair_for_mech(
         keygen_mech = (
             int(config.keygen_mech) if config.keygen_mech is not None else int(CKM_EC_KEY_PAIR_GEN)
         )
-        verifies: dict[Any, Any] = {CKA_VERIFY: True, CKA_TOKEN: False}
-        signs: dict[Any, Any] = {CKA_SIGN: True, CKA_TOKEN: False}
 
-        def generate(oid: bytes) -> tuple[int, int]:
-            return gen_keypair(
-                rs.raw,
-                rs.sh,
-                keygen_mech,
-                pub_base=[attr_bytes(CKA_EC_PARAMS, oid)],
-                priv_base=[],
-                public_attrs=verifies,
-                private_attrs=signs,
-                pub_skip={int(CKA_EC_PARAMS)},
-            )
+        def usable(place: Mapping[Any, Any]) -> tuple[int, int]:
+            verifies, signs = {CKA_VERIFY: True, **place}, {CKA_SIGN: True, **place}
 
-        def usable() -> tuple[int, int]:
+            def generate(oid: bytes) -> tuple[int, int]:
+                return gen_keypair(
+                    rs.raw,
+                    rs.sh,
+                    keygen_mech,
+                    pub_base=[attr_bytes(CKA_EC_PARAMS, oid)],
+                    priv_base=[],
+                    public_attrs=verifies,
+                    private_attrs=signs,
+                    pub_skip={int(CKA_EC_PARAMS)},
+                )
+
             if curve_oid != p256_oid:
                 return generate(curve_oid)
             asked = describe_request(verifies, signs)
             return with_usable_curve(rs.raw, rs.sh, generate, asked)
 
-        return _generate_keypair_or_xfail(rs, entry, keygen_mech, usable)
+        return _generate_keypair_or_xfail(
+            rs, entry, keygen_mech, usable, is_a_means=needs is not None
+        )
 
     # PQC key types
     try:
@@ -1128,14 +1166,10 @@ def gen_keypair_for_mech(
                 rs,
                 entry,
                 keygen_mech,
-                lambda: gen_pqc_keypair(
-                    rs.raw,
-                    rs.sh,
-                    keygen_mech,
-                    CKP_ML_KEM_768,
-                    {CKA_TOKEN: False},
-                    {CKA_TOKEN: False},
+                lambda place: gen_pqc_keypair(
+                    rs.raw, rs.sh, keygen_mech, CKP_ML_KEM_768, place, place
                 ),
+                is_a_means=needs is not None,
             )
         if kt == int(CKK_ML_DSA):
             keygen_mech = (
@@ -1147,14 +1181,15 @@ def gen_keypair_for_mech(
                 rs,
                 entry,
                 keygen_mech,
-                lambda: gen_pqc_keypair(
+                lambda place: gen_pqc_keypair(
                     rs.raw,
                     rs.sh,
                     keygen_mech,
                     CKP_ML_DSA_65,
-                    {CKA_VERIFY: True, CKA_TOKEN: False},
-                    {CKA_SIGN: True, CKA_TOKEN: False},
+                    {CKA_VERIFY: True, **place},
+                    {CKA_SIGN: True, **place},
                 ),
+                is_a_means=needs is not None,
             )
         if kt == int(CKK_SLH_DSA):
             keygen_mech = (
@@ -1166,14 +1201,15 @@ def gen_keypair_for_mech(
                 rs,
                 entry,
                 keygen_mech,
-                lambda: gen_pqc_keypair(
+                lambda place: gen_pqc_keypair(
                     rs.raw,
                     rs.sh,
                     keygen_mech,
                     CKP_SLH_DSA_SHA2_128S,
-                    {CKA_VERIFY: True, CKA_TOKEN: False},
-                    {CKA_SIGN: True, CKA_TOKEN: False},
+                    {CKA_VERIFY: True, **place},
+                    {CKA_SIGN: True, **place},
                 ),
+                is_a_means=needs is not None,
             )
     except ImportError:
         pass
@@ -1272,9 +1308,17 @@ def generate_key_from_recipe(
         else:
             mech = mech_simple(CKM(keygen_mech))
         _skip_if_keygen_mechanism_absent(rs, int(keygen_mech), entry.mech_name)
-        rv, key = _generate_key(rs, int(keygen_mech), mech, attrs, key_size, config.key_sizes)
+
+        def ask(more: Mapping[Any, Any]) -> tuple[int, int]:
+            wanted = {**attrs, **more}
+            return _generate_key(rs, int(keygen_mech), mech, wanted, key_size, config.key_sizes)
+
+        if needs is None:
+            rv, key = ask({})
+        else:
+            rv, key = ask_in_a_form(ask, attrs, mechanism=int(keygen_mech), on_token=True)
         _xfail_if_keygen_runtime_reject(rv, entry.mech_name)
-        assert rv == CKR_OK, f"C_GenerateKey failed: {ckr_name(rv)} for {entry.mech_name}"
+        expect_rv(rv, CKR_OK, context=entry.mech_name, operation="C_GenerateKey")
         return key, None
 
     if style in ("rsa", "ec", "ec_edwards", "ec_montgomery", "pqc"):
@@ -1298,9 +1342,6 @@ def generate_key_for_encrypt(
     """
     import pytest
 
-    from pkcs11_check.raw.pack import attr_ulong, template
-    from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE
-
     if config.key_type is None:
         pytest.skip(f"{entry.mech_name}: no key_type in registry config")
 
@@ -1321,17 +1362,14 @@ def generate_key_for_encrypt(
             CKA_DECRYPT: True,
             CKA_TOKEN: False,
             CKA_KEY_TYPE: config.key_type,
+            CKA_VALUE_LEN: xts_key_size // 8,
         }
-        packed = [attr_ulong(CKA_VALUE_LEN, xts_key_size // 8)]
-        packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
-        tmpl = template(*packed)
-        mech = mech_simple(CKM(keygen))
         _skip_if_keygen_mechanism_absent(rs, int(keygen), entry.mech_name)
-        handle = CK_OBJECT_HANDLE(0)
-        rv = rs.raw.C_GenerateKey(rs.sh, mech.byref(), tmpl.ptr, tmpl.count, byref(handle))
-        _xfail_if_keygen_runtime_reject(int(rv), entry.mech_name)
-        assert rv == CKR_OK, f"AES-XTS keygen failed: {ckr_name(rv)}"
-        return handle.value, None
+        try:
+            return gen_secret_key(rs.raw, rs.sh, CKM(keygen), attrs, context=entry.mech_name), None
+        except CkrAssertionError as exc:
+            _xfail_if_keygen_runtime_reject(exc.rv, entry.mech_name)
+            raise
 
     # Delegate all other styles to generate_key_from_recipe
     encrypt_attrs: dict[int, Any] = {CKA_ENCRYPT: True, CKA_DECRYPT: True}

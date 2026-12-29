@@ -30,11 +30,12 @@ def measure_produced_aes_effect(
     check_method: Literal[
         "known_answer", "independent_implementation"
     ] = "independent_implementation",
+    facts: PublicFields | None = None,
 ) -> None:
     """Preserve the producer's return, and name the effect's actual mechanism and stage."""
     session = objects.session
     available = session.raw.available_function_names()
-    prefix: PublicFields = {"completed_steps": 1}
+    prefix: PublicFields = {**(facts or {}), "completed_steps": 1}
     if not session.has_mechanism("CKM_AES_ECB"):
         prefix["effect"] = "mechanism-not-advertised"
     elif not {"C_GetMechanismInfo", "C_EncryptInit", "C_Encrypt"}.issubset(available):
