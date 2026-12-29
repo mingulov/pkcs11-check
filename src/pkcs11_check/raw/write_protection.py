@@ -12,8 +12,10 @@ From then on every call that needs a writable token is watched, see `_codes_for_
 * accepted in a read-only session: a finding, see `take_accepted`;
 * any other answer, a device error for example, keeps the verdict of the test.
 
-A session object that is refused with one of these codes is never excused. Nothing here
-costs a call on a token that opens read/write sessions.
+A token may also be protected against "creating [...] any object" (v3.2, CK_TOKEN_INFO). So a
+new session object that is refused with ``CKR_TOKEN_WRITE_PROTECTED`` counts as such a write,
+unless the token made one before. Every other refusal of a session object is never excused.
+Nothing here costs a call on a token that opens read/write sessions.
 """
 
 from __future__ import annotations
@@ -67,6 +69,8 @@ _TEMPLATES: dict[str, tuple[int, ...]] = {
     "C_UnwrapKeyAuthenticated": (5,),
 }
 
+_MAKERS = frozenset(_TEMPLATES) - {"C_SetAttributeValue"}
+
 
 class Refusal(NamedTuple):
     function: str
@@ -90,6 +94,8 @@ class _State:
     told: list[bool | None] = field(default_factory=list)
     #: This is a probe process: its parent judges.
     telling: bool = False
+    #: Whether the token made a session object, so that it is not protected against all objects.
+    makes_session_objects: bool = False
     # What happened in the current test.
     refused: list[Refusal] = field(default_factory=list)
     accepted: list[Accepted] = field(default_factory=list)
@@ -217,11 +223,15 @@ def _array_of(attributes: Any) -> Any:
 def _note(name: str, args: tuple[Any, ...], rv: int, codes: frozenset[int]) -> None:
     if rv in codes:
         _refused(name, rv)
+    elif rv in _PROTECTED and name in _MAKERS and not _state.makes_session_objects:
+        _refused(name, rv)
     elif rv in _NO_WRITE:
         _state.unfounded.append(Refusal(name, rv))
         _tell(unfounded=[name, rv])
     elif rv != CKR_OK:
         return
+    elif name in _MAKERS and not codes:
+        _state.makes_session_objects = True
     elif name == "C_InitToken":
         _state.slots.pop(_number(args[0]), None)  # a new token: ask it again
     elif name == "C_FindObjects":
@@ -300,7 +310,7 @@ def describe_skips(units: Iterable[Mapping[str, Any]]) -> str | None:
     were, need = ("1 test was", "it needs") if one else (f"{total} tests were", "they need")
     return (
         f"{REASON}{FLAG_MISSING if flag_missing else ''}: {were} skipped, because {need}"
-        " token objects, a read/write session, a PIN change or C_InitToken"
+        " objects that the token refuses, a read/write session, a PIN change or C_InitToken"
         f" ({', '.join(f'{call} {count}' for call, count in calls.most_common())})."
         " The other tests ran in read-only sessions. Use a writable token for the rest."
     )
