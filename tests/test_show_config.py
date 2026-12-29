@@ -74,7 +74,7 @@ class TestLayerTruthTable:
     def test_fall_through_keys(self) -> None:
         """Omission-shaped flags fall through to env/TOML in children."""
         by_key = {t.key: t for t in TEST_LAYER_TRUTH}
-        for key in ("destructive", "key_inject", "wrap_mech", "pin", "rv_trace"):
+        for key in ("key_inject", "wrap_mech", "pin", "rv_trace"):
             assert by_key[key].live == ("cli", "env", "toml"), key
         assert by_key["disabled_tests_file"].live == ("env", "toml")
 
@@ -95,6 +95,13 @@ class TestFindIgnoredSettings:
         assert "interface" in warnings[0]
         assert "--interface" in warnings[0]
 
+    def test_destructive_tests_need_the_option(self) -> None:
+        """The plugin skips them without it, whatever the environment or the file says."""
+        env, toml = {"P11TEST_DESTRUCTIVE": "1"}, {"destructive": True}
+        warnings = find_ignored_settings(env=env, toml=toml)
+        assert len(warnings) == 2
+        assert all("only --destructive applies" in each for each in warnings)
+
     def test_dead_timeout_points_at_live_knob(self) -> None:
         warnings = find_ignored_settings(env={"P11TEST_TIMEOUT_TEST": "5"}, toml={})
         assert len(warnings) == 1
@@ -103,7 +110,7 @@ class TestFindIgnoredSettings:
     def test_live_layers_never_warn(self) -> None:
         warnings = find_ignored_settings(
             env={"P11TEST_KEY_INJECT": "unwrap", "P11TEST_PIN": "x"},
-            toml={"destructive": True, "disabled_tests_file": "d.txt"},
+            toml={"resume": True, "disabled_tests_file": "d.txt"},
         )
         assert warnings == []
 

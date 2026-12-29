@@ -55,7 +55,7 @@ PINs that you configure are never logged or printed. Those from the environment 
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|
 | `disabled_tests_file` | `P11TEST_DISABLED_TESTS_FILE` | auto-discovered | env > TOML | File of node-ids to exclude, one per line. There is no CLI flag; `--ignore-disabled-tests` skips the baseline for one run. When unset, a `disabled-tests.txt` in the resolved data directory is picked up automatically and the run says so. |
-| `destructive` | `P11TEST_DESTRUCTIVE` | `false` | CLI > env > TOML | Allow tests that can modify or destroy token state. `--p11-destructive` in `PYTEST_ADDOPTS` counts as `--destructive`, with a warning. |
+| `destructive` | `P11TEST_DESTRUCTIVE` | `false` | CLI only | Allow tests that can modify or destroy token state. Only `--destructive` applies; provided env/TOML values warn and are ignored. `--p11-destructive` in `PYTEST_ADDOPTS` counts as `--destructive`, with a warning. |
 | `skip_unsupported` | `P11TEST_SKIP_UNSUPPORTED` | `true` | none (locked on) | Skip tests whose mechanism the module does not advertise. Always on; it cannot be disabled from any layer. |
 
 The disabled-tests file is UTF-8, one pytest node-id per line. Lines starting with `#` are comments. Node-ids always use forward slashes, on every platform, so a file written on Linux matches on Windows. Build one with `list-tests`:

@@ -72,7 +72,7 @@ TEST_LAYER_TRUTH: tuple[ConfigKeyTruth, ...] = (
     ),
     ConfigKeyTruth("timeout_test", None, (), None, "there is no reader (live knob: --timeout)"),
     ConfigKeyTruth("time_factor", "--time-factor", ("cli", "env", "toml"), 1.0),
-    ConfigKeyTruth("destructive", "--destructive", ("cli", "env", "toml"), False),
+    ConfigKeyTruth("destructive", "--destructive", ("cli",), False, "only --destructive applies"),
     ConfigKeyTruth("watch_memory", None, ("env", "toml"), True),
     ConfigKeyTruth("unload_module", None, ("env", "toml"), True),
     ConfigKeyTruth("stress_seconds", None, ("env", "toml"), 0),

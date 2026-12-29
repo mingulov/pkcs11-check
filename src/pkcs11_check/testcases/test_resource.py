@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SESSION_COUNT,
 )
+from pkcs11_check.testcases._attribute_values import attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
@@ -301,7 +302,12 @@ class TestBulkOperations:
             if lost := {f"{prefix}-{i:03d}" for i, key in enumerate(keys) if key not in found}:
                 others = [handle for handle in found if handle not in keys]
                 told = {
-                    read_attributes(rs.raw, rs.sh, handle, [CKA_LABEL]).get(CKA_LABEL)
+                    attr_or_record(
+                        read_attributes(rs.raw, rs.sh, handle, [CKA_LABEL]),
+                        CKA_LABEL,
+                        label="label of another secret key",
+                        optional_if_absent=True,
+                    )
                     for handle in others
                 }
                 assert None in told or not lost - told, f"not found: {sorted(lost - told)}"

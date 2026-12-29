@@ -473,3 +473,13 @@ def test_the_option_for_pytest_in_the_environment_counts(
     (row,) = [line for line in shown.output.splitlines() if " destructive " in line]
     assert ("true" in row.lower()) is asked
     assert ("PYTEST_ADDOPTS has --p11-destructive" in shown.output) is asked
+
+
+def test_a_setting_that_does_not_enable_destructive_tests_is_not_shown_as_active(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("P11TEST_DESTRUCTIVE", "1")
+    shown = PlainCliRunner().invoke(app, ["test", "--module", "m.so", "--show-config"])
+    (row,) = [line for line in shown.output.splitlines() if " destructive " in line]
+    assert "false" in row.lower()
+    assert "only --destructive applies" in " ".join(shown.output.split())
