@@ -5,7 +5,6 @@ Moved verbatim from file_runner.py (god-module split, 2026-07-17).
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
 from collections import Counter
@@ -115,6 +114,9 @@ from pkcs11_check.core._report_records import (
     extract_quality_report_records_from_jsonl as extract_quality_report_records_from_jsonl,
 )
 from pkcs11_check.core._report_records import (
+    extract_run_ids_from_jsonl as extract_run_ids_from_jsonl,
+)
+from pkcs11_check.core._report_records import (
     parent_is_collection_bound as parent_is_collection_bound,
 )
 from pkcs11_check.core._report_records import (
@@ -222,9 +224,6 @@ from pkcs11_check.core.report_log import (
     map_report_record_outcome as _map_record_outcome,
 )
 from pkcs11_check.core.report_log import (
-    records_of_types,
-)
-from pkcs11_check.core.report_log import (
     user_property as _user_property,
 )
 from pkcs11_check.core.run_metrics import (
@@ -232,7 +231,7 @@ from pkcs11_check.core.run_metrics import (
     compute_child_subprocess_counts,
     run_is_incomplete,
 )
-from pkcs11_check.provenance import RESULTS_CONTRACT_VERSION, known_run_ids
+from pkcs11_check.provenance import RESULTS_CONTRACT_VERSION
 
 
 def _is_wellformed_ok_counts(value: Any) -> TypeGuard[dict[str, int]]:
@@ -761,27 +760,6 @@ def extract_provenance_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         framework = rec.get("framework")
         return dict(framework) if isinstance(framework, dict) else None
     return None
-
-
-def extract_run_ids_from_jsonl(jsonl_path: Path) -> list[str]:
-    """The IDs of the runs that a report log is from, in the order of the log.
-
-    ``ProvenanceReport`` names the runs that ran tests. Without one, as in a log of an earlier
-    release or of a run that ended early, the counters of the calls say it.
-    """
-    named: dict[str, None] = {}
-    counted: dict[str, None] = {}
-    with contextlib.suppress(FileNotFoundError), jsonl_path.open("rb") as lines:
-        for _line, kind, record in records_of_types(
-            lines, "ProvenanceReport", CALL_COUNTERS_REPORT_TYPE
-        ):
-            if record is None:
-                continue
-            if kind == "ProvenanceReport":
-                named.update(dict.fromkeys(known_run_ids(record.get("run_ids"))))
-            else:
-                counted.update(dict.fromkeys(known_run_ids([record.get("run_id")])))
-    return list(named or counted)
 
 
 def _as_nonneg_int(value: Any) -> int | None:

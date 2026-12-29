@@ -73,6 +73,11 @@ def identity_in(binding: str | None) -> str | None:
         return None
 
 
+_CHANGED = (
+    "The second token (--other-slot) changed, moved or can no longer be confirmed; select it again"
+)
+
+
 def _confirmed(raw: Any, positions: Sequence[int | None], binding: str) -> int:
     from pkcs11_check.core.target_binding import read_token
     from pkcs11_check.raw.bootstrap import target_not_confirmed
@@ -86,11 +91,18 @@ def _confirmed(raw: Any, positions: Sequence[int | None], binding: str) -> int:
         )
     at = positions[index] if type(index) is int and 0 <= index < len(positions) else None
     if at != raw_id or read_token(raw, raw_id, with_slot_info=False).identity != identity:
-        raise target_not_confirmed(
-            "The second token (--other-slot) changed, moved or can no longer be confirmed; "
-            "select it again"
-        )
+        raise target_not_confirmed(_CHANGED)
     return int(raw_id)
+
+
+def confirm_again(raw: Any, slot_id: int, environment: Mapping[str, str]) -> int:
+    """``slot_id`` in a new process that a test started, if the second token is still there."""
+    from pkcs11_check.raw.bootstrap import slot_positions, target_not_confirmed
+
+    binding = environment.get(SECOND_TOKEN_ENV)
+    if binding and _confirmed(raw, slot_positions(raw), binding) != slot_id:
+        raise target_not_confirmed(_CHANGED)
+    return slot_id
 
 
 def second_slot_id(raw: Any, selector: str, tested: int, environment: Mapping[str, str]) -> int:

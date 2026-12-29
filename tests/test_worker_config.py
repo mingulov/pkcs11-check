@@ -66,6 +66,16 @@ def test_every_setting_is_read_in_the_order_of_the_list(tmp_path: Path) -> None:
         ('[[worker]]\nid = "a"\nslot = 0\nenv = { "A=B" = "" }', "name of an environment"),
         ('[[worker]]\nid = "a"\nslot = 0\nenv = { A = 1 }', "value of A must be"),
         ('[[worker]]\nid = "a"\nslot = 0\nenv = { Ab = "1", aB = "2" }', "twice"),
+        (
+            '[[worker]]\nid = "a"\nslot = 0\nenv = { Ab = "1" }\n'
+            '[[worker]]\nid = "b"\nslot = 1\nenv = { aB = "2" }',
+            "worker b: aB is written Ab in worker a",
+        ),
+        (
+            '[[worker]]\nid = "a"\nslot = 0\npin_env = "Pin"\n'
+            '[[worker]]\nid = "b"\nslot = 1\nenv = { PIN = "2" }',
+            "worker b: PIN is written Pin in worker a",
+        ),
         ('retries = 3\n[[worker]]\nid = "a"\nslot = 0', "unknown setting 'retries'"),
         ('[[worker]]\nid = "a"\nslot = 0\n[[worker]]\nid = "A"\nslot = 1', "more than once"),
     ],

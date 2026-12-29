@@ -21,7 +21,7 @@ import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pkcs11_check.core import child_progress, module_end
 from pkcs11_check.core._secrets import Secret, hide_pins
@@ -631,6 +631,10 @@ def run_login_probe_subprocess(
             )
             answer = replace(answer, died_at_end=text_of_end(returncode, where, err))
         return answer
+    if not crashed and _module_ended_process(out):
+        detail = f"the module ended the process of the login check with exit code {returncode}"
+        _retain("crashed", detail)
+        return LoginProbe("crashed", detail, returncode)
     detail = (
         "Profile login probe returned no verified diagnostic."
         if fresh_public_session
@@ -680,6 +684,7 @@ def main() -> None:
         os.environ.get(name, "").encode("utf-8", "surrogateescape")
         for name in ("P11TEST_PIN", "P11TEST_SO_PIN")
     )
+    _say_who_runs("module")
     try:
         result = probe_login(
             Path(args.module),
@@ -696,6 +701,9 @@ def main() -> None:
         )
     except TargetNotConfirmedError as exc:
         result = LoginProbe("target_unconfirmed", str(exc))
+    except BaseException:
+        _say_who_runs("check")  # a fault of the check itself must not be laid on the module
+        raise
     _write(result)
 
 
@@ -705,6 +713,20 @@ def _unload(result: LoginProbe) -> None:
             _write(result, closing=step)
 
     module_end.unload(tell)
+
+
+def _say_who_runs(who: Literal["module", "check"]) -> None:
+    """Who is to blame if the process ends now without an answer."""
+    sys.stdout.write("\n" + json.dumps({"running": who}) + "\n")
+    sys.stdout.flush()
+
+
+def _module_ended_process(out: str) -> bool:
+    """Whether the module, not the check itself, ended a child that gave no answer."""
+    said = [line.strip() for line in out.splitlines()]
+    return json.dumps({"running": "module"}) in said and (
+        json.dumps({"running": "check"}) not in said
+    )
 
 
 def _write(result: LoginProbe, closing: str | None = None) -> None:

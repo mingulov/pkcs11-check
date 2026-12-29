@@ -21,8 +21,6 @@ _CASES = {
     "exact": "testcases/test_real.py",
     "deep": "package/testcases/nested/test_example.py",
 }
-_RESERVED = frozenset({"exact", "deep"})
-_SKIP = "No --p11-module specified"
 
 
 def _probe(
@@ -95,5 +93,5 @@ def observations(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
 
 @pytest.mark.parametrize("case", sorted(_CASES))
 def test_no_module_does_not_skip_unrelated_items(observations: dict[str, str], case: str) -> None:
-    expected = _SKIP if case in _RESERVED else "ran"
-    assert observations[case] == expected, "unexpected plugin scope for " + case
+    """No name of a folder makes a test ours, also not ``testcases``."""
+    assert observations[case] == "ran", "unexpected plugin scope for " + case

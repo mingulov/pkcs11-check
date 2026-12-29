@@ -93,6 +93,25 @@ def test_a_test_process_confirms_the_token_that_the_run_found(module_with_slots:
         second_token.second_slot_id(None, "1", 70, {second_token.SECOND_TOKEN_ENV: "{}"})
 
 
+def test_a_new_process_of_a_test_confirms_the_second_token_again(
+    module_with_slots: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The process with the two threads opens the token itself, and a token can move."""
+    from pkcs11_check.testcases._probes import two_tokens
+
+    monkeypatch.setattr(two_tokens, "get_slot_ids", lambda _raw: [70, 71, 72])
+    context = SimpleNamespace(raw=None, slot_id=0)
+    assert two_tokens._slots(context, 71) == (70, 71)
+    binding = second_token.encode(Path("m.so"), "1", 1, 71, "two")
+    monkeypatch.setenv(second_token.SECOND_TOKEN_ENV, binding)
+    assert two_tokens._slots(context, 71) == (70, 71)
+    with pytest.raises(TargetNotConfirmedError, match="second token"):
+        two_tokens._slots(context, 72)
+    module_with_slots[71] = "a new token"
+    with pytest.raises(TargetNotConfirmedError, match="second token"):
+        two_tokens._slots(context, 71)
+
+
 @pytest.mark.parametrize(
     ("selector", "text"), [("0", "the slot that the run tests"), ("2", "none"), ("9", "4 slot")]
 )

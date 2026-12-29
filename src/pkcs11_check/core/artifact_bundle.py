@@ -17,11 +17,45 @@ on POSIX (the output path is briefly absent); durability here means
 
 from __future__ import annotations
 
+import json
 import secrets
 import shutil
 from pathlib import Path
 
 from pkcs11_check.core._file_replace import replace_when_free
+
+#: Every file that a planned merge writes.
+_FILES = frozenset(
+    {
+        "results.json",
+        "report.jsonl",
+        "coverage.json",
+        "quality.json",
+        "junit.xml",
+        "vector-checks.json",
+        "vector-coverage.jsonl",
+    }
+)
+
+
+def _require_own_bundle(output: Path) -> None:
+    """The whole folder is replaced, so everything in it must be of an earlier planned merge."""
+    other = sorted(entry.name for entry in output.iterdir() if entry.name not in _FILES)
+    if other:
+        raise ValueError(
+            f"refusing to replace {output}: it also holds {other[0]}; "
+            "choose an empty or a new folder"
+        )
+    try:
+        shards = json.loads((output / "results.json").read_text(encoding="utf-8"))["shards"]
+        ours = "plan" in shards
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        ours = False
+    if not ours:
+        raise ValueError(
+            f"refusing to replace {output}: its results.json is not the result of an earlier "
+            "planned merge; choose an empty or a new folder"
+        )
 
 
 def publish_bundle(staged_dir: Path, output_dir: Path) -> None:
@@ -42,13 +76,9 @@ def publish_bundle(staged_dir: Path, output_dir: Path) -> None:
         raise ValueError(f"refusing to publish over a symlinked output: {output}")
     if output.exists() and not output.is_dir():
         raise ValueError(f"refusing to publish over a non-directory output: {output}")
-    if output.is_dir() and any(output.iterdir()) and not (output / "results.json").is_file():
-        # A populated directory that is not a recognised earlier bundle
-        # (no results.json) is never swapped away -- unrelated files in
-        # it must survive a mistyped --output (tier-2 R19 I5).
-        raise ValueError(
-            f"refusing to replace non-empty output without a results.json bundle: {output}"
-        )
+    if output.is_dir() and any(output.iterdir()):
+        # Unrelated files must survive a mistyped --output (tier-2 R19 I5).
+        _require_own_bundle(output)
     if not output.exists():
         replace_when_free(staged, output)
         return

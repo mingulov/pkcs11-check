@@ -35,8 +35,10 @@ from pkcs11_check.core._file_replace import output_problem
 from pkcs11_check.core._report_records import (
     extract_quality_report_evidence_from_jsonl,
     extract_quality_report_records_from_jsonl,
+    extract_run_ids_from_jsonl,
 )
 from pkcs11_check.core.quality_audit import build_quality_audit
+from pkcs11_check.provenance import same_runs
 
 _DISTRIBUTION_NAME = "pkcs11-check"
 _SCHEMA_VERSION = "1"
@@ -625,6 +627,8 @@ def audit_artifacts(
         report_snapshot = _require_stable_artifact(
             report_path, label="report.jsonl", copy_to=snapshot_report
         )
+        if same_runs(results, extract_run_ids_from_jsonl(snapshot_report)) is False:
+            raise ArtifactAuditError("results.json and report.jsonl are from different runs")
         report_records = extract_quality_report_records_from_jsonl(snapshot_report)
         report_between = _require_stable_artifact(report_path, label="report.jsonl")
         _assert_same_snapshot(report_snapshot, report_between, "report.jsonl")
