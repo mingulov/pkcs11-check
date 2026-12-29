@@ -18,8 +18,10 @@ from pkcs11_check.cli.info_cmd import (
     _local_text,
     _progress,
     _run_isolated,
+    tell_of_the_end,
 )
 from pkcs11_check.core.loader import load_module
+from pkcs11_check.core.module_end import to_close
 from pkcs11_check.core.slot_observation import Outcome, Report, Slot, observe
 from pkcs11_check.core.target_binding import WrongSlotError, choose_slot
 from pkcs11_check.core.time_factor import refused_factor
@@ -33,20 +35,15 @@ _SPARE_SECONDS = 120
 
 def _watch(module: str, interface: str, slot: int, uri: str | None, seconds: int) -> Report:
     """Runs in a process of its own."""
-    raw = load_module(Path(module), interface=interface).raw
-    try:
-        _, slot_id = choose_slot(raw, slot_positions(raw), slot, uri)
-        report = observe(
-            raw,
-            slot_id,
-            seconds,
-            tell=partial(_progress, "event"),
-            ready=partial(_progress, "ready"),
-        )
-        _progress("report", report)  # the last call may crash
-        return report
-    finally:
-        raw.C_Finalize(None)
+    raw = to_close(load_module(Path(module), interface=interface)).raw
+    _, slot_id = choose_slot(raw, slot_positions(raw), slot, uri)
+    return observe(
+        raw,
+        slot_id,
+        seconds,
+        tell=partial(_progress, "event"),
+        ready=partial(_progress, "ready"),
+    )
 
 
 def _print_slots(title: str, slots: list[Slot]) -> None:
@@ -80,7 +77,7 @@ def slot_events_command(
         errors.print(f"[red]Error:[/red] {_local_text(problem, ERROR_LIMIT)}", soft_wrap=True)
         raise typer.Exit(code=2)
     target = canonical_uri(ctx, uri) if uri is not None else None
-    reports: list[Report] = []
+    faults: list[str] = []
     if not module.exists():
         errors.print(f"[red]Error:[/red] Module not found: {_local_text(str(module), ERROR_LIMIT)}")
         raise typer.Exit(code=3)
@@ -94,10 +91,7 @@ def slot_events_command(
             )
         elif kind == "event":
             errors.print(f"{told.seconds} s: event for slot ID {told.slot_id}: {told.what}")
-        elif kind == "report":
-            reports.append(told)
 
-    fault = ""
     try:
         report: Report = _run_isolated(
             _watch,
@@ -108,13 +102,11 @@ def slot_events_command(
             seconds,
             timeout=seconds + _SPARE_SECONDS,
             observe=show,
+            ended=faults.append,
         )
     except (InfoQueryError, WrongSlotError) as exc:
-        fault = f"[red]Error:[/red] {_local_text(str(exc), ERROR_LIMIT)}"
-        if not reports:
-            errors.print(fault, soft_wrap=True)
-            raise typer.Exit(code=2 if isinstance(exc, WrongSlotError) else 3) from None
-        report = reports[-1]
+        errors.print(f"[red]Error:[/red] {_local_text(str(exc), ERROR_LIMIT)}", soft_wrap=True)
+        raise typer.Exit(code=2 if isinstance(exc, WrongSlotError) else 3) from None
     if output == "json":
         typer.echo(json.dumps(report.as_json(), indent=2))
     else:
@@ -127,8 +119,8 @@ def slot_events_command(
                 f"The token came back. --slot was {report.position_before} "
                 f"and is {report.position_after} now."
             )
-    if fault:
-        errors.print(f"{fault}. This was in C_Finalize, after the result above.", soft_wrap=True)
+    tell_of_the_end(faults)
+    if faults:
         raise typer.Exit(code=3)
     if report.outcome is not Outcome.CONFIRMED:
         raise typer.Exit(code=1)

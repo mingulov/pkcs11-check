@@ -29,8 +29,13 @@ def close_library(handle: int) -> None:
     """Give back one reference to a library that ``ctypes.CDLL`` took."""
     if sys.platform == "win32":
         _free_library(handle)
-    else:
-        _ctypes.dlclose(handle)
+        return
+    # _ctypes.dlclose would keep all other threads of Python waiting, also the one that ends a
+    # process whose module does not come back.
+    dlclose = ctypes.CDLL(None).dlclose
+    dlclose.argtypes = [ctypes.c_void_p]
+    if dlclose(handle):
+        raise OSError("dlclose failed")
 
 
 def is_system_fault(code: int) -> bool:

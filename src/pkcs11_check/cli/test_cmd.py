@@ -646,6 +646,8 @@ def _collect_module_reported_info(
             "continuing without module-reported provenance"
         )
         return None
+    if result.died_at_end is not None and getattr(manifest, "died_at_end", None) is None:
+        on_warning(note_on_end(result.died_at_end))
     if result.status == "ok" and result.info is not None:
         return result.info
     if result.status == "non_ok":

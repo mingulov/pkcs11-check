@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal, TextIO
 
+from pkcs11_check.core import module_end
 from pkcs11_check.core.call_counters import CounterPersistenceError
 from pkcs11_check.core.characterization.discovery import discovery_record
 from pkcs11_check.core.characterization.fields import DIGEST_METADATA_MECHANISMS, read_fields
@@ -172,10 +173,13 @@ def run_blocked_discovery(
     env = {k: v for k, v in preflight_child_env(None).items() if k.upper() not in PIN_ENVIRONMENT}
     if target_binding is not None:
         env[TARGET_BINDING_ENV] = target_binding
+    receipts = Path(args[1])
+    env |= module_end.end_environment(receipts)
+    returncode: int | None = None
     try:
         # The child's output is not authoritative. Only complete validated JSONL lines
         # can become evidence; the parent gate and exit status have already been decided.
-        result = subprocess.run(
+        returncode = subprocess.run(
             [
                 sys.executable,
                 "-m",
@@ -196,17 +200,19 @@ def run_blocked_discovery(
             stderr=subprocess.DEVNULL,
             timeout=limit,
             check=False,
-        )
-        if result.returncode:
-            print(
-                "Profile: isolated public discovery incomplete; retaining completed receipts.",
-                file=sys.stderr,
-            )
+        ).returncode
     except (OSError, subprocess.TimeoutExpired):
-        print(
-            "Profile: isolated public discovery interrupted; retaining completed receipts.",
-            file=sys.stderr,
-        )
+        pass
+    end = module_end.take_end(receipts, returncode, limit)
+    if end.step is not None and end.text is not None:
+        text = f"the module {end.text}, after the isolated public discovery was complete."
+    elif returncode is None:
+        text = "isolated public discovery interrupted; retaining completed receipts."
+    elif returncode:
+        text = "isolated public discovery incomplete; retaining completed receipts."
+    else:
+        return
+    print(f"Profile: {text}", file=sys.stderr)
 
 
 def main() -> None:
@@ -222,7 +228,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.slot < 0 or set(args.profile_discovery_node) - SESSION_INDEPENDENT_NODES.keys():
         parser.error("invalid metadata request")
-    mod = load_module(args.module, interface=args.interface)
+    module_end.begin()
+    mod = module_end.to_close(load_module(args.module, interface=args.interface))
     # A missing original selection is represented by -1 (never a CK_SLOT_ID).
     # If a token appeared meanwhile it is not the selected customer target.
     mod.bound_slot = (args.slot, args.expected_slot)
@@ -234,6 +241,7 @@ def main() -> None:
         args.profile_discovery_path,
         args.profile_discovery_node,
     )
+    module_end.close()
 
 
 if __name__ == "__main__":

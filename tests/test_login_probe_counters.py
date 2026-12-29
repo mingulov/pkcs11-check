@@ -696,6 +696,6 @@ def test_a_text_of_the_module_without_a_line_end_hides_no_answer(
     doctor_probe._write(doctor_probe.LoginProbe("ok", ""), closing="C_Finalize")
     print("closing now", end="")
     doctor_probe._write(doctor_probe.LoginProbe("ok", ""), closing=closing)
-    answer, in_finalize = doctor_probe._last_answer(capsys.readouterr().out, 0)
+    answer, step = doctor_probe._last_answer(capsys.readouterr().out, 0)
     assert answer is not None and answer.status == "ok"
-    assert in_finalize is (closing is not None)
+    assert step == closing

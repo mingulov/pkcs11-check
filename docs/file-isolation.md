@@ -400,18 +400,28 @@ every file. Processes that run at the same moment do not know that yet, so a run
 can report it more than once, and each planned shard reports it once. A run that goes on with `--resume`
 can report it once more.
 
-The two looks at the module before the tests end in the same way. If the module answers everything
-there and then crashes in `C_Finalize`, or when the process ends, its answers count: a note names the
-step, and the tests run. Only if `C_Finalize` does not return at all, the run ends before the first
-test, because each test process would wait there until its time limit. `pkcs11-check doctor` shows
-such an end as a failed check.
+All other processes that load the module end it in the same way: `C_Finalize` once, after the answer
+is saved and only if their own `C_Initialize` worked, and then the unload. These are the looks at the
+module before the tests, and the commands `info`, `doctor`, `compliance-report`, `cleanup` and
+`slot-events`. If the module answers everything there and then crashes, hangs or gives an error at
+its end, its answers count:
+
+- Each of the two steps has 30 seconds, times the time factor. After that the process ends itself.
+- Before a test run, a note names the step, and the tests run. Only if `C_Finalize` does not return
+  after the check of the PIN, the run ends before the first test, because each test process would wait
+  there until its time limit.
+- `doctor` shows such an end as a failed check, with exit code 1.
+- `info`, `compliance-report`, `cleanup` and `slot-events` show their whole answer and then the fault,
+  with exit code 3.
+
+There are cases in which the module stays loaded:
 
 - A module may keep itself in memory, and the musl C library (Alpine Linux) never takes one out. Then
   this step does nothing.
 - With `--isolation none`, or when you start pytest yourself, the module stays loaded.
 - If `C_Finalize` failed, the module stays loaded too. That failure has a finding of its own.
-- `P11TEST_UNLOAD_MODULE=false`, or `unload_module = false` in `pkcs11_check.toml`, switches it off,
-  in planned shards too.
+- `P11TEST_UNLOAD_MODULE=false`, or `unload_module = false` in `pkcs11_check.toml`, switches the
+  unload off in all these processes, in planned shards too.
 
 `test_finalize_live_threads.py` has two tests of the same step in every mode: one loads the module
 again and uses it, the other one ends a thread that had used the module after the unload. They are

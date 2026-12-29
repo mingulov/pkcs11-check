@@ -387,7 +387,7 @@ def test_the_login_probe_and_discovery_children_get_the_binding(
     )
     from pkcs11_check.core.characterization import discovery
 
-    monkeypatch.setattr(discovery, "discovery_request_args", lambda: ["--x"])
+    monkeypatch.setattr(discovery, "discovery_request_args", lambda: ["--path", "x"])
     profile_preflight.run_blocked_discovery(module, "auto", 1, 7, 5, target_binding="bound")
     assert seen[TARGET_BINDING_ENV] == "bound"
 

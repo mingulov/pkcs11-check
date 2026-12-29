@@ -165,6 +165,11 @@ def note_closing(step: ClosingStep) -> None:
     _progress.save(closing=step)
 
 
+def note_fault(text: str) -> None:
+    """Say what the module did wrong in its end, in a process that has no report for it."""
+    _progress.save(fault=text)
+
+
 def _read(path: Path) -> Any:
     """Parent side: what the file says. A file of another user says nothing."""
     with path.open("rb") as file:

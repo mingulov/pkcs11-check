@@ -128,7 +128,7 @@ def note_on_end(died: str) -> str:
     """What to say of a module that died after all answers, before the tests run."""
     return (
         f"the module {died}, after it had answered everything. The tests run; a test process "
-        "that ends in the same way is reported as a crash"
+        "that ends in the same way is reported"
     )
 
 

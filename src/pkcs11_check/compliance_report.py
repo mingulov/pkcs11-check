@@ -2484,8 +2484,9 @@ def collect_compliance_module_probe(
     :func:`generate_report`.
     """
     from pkcs11_check.core.loader import load_module
+    from pkcs11_check.core.module_end import to_close
 
-    module = load_module(Path(module_path), interface=interface)
+    module = to_close(load_module(Path(module_path), interface=interface))
     return {
         "interface_version": getattr(module, "interface_version", "2.40"),
         **_collect_mechanisms(module, slot_index=slot_index).as_probe(),

@@ -58,6 +58,7 @@ def module_info(refusal: str) -> SimpleNamespace:
         interface_version="3.2",
         get_interface_list=lambda: [("PKCS 11", 3, 2)],
         get_slots=lambda *, token_present: slots,
+        owns_initialization=False,
         raw=SimpleNamespace(available_function_names=lambda: ["C_GetMechanismInfo"]),
     )
 
@@ -146,7 +147,7 @@ def invoke(tmp_path: Path, refusal: str) -> tuple[int, str]:
     path.touch()
     spawn = info_cmd._run_isolated
 
-    def isolated(fn: Any, module: str, interface: str) -> Any:
+    def isolated(fn: Any, module: str, interface: str, **_more: Any) -> Any:
         assert fn is info_cmd._collect_module_info
         return spawn(child, module, interface, refusal, timeout=30)
 

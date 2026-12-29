@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pkcs11_check.core import child_progress, module_end
 from pkcs11_check.core._secrets import Secret, hide_pins
 from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.crash_codes import (
@@ -253,6 +254,7 @@ def probe_login(
     expected_slot_id: int | None = None,
     expected_identity: str | None = None,
     answered: Callable[[LoginProbe], None] | None = None,
+    finalized: Callable[[LoginProbe], None] | None = None,
 ) -> LoginProbe:
     """Open the session that the tests use and attempt a single C_Login, mapping the result.
 
@@ -260,7 +262,8 @@ def probe_login(
     officer follows, unless the user PIN was refused. No PIN is sent if the token is not the
     one of ``expected_identity`` (``fresh_public_session`` does not look at it). ``disposable``
     lets a Profile accept a session state that the module reports wrongly. ``answered``
-    gets the result before C_Finalize, from which the module may not return.
+    gets the result before C_Finalize, from which the module may not return, and ``finalized``
+    gets it after a C_Finalize that worked.
     """
     from pkcs11_check.raw.api import RawPKCS11
     from pkcs11_check.raw.types_std import CKR_OK
@@ -274,6 +277,7 @@ def probe_login(
             return _probe_profile_login(raw, slot, pin, expected_slot_id, disposable=disposable)
         finally:
             raw.C_Finalize(None)  # Each test process reports a wrong answer of this call.
+    result: LoginProbe | None = None
     try:
         result = _ask_for_login(
             raw,
@@ -288,7 +292,9 @@ def probe_login(
         return result
     finally:
         try:
-            raw.C_Finalize(None)
+            if initialized == CKR_OK and raw.C_Finalize(None) == CKR_OK:
+                if result is not None and finalized is not None:
+                    finalized(result)
         except (AttributeError, OSError, ctypes.ArgumentError) as exc:
             if ctypes_access_violation_code(exc) is not None:
                 raise
@@ -588,13 +594,19 @@ def run_login_probe_subprocess(
             return
         commit()
 
-    answer, in_finalize = _last_answer(out, returncode, pin, so_pin)
+    answer, step = _last_answer(out, returncode, pin, so_pin)
+    if timed_out and answer is not None and step == "unload":
+        # The test processes meet this once, and then no longer unload the module.
+        _retain("ok", None)
+        text = module_end.text_of("unload", None, timeout, None)
+        return replace(answer, died_at_end=text)
     if timed_out:
         # Our own format string (ints only): nothing to scrub, and scrubbing
         # here would redact the timeout seconds on a numeric-PIN collision.
         detail = f"login probe timed out after {timeout}s; {slow_module_advice()}"
         if answer is not None:
-            where = "C_Finalize did not return" if in_finalize else "the process did not end"
+            waits = step == "C_Finalize"
+            where = "C_Finalize did not return" if waits else "the process did not end"
             detail = (
                 f"{where} within {timeout}s, after the login had been checked; "
                 f"{slow_module_advice()}"
@@ -613,8 +625,10 @@ def run_login_probe_subprocess(
         return LoginProbe("crashed", detail, returncode)
     if answer is not None:
         _retain("ok", None)
-        if in_finalize or returncode != 0:
-            where = "in C_Finalize" if in_finalize else AT_THE_END
+        if step is not None or returncode != 0:
+            where = {"C_Finalize": "in C_Finalize", "unload": "while it was unloaded"}.get(
+                str(step), AT_THE_END
+            )
             answer = replace(answer, died_at_end=text_of_end(returncode, where, err))
         return answer
     detail = (
@@ -626,8 +640,10 @@ def run_login_probe_subprocess(
     return LoginProbe("error", detail, returncode)
 
 
-def _last_answer(out: str, returncode: int | None, *pins: bytes) -> tuple[LoginProbe | None, bool]:
-    """The last result that the child wrote, and whether C_Finalize had not returned by then."""
+def _last_answer(
+    out: str, returncode: int | None, *pins: bytes
+) -> tuple[LoginProbe | None, str | None]:
+    """The last result that the child wrote, and the step of its end that had not returned then."""
     for line in reversed(out.strip().splitlines()):
         try:
             payload = json.loads(line)
@@ -640,8 +656,8 @@ def _last_answer(out: str, returncode: int | None, *pins: bytes) -> tuple[LoginP
                 returncode,
                 write_protected=payload.get("write_protected") is True,
             )
-            return answer, payload.get("closing") == "C_Finalize"
-    return None, False
+            return answer, payload.get("closing")
+    return None, None
 
 
 def _parse_args() -> argparse.Namespace:
@@ -659,6 +675,7 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     """Subprocess entry point: probe and print the result as one JSON line."""
     args = _parse_args()
+    module_end.begin()
     pin, so_pin = (
         os.environ.get(name, "").encode("utf-8", "surrogateescape")
         for name in ("P11TEST_PIN", "P11TEST_SO_PIN")
@@ -675,10 +692,19 @@ def main() -> None:
             expected_identity=args.expected_identity,
             so_pin=so_pin,
             answered=lambda answer: _write(answer, closing="C_Finalize"),
+            finalized=_unload,
         )
     except TargetNotConfirmedError as exc:
         result = LoginProbe("target_unconfirmed", str(exc))
     _write(result)
+
+
+def _unload(result: LoginProbe) -> None:
+    def tell(step: child_progress.ClosingStep) -> None:
+        if step == "unload":
+            _write(result, closing=step)
+
+    module_end.unload(tell)
 
 
 def _write(result: LoginProbe, closing: str | None = None) -> None:

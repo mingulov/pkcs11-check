@@ -42,6 +42,7 @@ def _run(tmp_path: Path, failure: str, position: int = 1) -> preflight.Capabilit
 
     module = SimpleNamespace(
         interface_version="3.2",
+        owns_initialization=False,
         get_slots=get_slots,
         raw=SimpleNamespace(available_function_names=lambda: ["C_GetMechanismInfo"]),
     )

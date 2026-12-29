@@ -12,9 +12,13 @@
  *   is loaded again after C_Finalize, POSIX) | random-segv-exit (as segv-exit)
  *   | random-own-thread (C_Initialize starts a thread that C_Finalize does not stop, POSIX)
  *   | exit0-unload (ends the process with 0 in its destructor, POSIX)
+ *   | hang-unload (its destructor never returns, POSIX)
+ * PKCS11_CONTRACT_FIXTURE_LOG names a file that gets a line for each C_Initialize and
+ * C_Finalize.
  * Not shipped provider content and not a reference implementation.
  */
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
@@ -44,6 +48,14 @@ static void pad_copy(unsigned char *dst, const char *src, size_t len) {
 static int mode_is(const char *name) {
     const char *mode = getenv("PKCS11_CONTRACT_FIXTURE_MODE");
     return mode != NULL && strcmp(mode, name) == 0;
+}
+
+static void log_call(const char *name) {
+    const char *path = getenv("PKCS11_CONTRACT_FIXTURE_LOG");
+    FILE *file = path != NULL ? fopen(path, "a") : NULL;
+    if (file == NULL) return;
+    fprintf(file, "%s\n", name);
+    fclose(file);
 }
 
 /* Fault OUTSIDE any C_* call (destructor/exit paths): a null write is
@@ -119,6 +131,7 @@ __attribute__((destructor)) static void segv_at_exit(void) {
     if (mode_is("segv-exit") || mode_is("random-segv-exit")) crash_now();
 #ifndef _WIN32
     if (mode_is("exit0-unload")) _exit(0);
+    if (mode_is("hang-unload")) hang();
 #endif
 }
 
@@ -141,6 +154,7 @@ static void start_own_thread(void) {
 
 CK_RV C_Initialize(CK_VOID_PTR pInitArgs) {
     (void)pInitArgs;
+    log_call("C_Initialize");
     if (mode_is("abrupt-init")) die_in_call();
 #ifndef _WIN32
     if (mode_is("random-own-thread")) start_own_thread();
@@ -153,6 +167,7 @@ CK_RV C_Initialize(CK_VOID_PTR pInitArgs) {
 
 CK_RV C_Finalize(CK_VOID_PTR pLockedLibrary) {
     (void)pLockedLibrary;
+    log_call("C_Finalize");
     if (mode_is("exit0-finalize")) exit(0);
     if (mode_is("hang-finalize")) hang();
     if (mode_is("error-finalize")) return CKR_FUNCTION_FAILED;

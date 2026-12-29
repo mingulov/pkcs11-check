@@ -38,6 +38,7 @@ class _Slot:
 
 class _Module:
     interface_version = "2.40"
+    owns_initialization = False
 
     def __init__(self, mechanism_rv: int = 0) -> None:
         self.raw = TokenDouble({42: token("Lab B", "000730"), 7: token("Lab A", "000731")})

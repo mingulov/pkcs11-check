@@ -46,7 +46,7 @@ def test_partial_console_does_not_call_an_unfinished_enumeration_empty(tmp_path,
         "local-fixture", "2.40", (), (info_cmd.SlotInfo(0, "observed", True, None, None, ()),)
     )
 
-    def interrupted(*args):
+    def interrupted(*args, **more):
         raise info_cmd.InfoQueryError("ordinary interruption", prefix)
 
     monkeypatch.setattr(info_cmd, "_run_isolated", interrupted)

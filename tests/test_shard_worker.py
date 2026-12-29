@@ -1921,8 +1921,8 @@ def test_a_resume_can_choose_a_new_name_that_nobody_else_writes(
     assert _receipt(attempt_dir).state == "completed"
     results = (attempt_dir / "mine.json").read_bytes()
     assert results == (attempt_dir / "results.json").read_bytes()
-    # No call is lost: the check of the module ran three times, nine calls each.
-    assert json.loads(results)["call_counters"]["total_calls"] == 27
+    # No call is lost: the check of the module ran three times, ten calls each.
+    assert json.loads(results)["call_counters"]["total_calls"] == 30
 
 
 @pytest.mark.timeout(240)

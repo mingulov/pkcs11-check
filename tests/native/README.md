@@ -16,6 +16,9 @@ Mode is selected at runtime via `PKCS11_CONTRACT_FIXTURE_MODE`:
 | `exit0-finalize` | `C_Finalize` calls `exit(0)` |
 | `hang-finalize` | `C_Finalize` never returns |
 
+`PKCS11_CONTRACT_FIXTURE_LOG` names a file that gets a line for each `C_Initialize` and
+`C_Finalize`.
+
 The fixture is test infrastructure: it is not shipped provider content,
 not a reference implementation, and must never become a runtime
 dependency of the installed package. It compiles against the vendored

@@ -39,7 +39,7 @@ class _Module:
 
 def _report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: _Module, *options: str) -> Any:
     monkeypatch.setattr(loader, "load_module", lambda *a, **k: module)
-    monkeypatch.setattr(compliance_cmd, "_run_isolated", lambda fn, *args: fn(*args))
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", lambda fn, *args, **more: fn(*args))
     path = tmp_path / "module [x].so"
     path.write_bytes(b"")
     return PIPED.invoke(app, ["compliance-report", "--module", str(path), *options])

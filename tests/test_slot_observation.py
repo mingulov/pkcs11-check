@@ -7,15 +7,12 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from pkcs11_check.cli import slot_events_cmd
-from pkcs11_check.cli.info_cmd import InfoQueryCrashError, InfoQueryError
 from pkcs11_check.core.slot_observation import Outcome, Report, What, observe
-from pkcs11_check.core.time_factor import slow_module_advice
 from pkcs11_check.raw import types_std as ck
 
 A, B = 70, 71
@@ -241,8 +238,9 @@ def test_the_command_says_what_it_saw(
     assert json.loads(result.stdout)["outcome"] == report.outcome
 
 
-def test_a_crash_in_the_last_call_does_not_take_the_result_away(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("text", ["crashed (SIGSEGV) in C_Finalize", "did not return from it"])
+def test_a_fault_in_the_end_does_not_take_the_result_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
     from pkcs11_check.cli.app import app
     from tests._plain_cli_runner import PlainCliRunner
@@ -250,44 +248,12 @@ def test_a_crash_in_the_last_call_does_not_take_the_result_away(
     (module := tmp_path / "m.so").touch()
     report = _watch(_Readers(script=[lambda r: r.put(A, None), lambda r: r.put(A, CARD)]))
 
-    def crash(*_a: Any, observe: Callable[[str, Any], None], **_k: Any) -> Report:
-        observe("report", report)
-        raise InfoQueryCrashError(-11)
+    def isolated(*_a: Any, ended: Callable[[str], None], **_k: Any) -> Report:
+        ended(text)
+        return report
 
-    monkeypatch.setattr(slot_events_cmd, "_run_isolated", crash)
+    monkeypatch.setattr(slot_events_cmd, "_run_isolated", isolated)
     result = PlainCliRunner().invoke(app, ["slot-events", "--module", str(module)])
     assert result.exit_code == 3
     assert "Slots before" in result.output and "The token came back" in result.output
-    assert "C_Finalize" in result.output and "crashed" in result.output
-
-
-def test_the_text_of_a_hang_in_the_last_call_is_not_cut(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from pkcs11_check.cli.app import app
-    from tests._plain_cli_runner import PlainCliRunner
-
-    (module := tmp_path / "m.so").touch()
-    report = _watch(_Readers(script=[lambda r: r.put(A, None), lambda r: r.put(A, CARD)]))
-    said = f"module query timed out after 45s; {slow_module_advice()}"
-
-    def hang(*_a: Any, observe: Callable[[str, Any], None], **_k: Any) -> Report:
-        observe("report", report)
-        raise InfoQueryError(said)
-
-    monkeypatch.setattr(slot_events_cmd, "_run_isolated", hang)
-    result = PlainCliRunner().invoke(app, ["slot-events", "--module", str(module)])
-    assert result.exit_code == 3
-    assert f"{said}. This was in C_Finalize" in result.output
-
-
-def test_the_result_is_told_before_the_last_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    told: list[str] = []
-    raw = SimpleNamespace(C_Finalize=lambda _none: told.append("C_Finalize"))
-    monkeypatch.setattr(slot_events_cmd, "load_module", lambda *_a, **_k: SimpleNamespace(raw=raw))
-    monkeypatch.setattr(slot_events_cmd, "slot_positions", lambda _raw: [A])
-    monkeypatch.setattr(slot_events_cmd, "choose_slot", lambda *_a: (0, A))
-    monkeypatch.setattr(slot_events_cmd, "observe", lambda *_a, **_k: "the report")
-    monkeypatch.setattr(slot_events_cmd, "_progress", lambda kind, _payload: told.append(kind))
-    assert slot_events_cmd._watch("m.so", "auto", 0, None, 5) == "the report"
-    assert told == ["report", "C_Finalize"]
+    assert f"the module {text}, after it had answered everything" in result.output

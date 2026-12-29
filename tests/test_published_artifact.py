@@ -555,6 +555,7 @@ def test_installed_shard_plan_run_merge_roundtrip(tmp_path, _journey_so, monkeyp
     assert counters_k1["by_bucket_fn_rv"] == {
         "module_init:C_GetFunctionList:0": 2,
         "module_init:C_Initialize:0": 2,
+        "preflight:C_Finalize:0": 2,
         "preflight:C_GetFunctionList:0": 2,
         "preflight:C_GetMechanismList:0": 6,
         "preflight:C_GetSlotList:0": 6,
@@ -562,7 +563,7 @@ def test_installed_shard_plan_run_merge_roundtrip(tmp_path, _journey_so, monkeyp
         "preflight:C_Initialize:0": 2,
         "session_provisioning:C_GetInfo:0": 2,
     }
-    assert counters_k1["total_calls"] == 24
+    assert counters_k1["total_calls"] == 26
     assert any(
         key.startswith("preflight:") and value > 0
         for key, value in counters_k1["by_bucket_fn_rv"].items()
