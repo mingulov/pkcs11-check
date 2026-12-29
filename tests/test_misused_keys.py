@@ -20,6 +20,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OPERATION_NOT_INITIALIZED,
 )
+from pkcs11_check.testcases import _kept_keys
 from pkcs11_check.testcases import test_misused_keys as misuse
 from tests.test_unnamed_refusals import outcome
 
@@ -116,3 +117,22 @@ def test_the_names_say_what_is_tried() -> None:
     assert "C_Decrypt CKM_RSA_PKCS: rsa-public" in misuse.CASES
     assert "C_DecapsulateKey CKM_ML_KEM: ml-kem-public" in misuse.CASES
     assert all(use.right != wrong for use, wrong in misuse.CASES.values())
+
+
+def test_only_own_keys_are_given_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mark that an operation works is no handle: object 1 may have been on the token before."""
+    gone: list[int] = []
+    monkeypatch.setattr(misuse, "send", lambda *_args: None)
+    monkeypatch.setattr(misuse, "gen_aes_key_or_xfail", lambda *_args: 77)
+    monkeypatch.setattr(_kept_keys, "destroy_quietly", lambda _raw, _sh, key: gone.append(key))
+    kept = misuse.Keys()
+    kept.use(SimpleNamespace(raw=object(), sh=1), lambda: 1)
+    use, _ = misuse.CASES["C_Encrypt CKM_AES_CBC: ec-public"]
+    kept.require_the_right_key(use, use.mechanisms[0])
+    kept.use(kept.rs, lambda: 1)  # the next test, which uses none of this
+    assert kept.give_back()
+    assert gone == [77]
+
+
+def test_a_truth_value_is_no_handle() -> None:
+    assert _kept_keys._handles((True, False, 5, b"value")) == {5}

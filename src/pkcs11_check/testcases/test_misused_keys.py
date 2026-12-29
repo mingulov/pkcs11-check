@@ -336,9 +336,9 @@ class Keys(KeptKeys):
     def require_the_right_key(self, use: Use, mechanism: int) -> None:
         """Return if the operation works with its own kind of key."""
 
-        def works() -> tuple[bool]:
+        def works() -> tuple[str]:
             send(self, use, mechanism, self.handle(use.right, use))
-            return (True,)
+            return ("works",)  # no number: what is kept as one is a handle to destroy
 
         self._once(f"{use.name}, which has to work first", works)
 

@@ -18,7 +18,7 @@ from pkcs11_check.testcases._signature_schemes import Signer, SigningKey
 def _handles(kept: Any) -> set[int]:
     """The keys among what a `Signer` keeps: a `SigningKey`, or a tuple of handles and values."""
     parts = (kept.sign, kept.verify) if isinstance(kept, SigningKey) else kept
-    return {each for each in parts if isinstance(each, int)}
+    return {each for each in parts if isinstance(each, int) and not isinstance(each, bool)}
 
 
 class KeptKeys(Signer):
