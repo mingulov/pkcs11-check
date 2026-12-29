@@ -21,8 +21,10 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
 )
 from pkcs11_check.raw.rv import (
+    NO_REASON_RVS,
     CkrAssertionError,
     ckr_name,
+    is_refusal,
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
@@ -170,7 +172,10 @@ _ONE_ATTRIBUTE_CONTROL: dict[tuple[str, int], int | None] = {}
 def _one_attribute_refusal(
     rs: Any, ps_bits: int, attribute: str, material: bytes | None
 ) -> int | None:
-    """Return the CKR of importing valid ``material`` as ``attribute`` alone, None if it works."""
+    """Return the CKR of importing valid ``material`` as ``attribute`` alone, None if it works.
+
+    An undefined code is no refusal: it is raised.
+    """
     if material is None:  # No vector to tell a policy from a bad key.
         return None
     cached = (attribute, ps_bits)
@@ -181,6 +186,10 @@ def _one_attribute_refusal(
             else:
                 key = _import_from_dk(rs, ps_bits, material)
         except CkrAssertionError as exc:
+            if exc.rv in NO_REASON_RVS or is_vendor_defined_ckr(exc.rv):
+                return int(exc.rv)  # not kept: the next one may work
+            if not is_standard_ckr(exc.rv):
+                raise
             _ONE_ATTRIBUTE_CONTROL[cached] = int(exc.rv)
         else:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -188,10 +197,27 @@ def _one_attribute_refusal(
     return _ONE_ATTRIBUTE_CONTROL[cached]
 
 
+def _speaks_of_the_template(rv: int) -> bool:
+    """Whether ``rv`` can say that the token wants another template or has no such keys."""
+    return rv in ONE_ATTRIBUTE_POLICY_RVS or rv == CKR_PARAMETER_SET_NOT_SUPPORTED
+
+
 def _skip_if_one_attribute_refused(
-    rs: Any, ps_bits: int, attribute: str, material: bytes | None
+    rs: Any,
+    ps_bits: int,
+    attribute: str,
+    material: bytes | None,
+    refused_with: int,
+    *,
+    valid: bool = True,
 ) -> None:
-    """Skip when the token refuses even valid ``material`` given as ``attribute`` alone."""
+    """Skip when the token refuses even valid ``material`` given as ``attribute`` alone.
+
+    ``refused_with`` is its answer to the key of the test, which is a ``valid`` one or not. If
+    that code cannot come from such a rule, the caller has to judge it.
+    """
+    if not (_speaks_of_the_template(refused_with) if valid else is_refusal(refused_with)):
+        return
     rv = _one_attribute_refusal(rs, ps_bits, attribute, material)
     if rv is not None:
         skip_if_import_refused(rv, parameter_set=f"ML-KEM-{ps_bits}", only=attribute)
@@ -370,8 +396,9 @@ def test_mlkem_decaps(vec_id: str, vec: dict[str, Any], p11_module_session: Any)
         priv = _import_from_dk(rs, ps_bits, private_key_bytes)
     except CkrAssertionError as exc:
         control = _control_material(_ALL_MLKEM_VECTORS, ps_bits, "CKA_VALUE")
-        _skip_if_one_attribute_refused(rs, ps_bits, "CKA_VALUE", control)
-        if result == "invalid" and _INVALID_KEY_FLAGS.intersection(vec.get("flags", [])):
+        bad_key = result == "invalid" and _INVALID_KEY_FLAGS.intersection(vec.get("flags", []))
+        _skip_if_one_attribute_refused(rs, ps_bits, "CKA_VALUE", control, exc.rv, valid=not bad_key)
+        if bad_key:
             reject_or_classify(
                 exc,
                 _IMPORT_REJECT_RVS,
@@ -440,7 +467,7 @@ def test_mlkem_seed_decaps(vec_id: str, vec: dict[str, Any], p11_module_session:
         priv = _import_from_seed(rs, ps_bits, seed)
     except CkrAssertionError as exc:
         control = _control_material(_SEED_VECTORS, ps_bits, "CKA_SEED")
-        _skip_if_one_attribute_refused(rs, ps_bits, "CKA_SEED", control)
+        _skip_if_one_attribute_refused(rs, ps_bits, "CKA_SEED", control, exc.rv, valid=not bad_seed)
         if bad_seed:
             reject_or_classify(
                 exc,
@@ -494,7 +521,9 @@ def test_mlkem_keygen_seed(vec_id: str, vec: dict[str, Any], p11_module_session:
     try:
         try:
             priv = _import_from_seed(rs, ps_bits, seed)
-        except CkrAssertionError:
+        except CkrAssertionError as exc:
+            if not _speaks_of_the_template(exc.rv):
+                raise
             control = _control_material(_SEED_VECTORS, ps_bits, "CKA_SEED")
             refusal = _one_attribute_refusal(rs, ps_bits, "CKA_SEED", control)
             if refusal not in ONE_ATTRIBUTE_POLICY_RVS:

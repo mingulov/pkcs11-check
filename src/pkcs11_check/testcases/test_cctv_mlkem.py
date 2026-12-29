@@ -110,7 +110,7 @@ def test_cctv_mlkem_decaps(vec_id: str, vec: dict[str, Any], p11_module_session:
     except CkrAssertionError as exc:
         # A token may require CKA_SEED as well, which these vectors cannot give.
         control = next(v["dk"] for _, v in _DECAPS_VECTORS if v["_parameter_set"] == bits)
-        _skip_if_one_attribute_refused(rs, bits, "CKA_VALUE", control)
+        _skip_if_one_attribute_refused(rs, bits, "CKA_VALUE", control, exc.rv)
         reject_or_classify(
             exc,
             (),

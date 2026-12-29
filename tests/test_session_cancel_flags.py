@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import test_v30_session
 from pkcs11_check.testcases._probes import v30_session
 from tests._skip_assert import assert_skips, assert_xfails
+from tests.test_unnamed_refusals import outcome
 
 _SessionCancel = test_v30_session.TestSessionCancel
 
@@ -58,9 +59,23 @@ def test_cancel_legs_skip_when_digest_unsupported(monkeypatch: pytest.MonkeyPatc
         _SessionCancel().test_cancel_flags_zero_leaves_digest_active_subprocess,
     ):
         seen: dict[str, Any] = {}
-        _canned(monkeypatch, "SKIP:C_DigestInit=0x00000070", seen)
+        _canned(monkeypatch, "INIT:0x00000070", seen)
         with pytest.raises(pytest.skip.Exception):
             method(_config())
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"), [("0x00000030", "xfail"), ("0x00123456", "fail")], ids=["device", "none"]
+)
+def test_a_digest_that_does_not_start_is_no_missing_digest(
+    monkeypatch: pytest.MonkeyPatch, code: str, expected: str
+) -> None:
+    for method in (
+        _SessionCancel().test_cancel_digest_flag_after_digest_init_subprocess,
+        _SessionCancel().test_cancel_flags_zero_leaves_digest_active_subprocess,
+    ):
+        _canned(monkeypatch, f"INIT:{code}", {})
+        assert outcome(lambda method=method: method(_config())) == expected  # type: ignore[misc]
 
 
 def test_legs_forward_their_cancel_flags(monkeypatch: pytest.MonkeyPatch) -> None:
