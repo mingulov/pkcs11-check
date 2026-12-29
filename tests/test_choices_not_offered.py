@@ -114,6 +114,14 @@ def test_a_token_without_the_generator_is_not_called_inoperative(code: int, list
     assert outcome(lambda: check(rs, _CONFIG)) == ("xfail" if listed else "skip")
 
 
+@pytest.mark.parametrize("code", [ck.CKR_DEVICE_ERROR, ck.CKR_GENERAL_ERROR])
+def test_an_error_is_no_answer_about_the_generator(code: int) -> None:
+    rs = _session(Module(int(code)))
+    rs.has_mechanism = lambda _name: False
+    check = state_machine.TestROvsRWSessionState().test_ro_session_cannot_create_token_objects
+    assert outcome(lambda: check(rs, _CONFIG)) != "skip"
+
+
 def test_a_token_object_made_on_a_read_only_session_fails_without_the_generator() -> None:
     rs = _session(Module(int(ck.CKR_FUNCTION_FAILED), done=True))
     rs.has_mechanism = lambda _name: False

@@ -24,6 +24,12 @@ NONCE_BYTES = (8, 12, 24)
 WRONG_LENGTH_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_DATA_LEN_RANGE, CKR_ARGUMENTS_BAD)
 
 _module_counts_bytes = False
+_sends_bytes = False
+
+
+def sends_bytes() -> bool:
+    """Whether the call that is being made has the length in bytes."""
+    return _sends_bytes
 
 
 def forget_the_unit() -> None:
@@ -45,19 +51,24 @@ def start_cipher(raw: Any, function: str, session: int, mechanism: Any, key: int
     bits = int(params.ulNonceLen)
 
     def in_bytes() -> int:
-        params.ulNonceLen = bits // 8
+        global _sends_bytes
+        params.ulNonceLen, _sends_bytes = bits // 8, True
         try:
             return int(start(session, mechanism.byref(), key))
         finally:
-            params.ulNonceLen = bits  # the structure is the caller's
+            params.ulNonceLen, _sends_bytes = bits, False  # the structure is the caller's
 
     if _module_counts_bytes:
         rv = in_bytes()
     else:
         rv = int(start(session, mechanism.byref(), key))
-        if rv not in WRONG_LENGTH_RVS or bits // 8 not in NONCE_BYTES or in_bytes() != CKR_OK:
+        if rv not in WRONG_LENGTH_RVS or bits // 8 not in NONCE_BYTES:
             return rv
-        _module_counts_bytes, rv = True, int(CKR_OK)
+        second = in_bytes()
+        if second != CKR_OK:
+            # Beyond the length the module may have met something else, such as a device error.
+            return rv if second in WRONG_LENGTH_RVS else second
+        _module_counts_bytes, rv = True, second
     _note_the_unit(mechanism)
     return rv
 

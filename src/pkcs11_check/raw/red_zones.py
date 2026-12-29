@@ -55,6 +55,7 @@ from pkcs11_check.core import process_log
 
 from . import forbidden_pages, metadata_std, operations, types_std
 from .forbidden_pages import Hit, Lent, Region
+from .nonce_units import sends_bytes
 from .pointer_fields import POINTER, ULONG, PointerField, pointer_fields
 from .probe_lines import take, tell
 from .rv import ckr_name, this_test
@@ -1557,7 +1558,8 @@ def _size_there(pointer: PointerField, data: bytes, start: int) -> int | None:
         if len(number) < ULONG:
             return None
         value = int.from_bytes(number, byteorder)
-        size = max(size, value if value <= pointer.in_bytes_up_to else (value * bits + 7) // 8)
+        in_bytes = value <= pointer.in_bytes_up_to or (pointer.in_bytes_up_to and sends_bytes())
+        size = max(size, value if in_bytes else (value * bits + 7) // 8)
     return size
 
 

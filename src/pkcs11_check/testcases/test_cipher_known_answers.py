@@ -517,7 +517,8 @@ def test_length_of_the_nonce_counts_bits(p11_raw_session: Any) -> None:
         rv = rs.raw.C_EncryptInit(rs.sh, parameter.byref(), key)
         if rv in WRONG_LENGTH_RVS:
             parameter.params.ulNonceLen = bits // 8
-            if rs.raw.C_EncryptInit(rs.sh, parameter.byref(), key) == CKR_OK:
+            second = rs.raw.C_EncryptInit(rs.sh, parameter.byref(), key)
+            if second == CKR_OK:
                 xfail_as(
                     "honest_deviation",
                     kind="metadata",
@@ -530,7 +531,9 @@ def test_length_of_the_nonce_counts_bits(p11_raw_session: Any) -> None:
                     f"{bits}, the length in bits that the standard wants, it is refused: "
                     f"{ckr_name(rv)}",
                 )
-        with without_an_answer(f"{name} with a nonce of {bits} bits"):
+            if second not in WRONG_LENGTH_RVS:
+                rv = second  # beyond the length the module met something else
+        with without_an_answer(f"{name} with a nonce of {bits} bits", CKR_DATA_LEN_RANGE):
             expect_rv(rv, CKR_OK, context="C_EncryptInit", operation="C_EncryptInit")
     finally:
         destroy_quietly(rs.raw, rs.sh, key)

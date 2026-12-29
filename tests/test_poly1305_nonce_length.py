@@ -33,16 +33,26 @@ def _no_notes_of_others() -> None:
 
 
 class _Module:
-    """Takes a nonce of 12 bytes and its length in one unit, and gives the plaintext back."""
+    """Takes a nonce of 12 bytes and its length in one unit, and gives the plaintext back.
 
-    def __init__(self, unit: int, refusal: int = int(CKR_MECHANISM_PARAM_INVALID)) -> None:
-        self.unit, self.refusal, self.asked = unit, refusal, []
+    ``in_bytes`` is its answer to the length 12, if that is another one.
+    """
+
+    def __init__(
+        self,
+        unit: int,
+        refusal: int = int(CKR_MECHANISM_PARAM_INVALID),
+        in_bytes: int | None = None,
+    ) -> None:
+        self.unit, self.refusal, self.in_bytes, self.asked = unit, refusal, in_bytes, []
 
     def _init(self, _session: int, mechanism: Any, _key: int) -> int:
         params = ctypes.cast(
             mechanism._obj.pParameter, ctypes.POINTER(CK_SALSA20_CHACHA20_POLY1305_PARAMS)
         ).contents
         self.asked.append(int(params.ulNonceLen))
+        if params.ulNonceLen == 12 and self.in_bytes is not None:
+            return self.in_bytes
         return int(CKR_OK) if params.ulNonceLen == 12 * self.unit else self.refusal
 
     C_EncryptInit = C_DecryptInit = _init
@@ -117,6 +127,23 @@ def test_other_refusals_stay(unit: int, size: int, refusal: int, asked: list[int
     assert not get_notes()
 
 
+@pytest.mark.parametrize("answer", [CKR_DEVICE_ERROR, 0x7777], ids=str)
+def test_an_answer_beyond_the_length_counts(answer: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refused 96 may not hide what the module does with the length that it wants."""
+    module = _Module(5, in_bytes=int(answer))
+    with pytest.raises(CkrAssertionError) as refused:
+        recipes.encrypt_single(
+            module, 1, 2, CKM_CHACHA20_POLY1305, b"text", mech_param=_parameter()
+        )
+    assert refused.value.rv == int(answer)
+    assert not get_notes()
+
+    monkeypatch.setattr(known, "_import_key", lambda *_: 5)
+    monkeypatch.setattr(known, "destroy_quietly", lambda *_: None)
+    with pytest.raises((AssertionError, pytest.xfail.Exception), match=f"{answer:08x}|DEVICE"):
+        known.test_length_of_the_nonce_counts_bits(SimpleNamespace(raw=module, sh=1))
+
+
 def test_a_wrong_nonce_goes_out_in_the_unit_of_the_module() -> None:
     """In bits the module refuses 104 as it refuses 96, which says nothing about 13 bytes."""
     module = _Module(1)
@@ -140,6 +167,38 @@ def test_the_watched_copy_has_the_whole_nonce(pack: Any, length: int) -> None:
         (size, "pNonce"),
         (3, "pAAD"),
     ]
+
+
+@pytest.mark.parametrize("size", [12, 13, 32, 64])
+def test_the_watched_copy_of_a_wrong_nonce(size: int) -> None:
+    """A module that copies a nonce of 32 bytes before it looks at the length does no harm."""
+    layout = red_zones._layout(CK_SALSA20_CHACHA20_POLY1305_PARAMS)
+    watched: list[int] = []
+
+    class Module(_Module):
+        def _init(self, session: int, mechanism: Any, key: int) -> int:
+            data = ctypes.string_at(mechanism._obj.pParameter, mechanism._obj.ulParameterLen)
+            watched.append(next(red_zones._sized_pointers(layout, data))[1])
+            return super()._init(session, mechanism, key)
+
+        C_EncryptInit = _init
+
+    module = Module(1)
+    recipes.encrypt_single(module, 1, 2, CKM_CHACHA20_POLY1305, b"text", mech_param=_parameter())
+    if size != 12:
+        with pytest.raises(CkrAssertionError):
+            recipes.encrypt_single(
+                module, 1, 2, CKM_CHACHA20_POLY1305, b"text", mech_param=_parameter(size)
+            )
+    assert (watched[-1], module.asked[-1]) == (size, size)
+
+
+@pytest.mark.parametrize("refusal", [CKR_DATA_LEN_RANGE, CKR_ARGUMENTS_BAD], ids=str)
+def test_a_module_that_refuses_both_units(refusal: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(known, "_import_key", lambda *_: 5)
+    monkeypatch.setattr(known, "destroy_quietly", lambda *_: None)
+    session = SimpleNamespace(raw=_Module(5, int(refusal)), sh=1)
+    assert outcome(lambda: known.test_length_of_the_nonce_counts_bits(session)) == "xfail"
 
 
 @pytest.mark.parametrize(
