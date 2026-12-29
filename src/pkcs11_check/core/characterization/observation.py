@@ -221,6 +221,7 @@ _UINT64_FIELDS = {
     *_MESSAGE_LENGTH_FACTS,
     "other_parameters_ckr",
     "mechanism_id",
+    "effect_mechanism_id",  # Of the call in returned_stage, if it is not the one of the record.
     "mechanism_count",
     "metadata_confirmation_ckr",
     "flags",
@@ -602,7 +603,7 @@ def valid_observation(value: object) -> bool:
     observed_only = (
         _KEY_READBACK_UINT64_FIELDS
         | _KEY_READBACK_BOOL_FIELDS
-        | {"mechanism_id", "iv_check", "cleanup_stage", "session_flags"}
+        | {"mechanism_id", "effect_mechanism_id", "iv_check", "cleanup_stage", "session_flags"}
         | _BUFFER_BOOL_FIELDS
         | _BUFFER_UINT_FIELDS
         | _SIGNATURE_FIELDS

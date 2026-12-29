@@ -249,7 +249,8 @@ Missing shards and unstarted cases are not provider refusals.
   made the key, and `checked_through` of that pair names the other call. A wrong
   result does not count for the other call as long as the same report shows it to be
   right elsewhere and never wrong. Otherwise it counts for the other call only,
-  because the key can be right then. If the record names only the call that made
+  because the key can be right then. A record of the call that made the key can name
+  the mechanism of the other call in `effect_mechanism_id`. If the record names only the call that made
   the key and not the mechanism of the other call, the result always counts for
   the call that made it.
 - A round trip checks two calls: the module signs and then verifies its own

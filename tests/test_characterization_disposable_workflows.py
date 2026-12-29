@@ -718,6 +718,7 @@ def test_keypair_point_with_proved_delivery_is_credited_as_a_match(
     assert raw.operations[:2] == ["sign_init", "sign"]
     assert value["oracle"]["comparison"] == "match"
     assert value["context"]["completed_steps"] == 3
+    assert value["context"]["effect_mechanism_id"] == CKM_ECDSA
 
 
 @pytest.mark.parametrize("ckr", _REFUSAL_CKRS)

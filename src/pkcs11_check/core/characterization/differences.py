@@ -28,7 +28,7 @@ NO_ANSWER = "no answer recorded"
 _ENDED_BADLY = frozenset({"failed", "error", "crashed", "timeout"})
 
 # These say what was asked, or repeat the answer.
-_NO_FACTS = frozenset({"advertised", "mechanism_id", "returned_stage"})
+_NO_FACTS = frozenset({"advertised", "mechanism_id", "effect_mechanism_id", "returned_stage"})
 _SIZES = ("min_key_size", "max_key_size", "flag_names", "unknown_flags")
 
 

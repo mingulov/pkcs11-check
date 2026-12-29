@@ -114,7 +114,10 @@ def _own_pair(item: dict[str, Any]) -> tuple[int, str] | None:
 
 def _user(item: dict[str, Any]) -> tuple[int, str] | None:
     """The mechanism and the flag of the check itself, if it is an operation of a mechanism."""
-    return None if _seen_through(item) is not None else _own_pair(item)
+    if (stage := _seen_through(item)) is None:
+        return _own_pair(item)
+    mid, flag = item["context"].get("effect_mechanism_id"), _FLAG_BY_STAGE.get(stage)
+    return None if mid is None or flag is None else (mid, flag)
 
 
 def _pair(operations: dict[int, dict[str, Any]], mid: int, flag: str) -> dict[str, Any]:
@@ -223,7 +226,7 @@ def _operations(
             add_result(attempt, item, mid, flag)
 
     def proved(pair: tuple[int, str]) -> bool:
-        op = operations[pair[0]].get(pair[1])
+        op = operations.get(pair[0], {}).get(pair[1])
         return (
             op is not None
             and "mismatch" not in op["recorded"]
@@ -555,7 +558,7 @@ def comparison_index(matrix: Records) -> dict[str, list[int]]:
                 outcome["observed_context"] = {
                     k: v
                     for k, v in item["observed_context"].items()
-                    if k not in {"advertised", "mechanism_id"}
+                    if k not in {"advertised", "mechanism_id", "effect_mechanism_id"}
                 }
                 outcomes.add(canonical(outcome))
             conflict |= len(outcomes) > 1

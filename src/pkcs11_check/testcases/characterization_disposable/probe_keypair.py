@@ -177,5 +177,5 @@ def test_generated_ec_keypair_signs_under_its_own_public_key(
     obs.complete(
         comparison="match" if match else "mismatch",
         stage="C_Sign",
-        facts={"completed_steps": 3},
+        facts={"completed_steps": 3, "effect_mechanism_id": int(CKM_ECDSA)},
     )
