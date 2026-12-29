@@ -139,6 +139,14 @@ class WorkerSet:
         more = f"; {unused} more listed, raise --workers to use them" if unused else ""
         return f"Workers: {len(self.targets)} ({names}){more}"
 
+    def slots(self) -> str:
+        """Where each worker looks; a URI can name a token, so it is not shown."""
+        places = (
+            f"{target.id} {'by its uri' if target.slot is None else target.slot}"
+            for target in self.targets
+        )
+        return f"Slots: {', '.join(places)}"
+
     def describe_selection(self, selection: dict[str, object]) -> None:
         """Name the workers in the run block; one slot position does not describe them."""
         if self.parallel:

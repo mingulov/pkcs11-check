@@ -204,6 +204,18 @@ def test_a_refused_pin_of_a_later_target_is_not_the_one_of_a_second_token(demo: 
     assert "slot 1" in result.output and "P11TEST_OTHER_PIN" not in result.output
 
 
+@pytest.mark.parametrize(("count", "slots"), [(2, "a 4, b 7"), (1, "a 4")])
+def test_the_preview_shows_the_slot_of_each_worker(demo: _Demo, count: int, slots: str) -> None:
+    listed = _LIST.replace('id = "a"\nslot = 0', 'id = "a"\nslot = 4')
+    listed = listed.replace('id = "b"\nslot = 0', 'id = "b"\nslot = 7')
+    Path("workers.toml").write_text(listed, encoding="utf-8")
+    result = _test("--show-config", count=count)
+    assert result.exit_code == 0 and not demo.preflights
+    assert f"Slots: {slots}" in result.output
+    rows = [line.split() for line in result.output.splitlines()]
+    assert not any("slot" in row for row in rows)
+
+
 _OFFICERS = """
 [[worker]]
 id = "a"

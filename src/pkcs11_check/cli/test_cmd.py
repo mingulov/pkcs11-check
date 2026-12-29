@@ -535,11 +535,13 @@ def _warn_unused_settings(worker_set: WorkerSet | None) -> None:
         console.print(f"[yellow]Warning:[/yellow] {escape(text)}", soft_wrap=True)
 
 
-def _print_show_config(cli_values: dict[str, Any], explicit: Collection[str]) -> None:
+def _print_show_config(
+    cli_values: dict[str, Any], explicit: Collection[str], *, hidden: Collection[str] = ()
+) -> None:
     """Print effective value + source per config key (H-10, ``--show-config``).
 
     Goes to stdout (the deliverable), unlike the stderr diagnostics console.
-    Secrets render as set/unset, never values.
+    Secrets render as set/unset, never values. ``hidden`` are the keys that do not count here.
     """
     rows = resolve_config_rows(
         cli_values=cli_values,
@@ -554,7 +556,7 @@ def _print_show_config(cli_values: dict[str, Any], explicit: Collection[str]) ->
     for row in rows:
         # U13: dead keys live in docs/configuration.md, not in this table.
         # N3: keyed on deadness, never on the value text.
-        if is_dead_config_key(row.key):
+        if is_dead_config_key(row.key) or row.key in hidden:
             continue
         # R18-4: rows are data, never markup -- a hostile value like
         # "[/red]" must render literally, never crash the table.
@@ -6139,9 +6141,11 @@ def test_command(
                 **options,
             },
             explicit=options.keys() - {"slot", "interface"},
+            hidden={"slot"} if worker_set is not None else (),
         )
         if worker_set is not None:
             console.print(worker_set.summary())
+            console.print(worker_set.slots())
         elif target_uri is not None:
             console.print("Slot: the token selected by --uri, resolved when the run starts")
         raise typer.Exit(code=0)
