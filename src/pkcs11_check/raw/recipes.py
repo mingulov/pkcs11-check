@@ -48,6 +48,7 @@ from .known_state import (
     unusual,
 )
 from .metadata_std import ATTR_NAMES, KEY_TYPE_NAMES, MECHANISM_NAMES, OBJECT_CLASS_NAMES
+from .nonce_units import start_cipher
 from .pack import (
     PackedMechanism,
     TemplateArg,
@@ -1776,7 +1777,7 @@ def encrypt_single(
     rv = _init_or_recover(
         raw,
         session,
-        lambda: raw.C_EncryptInit(session, mech.byref(), key),
+        lambda: start_cipher(raw, "C_EncryptInit", session, mech, key),
         operation="C_EncryptInit",
     )
     expect_rv(rv, CKR_OK, context="C_EncryptInit", operation="C_EncryptInit")
@@ -1930,7 +1931,7 @@ def decrypt_single(
     rv = _init_or_recover(
         raw,
         session,
-        lambda: raw.C_DecryptInit(session, mech.byref(), key),
+        lambda: start_cipher(raw, "C_DecryptInit", session, mech, key),
         operation="C_DecryptInit",
     )
     expect_rv(rv, CKR_OK, context="C_DecryptInit", operation="C_DecryptInit")
@@ -3951,7 +3952,8 @@ def _multipart_output(
     init_fn: str,
     update_fn: str,
     final_fn: str,
-    init_args: tuple[Any, ...],
+    mech: PackedMechanism,
+    key: int,
     chunks: list[bytes] | tuple[bytes, ...],
     *,
     cancel_flag: int,
@@ -3972,10 +3974,10 @@ def _multipart_output(
     ``final_size_hint`` is the buffer for the Final call. With 0 the module is asked for the
     size first, as most clients do.
     """
-    rv = getattr(raw, init_fn)(session, *init_args)
+    rv = start_cipher(raw, init_fn, session, mech, key)
     expect_rv(rv, CKR_OK, context=init_fn)
     _note_operation_started(session, init_fn)
-    key_login.log_in(raw, session, init_args[1])
+    key_login.log_in(raw, session, key)
     try:
         parts: list[bytes] = []
         for chunk in chunks:
@@ -4032,7 +4034,8 @@ def encrypt_multipart(
         "C_EncryptInit",
         "C_EncryptUpdate",
         "C_EncryptFinal",
-        (mech.byref(), key),
+        mech,
+        key,
         chunks,
         cancel_flag=int(CKF_ENCRYPT),
         final_size_hint=final_size_hint,
@@ -4058,7 +4061,8 @@ def decrypt_multipart(
         "C_DecryptInit",
         "C_DecryptUpdate",
         "C_DecryptFinal",
-        (mech.byref(), key),
+        mech,
+        key,
         chunks,
         cancel_flag=int(CKF_DECRYPT),
         final_size_hint=final_size_hint,

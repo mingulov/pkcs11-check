@@ -152,6 +152,7 @@ def _every_fake_module_is_new() -> None:
     from pkcs11_check.raw import (
         key_login,
         known_state,
+        nonce_units,
         operations,
         recipes,
         rv,
@@ -169,6 +170,7 @@ def _every_fake_module_is_new() -> None:
     write_protection.forget_everything()
     without_login.forget_everything()
     key_login.forget_everything()
+    nonce_units.forget_the_unit()
     recipes.consume_session_reopen_request()
     rv.ever_accepted.clear()
     rv.refused_mechanisms.clear()

@@ -795,9 +795,10 @@ def test_every_pointer_in_a_structure_is_decided() -> None:
 def test_the_length_of_a_pointer_is_in_its_structure() -> None:
     for kind in _structures():
         names = {getattr(kind, field[0]).offset: field[0] for field in kind._fields_}
-        for name, offset, lengths, size in pointer_fields.pointer_fields(kind):
+        for name, offset, lengths, size, in_bytes_up_to in pointer_fields.pointer_fields(kind):
             assert offset in names or not hasattr(kind, name)
             assert bool(lengths) != bool(size)
+            assert in_bytes_up_to == 0 or "POLY1305" in kind.__name__
             for place, bits in lengths:
                 assert bits in (1, 8) or bits % 8 == 0
                 if hasattr(kind, name):

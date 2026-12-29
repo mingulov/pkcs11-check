@@ -14,6 +14,8 @@ import pytest
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.keywrap import aes_key_wrap
 
+from pkcs11_check.classification import xfail_as
+from pkcs11_check.raw.nonce_units import WRONG_LENGTH_RVS
 from pkcs11_check.raw.pack import PackedMechanism, mech_bytes, mech_simple
 from pkcs11_check.raw.pack_mechanisms import (
     mech_chacha20,
@@ -29,7 +31,7 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     sign_multipart,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -493,6 +495,40 @@ def _check(rs: Any, case: CipherCase, encrypt: _Cipher, decrypt: _Cipher, *refus
 @pytest.mark.parametrize("case", PUBLISHED, ids=lambda case: case.name)
 def test_example_of_the_standard(p11_module_session: Any, case: CipherCase) -> None:
     _check(p11_module_session, case, _in_one_part(encrypt_single), _in_one_part(decrypt_single))
+
+
+def test_length_of_the_nonce_counts_bits(p11_raw_session: Any) -> None:
+    """CK_SALSA20_CHACHA20_POLY1305_PARAMS: ``ulNonceLen`` is the "length of nonce in bits".
+
+    The other tests give a module that counts bytes what it wants, and judge its results. A
+    program that follows the standard cannot use such a module, and only this test says so.
+    A session of its own, for the operation stays active.
+    """
+    rs = p11_raw_session
+    case = next(each for each in AEAD if each.mechanism == CKM_CHACHA20_POLY1305)
+    key, parameter = _import_key(rs, case), case.parameter()
+    name, bits = str(case.mechanism), int(parameter.params.ulNonceLen)
+    try:
+        rv = rs.raw.C_EncryptInit(rs.sh, parameter.byref(), key)
+        if rv in WRONG_LENGTH_RVS:
+            parameter.params.ulNonceLen = bits // 8
+            if rs.raw.C_EncryptInit(rs.sh, parameter.byref(), key) == CKR_OK:
+                xfail_as(
+                    "honest_deviation",
+                    kind="metadata",
+                    label=f"{name}: length of the nonce",
+                    operation="C_EncryptInit",
+                    mechanism=name,
+                    expected=f"{bits} bits",
+                    actual=rv,
+                    summary=f"{name} takes the length of the nonce in bytes ({bits // 8}). With "
+                    f"{bits}, the length in bits that the standard wants, it is refused: "
+                    f"{ckr_name(rv)}",
+                )
+        with without_an_answer(f"{name} with a nonce of {bits} bits"):
+            expect_rv(rv, CKR_OK, context="C_EncryptInit", operation="C_EncryptInit")
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
 
 
 @pytest.mark.parametrize("case", OTHERS, ids=lambda case: case.name)

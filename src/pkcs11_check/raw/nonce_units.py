@@ -1,0 +1,79 @@
+"""The length of a nonce in CK_SALSA20_CHACHA20_POLY1305_PARAMS.
+
+The standard counts it in bits: "length of nonce in bits (is 64 for original, 96 for IETF ... and
+192 for xchacha20/xsalsa20 variant)". Many modules count bytes, as for all other lengths, and
+refuse 96. Their results still need a judge. So a recipe asks in bits first, and after a clean
+refusal in bytes. ``test_length_of_the_nonce_counts_bits`` reports such a module.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .types_std import (
+    CK_SALSA20_CHACHA20_POLY1305_PARAMS,
+    CKR_ARGUMENTS_BAD,
+    CKR_DATA_LEN_RANGE,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
+)
+
+#: The nonces that the standard names, in bytes.
+NONCE_BYTES = (8, 12, 24)
+#: How a module refuses a length that it takes for a wrong one.
+WRONG_LENGTH_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_DATA_LEN_RANGE, CKR_ARGUMENTS_BAD)
+
+_module_counts_bytes = False
+
+
+def forget_the_unit() -> None:
+    """The next module is another one."""
+    global _module_counts_bytes
+    _module_counts_bytes = False
+
+
+def start_cipher(raw: Any, function: str, session: int, mechanism: Any, key: int) -> int:
+    """C_EncryptInit or C_DecryptInit, with the length of the nonce in the unit of the module.
+
+    A wrong nonce, say of 13 bytes, goes out in bytes only if a right one showed that unit.
+    """
+    global _module_counts_bytes
+    start = getattr(raw, function)
+    params = mechanism.params
+    if not isinstance(params, CK_SALSA20_CHACHA20_POLY1305_PARAMS) or params.ulNonceLen % 8:
+        return int(start(session, mechanism.byref(), key))
+    bits = int(params.ulNonceLen)
+
+    def in_bytes() -> int:
+        params.ulNonceLen = bits // 8
+        try:
+            return int(start(session, mechanism.byref(), key))
+        finally:
+            params.ulNonceLen = bits  # the structure is the caller's
+
+    if _module_counts_bytes:
+        rv = in_bytes()
+    else:
+        rv = int(start(session, mechanism.byref(), key))
+        if rv not in WRONG_LENGTH_RVS or bits // 8 not in NONCE_BYTES or in_bytes() != CKR_OK:
+            return rv
+        _module_counts_bytes, rv = True, int(CKR_OK)
+    _note_the_unit(mechanism)
+    return rv
+
+
+def _note_the_unit(mechanism: Any) -> None:
+    """Say once in each test that it did not use the form of the standard."""
+    from pkcs11_check.compliance import ComplianceLevel, get_notes, note
+
+    from .metadata_std import MECHANISM_NAMES
+
+    name = MECHANISM_NAMES.get(int(mechanism.ck.mechanism), "the mechanism")
+    description = f"{name}: the module takes the length of the nonce in bytes, not in bits"
+    if any(each.description == description for each in get_notes()):
+        return
+    note(
+        description,
+        ComplianceLevel.STANDARD,
+        reference="PKCS#11 v3.2, CK_SALSA20_CHACHA20_POLY1305_PARAMS",
+    )

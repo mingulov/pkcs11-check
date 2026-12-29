@@ -1556,7 +1556,8 @@ def _size_there(pointer: PointerField, data: bytes, start: int) -> int | None:
         number = data[start + place : start + place + ULONG]
         if len(number) < ULONG:
             return None
-        size = max(size, (int.from_bytes(number, byteorder) * bits + 7) // 8)
+        value = int.from_bytes(number, byteorder)
+        size = max(size, value if value <= pointer.in_bytes_up_to else (value * bits + 7) // 8)
     return size
 
 
