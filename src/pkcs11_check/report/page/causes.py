@@ -7,10 +7,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from pkcs11_check.core.process_log import said_not_returned
 from pkcs11_check.raw import types_std
+from pkcs11_check.report.page.crash import Death, death_of, symbol_of
 from pkcs11_check.report.page.run import BAD, Case, as_dict, text_of
-from pkcs11_check.report.sanitize import sanitize_line, text_pattern
+from pkcs11_check.report.sanitize import text_pattern
 
 _FUNCTION = re.compile(r"\bC_[A-Z][A-Za-z]+\b")
 _ANSWER = re.compile(r"\bCKR_[A-Z0-9_]+\b")
@@ -21,6 +21,7 @@ _REFUSED = re.compile(r"Unexpected CK_RV (CKR_[A-Z0-9_]+|0x[0-9A-Fa-f]+)")
 _FIRST_WORD = re.compile(r"[A-Z][A-Z0-9_]+(?=[: ])")
 # Words before the message that say nothing about the module.
 _ERROR_CLASS = re.compile(r"^(?:[\w.]*\.)?(?:\w*Error|Failed|Exception): (?=\S)")
+#: The severities, the worst one first. Another word is not one.
 _RANKS = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 
 
@@ -32,6 +33,8 @@ class Facts:
     answer: str | None
     mechanism: str | None
     text: str
+    #: Only for a test whose process died or gave no answer.
+    death: Death | None = None
 
 
 @dataclass
@@ -46,6 +49,7 @@ class Cause:
     outcome: str
     tests: list[Case] = field(default_factory=list)
     mechanisms: dict[str, None] = field(default_factory=dict)
+    death: Death | None = None
 
     @property
     def rank(self) -> tuple[int, int, int]:
@@ -69,9 +73,14 @@ def facts_of(case: Case) -> Facts:
     finding = finding_of(case)
     text = _ERROR_CLASS.sub("", text_of(case))
     if case.outcome in ("crashed", "timeout"):
-        said = said_not_returned(case.text)
-        names = _FUNCTION.search(said)
-        return Facts(names[0] if names else None, None, None, sanitize_line(text))
+        death = death_of(case.text)
+        # Reports of older versions do not have the call, but the stack can show it.
+        names = _FUNCTION.search(death.call or " ".join(name for _, name in death.places))
+        kinds = _MECHANISM.search(death.call)
+        words = " · ".join([death.reason, *death.words] if death.reason else death.words)
+        return Facts(
+            names[0] if names else None, None, kinds[0] if kinds else None, words or text, death
+        )
     call = as_dict(finding.get("call"))
     function = call.get("function") or finding.get("operation")
     answer = call.get("answer") or finding.get("actual_ckr")
@@ -88,6 +97,8 @@ def facts_of(case: Case) -> Facts:
         mechanism = first[0] if hasattr(types_std, f"CKM_{first[0]}") else None
     if mechanism is not None and not str(mechanism).startswith(("CKM_", "0x")):
         mechanism = f"CKM_{mechanism}"
+    if text.startswith("assert "):  # "assert 2 == 0" alone says nothing, and is no common cause.
+        text = f"{case.name.partition('[')[0].rpartition('::')[2]}: {text}"
     return Facts(function, answer, mechanism, text)
 
 
@@ -114,16 +125,23 @@ def causes(cases: Iterable[Case], outcomes: Iterable[str] = BAD) -> list[Cause]:
         reason = str(finding.get("reason") or case.outcome)
         refused = facts.answer not in (None, "CKR_OK") and facts.function is not None
         if case.outcome in ("crashed", "timeout"):
-            key: tuple[object, ...] = (case.outcome, facts.function or _pattern(facts))
+            place = symbol_of(facts.death.places) if facts.death else ""
+            key: tuple[object, ...] = (case.outcome, facts.function or _pattern(facts), place)
         elif refused:
             key = (reason, facts.function, facts.answer)
         else:
             key = (reason, facts.function, _pattern(facts))
         cause = found.get(key)
         if cause is None:
-            severity = str(finding.get("severity") or "")
+            severity = str(finding.get("severity"))
             cause = found[key] = Cause(
-                facts.function, facts.answer, reason, severity, facts.text, case.outcome
+                facts.function,
+                facts.answer,
+                reason,
+                severity if severity in _RANKS else "",
+                facts.text,
+                case.outcome,
+                death=facts.death,
             )
         elif _RANKS.get(str(finding.get("severity")), 9) < _RANKS.get(cause.severity, 9):
             cause.severity = str(finding["severity"])

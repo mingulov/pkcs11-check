@@ -77,7 +77,7 @@ class Mechanism:
         low, high = self.low, self.high
         if low is None or high is None or (not low and not high):
             return ""
-        text = _size(low) if low == high else f"{_size(low)} to {_size(high)}"
+        text = size_text(low) if low == high else f"{size_text(low)} to {size_text(high)}"
         return f"{text} {self.unit}".strip() + (" ⚠️" if low > high else "")
 
 
@@ -100,7 +100,7 @@ class Module:
     system: str
 
 
-def _size(value: int) -> str:
+def size_text(value: int) -> str:
     if value >= _LARGE and value & (value - 1) == 0:
         return f"2^{value.bit_length() - 1}"
     return str(value)
@@ -135,7 +135,7 @@ def origin(name: str) -> str:
 
 
 def _measured_unit(name: str, known: object) -> str:
-    if known:
+    if known in ("bits", "bytes"):
         return str(known)
     number = getattr(types_std, name, None)
     unit = size_unit(int(number)) if number is not None else ""
@@ -226,13 +226,13 @@ def module_of(run: Run) -> Module:
 
 def _limit(value: object) -> str:
     """A number of sessions. Zero is CK_EFFECTIVELY_INFINITE."""
-    if value is None:
+    if type(value) is not int:
         return "not told"
     return "no limit" if value == 0 else str(value)
 
 
 def _pin(token: dict[str, Any]) -> str:
-    low, high = token.get("min_pin_length"), token.get("max_pin_length")
+    low, high = _number(token.get("min_pin_length")), _number(token.get("max_pin_length"))
     if low is None or high is None:
         return ""
     if not low and not high:
@@ -242,7 +242,7 @@ def _pin(token: dict[str, Any]) -> str:
 
 def _version(part: dict[str, Any], of: str) -> str:
     found = part.get(f"{of}_version")
-    return f"{of} {found}" if found else ""
+    return f"{of} {plain(found)}" if found else ""
 
 
 def rows(module: Module) -> Iterator[tuple[str, str]]:
@@ -267,7 +267,7 @@ def rows(module: Module) -> Iterator[tuple[str, str]]:
         "Interfaces",
         ", ".join(
             ("PKCS#11 " if one.get("kind") == "standard" else "of the vendor ")
-            + ".".join(str(part) for part in as_list(one.get("version")))
+            + plain(".".join(str(part) for part in as_list(one.get("version"))))
             + (" (fork safe)" if one.get("flags") == 1 else "")
             for one in module.interfaces
         ),

@@ -16,7 +16,12 @@ from typing import Any
 
 from pkcs11_check.core.call_counters import CounterPersistenceError
 from pkcs11_check.raw.struct_evidence import observe_structure
-from pkcs11_check.raw.types_std import CK_SLOT_INFO, CK_TOKEN_INFO, CK_ULONG
+from pkcs11_check.raw.types_std import (
+    CK_SLOT_INFO,
+    CK_TOKEN_INFO,
+    CK_ULONG,
+    CK_UNAVAILABLE_INFORMATION,
+)
 
 #: The members that are read, with their names in results.json.
 SLOT_MEMBERS = {
@@ -127,7 +132,7 @@ def decoded(payload: Mapping[str, Any]) -> dict[str, Any]:
             if not isinstance(encoded, str):
                 raise ValueError(f"module-reported {name} is not a string")
             value = _value(name, bytes.fromhex(encoded))
-            if name in _MAY_BE_UNKNOWN and value == (1 << 8 * sizeof(CK_ULONG)) - 1:
+            if name in _MAY_BE_UNKNOWN and value == CK_UNAVAILABLE_INFORMATION:
                 values[name] = None
             elif value is not None:
                 values[name] = value

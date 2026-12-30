@@ -10,8 +10,20 @@ from pkcs11_check.report.sanitize import sanitize_line
 #: A list of names that is longer is counted, and only its start is shown.
 _MANY = 12
 _LONGEST = 300
-# Two or more folders in front of a file name: the machine of the person who ran the tests.
-_PATH = re.compile(r"(?<![\w/.:-])/(?:[\w.+@-]+/){2,}(?=[\w.+-])")
+# Folders in front of a file name: they are of the machine where the tests ran, and can have the
+# name of a person. What stays is the name of the file.
+_FOLDERS = (
+    # Windows: with a drive or with a server.
+    re.compile(r"(?:\b[A-Za-z]:|\\\\[^\\/:*?\"<>|\s]+)[\\/]+(?:[^\\/:*?\"'<>|]+[\\/]+)*"),
+    # Below the folder of a person or of a disk. Only here a folder may have a space, or words
+    # would be lost.
+    re.compile(r"(?<![\w/.-])(?:file://)?/(?:home|Users|media|mnt|Volumes)/(?:[^/:'\"<>|]+/)*"),
+    re.compile(r"(?<![\w/.-])(?:file://)?/(?:[\w.+@~-]+/){2,}(?=[\w.+-])"),
+)
+# The folder of a person alone: its name is the one of the person.
+_HOME = re.compile(r"/(?:home|Users)/[\w.+@~-]+(?![\w/.+@~-])")
+#: What a shell takes as it is between two single quotes, and Markdown between two backticks.
+_QUOTED = re.compile(r"[ -&(-_a-{}~]{1,250}")
 
 
 def _line(text: object, longest: int = _LONGEST) -> str:
@@ -28,7 +40,10 @@ def plain(text: object) -> str:
 
 def said(text: object) -> str:
     """The words of a finding, without folders and without long values."""
-    return plain(_PATH.sub("", sanitize_line(str(text))))
+    line = _HOME.sub("…", sanitize_line(str(text)))
+    for folders in _FOLDERS:
+        line = folders.sub("", line)
+    return plain(line)
 
 
 def code(text: object) -> str:
@@ -78,3 +93,9 @@ def memory(value: int) -> str:
 def test_name(name: str) -> str:
     """The name of a test as the command takes it: without the folder of all tests."""
     return name.rpartition("testcases/")[2] if "testcases/" in name else name
+
+
+def repeat_command(name: str) -> str:
+    """The command that runs one test again, or nothing if the name could end its quotes."""
+    name = test_name(name)
+    return f"pkcs11-check test --module MODULE '{name}'" if _QUOTED.fullmatch(name) else ""

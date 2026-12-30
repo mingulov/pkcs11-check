@@ -17,7 +17,10 @@ from pkcs11_check.raw import red_zones
 from pkcs11_check.report.__main__ import main
 from pkcs11_check.report.page.causes import causes
 from pkcs11_check.report.page.compose import page, short_page
+from pkcs11_check.report.page.crash import death_of, places_text
+from pkcs11_check.report.page.mechanisms import _listed
 from pkcs11_check.report.page.run import BAD, NoRunError, Run, read_run
+from pkcs11_check.report.page.text import repeat_command, said
 from tests._run_folders import FILE, finding, module_facts, refused, run_folder
 
 OK = ("passed", None)
@@ -132,6 +135,14 @@ def test_texts_that_say_the_same_are_one_cause(
     assert len(causes(run.cases.values())) == number
 
 
+def test_a_bare_assertion_has_the_name_of_its_test(tmp_path: Path) -> None:
+    text = "AssertionError: assert True is False"
+    names = ("test_ro_flag[1]", "test_ro_flag[2]", "test_rw_flag")
+    made = _page(run_folder(tmp_path / "run", {name: ("failed", text) for name in names}))
+    assert "### Problems: 2 causes for 3 tests" in made
+    assert r"<br>test\_ro\_flag: assert True is False" in made
+
+
 def test_another_answer_or_function_is_another_cause(tmp_path: Path) -> None:
     calls = [("C_Sign", "CKR_A"), ("C_Sign", "CKR_B"), ("C_Verify", "CKR_A"), ("C_Sign", "CKR_A")]
     tests = {f"test_{n}": ("failed", refused(*call)) for n, call in enumerate(calls)}
@@ -150,6 +161,72 @@ def test_a_crash_comes_first_and_then_the_severity(tmp_path: Path) -> None:
     assert found[0].function == "C_Encrypt"
     text = _page(tmp_path / "run")
     assert "the process died in `C_Encrypt` · 1 test" in text
+
+
+# A crash as the reports have it: the call, the words of the process, then the stacks.
+_DIED = """\
+This call of the module had not returned: C_Encrypt (CKM_AES_GCM)
+thread '<unnamed>' (1207) panicked at src/aes.rs:669:17:
+\x1b[31minternal error: no such state\x1b[0m
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+Fatal Python error: Aborted
+
+Thread 0x000073d9fdadda6c [pkcs11-check-ti] (most recent call first):
+  File "/usr/lib/python3.14/threading.py", line 1024 in _bootstrap
+
+Current thread's C stack trace (most recent call first):
+  Binary file "/usr/lib/libpython3.14.so.1.0", at _Py_DumpStack+0x3e [0x7af01d8c7cee]
+  Binary file "/usr/lib/libc.so.6", at +0x45330 [0x7af01d245330]
+  Binary file "/usr/lib/libc.so.6", at abort+0x27 [0x7af01d2288ff]
+  Binary file "/usr/lib/libcrypto.so.3", at SHA1_Update+0x12b [0x73d9fa4473aa]
+  Binary file "/usr/lib/libcrypto.so.3", at +0x395914 [0x73d9fa4473ab]
+  Binary file "/usr/lib/libcrypto.so.3", at EVP_Digest+0x96 [0x73d9fa4473ac]
+  Binary file "/usr/lib/libcrypto.so.3", at SHA1+0x35 [0x73d9fa4473ad]
+  Binary file "/opt/example/libexample.so", at C_Encrypt+0x139 [0x73d9fa432776]
+  Binary file "/usr/lib/_ctypes.cpython-314-x86_64-linux-gnu.so", at +0x172db [0x7af01df592db]
+  Binary file "/usr/lib/libc.so.6", at +0x3680 [0x7af01d203680]
+
+Extension modules: _cffi_backend (total: 1)
+"""
+_CHECKED = """\
+This call of the module had not returned: C_Sign
+The module ended the test process with exit code 1 in test_example.py::test_a.
+lib/sign.c:8012:5: runtime error: null pointer passed as argument 2
+    #0 0x7ae47b1ef55e in encode_message lib/sign.c:8012
+    #1 0x7ae47eefdaf5 in C_Sign lib/api.c:4096
+    #2 0x7ae47c1d2a55 in ffi_call_unix64 (/lib64/libffi.so.8+0x7a55) (BuildId: 4ad5)
+    #3 0x71d42c15d680 in __libc_start_call_main (/lib64/libc.so.6+0x3680) (BuildId: 8507)
+"""
+
+
+def test_a_crash_says_where_and_what_the_process_said(tmp_path: Path) -> None:
+    text = _page(run_folder(tmp_path / "run", {"test_dead": ("crashed", _DIED)}))
+    assert "- the process died in `C_Encrypt` · 1 test · `AES_GCM`<br>Aborted · thread" in text
+    assert "src/aes.rs:669:17: · internal error: no such state" in text
+    way = "libcrypto.so.3: SHA1_Update+0x12b ← +0x395914 ← … ← SHA1+0x35"
+    assert f"<br>in `{way} ← libexample.so: C_Encrypt+0x139`" in text
+    for noise in ("libpython", "libc.so", "RUST_BACKTRACE", "Extension modules", "0x73d9"):
+        assert noise not in text
+
+
+def test_the_stack_of_a_sanitizer_has_the_lines_of_the_source() -> None:
+    death = death_of(_CHECKED)
+    assert death.reason == "exit code 1"
+    assert death.words == ["lib/sign.c:8012:5: runtime error: null pointer passed as argument 2"]
+    assert places_text(death.places) == "sign.c:8012: encode_message ← api.c:4096: C_Sign"
+
+
+def test_two_crashes_in_one_function_are_two_causes(tmp_path: Path) -> None:
+    other = _DIED.replace("SHA1_Update+0x12b", "RAND_bytes+0x9")
+    moved = _DIED.replace("SHA1_Update+0x12b", "SHA1_Update+0x99").replace("(1207)", "(1313)")
+    tests = {f"test_{n}": ("crashed", text) for n, text in enumerate((_DIED, other, moved))}
+    found = causes(read_run(run_folder(tmp_path / "run", tests)).cases.values())
+    assert [len(one.tests) for one in found] == [2, 1]
+
+
+def test_a_crash_without_details_is_still_there(tmp_path: Path) -> None:
+    text = _page(run_folder(tmp_path / "run", {"test_dead": ("crashed", "it ended")}))
+    assert "- the process died · 1 test<br>it ended" in text
 
 
 def test_a_report_of_0_5_0_has_its_causes_from_the_text(tmp_path: Path) -> None:
@@ -249,6 +326,20 @@ def test_the_table_shows_what_was_tried_and_how_it_ended(tmp_path: Path) -> None
     row = next(line for line in text.split("\n") if line.startswith("| `AES_GCM`"))
     assert row == "| `AES_GCM` | 16 to 32 bytes | 128, 256 bits | ✅ | ❌ | ❌ 1 failed |"
     assert "seen only by the profile" not in text
+
+
+@pytest.mark.parametrize(
+    ("names", "text"),
+    [
+        (["P-521", "P-256", "P-1024"], "P-256, P-521, P-1024"),
+        (["ML-DSA-87", "ML-DSA-44", "ML-DSA-65"], "ML-DSA: 44, 65, 87"),
+        (["Ed448", "Ed25519ph", "Ed25519"], "Ed448, Ed25519, Ed25519ph"),
+        (["L2048-N256", "L1024-N160"], "L1024-N160, L2048-N256"),
+        ([], ""),
+    ],
+)
+def test_names_are_in_their_order_and_short(names: list[str], text: str) -> None:
+    assert _listed(names) == text
 
 
 def test_a_wrong_result_that_only_the_profile_saw_is_a_problem(tmp_path: Path) -> None:
@@ -370,7 +461,7 @@ def test_new_and_gone_mechanisms(tmp_path: Path) -> None:
     info = {"CKM_AES_GCM": {"flags": 0x300}, "CKM_AES_CCM": {"flags": 0x300}}
     now, before = _pair(tmp_path, OK, OK, module=module_facts(mechanism_info=info))
     text = _page(now, before)
-    assert "**1 new mechanisms** · **1 gone**" in text
+    assert "**1 new mechanism** · **1 gone**" in text
     assert "- Post-quantum: `ML_DSA`" in text and "- AES: `AES_CCM`" in text
 
 
@@ -463,6 +554,50 @@ def test_text_of_the_module_has_no_meaning_in_the_page(tmp_path: Path) -> None:
     assert "\x1b" not in text and "\u202e" not in text
     row = next(line for line in text.split("\n") if line.startswith("| Library"))
     assert len(re.findall(r"(?<!\\)\|", row)) == 3
+
+
+def test_facts_of_another_kind_have_no_meaning_in_the_page(tmp_path: Path) -> None:
+    bad = "<img src=x> | `b` [c](d)"
+    facts = module_facts()
+    facts["library_version"] = facts["manufacturer_id"] = bad
+    facts["slot"] = {"flags": bad, "hardware_version": bad, "firmware_version": bad}
+    numbers = ("max_session_count", "max_rw_session_count", "min_pin_length", "max_pin_length")
+    facts["token"] |= {key: bad for key in (*numbers, "hardware_version", "flags", "model")}
+    facts["mechanism_info"]["CKM_AES_GCM"] = {
+        key: bad for key in ("min_key_size", "max_key_size", "unit", "flags")
+    }
+    tests = {"test_a": ("failed", finding("fail", bad, severity=bad))}
+    text = _page(run_folder(tmp_path / "run", tests, module=facts))
+    assert not re.search(r"(?<!\\)(?:<img|`b`|\[c)", text)
+
+
+@pytest.mark.parametrize("name", ["test_a[it's]", "test_a[`id`]", "test_a[a|b]", "test_a[é]"])
+def test_a_command_is_only_there_when_it_can_be_pasted(tmp_path: Path, name: str) -> None:
+    assert repeat_command(name) == ""
+    text = _page(run_folder(tmp_path / "run", {name: ("failed", finding("fail", "wrong"))}))
+    assert "1 cause for 1 test" in text and "pkcs11-check test" not in text
+
+
+@pytest.mark.parametrize(
+    ("text", "rest"),
+    [
+        ("cannot open /home/anna/x.so", "cannot open x.so"),
+        ("cannot open /home/anna example/my build/x.so now", "cannot open x.so now"),
+        ("path:/srv/build/one/x.so", "path:x.so"),
+        ("see file:///home/anna/x.so", "see x.so"),
+        ("see file:///srv/build/x.so", "see x.so"),
+        ("no folder /Users/anna/", "no folder"),
+        ("no folder /home/anna, stop", "no folder …, stop"),
+        (r"no C:\Users\Anna Example\x.dll here", "no x.dll here"),
+        ("no C:/Users/anna/x.dll here", "no x.dll here"),
+        (r"no \\server\share\x.dll here", "no x.dll here"),
+        ("https://example.org/a/b/c stays", "https://example.org/a/b/c stays"),
+        ("CKA_ID / CKA_LABEL and a/b/c stay", "CKA_ID / CKA_LABEL and a/b/c stay"),
+        ("mode: AES/CBC/PKCS7", "mode: AES/CBC/PKCS7"),
+    ],
+)
+def test_folders_are_left_out_in_each_form(text: str, rest: str) -> None:
+    assert said(text).replace("\\", "") == rest
 
 
 def test_no_folder_of_the_person_who_ran_it(tmp_path: Path) -> None:

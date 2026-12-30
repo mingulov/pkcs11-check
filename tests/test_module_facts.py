@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import sys
-from ctypes import POINTER, cast, sizeof
+from ctypes import POINTER, cast
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from pkcs11_check.core import module_facts
-from pkcs11_check.raw.types_std import CK_SLOT_INFO, CK_TOKEN_INFO, CK_ULONG
-
-UNKNOWN = (1 << 8 * sizeof(CK_ULONG)) - 1
+from pkcs11_check.raw.types_std import CK_SLOT_INFO, CK_TOKEN_INFO, CK_UNAVAILABLE_INFORMATION
 
 
 class _Module:
@@ -40,9 +38,9 @@ class _Module:
         info.manufacturerID[:] = b"Maker".ljust(32)
         info.model[:] = b"Model 1".ljust(16)
         info.flags = 0x40D + (self.calls if self.changes else 0)
-        info.ulMaxSessionCount, info.ulMaxRwSessionCount = 0, UNKNOWN
+        info.ulMaxSessionCount, info.ulMaxRwSessionCount = 0, CK_UNAVAILABLE_INFORMATION
         info.ulMaxPinLen, info.ulMinPinLen = 255, 4
-        info.ulTotalPublicMemory, info.ulTotalPrivateMemory = UNKNOWN, 65536
+        info.ulTotalPublicMemory, info.ulTotalPrivateMemory = CK_UNAVAILABLE_INFORMATION, 65536
         info.hardwareVersion.major, info.hardwareVersion.minor = 2, 7
         info.firmwareVersion.major, info.firmwareVersion.minor = 2, 7
         return 0

@@ -1046,7 +1046,7 @@ has only a profile. A part that nobody recorded is not on the page.
 | --- | --- |
 | First line | The number of tests for each outcome, and whether the run is complete. |
 | Since the older run | What is worse, better, new or gone. A change that the tests and the profile both show is one line. A warning says when also the crypto library, the system, the interface, the chosen tests or the version of pkcs11-check is different. |
-| Problems | The failures by cause: many tests can fail for one reason. Each cause has the function, the answer, the number of tests, one example and the command to run it again. |
+| Problems | The failures by cause: many tests can fail for one reason. Each cause has the function, the answer, the number of tests, one example and the command to run it again. A crash also has its place in the module and the last words of the process. |
 | Module and token | Versions, crypto library, flags, PIN length, sessions, memory. A value that cannot be right has a warning. The label and the serial number of the token are not shown. |
 | Mechanisms | One table for each family, post-quantum first: key sizes, what was tried, the results, and the failed and xfailed tests. |
 | Differences from the standard | The xfailed tests by cause. |

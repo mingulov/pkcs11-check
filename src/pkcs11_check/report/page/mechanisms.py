@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -41,6 +42,8 @@ LEGEND = (
     "✅ right · ☑️ right, but some requests were refused · ❌ wrong · ⛔ refused · "
     "➖ worked, but the result has no check · • offered, not measured · empty: not offered"
 )
+#: The column about the tests, which is empty for each mechanism that no test used.
+TESTS_LEGEND = "**tests**: how the tests ended that used it"
 #: More mechanisms than any real module has. A list above it is cut, and the page says so.
 _MOST = 1000
 
@@ -99,7 +102,6 @@ def test_results(run: Run) -> dict[str, str]:
     found = {
         str(name): text
         for key, text in (
-            ("available_names", "not used"),
             ("rejected_cleanly_names", "refused"),
             ("accepted_names", "worked"),
         )
@@ -114,11 +116,26 @@ def test_results(run: Run) -> dict[str, str]:
     return found
 
 
+def _natural(value: str) -> list[tuple[int, str]]:
+    """The place of a name in a list: P-256 before P-1024."""
+    parts = re.findall(r"\d+|\D+", value)
+    return [(int(part), "") if part.isdecimal() else (-1, part) for part in parts]
+
+
+def _listed(values: list[str]) -> str:
+    """Names in their order. What more than two of them start with is there only once."""
+    ones = sorted(values, key=_natural)
+    start = os.path.commonprefix(ones).rpartition("-")[0]
+    if len(ones) > 2 and len(start) > 2:
+        return f"{start}: " + ", ".join(one[len(start) + 1 :] for one in ones)
+    return ", ".join(ones)
+
+
 def tried_text(one: Mechanism) -> str:
     """The sizes, curves and parameter sets that the profile used."""
     unit = "".join(f" {one}" for one in as_list(one.tried.get("unit")))
     texts = {
-        key: ", ".join(str(value) for value in as_list(one.tried.get(key)))
+        key: _listed([str(value) for value in as_list(one.tried.get(key))])
         for key in ("worked", "refused")
     }
     worked, refused = texts["worked"], texts["refused"]

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pkcs11_check.report.page.causes import causes
-from pkcs11_check.report.page.facts import Mechanism, Module, flag_text
+from pkcs11_check.report.page.facts import Mechanism, Module, flag_text, size_text
 from pkcs11_check.report.page.measured import OPERATIONS
 from pkcs11_check.report.page.mechanisms import state_of
 from pkcs11_check.report.page.run import BAD, Case, Run, as_dict
@@ -133,7 +133,7 @@ def _offer_changes(new: Mapping[str, Mechanism], old: Mapping[str, Mechanism]) -
             ("largest key", was.high, one.high),
         ):
             if low is not None and high is not None and low != high:
-                note(name, what, str(low), f"{high} {one.unit}".strip())
+                note(name, what, size_text(low), f"{size_text(high)} {one.unit}".strip())
         if was.flags is not None and one.flags is not None and was.flags != one.flags:
             gone = [flag for flag in was.flag_names if flag not in one.flag_names]
             added = [flag for flag in one.flag_names if flag not in was.flag_names]

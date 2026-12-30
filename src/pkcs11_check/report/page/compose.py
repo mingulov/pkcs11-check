@@ -9,10 +9,12 @@ from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.quality_audit import classify_skip_reason
 from pkcs11_check.report.page.causes import Cause, causes
 from pkcs11_check.report.page.changes import Change, Changes, change_text, changes_of
+from pkcs11_check.report.page.crash import places_text
 from pkcs11_check.report.page.facts import Module, module_of, origin, rows
 from pkcs11_check.report.page.measured import OPERATIONS
 from pkcs11_check.report.page.mechanisms import (
     LEGEND,
+    TESTS_LEGEND,
     by_family,
     mechanism_lines,
     state_of,
@@ -27,6 +29,7 @@ from pkcs11_check.report.page.text import (
     joined,
     names,
     plain,
+    repeat_command,
     said,
     short,
     table,
@@ -94,9 +97,10 @@ def _cause_lines(cause: Cause, *, repeat: bool) -> list[str]:
         names(cause.mechanisms, 6),
     )
     out = [f"- {lead}<br>{said(cause.text)}"]
-    if repeat:
-        test = test_name(cause.tests[0].name).replace("'", "")
-        out.append(f"  <br>{code(f"pkcs11-check test --module MODULE '{test}'")}")
+    if cause.death and cause.death.places:
+        out.append(f"  <br>in {code(places_text(cause.death.places))}")
+    if repeat and (command := repeat_command(cause.tests[0].name)):
+        out.append(f"  <br>{code(command)}")
     return out
 
 
@@ -148,7 +152,7 @@ def _totals(changes: Changes) -> str:
     parts = (
         (len(changes.worse), "worse"),
         (len(changes.better), "better"),
-        (len(changes.new), "new mechanisms"),
+        (len(changes.new), f"new mechanism{'' if len(changes.new) == 1 else 's'}"),
         (len(changes.gone), "gone"),
     )
     return joined(*(f"**{number} {what}**" if number else f"0 {what}" for number, what in parts))
@@ -220,7 +224,8 @@ def _measured_lines(module: Module) -> list[str]:
     if not total:
         return []
     out = [
-        joined(
+        "Each mechanism with each of its functions: "
+        + joined(
             f"**{total.get('wrong', 0)} wrong**",
             f"{total.get('right', 0)} right",
             f"{total.get('partly', 0)} right, but some requests refused",
@@ -359,10 +364,9 @@ def page(run: Run, before: Run | None = None, *, name: str = "", since: str = ""
         out += ["", "### Mechanisms", "", *_measured_lines(module), *_outside_lines(module)]
         offered = "• offered · empty: not offered"
         has_profile = any(one.operations for one in module.mechanisms.values())
-        out.append(LEGEND if has_profile else offered)
-        out += mechanism_lines(
-            module.mechanisms, test_results(run), old.mechanisms if old else None
-        )
+        tests = test_results(run)
+        out.append(joined(LEGEND if has_profile else offered, TESTS_LEGEND if tests else ""))
+        out += mechanism_lines(module.mechanisms, tests, old.mechanisms if old else None)
     lines = [line for one in known[:_MOST] for line in _cause_lines(one, repeat=False)]
     if len(known) > _MOST:
         lines.append(f"- … and {len(known) - _MOST} more")
