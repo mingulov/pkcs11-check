@@ -56,7 +56,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
-from pkcs11_check.testcases._key_size_limits import uses_key_sizes
+from pkcs11_check.testcases._key_size_limits import sizes_contradict
 from pkcs11_check.testcases._message_operation import end_message
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import classify_refusal
@@ -245,7 +245,7 @@ class TestMechFlags:
         low, high = entry.min_key_size, entry.max_key_size
         if low is None or high is None:
             _unmeasured_info(entry, "key-size-bounds")
-        if low > high and uses_key_sizes(entry.mech_id, high):
+        if sizes_contradict(entry.mech_id, low, high):
             fail_as(
                 "self_contradiction",
                 kind="metadata",
