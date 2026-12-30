@@ -37,7 +37,8 @@ from pkcs11_check.testcases.wycheproof import test_wycheproof_hmac
 _RS: Any = SimpleNamespace(
     raw=SimpleNamespace(
         C_DigestXofInit=lambda *_a: int(CKR_OK),
-        C_DigestXof=lambda *_a: int(CKR_DATA_LEN_RANGE),
+        C_DigestXofFinal=lambda *_a: int(CKR_DATA_LEN_RANGE),
+        C_DigestXofUpdate=lambda *_a: int(CKR_DATA_LEN_RANGE),
     ),
     sh=1,
     slot_id=0,

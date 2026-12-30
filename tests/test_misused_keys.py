@@ -14,6 +14,7 @@ import pytest
 from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_TOKEN,
     CKR_DEVICE_ERROR,
     CKR_GENERAL_ERROR,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -166,6 +167,23 @@ def test_only_own_keys_are_given_back(monkeypatch: pytest.MonkeyPatch) -> None:
     kept.use(kept.rs, lambda: 1)  # the next test, which uses none of this
     assert kept.give_back()
     assert gone == [77]
+
+
+def test_an_aes_key_may_be_used_for_what_the_operation_needs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: dict[str, dict[Any, Any]] = {}
+    for use, _ in misuse.CASES.values():
+        monkeypatch.setattr(
+            misuse,
+            "gen_aes_key_or_xfail",
+            lambda _rs, _bits, attrs, name=use.name: asked.setdefault(name, attrs) and 77,
+        )
+        kept = misuse.Keys()
+        kept.use(SimpleNamespace(raw=object(), sh=1), lambda: 1)
+        assert kept.handle("aes", use) == 77
+        assert set(asked[use.name]) == {CKA_TOKEN, *use.need.attributes}
+    assert asked
 
 
 def test_a_truth_value_is_no_handle() -> None:

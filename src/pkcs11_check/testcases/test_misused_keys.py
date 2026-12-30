@@ -238,7 +238,7 @@ class Keys(KeptKeys):
         if kind == "secret":
             return self.key(Scheme(mechanism_of(self.rs, use))).sign
         if family == "aes":
-            allowed = dict.fromkeys(use.need.value, True)
+            allowed = dict.fromkeys(use.need.attributes, True)
             secret: tuple[int] = self._once(
                 f"AES key to {use.need.name.lower()}",
                 lambda: (gen_aes_key_or_xfail(self.rs, 256, {CKA_TOKEN: False, **allowed}),),

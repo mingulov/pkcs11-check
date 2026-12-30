@@ -772,7 +772,7 @@ nothing from the case above it, and only these ways count as expected.
 If a test has several findings, add one `[[case.and]]` table for each further one, also below
 a `[[case.or]]` as `[[case.or.and]]`. The test must have all of them and no other. A permitted
 refusal (`sanctioned_refusal`) is no finding. If an entry is `changed`, the last lines of the run
-name what was found instead.
+name what was found instead, and which fields are not as listed.
 `crash` is the crash of a probe process that the test saw. If the test process itself crashed,
 no entry matches.
 Path prefixes before the suite's `testcases/` root are layout-dependent;
