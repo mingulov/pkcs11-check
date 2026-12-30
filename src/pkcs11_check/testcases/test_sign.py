@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SUBPRIME,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKF_VERIFY,
     CKG_MGF1_SHA256,
     CKK_GENERIC_SECRET,
     CKM_DSA_KEY_PAIR_GEN,
@@ -453,13 +454,37 @@ class TestHMACSign:
         )
 
     def test_hmac_sha256_sign_verify(self, p11_raw_session: Any) -> None:
-        """HMAC-SHA256 sign and verify roundtrip."""
+        """The module takes its own MAC, and does not take it for other data."""
         rs = p11_raw_session
         key = self._hmac_key(rs)
         try:
             data = b"HMAC test data"
             mac = sign_single(rs.raw, rs.sh, key, CKM_SHA256_HMAC, data)
-            assert len(mac) == 32  # SHA-256 output
+            if len(mac) != 32:
+                fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label="CKM_SHA256_HMAC",
+                    operation="C_Sign",
+                    mechanism="CKM_SHA256_HMAC",
+                    summary=f"CKM_SHA256_HMAC: the MAC has {len(mac)} bytes instead of 32",
+                )
+            if not rs.has_mechanism_flag(CKM_SHA256_HMAC, int(CKF_VERIFY)):
+                pytest.skip("CKM_SHA256_HMAC does not advertise CKF_VERIFY")
+            try:
+                verified = verify_single(rs.raw, rs.sh, key, CKM_SHA256_HMAC, data, mac)
+            except AssertionError as exc:
+                xfail_if_known_ckr(
+                    exc,
+                    _SIGN_OPERATION_REJECT_RVS,
+                    "CKM_SHA256_HMAC advertised but verify is not operational",
+                )
+            require_verified(verified, mechanism=CKM_SHA256_HMAC)
+            _assert_invalid_signature_rejected(
+                lambda: verify_single(rs.raw, rs.sh, key, CKM_SHA256_HMAC, b"other test data", mac),
+                "HMAC wrong-data verification",
+                "CKM_SHA256_HMAC",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

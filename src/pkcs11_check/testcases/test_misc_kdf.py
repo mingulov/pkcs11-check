@@ -2482,23 +2482,23 @@ def _consult_matching_operability(
     xfail_vacuous_reject(result, label=f"{label}: downgrade refusal")
 
 
-def _record_accepted_downgrade_fallback(*, label: str, mechanism: str, note: str) -> Classification:
-    """Record the template-contract failure for an accepted downgrade (S5).
+def _record_accepted_downgrade(*, label: str, mechanism: str, note: str) -> Classification:
+    """Record that a template which cannot be satisfied was taken.
 
-    Acceptance of the forbidden template is established by the CKR_OK
-    derive itself, independently of any later readback; ``note`` states
-    what the success legs established about the child (or that they
-    could not run).
+    Section 6.43 makes the derived key as protected as its sources, whatever the template says,
+    and section 4.1.1 point 5 says that such a template "should fail". So a module that takes
+    it and protects the key deviates from a recommendation only. A key with less protection is
+    a failure of its own, found by the checks of its flags. ``note`` says what these found.
     """
     return record_as(
-        "accepted_invalid",
+        "honest_deviation",
         kind="metadata",
         label=f"{label}: downgrade derive acceptance",
         operation="C_DeriveKey",
         mechanism=mechanism,
         expected=CKR_TEMPLATE_INCONSISTENT,
         actual=CKR_OK,
-        spec_ref=f"{_DERIVE_SPEC} · {mechanism}",
+        spec_ref=f"{_DERIVE_SPEC} · {mechanism}; §4.1.1 point 5",
         summary=f"{label}: downgrade request accepted ({note})",
     )
 
@@ -2512,7 +2512,7 @@ def _run_success_checks(
     premises: list[_SourcePremise],
     expected: tuple[bool, bool] | None,
     exact: bool,
-    fallback_accepted_invalid: bool,
+    downgrade_accepted: bool,
     check_wrap: bool,
 ) -> None:
     """Run the success-path legs, collecting observations, raising strongest (S5).
@@ -2522,7 +2522,7 @@ def _run_success_checks(
     end, so an early xfail (or fail) never hides a later defect. The
     value leg follows the child's ACTUAL protection (sealed means
     refused, unsealed means readable). Accepted downgrade children run
-    every leg BEFORE the fallback template-contract failure is emitted.
+    every leg BEFORE the accepted template itself is recorded.
     """
     terminal: list[Classification] = []
     flags, flags_verdict = _verify_child_flags(
@@ -2533,11 +2533,11 @@ def _run_success_checks(
     if flags is None:
         # The seal is unprovable: every remaining leg depends on the
         # observed flags, so none can run — but the acceptance itself is
-        # already established, so the fallback is still emitted (T1) and
+        # already established, so it is still recorded (T1) and
         # the strongest collected verdict explains the outcome.
-        if fallback_accepted_invalid:
+        if downgrade_accepted:
             terminal.append(
-                _record_accepted_downgrade_fallback(
+                _record_accepted_downgrade(
                     label=label, mechanism=mechanism, note="child protection unreadable"
                 )
             )
@@ -2568,10 +2568,10 @@ def _run_success_checks(
         )
         if wrap_verdict is not None:
             terminal.append(wrap_verdict)
-    if fallback_accepted_invalid:
+    if downgrade_accepted:
         terminal.append(
-            _record_accepted_downgrade_fallback(
-                label=label, mechanism=mechanism, note="child sealed defensively"
+            _record_accepted_downgrade(
+                label=label, mechanism=mechanism, note="the key is protected all the same"
             )
         )
     raise_strongest(terminal)
@@ -2695,9 +2695,9 @@ def _run_protection_case(
                     child = handle
                     # Accepted despite the downgrade request: run every
                     # success leg against the inherited floor BEFORE the
-                    # fallback template-contract failure (S5), so a
-                    # weakened child fails policy and a sealed one fails
-                    # accepted_invalid — with full evidence either way.
+                    # accepted template is recorded (S5), so a weakened
+                    # child fails policy and a protected one is an
+                    # expected failure — with full evidence either way.
                     _run_success_checks(
                         rs,
                         child,
@@ -2706,7 +2706,7 @@ def _run_protection_case(
                         premises=premises,
                         expected=(expected_sensitive, expected_extractable),
                         exact=False,
-                        fallback_accepted_invalid=True,
+                        downgrade_accepted=True,
                         check_wrap=check_wrap,
                     )
                     return
@@ -2796,7 +2796,7 @@ def _run_protection_case(
                 premises=premises,
                 expected=child_expected,
                 exact=child_exact,
-                fallback_accepted_invalid=False,
+                downgrade_accepted=False,
                 check_wrap=check_wrap,
             )
         finally:
@@ -4107,7 +4107,7 @@ class TestHistoryOfADerivedKey:
                 premises=[premise],
                 expected=_SEAL_FLAG_PAIRS["both"],
                 exact=True,
-                fallback_accepted_invalid=False,
+                downgrade_accepted=False,
                 check_wrap=False,
             )
         finally:

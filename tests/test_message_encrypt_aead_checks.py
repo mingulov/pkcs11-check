@@ -726,6 +726,39 @@ def test_faults_with_an_iv_of_the_module_are_found(
     assert records[0].kind == "crypto"
 
 
+@CASES
+@pytest.mark.parametrize("wrong", [True, False])
+@pytest.mark.parametrize("name", ["second", "empty", "parts"])
+def test_a_message_before_a_refusal_is_judged_too(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase, name: str, wrong: bool
+) -> None:
+    """Nobody else knows the key, so an encryption is judged after the operation has ended."""
+
+    class RefusesTheSecond(_OwnIv):
+        key_visible = False
+
+        def _message(self, way: str, *args: Any) -> int:
+            if way == "Encrypt" and self.done == 1:
+                return int(ck.CKR_KEY_FUNCTION_NOT_PERMITTED)
+            return super()._message(way, *args)
+
+        def output(self, data: bytes, *, in_parts: bool) -> bytes:
+            if not (wrong and data) or "Encrypt" not in self.active:
+                return data
+            return data[:-1] + bytes([data[-1] ^ 1])
+
+    module = RefusesTheSecond(case)
+    test = {
+        "second": tests.test_second_message_of_an_operation,
+        "empty": tests.test_an_empty_message,
+        "parts": tests.test_message_in_parts,
+    }[name]
+    outcome, records = _run(monkeypatch, module, test, case, tests.ENCRYPT)
+    assert outcome == ("fail" if wrong else "xfail")
+    assert [record.reason for record in records] == ["not_operational", "wrong_result"][: 1 + wrong]
+    assert not module.active
+
+
 def test_a_message_that_nobody_can_judge_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     """The key is hidden, the IV is the module's, and the module decrypts no messages."""
     module = _OwnIv(giv.GCM)

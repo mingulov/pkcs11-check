@@ -12,11 +12,17 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.core.time_factor import MEMORY_NOTE
 from pkcs11_check.raw import types_std as t
 from pkcs11_check.testcases._probes import arithmetic_overflow as probe
 from pkcs11_check.testcases._probes.runner import ProbeResult
+from pkcs11_check.testcases._subprocess_preamble import (
+    SUBPROCESS_TIMEOUT_MARKER,
+    SUBPROCESS_TIMEOUT_RC,
+)
 from pkcs11_check.testcases.security import test_arithmetic_overflow as subject
 from tests._skip_assert import assert_runs, assert_xfails
+from tests.test_unnamed_refusals import outcome
 
 NO_SKIP_OR_XFAIL = True
 
@@ -153,6 +159,32 @@ def test_accepted_size_fails(name: str, monkeypatch: pytest.MonkeyPatch) -> None
     found = C.strongest_record(C.get_records())
     assert found is not None and found.outcome == "fail"
     assert found.severity == ("MEDIUM" if ignored else "CRITICAL")
+
+
+@pytest.mark.parametrize(
+    ("op", "wanted"), [("C_GetAttributeValue", "pass"), ("C_CopyObject", "fail")]
+)
+def test_only_an_answer_in_the_template_needs_its_memory(
+    op: str, wanted: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C_GetAttributeValue has to write into each attribute. A copy has no reason for that."""
+    ended = (
+        f"_P11CHECK_PROBE_PROGRESS:{op} had been running for 4 s\n_P11CHECK_PROBE_PHASE:"
+        f"large request\n_P11CHECK_PROBE_LIMIT:it was ended after 4 s of 60 s, {MEMORY_NOTE} "
+        f"2539 MiB of memory\n{SUBPROCESS_TIMEOUT_MARKER}:4s\n"
+    )
+    result = ProbeResult(SUBPROCESS_TIMEOUT_RC, "", ended)
+    monkeypatch.setattr(subject, "run_probe", lambda *_a, **_k: result)
+    assert outcome(_object(op)) == wanted
+
+
+@pytest.mark.parametrize(("told", "wanted"), [(0, "pass"), (2**64 - 1, "fail")])
+def test_the_first_attribute_shows_a_count_that_was_cut(
+    told: int, wanted: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2**32 attributes are none for a module that keeps 32 bits of the count."""
+    _answer(monkeypatch, f"rv=0\nclass_of_the_object={told}\n")
+    assert outcome(_object("C_GetAttributeValue")) == wanted
 
 
 def test_a_crash_after_the_answer_is_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:

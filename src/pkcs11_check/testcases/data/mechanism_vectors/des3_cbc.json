@@ -8,7 +8,7 @@
       "id": "des3_cbc_192_2blocks",
       "type": "positive",
       "key_bits": 192,
-      "key_hex": "597962656abdc948a536fcd5ba8405e6bd95b9763f4a4da0",
+      "key_hex": "587962646bbcc849a437fdd5ba8504e6bc94b9763e4a4ca1",
       "params": {
         "iv_hex": "6b899149aa3b038e"
       },

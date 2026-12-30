@@ -327,6 +327,23 @@ def test_values_that_change_by_themselves_are_no_difference(tmp_path: Path) -> N
     assert result["cases"]["different"] == []
 
 
+def test_an_unknown_amount_of_memory_is_the_same_on_every_platform(tmp_path: Path) -> None:
+    """CK_UNAVAILABLE_INFORMATION has all bits set, so its number depends on the word size."""
+
+    def token(bits: int, memory: int) -> list[dict[str, Any]]:
+        sample = {"ckr": 0, "fields": {"token_flags": 1, "total_public_memory": memory}}
+        receipt = {"operation": "C_GetTokenInfo", "word_bits": bits, "samples": [sample, sample]}
+        return _case(TOKEN, props=[(FIELD_PROPERTY, receipt)])
+
+    small, large = token(32, 2**32 - 1), token(64, 2**64 - 1)
+    assert _differences(tmp_path / "same", [small], [large])["cases"]["different"] == []
+    # A real number is another answer, also the one that means "unknown" elsewhere.
+    result = _differences(tmp_path / "other", [small], [token(64, 2**32 - 1)])
+    [row] = result["cases"]["different"]
+    facts = [row["answers"][name][0]["facts"]["total_public_memory"] for name in ("old", "new")]
+    assert facts == ["unavailable_information", 2**32 - 1]
+
+
 def test_listed_mechanisms_and_their_sizes(tmp_path: Path) -> None:
     result = _differences(tmp_path, (), (), ids=([SHA, VENDOR], [SHA, int(CKM_AES_CBC)]))
     listed = {row["name"]: row["listed"] for row in result["mechanisms"]}
@@ -334,6 +351,34 @@ def test_listed_mechanisms_and_their_sizes(tmp_path: Path) -> None:
         "CKM_AES_CBC": {"old": False, "new": True},
         hex(VENDOR): {"old": True, "new": False},
     }
+
+
+def test_a_report_without_a_list_does_not_hide_the_others(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lists = {"one": [SHA, VENDOR], "two": [SHA, int(CKM_AES_CBC)], "three": None}
+    paths = {
+        name: _report(tmp_path / name, _case(WRAP, _wrap("match")), ids=ids)
+        for name, ids in lists.items()
+    }
+    result = profile_differences({name: profile_report(path) for name, path in paths.items()})
+    assert result is not None
+    assert {row["name"]: row["listed"] for row in result["mechanisms"]} == {
+        "CKM_AES_CBC": {"one": False, "two": True},
+        hex(VENDOR): {"one": True, "two": False},
+    }
+    assert result["without_mechanisms"] == ["three"]
+    main(["profile", "--differences", *(f"--report={n}={p.parent}" for n, p in paths.items())])
+    assert "The report three has no list of mechanisms." in capsys.readouterr().out
+
+
+def test_a_vendor_number_is_perhaps_not_the_same_operation(tmp_path: Path) -> None:
+    result = _differences(tmp_path, (), (), ids=([VENDOR], [VENDOR]))
+    row = {"id": VENDOR, "name": hex(VENDOR), "listed": {"old": True, "new": True}}
+    info = {"min_key_size": 0, "max_key_size": 0, "flag_names": [], "unknown_flags": 0}
+    row["details"] = {"old": info, "new": {**info, "max_key_size": 8}}
+    text = "\n".join(difference_lines({**result, "mechanisms": [row]}))
+    assert f"{hex(VENDOR)}, not a standard number: it can be another operation in each" in text
 
 
 def test_one_report_has_nothing_to_compare(tmp_path: Path) -> None:

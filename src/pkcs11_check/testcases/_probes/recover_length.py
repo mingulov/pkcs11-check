@@ -88,6 +88,19 @@ def _setup_xfail_if_known(rv: int, purpose: str, *, known: frozenset[int] | None
         _setup_xfail_rv(rv, purpose)
 
 
+def _impossible_size(function: str, size: int) -> NoReturn:
+    """Raw RSA gives as many bytes as the modulus has, so CKR_OK with 0 or 1 is wrong."""
+    told = f"{function} returned CKR_OK and a size of {size} for a result of raw RSA"
+    emit_provider_finding(
+        reason="self_contradiction",
+        kind="policy",
+        operation=function,
+        mechanism="CKM_RSA_X_509",
+        detail=told,
+    )
+    raise AssertionError(told)
+
+
 def _setup_skip_if_init_not_supported(rv: int, purpose: str) -> None:
     """C_SignRecoverInit / C_VerifyRecoverInit are the function-level entry points: a clean
     CKR_FUNCTION_NOT_SUPPORTED here is the spec-defined way to say the optional recover
@@ -303,7 +316,7 @@ def _run_verify_one_byte_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> Non
             _setup_xfail_if_known(rv, "C_VerifyRecover size query rejected")
             raise AssertionError(f"C_VerifyRecover size query returned {ckr_name(rv)}")
         if needed.value <= 1:
-            _setup_xfail_rv(CKR_OK, f"C_VerifyRecover reported only {needed.value} output byte(s)")
+            _impossible_size("C_VerifyRecover", needed.value)
 
         guard_byte = 0xB6
         guard_size = 32
@@ -386,7 +399,7 @@ def _run_sign_one_byte_guard(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
             )
             raise AssertionError(f"C_SignRecover size query returned {ckr_name(rv)}")
         if needed.value <= 1:
-            _setup_xfail_rv(CKR_OK, f"C_SignRecover reported only {needed.value} output byte(s)")
+            _impossible_size("C_SignRecover", needed.value)
 
         guard_byte = 0xB7
         guard_size = 32

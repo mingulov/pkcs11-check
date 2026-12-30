@@ -143,7 +143,7 @@ def _skipped_without_a_test(unit: Mapping[str, Any]) -> bool:
     )
 
 
-def _with_known_files(
+def with_known_files(
     normalize: Callable[[str], str], units: Iterable[Mapping[str, Any]]
 ) -> Callable[[str], str]:
     """Give a test the path that the results have for its file.
@@ -178,7 +178,7 @@ class CaseSide:
     def __init__(self, data: Mapping[str, Any], results: Path, normalize: Callable[[str], str]):
         self.files: dict[str, _File] = {}
         self.problem = ""
-        self._normalize = _with_known_files(normalize, data.get("units", []))
+        self._normalize = with_known_files(normalize, data.get("units", []))
         self.log = results.with_name("report.jsonl")
         self.same_run = log_is_of_this_run(data, self.log)
         self.log_used = False

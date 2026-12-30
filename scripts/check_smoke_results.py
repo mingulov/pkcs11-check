@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._report_records import extract_run_ids_from_jsonl
 from pkcs11_check.core.report_log import (
     lifecycle_failed,
     logical_test_vote,
@@ -20,6 +21,7 @@ from pkcs11_check.core.report_log import (
     outcome_is_higher,
 )
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
+from pkcs11_check.provenance import same_runs
 
 
 def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -83,8 +85,11 @@ def check_smoke(path: Path, minimum: int = 1) -> str:
     if summary["passed"] < max(minimum, 1):
         raise ValueError(f"smoke requires {max(minimum, 1)} passed tests, not {summary['passed']}")
 
+    report = path.with_name("report.jsonl")
+    if same_runs(doc, extract_run_ids_from_jsonl(report)) is False:
+        raise ValueError("results.json and report.jsonl are from different runs")
     # Static skips need no call; every claimed pass needs its own winner.
-    passed = _passing_owners(path.with_name("report.jsonl"))
+    passed = _passing_owners(report)
     if summary["passed"] > passed:
         raise ValueError("smoke summary exceeds the distinct winning passing calls")
     return (

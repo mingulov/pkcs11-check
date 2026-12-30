@@ -169,7 +169,7 @@ def test_an_expected_failure_says_that_its_texts_had_other_numbers(tmp_path: Pat
     assert text.count("and other numbers") == 1
 
 
-def test_a_crash_text_names_the_call_in_which_the_process_died(tmp_path: Path) -> None:
+def test_a_crash_text_names_the_last_call_that_returned(tmp_path: Path) -> None:
     trace = 'P11_RV_TRACE_JSON:[{"fn": "%s", "rv": 0}]'
     records = [
         ("test_null", _record(f"probe crashed\n{trace % call}", reason="crash"))
@@ -177,7 +177,7 @@ def test_a_crash_text_names_the_call_in_which_the_process_died(tmp_path: Path) -
     ]
     files = _report(tmp_path, records)
     for call in ("C_OpenSession", "C_GenerateRandom"):
-        assert f"- 1 x probe crashed [died in {call}]" in files["demo.md"]
+        assert f"- 1 x probe crashed [last call that returned: {call}]" in files["demo.md"]
 
 
 def test_an_old_report_with_the_traceback_first_shows_the_error(tmp_path: Path) -> None:

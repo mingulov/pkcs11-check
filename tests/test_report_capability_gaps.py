@@ -140,7 +140,9 @@ def test_render_capability_gaps_content() -> None:
     )
     assert "## capability gaps" in out
     assert "advertised, but no call returned CKR_OK (1): CKM_RSA_PKCS" in out
-    assert "advertised, the call crashed (1): CKM_DSA" in out
+    assert (
+        "advertised, a test file that needs it crashed, perhaps in another call (1): CKM_DSA" in out
+    )
     assert "advertised, but neither accepted nor cleanly refused (1): CKM_AES_CMAC" in out
     assert "AES_CCM not supported (x8398)" in out
 

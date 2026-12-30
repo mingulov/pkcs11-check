@@ -12,13 +12,14 @@ import sys
 from collections.abc import Callable
 from ctypes import c_ubyte, c_void_p, cast
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import pkcs11_check.testcases as testcases
-from pkcs11_check.raw.types_std import CKR_ATTRIBUTE_VALUE_INVALID
-from pkcs11_check.testcases._probes import honeypot
+from pkcs11_check.raw.types_std import CKM_SHA256, CKR_ATTRIBUTE_VALUE_INVALID, CKR_OK
+from pkcs11_check.testcases._probes import digest_length, honeypot, random_length
 from pkcs11_check.testcases.security import test_scalar_attr_length_extended as subject
 from tests._scripted_objects import ObjectStore, session
 
@@ -114,6 +115,43 @@ def test_the_next_user_of_the_memory_finds_zeros(monkeypatch: pytest.MonkeyPatch
     _run(CASES["modulus"], monkeypatch)
 
     assert bytes(honeypot.demand_zero_region(4096).ptr[:16]) == bytes(16)
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        lambda ctx: digest_length._run_digest(ctx, {"mech_id": int(CKM_SHA256)}),
+        lambda ctx: digest_length._run_hmac_sha256(ctx, {}),
+        lambda ctx: random_length._run_seed_random(ctx, {"length": (1 << 32) + 8}),
+    ],
+    ids=["digest", "hmac", "seed"],
+)
+def test_a_region_smaller_than_the_input_is_not_used(
+    run: Callable[[Any], None],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With a limit for the address space only the small region can be made."""
+    asked: list[str] = []
+
+    class Module:
+        def __getattr__(self, name: str) -> Any:
+            def call(*args: Any) -> int:
+                asked.append(name)
+                for given in args:
+                    if type(given).__name__ == "CArgObject" and hasattr(given._obj, "value"):
+                        given._obj.value = given._obj.value or 1
+                return int(CKR_OK)
+
+            return call
+
+    monkeypatch.setattr(honeypot, "_HONEYPOT_SIZES", (1 << 30,))
+    monkeypatch.setattr(honeypot, "_honeypot_ptr", None)
+
+    run(SimpleNamespace(raw=Module(), sh=1))
+
+    assert not {"C_Digest", "C_Sign", "C_SeedRandom"} & set(asked)
+    assert "SETUP_XFAIL:demand-zero honeypot allocation failed" in capsys.readouterr().out
 
 
 def test_no_test_gives_an_attribute_a_length_of_its_own() -> None:

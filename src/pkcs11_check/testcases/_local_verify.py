@@ -455,7 +455,8 @@ def verify_roundtrip(
     3. module C_Verify raises :class:`CkrAssertionError`:
        - rv in :data:`_MODULE_VERIFY_UNUSABLE_RVS` -> ``return`` (pass): the module
          cannot verify here, so its real result stands; the verify-capability
-         finding belongs to a separate test.
+         finding belongs to a separate test. That excuses no module that did the
+         same before, or that lost the key it made.
        - otherwise -> :func:`judge_refused_genuine`: xfail for OPERATION_ACTIVE /
          PARAM_INVALID / etc., unless the module did the same before.
     4. module C_Verify returns False (and *local* accepted) -> fail
@@ -487,7 +488,8 @@ def verify_roundtrip(
             mech_param=mech_param,
         )
     except CkrAssertionError as exc:
-        if getattr(exc, "rv", None) in _MODULE_VERIFY_UNUSABLE_RVS:
+        exc.may_be_wrong = False  # the signature is right, as shown above
+        if exc.rv in _MODULE_VERIFY_UNUSABLE_RVS and not exc.contradicts:
             return
         judge_refused_genuine(exc, label)
 

@@ -127,7 +127,8 @@ _RSA_HASH_MECHANISMS: dict[str, int] = {
     "SHA3-512": CKM_SHA3_512_RSA_PKCS,
 }
 
-# All RSA signature vector files we want to test
+# All RSA signature vector files we want to test. The four files with SHA-512/224 and SHA-512/256
+# are not here: PKCS#11 has no RSA signature mechanism with these hashes.
 _RSA_SIG_FILES = [
     "rsa_pkcs1_1024_sig_gen_test.json",
     "rsa_pkcs1_1536_sig_gen_test.json",
@@ -138,16 +139,12 @@ _RSA_SIG_FILES = [
     "rsa_signature_2048_sha256_test.json",
     "rsa_signature_2048_sha384_test.json",
     "rsa_signature_2048_sha512_test.json",
-    "rsa_signature_2048_sha512_224_test.json",
-    "rsa_signature_2048_sha512_256_test.json",
     "rsa_signature_3072_sha256_test.json",
     "rsa_signature_3072_sha384_test.json",
     "rsa_signature_3072_sha512_test.json",
-    "rsa_signature_3072_sha512_256_test.json",
     "rsa_signature_4096_sha256_test.json",
     "rsa_signature_4096_sha384_test.json",
     "rsa_signature_4096_sha512_test.json",
-    "rsa_signature_4096_sha512_256_test.json",
     # 8192-bit RSA (large key, slow)
     "rsa_signature_8192_sha256_test.json",
     "rsa_signature_8192_sha384_test.json",

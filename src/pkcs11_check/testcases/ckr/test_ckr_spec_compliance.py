@@ -127,10 +127,10 @@ class TestCKRTemplateCompliance:
         require_import(rs, rv, DATA_OBJECT, "data object")
 
     def test_invalid_class_returns_attribute_value_invalid(self, p11_raw_session: Any) -> None:
-        """CKA_CLASS=0xDEADBEEF -> CKR_ATTRIBUTE_VALUE_INVALID (spec)."""
+        """CKA_CLASS=0x7EADBEEF -> CKR_ATTRIBUTE_VALUE_INVALID (spec)."""
         rs = p11_raw_session
         tmpl = template(
-            attr_ulong(CKA_CLASS, 0xDEADBEEF),
+            attr_ulong(CKA_CLASS, 0x7EADBEEF),  # below the numbers of the vendors
             attr_bool(CKA_TOKEN, False),
             attr_bytes(CKA_LABEL, own := new_label()),
         )
@@ -146,7 +146,7 @@ class TestCKRTemplateCompliance:
                 actual=rv,
                 summary="Should have raised for invalid CLASS",
             )
-        fail_if_left_over(rs, rv, own, asked="C_CreateObject with CKA_CLASS 0xdeadbeef")
+        fail_if_left_over(rs, rv, own, asked="C_CreateObject with CKA_CLASS 0x7eadbeef")
         _check_ckr("C_CreateObject(bad CLASS)", CKR_ATTRIBUTE_VALUE_INVALID, rv)
         require_import(rs, rv, DATA_OBJECT, "data object")
 
@@ -451,17 +451,16 @@ class TestCKRMultipartCompliance:
         if not rs.has_mechanism("SHA256"):
             pytest.skip("CKM_SHA256 not supported")
         data = b"multipart digest compliance test" * 100
-        p11_digest = large_request(
+        large_request(
             lambda size: digest_single(rs.raw, rs.sh, CKM_SHA256, data[:size]),
             len(data),
             "C_Digest",
             mechanism=CKM_SHA256,
-        )
-        py_digest = hashlib.sha256(data).digest()
-        assert_correct(
-            actual=p11_digest,
-            expected=py_digest,
-            label="SHA256:multipart digest matches single-shot known answer",
-            operation="C_Digest",
-            mechanism="CKM_SHA256",
+            check=lambda digest, size: assert_correct(
+                actual=digest,
+                expected=hashlib.sha256(data[:size]).digest(),
+                label="SHA256:multipart digest matches single-shot known answer",
+                operation="C_Digest",
+                mechanism="CKM_SHA256",
+            ),
         )

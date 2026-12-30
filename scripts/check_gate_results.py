@@ -40,10 +40,12 @@ def check_gate(
             f"too few tests: total={summary['total']} (at least {min_total}), "
             f"passed={summary['passed']} (at least {min_passed})"
         )
+    if (exit_code != 0) != (summary["failed"] != 0):
+        raise ValueError(f"failed={summary['failed']}, run exit code {exit_code}")
     review = doc.get("expected_failures")
     if review is None:
         # A job without a list of known findings: nothing may fail.
-        if exit_code != 0 or summary["failed"] != 0:
+        if summary["failed"] != 0:
             raise ValueError(f"failed={summary['failed']}, run exit code {exit_code}")
         review = {"status": "reviewed", "cases": [], "remaining": {"failed": 0}}
     if not review or review["status"] != "reviewed":

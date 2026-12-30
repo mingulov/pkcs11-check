@@ -25,6 +25,7 @@ from pkcs11_check import classification as C  # noqa: N812 - classification alia
 from pkcs11_check.raw.types_std import (
     CKA_EC_POINT,
     CKA_MODULUS,
+    CKR_ACTION_PROHIBITED,
     CKR_AEAD_DECRYPT_FAILED,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_DEVICE_ERROR,
@@ -59,6 +60,7 @@ class _Module:
         self.fault = fault
         self.key = 0
         self.destroyed = self.no_import = False
+        self.keeps_the_key: int | None = None
         self.calls: list[str] = []
 
     def _init(self, _sh: int, _mech: Any, key: int) -> int:
@@ -74,6 +76,8 @@ class _Module:
         return int(CKR_OK)
 
     def C_DestroyObject(self, _sh: int, key: int) -> int:  # noqa: N802
+        if key == self.key and self.keeps_the_key is not None:
+            return self.keeps_the_key
         self.destroyed |= key == self.key
         return int(CKR_OK)
 
@@ -187,9 +191,14 @@ _ACCEPTED_WRONG_INPUT = ("decrypt_GCM",)
 
 
 def _outcome(
-    monkeypatch: pytest.MonkeyPatch, name: str, fault: str | int | None, no_import: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    fault: str | int | None,
+    no_import: bool = False,
+    keeps_the_key: int | None = None,
 ) -> tuple[str, str | None]:
     module = _Module(name, fault)
+    module.keeps_the_key = keeps_the_key
     module.no_import = no_import
     monkeypatch.setattr(probe, "probe_generated_instead", lambda *_a, **_kw: _HMAC)
     monkeypatch.setattr(probe, "gen_aes_key", lambda *_a, **_kw: _AES)
@@ -281,3 +290,16 @@ def test_a_verification_with_a_generated_key(
 ) -> None:
     """Nobody knows its value, so the signature is wrong, and only CKR_OK shows a fault."""
     assert _outcome(monkeypatch, "verify", fault, no_import=True) == ended
+
+
+@pytest.mark.parametrize("name", _TESTS)
+@pytest.mark.parametrize(
+    ("answer", "ended"),
+    [(int(CKR_ACTION_PROHIBITED), "pass"), (int(CKR_DEVICE_ERROR), "xfail"), (0x00123456, "fail")],
+)
+def test_a_module_may_keep_a_key_in_use_with_a_defined_code(
+    monkeypatch: pytest.MonkeyPatch, name: str, answer: int, ended: str
+) -> None:
+    assert _outcome(monkeypatch, name, None, keeps_the_key=answer)[0] == ended
+    if ended != "pass":
+        assert C.get_records()[-1].operation == "C_DestroyObject"

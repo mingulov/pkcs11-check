@@ -263,6 +263,18 @@ class CryptoObservation:
         )
         return True
 
+    def refusal_after_steps(
+        self, rv: int, stage: str, *, facts: PublicFields, wrong_before: bool
+    ) -> bool:
+        """Like `refusal_if_measured`, for a later step of a sequence.
+
+        A wrong value of an earlier step is the result then: a refusal does not take it back.
+        """
+        if wrong_before and refusal_kind(rv, stage) is not None:
+            self.complete(comparison="mismatch", facts=facts)
+            return True
+        return self.refusal_if_measured(rv, stage, facts=facts)
+
     def keep_answer(self, rv: int, stage: str) -> None:
         """Record an answer to one of several forms of the input, whatever code it is."""
         emit(

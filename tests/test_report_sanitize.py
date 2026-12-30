@@ -115,14 +115,14 @@ def test_summarize_crash_keeps_descriptor_drops_dump() -> None:
     )
 
 
-def test_summarize_crash_appends_crashing_call_from_trace() -> None:
+def test_summarize_crash_appends_the_last_call_that_returned() -> None:
     trace = '[{"i":0,"fn":"C_Initialize","rv":0},{"i":1,"fn":"C_GenerateKey","rv":0}]'
     summary = (
         f"probe blew up: module crashed with signal 11\nstdout: P11_RV_TRACE_JSON:{trace}\nstderr: "
     )
     assert (
         summarize_crash(summary)
-        == "probe blew up: module crashed with signal 11 [died in C_GenerateKey]"
+        == "probe blew up: module crashed with signal 11 [last call that returned: C_GenerateKey]"
     )
 
 
@@ -132,7 +132,7 @@ def test_summarize_crash_skips_teardown_calls() -> None:
         '{"i":2,"fn":"C_Finalize","rv":0}]'
     )
     summary = f"x: signal 11\nstdout: P11_RV_TRACE_JSON:{trace}\nstderr:"
-    assert summarize_crash(summary) == "x: signal 11 [died in C_Sign]"
+    assert summarize_crash(summary) == "x: signal 11 [last call that returned: C_Sign]"
 
 
 def test_summarize_crash_no_double_naming() -> None:

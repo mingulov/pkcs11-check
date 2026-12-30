@@ -651,10 +651,10 @@ class TestNullMessageApi:
             pin=pin_from_config(p11_config),
             interface=getattr(p11_config, "interface", "auto"),
         )
-        if "not_supported" in result.stdout:
-            pytest.skip("C_MessageEncryptInit not available")
         context = "C_EncryptMessage(plaintext=NULL, plaintext_len=32)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        if "not_supported" in result.stdout:
+            pytest.skip("C_MessageEncryptInit not available")
         _skip_if_init_needs_a_parameter(result.stdout, "C_MessageEncryptInit")
         judge_bad_argument(
             result.stdout,
@@ -686,10 +686,10 @@ class TestNullMessageApi:
             pin=pin_from_config(p11_config),
             interface=getattr(p11_config, "interface", "auto"),
         )
-        if "not_supported" in result.stdout:
-            pytest.skip("C_MessageDecryptInit not available")
         context = "C_DecryptMessage(ciphertext=NULL, ciphertext_len=32)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        if "not_supported" in result.stdout:
+            pytest.skip("C_MessageDecryptInit not available")
         _skip_if_init_needs_a_parameter(result.stdout, "C_MessageDecryptInit")
         judge_bad_argument(
             result.stdout,
@@ -726,10 +726,10 @@ class TestNullKemApi:
             pin=pin_from_config(p11_config),
             interface=getattr(p11_config, "interface", "auto"),
         )
-        if "not_supported" in result.stdout:
-            pytest.skip("C_DecapsulateKey not available")
         context = "C_DecapsulateKey(ciphertext=NULL, ciphertext_len=1088)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        if "not_supported" in result.stdout:
+            pytest.skip("C_DecapsulateKey not available")
         fit = _WRAPPED_RVS if used_a_real_key(result.stdout) else (*_WRAPPED_RVS, *_NO_KEM_RVS)
         judge_bad_argument(result.stdout, "C_DecapsulateKey", fit, context=context)
 

@@ -103,6 +103,18 @@ def test_one_provider_can_have_any_of_these_names(tmp_path: Path, name: str) -> 
     }
 
 
+def test_a_new_report_of_one_provider_says_that_the_comparison_is_old(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _export(tmp_path, "demo") == 0
+    assert _export(tmp_path, "demo") == 0
+    assert "comparison" not in capsys.readouterr().err
+    assert _export(tmp_path, "demo", "other") == 0
+    assert "comparison" not in capsys.readouterr().err
+    assert _export(tmp_path, "demo") == 0
+    assert "_index.md and _universal.md show an older comparison" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("names", [("demo", "other"), ("demo", "demo.v2"), ("a b (1)", "50%#1")])
 def test_links_lead_to_the_report_of_their_provider(tmp_path: Path, names: tuple[str, str]) -> None:
     assert _export(tmp_path, *names) == 0

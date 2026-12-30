@@ -20,6 +20,7 @@ import pytest
 
 from pkcs11_check.testcases.acvp.acvp_loader import require_acvp_vectors
 from pkcs11_check.testcases.acvp.aes.base_cts import (
+    fail_if_a_key_size_got_an_undefined_code,
     get_cts_detection,
     load_cbc_cs_vectors,
     report_cts_detection,
@@ -48,7 +49,9 @@ def test_cts_variant_detected(p11_module_session: Any) -> None:
     """Report one authoritative result for the advertised AES-CTS probe."""
     rs = p11_module_session
     skip_unless_cts_encrypt_decrypt(rs)
-    report_cts_detection(get_cts_detection(rs))
+    result = get_cts_detection(rs)
+    report_cts_detection(result)
+    fail_if_a_key_size_got_an_undefined_code(result)
 
 
 # ---------------------------------------------------------------------------

@@ -105,6 +105,30 @@ _FLAG_FUNCTIONS: dict[int, tuple[str, ...]] = {
 
 
 _WRAP_FLAGS = int(CKF_WRAP) | int(CKF_UNWRAP)
+_KEM_FLAGS = int(CKF_ENCAPSULATE) | int(CKF_DECAPSULATE)
+_RECOVER_FLAGS = int(CKF_SIGN_RECOVER) | int(CKF_VERIFY_RECOVER)
+#: Uses that the tables "Mechanisms vs. Functions" of PKCS#11 v3.2 allow, and that the registry
+#: does not expect, because few tokens offer them.
+_FURTHER_USES = {
+    "RSA_PKCS": _RECOVER_FLAGS | _KEM_FLAGS,
+    "RSA_X_509": _RECOVER_FLAGS | _KEM_FLAGS,
+    "RSA_9796": _RECOVER_FLAGS,
+    "RSA_PKCS_OAEP": _KEM_FLAGS,
+    "ECDH1_DERIVE": _KEM_FLAGS,
+    "ECDH1_COFACTOR_DERIVE": _KEM_FLAGS,
+    "DH_PKCS_DERIVE": _KEM_FLAGS,
+    "X9_42_DH_DERIVE": _KEM_FLAGS,
+}
+
+
+def _allowed_uses(name: str, expected: int) -> int:
+    """The flags of ``expected`` and of every other use that the standard allows."""
+    uses = expected | _FURTHER_USES.get(name, 0)
+    if expected & (int(CKF_ENCRYPT) | int(CKF_DECRYPT)):
+        uses |= _WRAP_FLAGS | int(CKF_MESSAGE_ENCRYPT) | int(CKF_MESSAGE_DECRYPT)
+    if expected & (int(CKF_SIGN) | int(CKF_VERIFY)):
+        uses |= int(CKF_MESSAGE_SIGN) | int(CKF_MESSAGE_VERIFY)
+    return uses
 
 
 def _flag_names(mask: int) -> list[str]:
@@ -164,9 +188,9 @@ class TestMechFlags:
     ) -> None:
         """A listed mechanism can be used for one of its operations at least.
 
-        The registry has the operations that the standard allows for each mechanism. A token
-        need not offer all of them, for example only the decryption with RSA. That is noted. A
-        mechanism that is listed with none of them is a deviation.
+        The registry has the usual operations of each mechanism. A token need not offer all of
+        them, for example only the decryption with RSA. That is noted. A mechanism that is
+        listed with none of the operations that the standard allows for it is a deviation.
         """
         entry = mech_any_entry
         if entry.info_error is not None:
@@ -196,7 +220,7 @@ class TestMechFlags:
                     "PKCS#11 C_GetMechanismInfo flags report operations supported by this module"
                 ),
             )
-        if missing == expected:
+        if missing == expected and not actual & _allowed_uses(entry.mech_name, expected):
             classify(
                 "honest_deviation",
                 kind="metadata",

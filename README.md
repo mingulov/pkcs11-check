@@ -170,8 +170,9 @@ That writes into `./reports/`:
 
 - **`report.jsonl`** - raw pytest events: test phases plus framework records, so its line count is not the test count
 - **`results.json`** - the consolidated run summary (counts, crashes, environment)
-- **`results.refused.json`** - instead of `results.json`, when a resumed
-  run is refused as another provider's state (the prior summary is kept)
+- **`results.refused.json`** - instead of `results.json`, when a resumed run fails at its
+  start and the state is of another provider (the prior summary is kept). A run that is only
+  refused for that reason writes no summary
 - **`quality.json`** - derived run-quality findings and warnings, not a per-test log
 - **`processes.jsonl`** - one line for each process that called the module: how it
   ended, its calls with their times, threads, sessions and logins

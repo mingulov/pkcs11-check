@@ -51,6 +51,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._changed_pin import run_null_pin_probe
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._probe_key import used_a_real_key
+from pkcs11_check.testcases._probes.api_boundary import HANDLE_IN_USE
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._usable_sizes import AES, RSA, normal_size
@@ -134,6 +135,8 @@ class TestSessionHandleBoundary:
         )
         context = f"{func_name}(handle={handle:#x})"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
+        if HANDLE_IN_USE in result.stdout.splitlines():
+            pytest.skip(f"the module numbers its sessions from {handle:#x}, so this one is valid")
         judge_bad_argument(
             result.stdout,
             func_name,

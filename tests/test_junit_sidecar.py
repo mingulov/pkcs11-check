@@ -3094,3 +3094,45 @@ def test_sidecar_has_one_case_for_a_test_that_counts_once(
         assert case.attrib["name"] == "test_y"
         assert case.findtext("error") == "left open"
         assert case.findtext("system-out") == "also xfailed: refused"
+
+
+def test_a_skipped_test_has_its_name_and_reason(tmp_path: Path) -> None:
+    unit = {
+        "target": "d.py",
+        "counts": {"passed": 1, "skipped": 3, "failed": 1},
+        "tests": [{"nodeid": "d.py::test_bad", "outcome": "failed", "longrepr": "boom"}],
+        "_logical_skip_reasons": {
+            "d.py::TestKem::test_a[768]": "CKM_ML_KEM is not listed",
+            "d.py::test_b": "no second token",
+        },
+    }
+    counts = {"total": 5, "passed": 1, "skipped": 3, "failed": 1}
+    out = tmp_path / "sidecar.xml"
+    _renderer()(out, _sidecar_payload_for(unit, counts))
+    suite = ET.parse(out).getroot()
+    assert (suite.attrib["tests"], suite.attrib["skipped"]) == ("5", "3")
+    found = {
+        case.attrib["name"]: skip.attrib["message"]
+        for case in suite.findall("testcase")
+        if (skip := case.find("skipped")) is not None
+    }
+    # The run knows two of the three; the last one is only a number.
+    assert found == {
+        "TestKem::test_a[768]": "CKM_ML_KEM is not listed",
+        "test_b": "no second token",
+        "d.py::skipped#1": "skipped",
+    }
+
+
+def test_more_names_than_counted_skips_do_not_change_the_number(tmp_path: Path) -> None:
+    unit = {
+        "target": "d.py",
+        "counts": {"skipped": 1},
+        "tests": [{"nodeid": "d.py::test_a", "outcome": "skipped", "longrepr": "known"}],
+        "_logical_skip_reasons": {"d.py::test_a": "known", "d.py::test_b": "again"},
+    }
+    out = tmp_path / "sidecar.xml"
+    _renderer()(out, _sidecar_payload_for(unit, {"total": 1, "skipped": 1}))
+    suite = ET.parse(out).getroot()
+    assert [case.attrib["name"] for case in suite.findall("testcase")] == ["test_a"]
+    assert suite.attrib["skipped"] == "1"

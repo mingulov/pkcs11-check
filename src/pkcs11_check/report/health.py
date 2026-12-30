@@ -246,7 +246,8 @@ def incomplete_banner(summary: dict[str, Any], units: list[dict[str, Any]]) -> s
     if status_only_timed_out_units:
         noun = "unit" if status_only_timed_out_units == 1 else "units"
         summary_causes.append(f"{status_only_timed_out_units} {noun} timed out")
-    causes_text = " + ".join(summary_causes) or "a test process ended early"
+    unknown = "a test process ended early" if abandoned else "the run says that it is not complete"
+    causes_text = " + ".join(summary_causes) or unknown
     detail = "; ".join(abandoned) if abandoned else "see results.json units"
     return (
         f"INCOMPLETE COVERAGE: {causes_text}. Affected: {detail}. "

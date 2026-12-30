@@ -314,6 +314,41 @@ def test_the_refused_use_tells_what_the_login_returned(fault: str, code: str) ->
         assert len(notes) == 1 and code in notes[0]
 
 
+@pytest.mark.parametrize(
+    ("answer", "outcome", "reason"),
+    [
+        (ck.CKR_DEVICE_ERROR, "xfail", "not_operational"),
+        (0x00000777, "fail", "self_contradiction"),
+        (ck.CKR_PIN_INCORRECT, "fail", "self_contradiction"),
+        (ck.CKR_USER_ALREADY_LOGGED_IN, "fail", "self_contradiction"),
+        (ck.CKR_OK, None, None),
+    ],
+)
+@pytest.mark.parametrize("function", list(_USES))
+def test_a_login_that_is_refused_but_works_is_on_record(
+    function: str, answer: int, outcome: str | None, reason: str | None
+) -> None:
+    """The use of the key succeeds then, so nothing else would tell about it."""
+    token = _logged_in("default")
+    key = _key(token)
+
+    def login(*_args: Any) -> int:
+        token.confirmed = True
+        return int(answer)
+
+    token.raw._funcs["C_Login"] = login
+    classification.clear()
+    assert _USES[function](token, key) == _RESULT
+    records = classification.get_records()
+    classification.clear()
+    if outcome is None:
+        assert not records
+        return
+    (record,) = records
+    assert (record.outcome, record.reason, record.operation) == (outcome, reason, "C_Login")
+    assert "CKU_CONTEXT_SPECIFIC" in (record.summary or "")
+
+
 def test_a_login_without_an_operation_says_nothing_about_the_pin() -> None:
     token = _logged_in("default")
     key = _key(token)

@@ -25,6 +25,7 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.bootstrap import close_session_quietly
 from pkcs11_check.raw.bootstrap import (
     open_session as raw_open_session,
@@ -45,6 +46,7 @@ from pkcs11_check.raw.recipes import (
     partition_proved_new,
     read_attributes,
     to_ubyte_buf,
+    told_attribute,
     unwrap_key,
     wrap_key,
 )
@@ -1315,6 +1317,13 @@ def _qc10a_sweep_find(
     raise AssertionError("unreachable: every sweep-find branch terminates")
 
 
+def _tells_private(rs: Any, sh: int, handle: int) -> bool:
+    try:
+        return told_attribute(rs.raw, sh, handle, CKA_PRIVATE) is True
+    except CkrAssertionError:  # audit-ok: a side question; not told is not private
+        return False
+
+
 def _qc10a_sweep_restored_user(
     rs: Any,
     sh: int,
@@ -1327,9 +1336,10 @@ def _qc10a_sweep_restored_user(
 
     Runs after verified USER restoration, before the session closes. Armed
     attempt labels are unique, so a label hit is attributable to its leg:
-    found objects are destroyed and fail. Anything else the USER session sees
-    that the SO-side baseline never contained is an unattributable remainder
-    and stays alive as an unproved-effect xfail.
+    found objects are destroyed and fail. A public object that the USER session sees
+    and the SO-side baseline never contained is an unattributable remainder
+    and stays alive as an unproved-effect xfail. A private one is only noted: the
+    SO may not see it, whoever made it.
     """
     for sweep in sweeps:
         attempt_label = sweep["label"]
@@ -1359,6 +1369,15 @@ def _qc10a_sweep_restored_user(
             )
     full = _qc10a_sweep_find(rs, sh, None, label=label, what="full-remainder", known=before)
     remainder = sorted(set(full) - {int(handle) for handle in before})
+    # The SO never sees the private objects that the token had before, and the user does.
+    private = [handle for handle in remainder if _tells_private(rs, sh, handle)]
+    if private:
+        note(
+            f"{label}: {len(private)} private objects are visible only after the USER login. "
+            "They are not labeled as an object of this test, so they are taken for older ones",
+            ComplianceLevel.EXTENDED,
+        )
+    remainder = sorted(set(remainder) - set(private))
     if remainder:
         C.xfail_as(
             "honest_deviation",

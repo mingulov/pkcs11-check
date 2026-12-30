@@ -101,8 +101,11 @@ def test_aes_cts_variant(
                 output_size_hint=len(plaintext),
             )
         except CkrAssertionError as exc:
-            if not obs.refusal_if_measured(
-                int(exc.rv), exc.operation or "C_EncryptInit", facts=facts
+            if not obs.refusal_after_steps(
+                int(exc.rv),
+                exc.operation or "C_EncryptInit",
+                facts=facts,
+                wrong_before=0 in masks,
             ):
                 raise
             return

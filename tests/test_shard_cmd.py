@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.core.compare_results import missing_results
+from pkcs11_check.report.health import incomplete_banner
 from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 runner = PlainCliRunner()
@@ -141,6 +143,13 @@ def test_merge_legacy_count_checks_omitted_inputs(tmp_path: Path, mode: str) -> 
         message = "expected 2 legacy shard directories, got 1"
         assert message in result.stderr
         assert any(message in warning for warning in data["shards"]["warnings"])
+        assert missing_results(data) == ("1 missing shard(s)",)
+    else:
+        assert missing_results(data) == ()
+    # Nothing says that a process ended early: another cause must not be named.
+    banner = incomplete_banner(data["summary"], data["units"])
+    assert (banner is not None) is incomplete
+    assert "ended early" not in (banner or "")
 
 
 @pytest.mark.parametrize("mode", ["too-many", "duplicate", "zero", "negative", "planned"])

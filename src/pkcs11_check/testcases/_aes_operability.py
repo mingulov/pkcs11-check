@@ -18,7 +18,7 @@ from pkcs11_check.raw.recipes import (
     unwrap_key,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -44,6 +44,7 @@ from pkcs11_check.testcases._operability import (
     OperabilityResult,
     probe_operability,
     refused_control,
+    refused_staging,
 )
 from pkcs11_check.testcases.conftest import import_secret_key_negotiated
 
@@ -73,7 +74,9 @@ def xts_encrypt_operability(rs: Any) -> OperabilityResult:
                         CKA_SENSITIVE: False,
                     },
                 )
-            except (CkrAssertionError, AttributeError) as exc:
+            except CkrAssertionError as exc:
+                return refused_staging(exc, "XTS key staging")
+            except AttributeError as exc:
                 return OperabilityResult(Operability.INCONCLUSIVE, f"XTS key staging failed: {exc}")
             param = mech_bytes(CKM_AES_XTS, _PROBE_XTS_TWEAK)
             try:
@@ -121,9 +124,7 @@ def kw_unwrap_operability(rs: Any) -> OperabilityResult:
                     },
                 )
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.INCONCLUSIVE, f"KW wrapping key staging failed: {exc}"
-                )
+                return refused_staging(exc, "KW wrapping key staging")
             try:
                 target = import_secret_key_negotiated(
                     rs,
@@ -137,9 +138,7 @@ def kw_unwrap_operability(rs: Any) -> OperabilityResult:
                     preserve_policy_attrs=True,
                 )
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.INCONCLUSIVE, f"KW target key staging failed: {exc}"
-                )
+                return refused_staging(exc, "KW target key staging")
             try:
                 blob = wrap_key(rs.raw, rs.sh, wrap_key_h, target, CKM_AES_KEY_WRAP)
             except CkrAssertionError as exc:
@@ -158,8 +157,9 @@ def kw_unwrap_operability(rs: Any) -> OperabilityResult:
                         rs.raw, rs.sh, wrap_key_h, blob, CKM_AES_KEY_WRAP, attrs=variant_attrs
                     )
                     break
-                except CkrAssertionError:
-                    continue
+                except CkrAssertionError as exc:
+                    if is_undefined_ckr(exc.rv):
+                        return refused_control(exc, "canonical KW unwrap")
             else:
                 return OperabilityResult(
                     Operability.NOT_OPERATIONAL,
@@ -168,9 +168,7 @@ def kw_unwrap_operability(rs: Any) -> OperabilityResult:
             try:
                 recovered_attrs = read_attributes(rs.raw, rs.sh, recovered, [CKA_VALUE])
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.INCONCLUSIVE, f"KW recovered value read failed: {exc}"
-                )
+                return refused_staging(exc, "KW recovered value read")
             recovered_value = attr_or_record(
                 recovered_attrs,
                 CKA_VALUE,

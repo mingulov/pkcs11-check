@@ -11,6 +11,8 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
@@ -29,7 +31,11 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._ec_export import MalformedSignature, parse_provider_ec_point
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
+from pkcs11_check.testcases._host_digest import require_digest
+from pkcs11_check.testcases._local_verify import ecdsa_local_prehashed
+from pkcs11_check.testcases._probes.large_output_buffer import DIGESTED, SIGNED
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import skip_unless_mechanism_flag
@@ -73,8 +79,41 @@ def _judge(output: str, *, function: str) -> None:
             summary=f"{label} gave {what} than with a buffer of 1024 bytes",
         )
         return
+    if "RESULT" in told:
+        require_digest(bytes.fromhex(told["RESULT"]), DIGESTED)
+    if told.get("EC_POINT"):
+        _judge_signatures(output, bytes.fromhex(told["EC_POINT"]), label)
     for remark in _remarks(told):
         note(f"{label}: {remark}", ComplianceLevel.EXTENDED, test_id=function)
+
+
+def _judge_signatures(output: str, point: bytes, label: str) -> None:
+    """A signature is another one each time, so the public key has to verify all of them."""
+    try:
+        public_key = parse_provider_ec_point(point, ec.SECP256R1(), label=label).public_key
+    except ValueError:
+        told = f"{label}: CKA_EC_POINT gives no public key, so the signatures are not checked"
+        note(told, ComplianceLevel.STANDARD, test_id="C_Sign")
+        return
+    for line in output.splitlines():
+        if not line.startswith("SIGNATURE:"):
+            continue
+        signature = bytes.fromhex(line.partition(":")[2])
+        try:
+            valid = ecdsa_local_prehashed(public_key, SIGNED, signature, hashes.SHA256(), 32)
+        except MalformedSignature:
+            valid = False
+        if not valid:
+            fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=label,
+                operation="C_Sign",
+                mechanism="CKM_ECDSA",
+                actual=signature.hex(),
+                summary=f"{label}, or with the small one before it, gave a signature that the "
+                "public key does not verify",
+            )
 
 
 def _remarks(told: dict[str, str]) -> list[str]:

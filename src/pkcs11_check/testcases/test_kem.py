@@ -2197,7 +2197,10 @@ class _EcdhKem:
         return key.exchange(ec.ECDH(), public), self._raw(key)
 
     def open(self, key: ec.EllipticCurvePrivateKey, ciphertext: bytes) -> bytes:
-        if len(ciphertext) == 67:  # as a DER octet string, the other form of C_DeriveKey
+        # A raw point or a DER octet string with one, as for C_DeriveKey. Both may begin with 4,
+        # and only the length tells which one it is.
+        coordinate = (self._curve.key_size + 7) // 8
+        if len(ciphertext) not in (1 + coordinate, 1 + 2 * coordinate):
             ciphertext = decode_ec_point(ciphertext)
         point = ec.EllipticCurvePublicKey.from_encoded_point(self._curve, ciphertext)
         return key.exchange(ec.ECDH(), point)

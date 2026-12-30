@@ -44,6 +44,19 @@ def _rows(module: Any, monkeypatch: pytest.MonkeyPatch, *, external: bool = True
     return rows
 
 
+@pytest.mark.parametrize("answer", [{}, {"testPassed": "false"}])
+def test_a_signature_without_a_clear_answer_is_refused(
+    module: Any, monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]
+) -> None:
+    group = {
+        "parameterSet": "SLH-DSA-SHA2-128s",
+        "preHash": "preHash",
+        "signatureInterface": "external",
+    }
+    with pytest.raises(ValueError, match="tcId=1 requires a boolean testPassed"):
+        module._hashed([{"group": group, "input": _ROW, "expected": answer}])
+
+
 def test_only_the_external_interface_is_taken(module: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     assert _rows(module, monkeypatch, external=False) == []
     (row,) = _rows(module, monkeypatch)

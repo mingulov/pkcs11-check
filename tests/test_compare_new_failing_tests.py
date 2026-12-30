@@ -203,3 +203,31 @@ def test_a_crash_that_moves_to_another_test_of_a_moved_file(
     assert result.exit_code == code, result.output
     name = f"{new.removeprefix('testcases/')}::test_b"
     assert json.loads(result.output).get("newly_crashing_tests", []) == ([name] if code else [])
+
+
+@pytest.mark.parametrize("outcome", ["failed", "crashed"])
+@pytest.mark.parametrize(("now", "code"), [("test_a", 0), ("test_b", 1)], ids=["same", "other"])
+@pytest.mark.parametrize("swapped", [False, True])
+def test_your_own_test_is_the_same_whichever_folder_pytest_started_in(
+    tmp_path: Path, outcome: str, now: str, code: int, swapped: bool
+) -> None:
+    """The file has the path that you gave, its tests a path from the root of pytest."""
+    file = "/build/job/tests/test_own.py"
+
+    def results(name: str, folder: str, failing: str) -> str:
+        test = {"nodeid": f"{folder}/test_own.py::{failing}", "outcome": outcome}
+        counts = {"passed": 1, outcome: 1}
+        unit = {"target": file, "status": outcome, "counts": counts, "tests": [test]}
+        path = tmp_path / name
+        path.write_text(
+            json.dumps({"summary": {"total": 2, **counts}, "units": [unit]}), encoding="utf-8"
+        )
+        return str(path)
+
+    folders = ["tests", "build/job/tests"]
+    before, after = reversed(folders) if swapped else folders
+    base, curr = results("base.json", before, "test_a"), results("curr.json", after, now)
+    result = PlainCliRunner().invoke(app, ["compare-results", base, curr, "--output", "json"])
+    assert result.exit_code == code, result.output
+    new = [f"{file}::{now}"] if code else None
+    assert json.loads(result.output).get("new_failing_tests") == new

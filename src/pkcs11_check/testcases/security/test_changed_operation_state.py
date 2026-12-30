@@ -75,6 +75,19 @@ def judge(output: str) -> None:
     """The verdict on the lines of the probe `changed_operation_state`."""
     if "UNSAVEABLE" in output.splitlines():
         pytest.skip("CKR_STATE_UNSAVEABLE: the module does not save the state of a digest")
+    for each in _lines(output, "UNCHANGED"):
+        actual, expected = each.split(":")
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label="the digest of an operation whose state was saved and restored",
+            operation="C_SetOperationState",
+            mechanism="CKM_SHA256",
+            expected=expected,
+            actual=actual,
+            summary="C_SetOperationState took the state that C_GetOperationState gave, and the "
+            "digest is wrong after it",
+        )
     after = _lines(output, "AFTER")
     if not after:
         fail_as("probe_incomplete", label=_LABEL, summary=f"{_LABEL}: the probe has no result")

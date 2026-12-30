@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.types_std import (
     _CK_ULONG_MAX,
     CKA_KEY_TYPE,
@@ -24,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -468,4 +470,19 @@ class TestDeriveKeySecretKeyValueLen:
         )
         # No module can give the impossible length.
         possible = output_value_len != _ULONG_MAX
-        _judge_target(result.stdout, context, "C_DeriveKey", "CKM_HKDF_DERIVE", allow_ok=possible)
+        rv = _judge_target(
+            result.stdout, context, "C_DeriveKey", "CKM_HKDF_DERIVE", allow_ok=possible
+        )
+        if rv == CKR_OK and "VALUE_LEN_VALUE:" in result.stdout:
+            length = _parse_prefixed_int(result.stdout, "VALUE_LEN_VALUE:")
+            if length != output_value_len:
+                fail_as(
+                    "wrong_result",
+                    kind="metadata",
+                    label=context,
+                    operation="C_DeriveKey",
+                    mechanism="CKM_HKDF_DERIVE",
+                    expected=f"{output_value_len} bytes",
+                    actual=f"{length} bytes",
+                    summary=f"{context}: CKR_OK, but the new key has {length} bytes",
+                )

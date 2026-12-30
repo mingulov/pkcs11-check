@@ -268,6 +268,7 @@ _STATE_IGNORED_ENV_KEYS = frozenset(
     {
         "PKCS11_CHECK_FRAMEWORK_VERSION",
         "PKCS11_CHECK_ATTEMPT_ID",
+        "P11TEST_RESUME",  # set for the second run only
         ISOLATION_ENV,
         RUN_ID_ENV,
         PIN_FOLDER_ENV,

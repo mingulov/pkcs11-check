@@ -297,6 +297,9 @@ Mechanism coverage may also include additive state buckets:
 the preferred fields for distinguishing registry-only visibility, selected but
 unreached mechanisms, clean operational refusals, capability skips, and
 crash/timeout outcomes; older `invoked*` fields remain for compatibility.
+`crashed_names` and `timeout_names` have the mechanisms that a crashed or timed-out test file
+needs, so the crash can be in a call without them. `rejected_cleanly_names` has each mechanism with
+at least one return other than `CKR_OK`, a device error or a buffer that is too small included.
 
 Mechanism `available` and `invoked` count **names**, not distinct IDs or
 operations. A single `0x1040` can surface as both `CKM_EC_KEY_PAIR_GEN`
@@ -662,9 +665,11 @@ JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
 - `verdict`: `regressions` iff the full comparator policy fires (code
   new-failures -- including skip->fail and newly-appearing failures -- lost
   previously-passing coverage, failure-count increase, crash/timeout-count
-  increase, more crashes or timeouts in the probes of failed tests, unknown statuses, new failing tests, failing tests that crash now, tests no longer passing), else
+  increase, more crashes and timeouts of tests and probes together, unknown statuses, new failing
+  tests, failing tests that crash now, tests no longer passing), else
   `no-regressions`. `no-regressions` does not mean that every test of the baseline still
-  has a result: see `missing_tests` and `lost`.
+  has a result: see `missing_tests` and `lost`. A test that crashed itself and now crashes in
+  its probe is no regression; `counts.child_crash` has the number for the probes alone.
 - `new_failing_tests`: present only when not empty. Tests that fail or crash now
   and did not in the baseline, in a file that both runs have, also when the file's
   status and counts did not change. A file whose baseline has a failure without a

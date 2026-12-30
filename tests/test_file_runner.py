@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -1783,6 +1784,28 @@ def test_isolation_policy_round_trip(tmp_path: Path) -> None:
     assert loaded == {"abc123": policy}
 
 
+def test_a_full_disk_keeps_the_old_isolation_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without it no later run with --isolation auto would start."""
+    policy_file = tmp_path / "policy.json"
+    old = BackendIsolationPolicy(fingerprint="abc123", promoted_files=["a.py"], crashed_tests=[])
+    save_isolation_policy(policy_file, {"abc123": old})
+    write = Path.write_text
+
+    def full(self: Path, data: str, *args: Any, **kwargs: Any) -> int:
+        write(self, data[:5], *args, **kwargs)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_text", full)
+    console = Console(file=StringIO(), width=200)
+    escalation_mod._promote_crashing_unit(policy_file, [], {}, "b.py", "file", "crashed", console)
+    monkeypatch.undo()
+    assert load_isolation_policy(policy_file) == {"abc123": old}
+    assert isinstance(console.file, StringIO)
+    assert "No space left on device" in console.file.getvalue()
+
+
 def test_units_remaining_for_resume_without_state_runs_everything() -> None:
     units = ["test_a.py", "test_b.py"]
 
@@ -3403,6 +3426,15 @@ def test_build_state_fingerprint_changes_when_unit_file_changes(tmp_path: Path) 
     second = build_state_fingerprint([str(unit)], ["--p11-module", "/tmp/module.so"], env)
 
     assert first != second
+
+
+@pytest.mark.parametrize(
+    "before", [{"P11TEST_PIN": "1"}, {"P11TEST_PIN": "1", "P11TEST_RESUME": "false"}]
+)
+def test_a_run_can_be_resumed_with_the_variable_too(before: dict[str, str]) -> None:
+    after = {"P11TEST_PIN": "1", "P11TEST_RESUME": "true"}
+    first, second = (build_state_fingerprint(["t.py"], [], env) for env in (before, after))
+    assert first == second
 
 
 def test_build_state_fingerprint_changes_when_module_changes(tmp_path: Path) -> None:

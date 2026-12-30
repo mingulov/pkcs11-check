@@ -982,6 +982,12 @@ def _main(argv: list[str] | None) -> int:
             summaries = {name: payload.get("summary") or {} for name, payload in payloads.items()}
             _write_index(provider_groups, correlation, out_dir, summaries=summaries)
             _write_universal(correlation, out_dir)
+        elif (out_dir / "_index.md").exists() and "_index" not in provider_groups:
+            print(
+                "pkcs11-check-report: warning: _index.md and _universal.md show an older "
+                "comparison; give the logs of all providers to write them again",
+                file=sys.stderr,
+            )
     except OSError as exc:
         print(
             f"pkcs11-check-report: error: cannot write to {str(out_dir)!r}: {exc}", file=sys.stderr

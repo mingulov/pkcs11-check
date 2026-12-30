@@ -149,3 +149,30 @@ def test_a_merge_does_not_write_while_another_run_does(tmp_path: Path, name: str
     assert _files(dest) == before
     _merge(second, dest, 0)
     assert _files(dest) != before
+
+
+def test_a_merge_keeps_the_mechanisms_of_files_that_did_not_run_to_their_end(
+    tmp_path: Path,
+) -> None:
+    """The run writes them only into its results: the log has no record of a skipped file."""
+    source, dest, again = (tmp_path / name for name in ("source", "dest", "again"))
+    _shard(source, "CKM_SHA256")
+    names = {
+        "skipped_by_capability_names": ["CKM_AES_XTS"],
+        "crashed_names": ["CKM_HKDF_DERIVE"],
+        "timeout_names": ["CKM_ML_DSA"],
+    }
+    results = json.loads((source / "results.json").read_text(encoding="utf-8"))
+    listed = _coverage_report(["C_Digest"], ["CKM_SHA256"], 1, ["CKM_SHA256"])
+    del listed["$report_type"]
+    listed["mechanism_coverage"].update(names)
+    results["coverage"] = listed
+    (source / "results.json").write_text(json.dumps(results), encoding="utf-8")
+    _merge(source, dest, 0)
+    _merge(dest, again, 0)
+    for folder in (dest, again):
+        for name in ("results.json", "coverage.json"):
+            saved = json.loads((folder / name).read_text(encoding="utf-8"))
+            found = saved.get("coverage", saved)["mechanism_coverage"]
+            assert {key: found[key] for key in names} == names, (folder.name, name)
+        assert _compare(source / "results.json", folder / "results.json") == 0

@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from pkcs11_check.core.characterization.differences import KINDS, NO_ANSWER, NOT_ATTEMPTED
+from pkcs11_check.core.characterization.mechanisms import local_id
 from pkcs11_check.raw.rv import ckr_name
 
 _TITLES = {
@@ -137,7 +138,9 @@ def _mechanisms(rows: list[dict[str, Any]]) -> Iterator[str]:
         yield from _wrapped(names)
     for row in rows:
         if "details" in row:
-            yield f"  {row['name']}"
+            local = local_id(row["id"])
+            note = ", not a standard number: it can be another operation in each module"
+            yield f"  {row['name']}{note if local else ''}"
             for label, info in row["details"].items():
                 known = info["flag_names"] is not None  # C_GetMechanismInfo can fail.
                 flags = (" ".join(info["flag_names"]) or "none") if known else "unknown"
@@ -159,6 +162,9 @@ def difference_lines(data: dict[str, Any]) -> Iterator[str]:
             f"The report {label} is not complete: a test process ended early, or the file is cut "
             "off. What is missing there cannot show a difference."
         )
+    if len(data["without_mechanisms"]) < len(data["modules"]):
+        for label in data["without_mechanisms"]:
+            yield f"The report {label} has no list of mechanisms."
     yield (
         f"{cases['same'] + len(different)} cases in all reports: "
         f"{cases['same']} same, {len(different)} different."

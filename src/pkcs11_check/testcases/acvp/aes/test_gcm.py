@@ -29,7 +29,11 @@ from pkcs11_check.testcases._operability import (
     probe_operability,
     refused_control,
 )
-from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_acvp_vectors
+from pkcs11_check.testcases.acvp.acvp_loader import (
+    decryption_must_work,
+    load_acvp_vectors,
+    require_acvp_vectors,
+)
 from pkcs11_check.testcases.acvp.aes.base import (
     CKM_AES_GCM_SIV,
     _import_aes_key,
@@ -186,10 +190,7 @@ def _gcm_siv_operability(rs: Any) -> OperabilityResult:
             try:
                 key = _import_aes_key(rs, canonical["key"], decrypt=True)
             except CkrAssertionError as exc:
-                return OperabilityResult(
-                    Operability.NOT_OPERATIONAL,
-                    f"canonical AES-GCM-SIV key import rejected: {exc}",
-                )
+                return refused_control(exc, "canonical AES-GCM-SIV key import")
             try:
                 plaintext = decrypt_single(
                     rs.raw,
@@ -523,7 +524,7 @@ def _load_xpn_vectors() -> tuple[
                 "tag": bytes.fromhex(inp.get("tag", "")),
                 "aad": bytes.fromhex(inp.get("aad", "")) if inp.get("aad") else b"",
                 "pt_expected": bytes.fromhex(exp.get("pt", "")) if exp.get("pt") else b"",
-                "test_passed": exp.get("testPassed", True),
+                "test_passed": decryption_must_work("ACVP-AES-XPN-1.0", tc_id, exp),
                 "tag_len_bits": group.get("tagLen", 128),
             }
             decrypt_vecs.append((f"AES-XPN-dec-tc{tc_id}", merged))

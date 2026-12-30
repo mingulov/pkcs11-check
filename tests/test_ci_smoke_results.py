@@ -133,6 +133,20 @@ def test_one_passing_owner_cannot_prove_two_passes(tmp_path: Path) -> None:
     assert "1 passed" in check_smoke(_write(tmp_path, _summary(), rows))
 
 
+@pytest.mark.parametrize(("run_of_the_log", "refused"), [("a" * 32, False), ("b" * 32, True)])
+def test_the_calls_must_be_of_the_same_run(
+    tmp_path: Path, run_of_the_log: str, refused: bool
+) -> None:
+    provenance = {"$report_type": "ProvenanceReport", "run_ids": [run_of_the_log]}
+    path = _write(tmp_path, rows=(provenance, PASS))
+    path.write_text(json.dumps({"run_ids": ["a" * 32], "summary": _summary()}), encoding="utf-8")
+    if refused:
+        with pytest.raises(ValueError, match="different runs"):
+            check_smoke(path)
+    else:
+        check_smoke(path)
+
+
 def test_clean_retries_and_not_applicable_cases_are_not_errors(tmp_path: Path) -> None:
     # A setup skip can precede a successful retry. Another ID may have an
     # expected deviation, and a static skip need not have a report at all.
