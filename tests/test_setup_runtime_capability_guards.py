@@ -1862,7 +1862,7 @@ def test_the_local_flag_is_judged_once_for_each_generator(
         has_mechanism=lambda _name: generator != "not listed",
         has_mechanism_flag=lambda _name, _flag: generator == "with its flag",
     )
-    monkeypatch.setattr(module, "gen_keypair_for_mech", lambda *_: (1, 2))
+    monkeypatch.setattr(module, "gen_keypair_for_mech", lambda *_, **__: (1, 2))
     monkeypatch.setattr(module, "destroy_quietly", lambda *_: None)
     monkeypatch.setattr(module, "read_attributes", lambda *_: {types_std.CKA_LOCAL: False})
     if generator == "with its flag":
