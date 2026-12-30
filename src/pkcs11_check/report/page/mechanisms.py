@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from pkcs11_check.raw.draft_names import DRAFT_MECHANISMS
+from pkcs11_check.raw.draft33 import DRAFT_MECHANISMS
 from pkcs11_check.report.page.causes import facts_of
 from pkcs11_check.report.page.facts import Mechanism, flag_text, number_of, origin
 from pkcs11_check.report.page.measured import OPERATIONS

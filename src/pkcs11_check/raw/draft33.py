@@ -1,0 +1,79 @@
+"""Numbers of the draft of PKCS #11 3.3, which is not published yet.
+
+They stand apart from the published standard (`types_std`), because a draft can change and a
+module can use one of these numbers for something else. `USES` says what the draft does with a
+mechanism; a module that announces another use means another mechanism.
+"""
+
+from __future__ import annotations
+
+from pkcs11_check.raw.types_std import (
+    CKF_DECAPSULATE,
+    CKF_DECRYPT,
+    CKF_DERIVE,
+    CKF_DIGEST,
+    CKF_ENCAPSULATE,
+    CKF_ENCRYPT,
+    CKF_GENERATE,
+    CKF_GENERATE_KEY_PAIR,
+    CKF_SIGN,
+    CKF_SIGN_RECOVER,
+    CKF_UNWRAP,
+    CKF_VERIFY,
+    CKF_VERIFY_RECOVER,
+    CKF_WRAP,
+    CKK,
+    CKM,
+)
+
+#: The state of 18 November 2026 in the OASIS repository of the standard.
+SOURCE = "https://github.com/oasis-tcs/pkcs11/tree/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6"
+
+CKK_KMAC = CKK(0x4E, "CKK_KMAC")
+
+CKM_KMAC128 = CKM(0x1E, "CKM_KMAC128")
+CKM_KMAC256 = CKM(0x22, "CKM_KMAC256")
+CKM_SHAKE_128 = CKM(0x2F, "CKM_SHAKE_128")
+CKM_SHAKE_256 = CKM(0x35, "CKM_SHAKE_256")
+
+_MAC = CKF_SIGN | CKF_VERIFY
+_PAIR = CKF_GENERATE_KEY_PAIR
+_KEM = CKF_ENCAPSULATE | CKF_DECAPSULATE
+
+#: Each mechanism of the draft with the flags of `CK_MECHANISM_INFO` that it can have. There is
+#: no flag for the functions with an output of any length, so the ones for a digest stand for it.
+USES: dict[CKM, int] = {
+    CKM_KMAC128: _MAC | CKF_DIGEST,
+    CKM_KMAC256: _MAC | CKF_DIGEST,
+    CKM_SHAKE_128: CKF_DIGEST,
+    CKM_SHAKE_256: CKF_DIGEST,
+    CKM(0x54, "CKM_IKE2_PRF_MULTI_KEY_DERIVE"): CKF_DERIVE,
+    CKM(0x55, "CKM_IKE2_PRF_RESUME_DERIVE"): CKF_DERIVE,
+    CKM(0x403B, "CKM_ML_DSA_EXTERNAL_MU_GEN"): CKF_DIGEST,
+    CKM(0x403C, "CKM_ML_DSA_EXTERNAL_MU"): _MAC,
+    CKM(0x403D, "CKM_COMP_SIG_KEY_PAIR_GEN"): _PAIR,
+    CKM(0x403E, "CKM_COMP_SIG"): _MAC,
+    CKM(0x403F, "CKM_COMP_SIG_EXTERNAL_HASH"): _MAC,
+    CKM(0x4040, "CKM_COMP_KEM_KEY_PAIR_GEN"): _PAIR,
+    CKM(0x4041, "CKM_COMP_KEM"): _KEM,
+    CKM(0x4042, "CKM_FRODOKEM_KEY_PAIR_GEN"): _PAIR,
+    CKM(0x4043, "CKM_FRODOKEM"): _KEM,
+}
+#: The same mechanisms by number, for reports.
+DRAFT_MECHANISMS: dict[int, str] = {int(mechanism): str(mechanism) for mechanism in USES}
+
+#: All flags that name a use of a mechanism.
+_ANY_USE = (
+    *(CKF_ENCRYPT, CKF_DECRYPT, CKF_DIGEST, CKF_SIGN, CKF_SIGN_RECOVER, CKF_VERIFY),
+    *(CKF_VERIFY_RECOVER, CKF_GENERATE, CKF_GENERATE_KEY_PAIR, CKF_WRAP, CKF_UNWRAP),
+    *(CKF_DERIVE, CKF_ENCAPSULATE, CKF_DECAPSULATE),
+)
+
+#: The first number that a vendor may use as it likes.
+VENDOR_DEFINED = 0x80000000
+
+
+def other_use(mechanism: CKM, flags: int) -> str | None:
+    """The announced uses that *mechanism* cannot have in the draft, or None if all fit."""
+    foreign = [str(flag) for flag in _ANY_USE if flags & flag and not USES[mechanism] & flag]
+    return ", ".join(foreign) or None

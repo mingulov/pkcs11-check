@@ -17,19 +17,17 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.pack import mech_kmac, mech_simple
+from pkcs11_check.raw.draft33 import CKM_KMAC128, CKM_KMAC256, CKM_SHAKE_128, CKM_SHAKE_256
+from pkcs11_check.raw.pack import mech_kmac
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
-    import_secret_key,
     sign_single,
-    to_ubyte_buf,
     verify_single,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
-    CK_BYTE,
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -41,6 +39,7 @@ from pkcs11_check.raw.types_std import (
     CKA_UNWRAP,
     CKA_VERIFY,
     CKA_WRAP,
+    CKF_SIGN,
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKM,
@@ -51,26 +50,10 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA512_256,
     CKO_SECRET_KEY,
     CKP_ML_DSA_65,
-    CKR_ARGUMENTS_BAD,
-    CKR_DEVICE_ERROR,
-    CKR_DEVICE_MEMORY,
-    CKR_DEVICE_REMOVED,
-    CKR_FUNCTION_CANCELED,
-    CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
-    CKR_HOST_MEMORY,
-    CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
-    CKR_OK,
-    CKR_OPERATION_ACTIVE,
-    CKR_OPERATION_NOT_INITIALIZED,
-    CKR_PENDING,
-    CKR_SESSION_CLOSED,
-    CKR_SESSION_HANDLE_INVALID,
-    CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._draft import draft_mechanism_or_skip
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._keccak import kmac
 from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
@@ -80,207 +63,74 @@ from pkcs11_check.testcases._local_verify import (
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases._usable_sizes import ML_DSA, gen_aes_key, key_size
 from pkcs11_check.testcases._wrap_keys import check_same_key
+from pkcs11_check.testcases._xof import Xof
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
-    require_mechanism_or_skip,
-    resolve_mechanism_or_skip,
+    assert_correct,
+    import_secret_key_negotiated,
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
 )
 
 pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
-_CKM_SHAKE_128 = CKM(0x00000418, "CKM_SHAKE_128")
-_CKM_SHAKE_256 = CKM(0x00000419, "CKM_SHAKE_256")
-
 
 @dataclass(frozen=True)
 class _ShakeXofCase:
-    name: str
     mechanism: CKM
-    reference_factory: Callable[[bytes], Any]
+    software: Callable[[bytes], Any]
     single_output_len: int
     extract_len: int
     final_len: int
 
-    @property
-    def mechanism_label(self) -> str:
-        return f"CKM_{self.name}"
-
-    def reference(self, data: bytes, output_len: int) -> bytes:
-        return bytes(self.reference_factory(data).digest(output_len))
-
 
 _SHAKE_XOF_CASES = (
-    _ShakeXofCase("SHAKE_128", _CKM_SHAKE_128, hashlib.shake_128, 32, 13, 19),
-    _ShakeXofCase("SHAKE_256", _CKM_SHAKE_256, hashlib.shake_256, 64, 23, 41),
+    pytest.param(_ShakeXofCase(CKM_SHAKE_128, hashlib.shake_128, 32, 13, 19), id="SHAKE_128"),
+    pytest.param(_ShakeXofCase(CKM_SHAKE_256, hashlib.shake_256, 64, 23, 41), id="SHAKE_256"),
 )
-_SHAKE_XOF_CASE_BY_NAME = {case.name: case for case in _SHAKE_XOF_CASES}
-
-_XOF_RUNTIME_REJECT_RVS = (
-    CKR_ARGUMENTS_BAD,
-    CKR_DEVICE_ERROR,
-    CKR_DEVICE_MEMORY,
-    CKR_DEVICE_REMOVED,
-    CKR_FUNCTION_CANCELED,
-    CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
-    CKR_HOST_MEMORY,
-    CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
-    CKR_OPERATION_ACTIVE,
-    CKR_OPERATION_NOT_INITIALIZED,
-    CKR_PENDING,
-    CKR_SESSION_CLOSED,
-    CKR_SESSION_HANDLE_INVALID,
-    CKR_USER_NOT_LOGGED_IN,
-)
-
-
-def _require_xof_support(rs: Any, case: _ShakeXofCase, function_names: tuple[str, ...]) -> None:
-    if not rs.has_mechanism(case.name):
-        pytest.skip(f"{case.mechanism_label} not supported")
-    for function_name in function_names:
-        if not hasattr(rs.raw, function_name):
-            pytest.skip(f"{function_name} not available in this raw binding")
-
-
-def _expect_xof_ok(rv: int, case: _ShakeXofCase, operation: str) -> None:
-    try:
-        expect_rv(rv, CKR_OK, context=f"{case.mechanism_label} {operation}")
-    except CkrAssertionError as exc:
-        xfail_if_known_ckr(
-            exc,
-            _XOF_RUNTIME_REJECT_RVS,
-            f"{case.mechanism_label} {operation} not operational",
-        )
-
-
-def _shake_xof_single_shot_matches_reference(
-    rs: Any,
-    case: _ShakeXofCase,
-    data: bytes,
-    output_len: int,
-) -> None:
-    mech = mech_simple(resolve_mechanism_or_skip(case.name))
-    _expect_xof_ok(
-        rs.raw.C_DigestXofInit(rs.sh, mech.byref()),
-        case,
-        "XOF init",
-    )
-
-    data_buf = to_ubyte_buf(data)
-    output = (CK_BYTE * output_len)()
-    _expect_xof_ok(
-        rs.raw.C_DigestXof(rs.sh, data_buf, len(data), output, output_len),
-        case,
-        "XOF single-shot",
-    )
-
-    actual = bytes(output)
-    expected = case.reference(data, output_len)
-    assert actual == expected, f"{case.mechanism_label} XOF single-shot mismatch"
-
-
-def _shake_xof_multipart_matches_reference(
-    rs: Any,
-    case: _ShakeXofCase,
-    data_parts: tuple[bytes, ...],
-    *,
-    extract_len: int,
-    final_len: int,
-) -> None:
-    mech = mech_simple(resolve_mechanism_or_skip(case.name))
-    _expect_xof_ok(
-        rs.raw.C_DigestXofInit(rs.sh, mech.byref()),
-        case,
-        "XOF init",
-    )
-
-    for part in data_parts:
-        part_buf = to_ubyte_buf(part)
-        _expect_xof_ok(
-            rs.raw.C_DigestXofUpdate(rs.sh, part_buf, len(part)),
-            case,
-            "XOF update",
-        )
-
-    extract_output = (CK_BYTE * extract_len)()
-    _expect_xof_ok(
-        rs.raw.C_DigestXofExtract(rs.sh, extract_output, extract_len),
-        case,
-        "XOF extract",
-    )
-
-    final_output = (CK_BYTE * final_len)()
-    _expect_xof_ok(
-        rs.raw.C_DigestXofFinal(rs.sh, final_output, final_len),
-        case,
-        "XOF final",
-    )
-
-    actual = bytes(extract_output) + bytes(final_output)
-    expected = case.reference(b"".join(data_parts), extract_len + final_len)
-    assert actual == expected, f"{case.mechanism_label} XOF multipart mismatch"
 
 
 class TestSHAKEDigest:
-    """CKM_SHAKE_128 and CKM_SHAKE_256 XOF digest via C_DigestXof functions.
+    """CKM_SHAKE_128 and CKM_SHAKE_256 with the C_DigestXof functions (draft of PKCS#11 3.3).
 
-    SHAKE is an extendable-output function. The tests verify both the
-    single-shot path (C_DigestXof) and multipart absorb/squeeze path
-    (C_DigestXofUpdate/C_DigestXofExtract/C_DigestXofFinal) against Python's
-    hashlib SHAKE implementations.
+    In one call and in parts, compared with hashlib. The rules for the calls are in
+    ``test_xof_digest.py``.
     """
 
     @pytest.mark.needs_function("C_DigestXofInit")
     @pytest.mark.needs_function("C_DigestXof")
-    @pytest.mark.parametrize("case", _SHAKE_XOF_CASES, ids=lambda case: case.name)
-    def test_single_shot_matches_hashlib(
-        self,
-        p11_raw_session: Any,
-        case: _ShakeXofCase,
-    ) -> None:
+    @pytest.mark.parametrize("case", _SHAKE_XOF_CASES)
+    def test_single_shot_matches_hashlib(self, p11_raw_session: Any, case: _ShakeXofCase) -> None:
         rs = p11_raw_session
-        _require_xof_support(rs, case, ("C_DigestXofInit", "C_DigestXof"))
-
-        _shake_xof_single_shot_matches_reference(
-            rs,
-            case,
-            b"pkcs11-check SHAKE XOF single-shot KAT",
-            case.single_output_len,
+        mechanism = draft_mechanism_or_skip(rs, case.mechanism)
+        data = b"pkcs11-check SHAKE XOF single-shot KAT"
+        output = Xof(rs, mechanism).one_call(data, case.single_output_len)
+        assert_correct(
+            actual=output,
+            expected=case.software(data).digest(case.single_output_len),
+            label=f"{mechanism}: output in one call",
+            operation="C_DigestXof",
+            mechanism=str(mechanism),
         )
 
     @pytest.mark.needs_function("C_DigestXofInit")
     @pytest.mark.needs_function("C_DigestXofUpdate")
     @pytest.mark.needs_function("C_DigestXofExtract")
     @pytest.mark.needs_function("C_DigestXofFinal")
-    @pytest.mark.parametrize("case", _SHAKE_XOF_CASES, ids=lambda case: case.name)
-    def test_multipart_matches_hashlib(
-        self,
-        p11_raw_session: Any,
-        case: _ShakeXofCase,
-    ) -> None:
+    @pytest.mark.parametrize("case", _SHAKE_XOF_CASES)
+    def test_multipart_matches_hashlib(self, p11_raw_session: Any, case: _ShakeXofCase) -> None:
         rs = p11_raw_session
-        _require_xof_support(
-            rs,
-            case,
-            (
-                "C_DigestXofInit",
-                "C_DigestXofUpdate",
-                "C_DigestXofExtract",
-                "C_DigestXofFinal",
-            ),
-        )
-
-        _shake_xof_multipart_matches_reference(
-            rs,
-            case,
-            (b"pkcs11-check ", b"SHAKE XOF ", b"multipart KAT"),
-            extract_len=case.extract_len,
-            final_len=case.final_len,
+        mechanism = draft_mechanism_or_skip(rs, case.mechanism)
+        parts = (b"pkcs11-check ", b"SHAKE XOF ", b"multipart KAT")
+        xof = Xof(rs, mechanism).feed(*parts)
+        output = xof.extract(case.extract_len) + xof.final(case.final_len)
+        assert_correct(
+            actual=output,
+            expected=case.software(b"".join(parts)).digest(case.extract_len + case.final_len),
+            label=f"{mechanism}: output in parts",
+            operation="C_DigestXofFinal",
+            mechanism=str(mechanism),
         )
 
 
@@ -462,155 +312,59 @@ class TestAESKeyWrapKWP:
 
 
 class TestKMAC:
-    """CKM_KMAC_128 / CKM_KMAC_256 -- Keccak MAC (vendor range, NIST SP 800-185).
+    """KMAC128 and KMAC256 make a MAC and verify it (NIST SP 800-185).
 
-    KMAC mechanisms require CK_KMAC_PARAMS with a key handle, output length,
-    and optional customization string. These are XOF-capable: output can be
-    any length when ulMacLength is 0.
-
-    Most current modules do not yet support KMAC. Tests skip cleanly.
-    KMAC has no OASIS-assigned code point (framework issue #22); these tests
-    run only against modules exposing vendor-range KMAC, with the module's code
-    points supplied via ``--p11-vendor-mechanism KMAC_128=0x...``.
+    Each with its full and with a shorter length. More is in ``test_kmac.py``.
     """
 
-    def _mechanism_or_skip(self, name: str) -> CKM:
-        return resolve_mechanism_or_skip(name)
-
-    def _run_roundtrip(self, rs: Any, name: str, mac_len: int) -> None:
-        require_mechanism_or_skip(rs, name)
-        mechanism = self._mechanism_or_skip(name)
-        key = 0
+    def _run_roundtrip(self, rs: Any, mechanism: CKM, own_name: str, mac_len: int) -> None:
+        offered = draft_mechanism_or_skip(rs, mechanism, own_name, use=CKF_SIGN)
+        name = str(offered)
+        attrs = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
+        value, custom = bytes(range(32)), b"pkcs11-check"
+        data = b"pkcs11-check KMAC parameterized signing"
+        key = import_secret_key_negotiated(
+            rs, CKK_GENERIC_SECRET, value, attrs=attrs, purpose="KMAC key"
+        )
+        param = mech_kmac(offered, key_handle=key, mac_len=mac_len, customization=custom)
+        call = (rs.raw, rs.sh, key, offered)
         try:
-            try:
-                key = import_secret_key(
-                    rs.raw,
-                    rs.sh,
-                    CKK_GENERIC_SECRET,
-                    bytes(range(32)),
-                    {
-                        CKA_SIGN: True,
-                        CKA_VERIFY: True,
-                        CKA_TOKEN: False,
-                    },
-                )
-            except CkrAssertionError as exc:
-                xfail_if_known_ckr(
-                    exc,
-                    CIPHER_OP_RUNTIME_REJECT_RVS,
-                    f"CKM_{name} KMAC key import not operational",
-                )
-
-            data = b"pkcs11-check KMAC parameterized signing"
-            customization = b"pkcs11-check"
-            try:
-                signature = sign_single(
-                    rs.raw,
-                    rs.sh,
-                    key,
-                    mechanism,
-                    data,
-                    mech_param=mech_kmac(
-                        mechanism,
-                        key_handle=key,
-                        mac_len=mac_len,
-                        customization=customization,
-                    ),
-                    output_size_hint=mac_len,
-                )
-            except CkrAssertionError as exc:
-                xfail_if_known_ckr(
-                    exc,
-                    CIPHER_OP_RUNTIME_REJECT_RVS,
-                    f"CKM_{name} KMAC sign not operational",
-                )
-
-            assert len(signature) == mac_len, f"CKM_{name} returned wrong KMAC length"
-
-            try:
-                require_verified(
-                    verify_single(
-                        rs.raw,
-                        rs.sh,
-                        key,
-                        mechanism,
-                        data,
-                        signature,
-                        mech_param=mech_kmac(
-                            mechanism,
-                            key_handle=key,
-                            mac_len=mac_len,
-                            customization=customization,
-                        ),
-                    ),
-                    mechanism=mechanism,
-                )
-
-                tampered = signature[:-1] + bytes([signature[-1] ^ 0x01])
-                with vendor_code_xfails("a changed KMAC", mechanism=f"CKM_{name}"):
-                    require_rejected(
-                        verify_single(
-                            rs.raw,
-                            rs.sh,
-                            key,
-                            mechanism,
-                            data,
-                            tampered,
-                            mech_param=mech_kmac(
-                                mechanism,
-                                key_handle=key,
-                                mac_len=mac_len,
-                                customization=customization,
-                            ),
-                        ),
-                        what="a changed KMAC",
-                        mechanism=f"CKM_{name}",
-                    )
-
-                tampered_data = data + b"!"
-                with vendor_code_xfails("a KMAC over changed data", mechanism=f"CKM_{name}"):
-                    require_rejected(
-                        verify_single(
-                            rs.raw,
-                            rs.sh,
-                            key,
-                            mechanism,
-                            tampered_data,
-                            signature,
-                            mech_param=mech_kmac(
-                                mechanism,
-                                key_handle=key,
-                                mac_len=mac_len,
-                                customization=customization,
-                            ),
-                        ),
-                        what="a KMAC over changed data",
-                        mechanism=f"CKM_{name}",
-                    )
-            except CkrAssertionError as exc:
-                xfail_if_known_ckr(
-                    exc,
-                    CIPHER_OP_RUNTIME_REJECT_RVS,
-                    f"CKM_{name} KMAC verify not operational",
-                )
+            mac = sign_single(*call, data, mech_param=param, output_size_hint=mac_len)
+            strength = 128 if mechanism is CKM_KMAC128 else 256
+            assert_correct(
+                actual=mac,
+                expected=kmac(strength, value, data, mac_len, custom),
+                label=f"{name}: MAC of {mac_len} bytes",
+                operation="C_Sign",
+                mechanism=name,
+            )
+            verified = verify_single(*call, data, mac, mech_param=param)
+            require_verified(verified, mechanism=offered)
+            changed = mac[:-1] + bytes([mac[-1] ^ 0x01])
+            for what, text, value_of_mac in (
+                ("a changed KMAC", data, changed),
+                ("a KMAC over changed data", data + b"!", mac),
+            ):
+                with vendor_code_xfails(what, mechanism=name):
+                    taken = verify_single(*call, text, value_of_mac, mech_param=param)
+                require_rejected(taken, what=what, mechanism=name)
+        except CkrAssertionError as exc:
+            xfail_if_known_ckr(exc, CIPHER_OP_RUNTIME_REJECT_RVS, f"{name} is not operational")
+            raise
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
     def test_kmac_128_sign_roundtrip(self, p11_raw_session: Any) -> None:
-        rs = p11_raw_session
-        self._run_roundtrip(rs, "KMAC_128", 32)
+        self._run_roundtrip(p11_raw_session, CKM_KMAC128, "KMAC_128", 32)
 
     def test_kmac_256_sign_roundtrip(self, p11_raw_session: Any) -> None:
-        rs = p11_raw_session
-        self._run_roundtrip(rs, "KMAC_256", 64)
+        self._run_roundtrip(p11_raw_session, CKM_KMAC256, "KMAC_256", 64)
 
     def test_kmac_128_short_output_roundtrip(self, p11_raw_session: Any) -> None:
-        rs = p11_raw_session
-        self._run_roundtrip(rs, "KMAC_128", 16)
+        self._run_roundtrip(p11_raw_session, CKM_KMAC128, "KMAC_128", 16)
 
     def test_kmac_256_short_output_roundtrip(self, p11_raw_session: Any) -> None:
-        rs = p11_raw_session
-        self._run_roundtrip(rs, "KMAC_256", 32)
+        self._run_roundtrip(p11_raw_session, CKM_KMAC256, "KMAC_256", 32)
 
 
 _EXTERNAL_MU_SAMPLE = bytes(range(64))
@@ -722,8 +476,7 @@ class TestMLDSAExternalMU:
 
     def test_external_mu_sign_verify_with_dummy_mu(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
-        if not rs.has_mechanism("ML_DSA_EXTERNAL_MU"):
-            pytest.skip("CKM_ML_DSA_EXTERNAL_MU not supported")
+        draft_mechanism_or_skip(rs, CKM_ML_DSA_EXTERNAL_MU, use=CKF_SIGN)
         if not rs.has_mechanism("ML_DSA_KEY_PAIR_GEN"):
             pytest.skip("CKM_ML_DSA_KEY_PAIR_GEN not supported for EXTERNAL_MU test")
 
