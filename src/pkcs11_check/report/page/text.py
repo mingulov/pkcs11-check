@@ -17,7 +17,7 @@ _FOLDERS = (
     re.compile(r"(?:\b[A-Za-z]:|\\\\[^\\/:*?\"<>|\s]+)[\\/]+(?:[^\\/:*?\"'<>|]+[\\/]+)*"),
     # Below the folder of a person or of a disk. Only here a folder may have a space, or words
     # would be lost.
-    re.compile(r"(?<![\w/.-])(?:file://)?/(?:home|Users|media|mnt|Volumes)/(?:[^/:'\"<>|]+/)*"),
+    re.compile(r"(?<![\w/.-])(?:file://)?/(?:home|Users|media|mnt|Volumes)/(?:[^/:'\"<>|]+/)+"),
     re.compile(r"(?<![\w/.-])(?:file://)?/(?:[\w.+@~-]+/){2,}(?=[\w.+-])"),
 )
 # The folder of a person alone: its name is the one of the person.
@@ -40,10 +40,10 @@ def plain(text: object) -> str:
 
 def said(text: object) -> str:
     """The words of a finding, without folders and without long values."""
-    line = _HOME.sub("…", sanitize_line(str(text)))
+    line = sanitize_line(str(text))
     for folders in _FOLDERS:
         line = folders.sub("", line)
-    return plain(line)
+    return plain(_HOME.sub("…", line))
 
 
 def code(text: object) -> str:
