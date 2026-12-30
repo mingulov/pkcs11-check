@@ -552,3 +552,36 @@ def test_a_listed_test_whose_process_crashed_is_not_expected(tmp_path: Path) -> 
     rows = _process("testcases/test_sum.py", _rows()[:3])
     result = _review(tmp_path, rows, xfailed=0, crashed=1, total=1)
     assert (result["status"], result["cases"][0]["decision"]) == ("reviewed", "ambiguous")
+
+
+def _value_case(actual: object, expected: object, **more: Any) -> dict[str, Any]:
+    classification.clear()
+    try:
+        classification.record_as("wrong_result", kind="crypto", actual=actual, **more)
+        classification.get_records()[-1].expected_ckr = classification._ckr_names(expected)
+        (record,) = classification.serialize(classification.get_records())
+    finally:
+        classification.clear()
+    return record
+
+
+@pytest.mark.parametrize("shown", [bytes, repr])
+def test_a_value_that_is_new_in_each_run_is_compared_by_its_length(shown: Any) -> None:
+    """A round trip with a new key: the wrong plaintext is another one in each run."""
+    first = _value_case(shown(b"\xa1" * 16), shown(b"\x07" * 16))
+    later = _value_case(shown(b"'\"" * 8), shown(b"\x99" * 16))
+    longer = _value_case(shown(b"\xa1" * 24), shown(b"\x07" * 16))
+    entry = {key: first[key] for key in gaps._FIELDS if first.get(key)}
+    assert first["actual_ckr"] != later["actual_ckr"]
+    assert gaps._matches(first, entry) and gaps._matches(later, entry)
+    assert not gaps._matches(longer, entry)
+    code = _value_case(1, shown(b"\x07" * 16))
+    assert not gaps._matches(code, entry)
+
+
+def test_a_known_answer_and_a_short_value_are_compared_exactly() -> None:
+    for where, size in (({"source": "vectors:a", "vector_id": "tcId=1"}, 16), ({}, 7)):
+        first = _value_case(b"\xa1" * size, b"\x07" * size, **where)
+        later = _value_case(b"\xa2" * size, b"\x07" * size, **where)
+        entry = {key: first[key] for key in gaps._FIELDS if first.get(key)}
+        assert gaps._matches(first, entry) and not gaps._matches(later, entry)

@@ -413,7 +413,7 @@ def parse_raw_dss_or_classify(
             operation=operation,
             mechanism=mechanism,
             expected=f"{expected_len}-byte raw r||s with 0 < r,s < order",
-            actual=f"{len(sig)}-byte DER signature with out-of-range scalar(s)",
+            actual="a DER signature with out-of-range scalar(s)",
             summary=(
                 f"{label}: DER-shaped DSS signature carries an out-of-range scalar "
                 f"(r in range: {0 < r < order}, s in range: {0 < s < order}); "
@@ -436,7 +436,7 @@ def parse_raw_dss_or_classify(
         operation=operation,
         mechanism=mechanism,
         expected=f"{expected_len}-byte raw r||s",
-        actual=f"{len(sig)}-byte DER signature",
+        actual="a DER signature",
         summary=(
             f"{label}: token returned a well-formed DER signature where PKCS#11 "
             f"requires raw r||s encoding ({len(sig)} bytes); "

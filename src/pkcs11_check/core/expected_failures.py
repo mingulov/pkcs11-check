@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import re
 import tomllib
 from collections import Counter
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -199,6 +202,29 @@ def _same(recorded: Any, expected: Any) -> bool:
     return bool(recorded == expected)
 
 
+_HEX_VALUE = re.compile(r"(?:[0-9a-f]{2}){8,}")
+
+
+def _by_length(shown: Any) -> Any:
+    """What of a compared value can be the same in the next run: only its length.
+
+    A round trip with a new key gives other bytes each time. The report shows them as hex digits
+    or as a Python literal. Anything else, such as a return code, stays as it is.
+    """
+    if isinstance(shown, list):
+        return [_by_length(each) for each in shown]
+    if not isinstance(shown, str):
+        return shown
+    if _HEX_VALUE.fullmatch(shown):
+        return len(shown) // 2
+    if shown[:2] in ("b'", 'b"'):
+        with suppress(ValueError, SyntaxError):
+            value = ast.literal_eval(shown)
+            if isinstance(value, bytes) and len(value) >= 8:
+                return len(value)
+    return shown
+
+
 def _findings(classes: list[Any]) -> list[Any]:
     """The records that are findings. A permitted refusal is none (`sanctioned_refusal`)."""
     return [row for row in classes if not isinstance(row, dict) or row.get("outcome") != "pass"]
@@ -227,10 +253,16 @@ def _in_words(row: Any) -> str:
 
 
 def _matches(row: Any, case: dict[str, Any]) -> bool:
+    if not isinstance(row, dict):
+        return False
     verdict, severity = derive_verdict(case["reason"], case.get("kind"))
+    if row.get("source") is None and row.get("vector_id") is None:  # no known answer
+        row, case = (
+            {**each, **{key: _by_length(each.get(key)) for key in ("actual_ckr", "expected_ckr")}}
+            for each in (row, case)
+        )
     return (
-        isinstance(row, dict)
-        and type(row.get("schema")) is int
+        type(row.get("schema")) is int
         and row["schema"] == 1
         and row.get("outcome") == verdict
         and row.get("severity") == severity
