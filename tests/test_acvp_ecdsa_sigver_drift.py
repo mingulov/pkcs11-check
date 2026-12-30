@@ -118,14 +118,15 @@ def test_present_corpus_missing_planned_positive_raises(
         ecdsa_leaf._load_ecdsa_sigver_vectors()
 
 
-def test_vanished_marker_is_not_accepted_as_positive(
-    ecdsa_leaf: ModuleType, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("answer", [{}, {"testPassed": "false"}])
+@pytest.mark.parametrize("extra", [False, True])
+def test_a_row_without_a_clear_answer_is_never_taken_as_valid(
+    ecdsa_leaf: ModuleType, monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any], extra: bool
 ) -> None:
-    """Tier-2 R1/F2: omission must not ride the legacy default to True."""
-    corpus = _healthy()
-    corpus[0]["expected"] = {}
+    corpus = [*([_vec(1)] if extra else []), *_healthy()]
+    corpus[0]["expected"] = answer
     monkeypatch.setattr(ecdsa_leaf, "load_acvp_vectors", lambda _name: corpus)
-    with pytest.raises(RuntimeError, match="fixture drift"):
+    with pytest.raises(ValueError, match="boolean testPassed"):
         ecdsa_leaf._load_ecdsa_sigver_vectors()
 
 

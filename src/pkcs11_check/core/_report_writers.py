@@ -1789,6 +1789,27 @@ def _junit_one_case_per_test(
     return [(record, others[nodeid] if record is worst[nodeid] else []) for nodeid, record in cases]
 
 
+def _junit_skipped_tests(
+    unit: Mapping[str, Any], records: Sequence[Mapping[str, Any]], counts: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    """A record for each skipped test that the unit names only with its reason.
+
+    ``tests`` has the results that need a look. Never more than the counted skips.
+    """
+    reasons = unit.get(_LOGICAL_SKIP_REASONS)
+    counted = counts.get("skipped", 0)
+    if not isinstance(reasons, Mapping) or not isinstance(counted, int):
+        return []
+    known = {record.get("nodeid") for record in records}
+    missing = counted - sum(record.get("outcome") == "skipped" for record in records)
+    named = [
+        {"nodeid": nodeid, "outcome": "skipped", "longrepr": reason}
+        for nodeid, reason in reasons.items()
+        if isinstance(nodeid, str) and isinstance(reason, str) and nodeid not in known
+    ]
+    return list(named[: max(missing, 0)])
+
+
 def write_junit_from_results_payload(
     path: Path,
     payload: Mapping[str, Any],
@@ -1810,7 +1831,8 @@ def write_junit_from_results_payload(
     pseudo-units, which are counts-only by construction) gain synthetic
     ``<name>::<outcome>#<n>`` cases so the XML stays self-consistent with
     the JSON totals; the index suffix keeps each synthetic identity
-    unique so CI cannot dedup them (CX6b). Records are never dropped: a
+    unique so CI cannot dedup them (CX6b). A skipped test has its own name
+    and reason where the unit knows them. Records are never dropped: a
     second record of a test that counts once, such as its failed teardown,
     is in the ``<system-out>`` of its case; any other surplus renders in
     full and the counts follow the rendered cases.
@@ -1837,6 +1859,7 @@ def write_junit_from_results_payload(
         raw_tests = unit.get("tests")
         records = raw_tests if isinstance(raw_tests, list) else []
         records = [record for record in records if isinstance(record, Mapping)]
+        records += _junit_skipped_tests(unit, records, counts)
         rendered: dict[str, int] = {}
         for record, others in _junit_one_case_per_test(records, counts):
             outcome = str(record.get("outcome", ""))

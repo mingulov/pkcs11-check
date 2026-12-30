@@ -79,6 +79,44 @@ def test_acvp_reference_identity(
         assert sha256(msg).hexdigest() == row["expected"]["md"]
 
 
+@pytest.mark.parametrize(
+    ("folder", "algorithm", "mode", "revision", "right"),
+    [
+        ("SHA2-512-224-1.0", "SHA2-512/224", None, "1.0", True),
+        ("SHA2-512-224-1.0", "SHA2-512", None, "1.0", False),
+        ("SHA2-256-1.0", "SHA3-256", None, "2.0", False),
+        ("SHA3-256-1.0", "SHA3-256", None, "2.0", False),
+        ("RSA-SigVer-FIPS186-5", "RSA", "sigVer", "FIPS186-5", True),
+        ("RSA-SigVer-FIPS186-5", "RSA", "sigGen", "FIPS186-5", False),
+        ("RSA-SigVer-FIPS186-5", "RSA", "sigVer", "FIPS186-4", False),
+        ("ACVP-AES-GCM-SIV-1.0", "ACVP-AES-GCM-SIV", None, None, True),
+        ("ACVP-AES-GCM-SIV-1.0", "ACVP-AES-GCM", None, "1.0", False),
+        ("ctrDRBG-1.0", "ctrDRBG", "AES-128", "1.0", True),
+        ("DSA-PQGVer-1.0", "DSA", "pqgGen", "1.0", True),
+    ],
+)
+def test_the_files_of_another_algorithm_are_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    folder: str,
+    algorithm: str,
+    mode: str | None,
+    revision: str | None,
+    right: bool,
+) -> None:
+    monkeypatch.setattr(acvp_loader, "ACVP_DIR", tmp_path)
+    (tmp_path / folder).mkdir()
+    header = {"algorithm": algorithm, "mode": mode, "revision": revision, "testGroups": []}
+    text = json.dumps({name: value for name, value in header.items() if value is not None})
+    for name in ("prompt.json", "expectedResults.json"):
+        (tmp_path / folder / name).write_text(text, encoding="utf-8")
+    if right:
+        assert acvp_loader.load_acvp_vectors(folder) == []
+    else:
+        with pytest.raises(ValueError, match=f"{folder} is for {algorithm}"):
+            acvp_loader.load_acvp_vectors(folder)
+
+
 def test_absent_optional_corpus_remains_unavailable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

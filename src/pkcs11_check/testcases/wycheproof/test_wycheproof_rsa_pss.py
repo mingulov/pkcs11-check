@@ -6,6 +6,7 @@ SHA-1/SHA-224/SHA-256/SHA-384/SHA-512 and varying salt lengths.
 
 from __future__ import annotations
 
+import re
 from typing import Any, NoReturn
 
 import pytest
@@ -216,11 +217,12 @@ _MECH_DISPLAY: dict[int, str] = {
 }
 
 # RSA-PSS vector files - standard and parameterized variants that map to
-# the existing PKCS#11 PSS mechanism family.
+# the existing PKCS#11 PSS mechanism family. It has no mechanism and no mask function
+# with SHA-512/224, SHA-512/256 or SHAKE.
 _PSS_FILES = sorted(
     f.name
     for f in WYCHEPROOF_DIR.glob("rsa_pss_*_test.json")
-    if f.exists() and "shake" not in f.name
+    if f.exists() and not re.search("shake|sha512_2", f.name)
 )
 
 

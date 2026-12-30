@@ -208,7 +208,7 @@ def doctor_command(
                 "C_Initialize failed — often a config/env issue "
                 "(SOFTHSM2_CONF, NSS configDir, KRYOPTIC_CONF).",
             )
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=3 if manifest.reason == "module_unloadable" else 1)
 
     _line(_OK, "module loads + C_Initialize", f"interface v{manifest.interface_version}")
     bound: dict[str, Any] = {}

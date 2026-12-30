@@ -419,6 +419,12 @@ def _promote_crashing_unit(
             "another run; skipping this update."
         )
         return
+    except OSError as exc:
+        console.print(
+            "[yellow]Warning:[/yellow] the adaptive-isolation policy is not updated: "
+            f"{escape(str(exc))}"
+        )
+        return
 
     if unit_granularity == "file":
         console.print(

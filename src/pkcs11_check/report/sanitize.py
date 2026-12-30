@@ -155,11 +155,11 @@ def sanitize_line(text: str) -> str:
     return normalize_dashes(truncate_hex(collapse_multiline(collapse_redundant_vector(text))))
 
 
-def _crashing_call(text: str) -> str | None:
+def _last_returned_call(text: str) -> str | None:
     """Return the last operational C_* call from an embedded RV trace, or None.
 
-    Uses the last valid trace marker; walks back past clean teardown calls so the
-    reported call is where the module actually died on a signal crash.
+    Uses the last valid trace marker; walks back past clean teardown calls. The trace has a
+    call only after its return, so the process died after this one.
     """
     trace: list[dict[str, object]] = []
     for match in _RV_TRACE_RE.finditer(text):
@@ -177,15 +177,15 @@ def _crashing_call(text: str) -> str | None:
 
 
 def summarize_crash(summary: str) -> str:
-    """Reduce a crash summary to its descriptor line plus the crashing C_* call.
+    """Reduce a crash summary to its descriptor line plus the last C_* call before the crash.
 
     The descriptor (first line) names the operation and the signal/exit code; the
     raw stdout/stderr dump (which can embed hundreds of KB of RV-trace JSON) is
-    dropped. When the descriptor does not already name the crashing call, the last
-    operational call from the embedded RV trace is appended as ``[died in C_X]``.
+    dropped. The last operational call from the embedded RV trace is appended, unless the
+    descriptor names it.
     """
     head = summary.partition("\n")[0].strip()
-    call = _crashing_call(summary)
+    call = _last_returned_call(summary)
     if call and call not in head:
-        return f"{head} [died in {call}]"
+        return f"{head} [last call that returned: {call}]"
     return head

@@ -37,7 +37,7 @@ import json
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -1540,6 +1540,25 @@ def _lexists(path: Path) -> bool:
     return True
 
 
+def _add_mechanisms_of_whole_files(
+    coverage: Mapping[str, Any] | None, payloads: Iterable[Mapping[str, Any]]
+) -> None:
+    """Add what a file needs that was skipped, crashed or hung: only the results say it."""
+    merged = (coverage or {}).get("mechanism_coverage")
+    if not isinstance(merged, dict):
+        return
+    for key in ("skipped_by_capability_names", "crashed_names", "timeout_names"):
+        names = set(merged.get(key) or ())
+        for payload in payloads:
+            own = payload.get("coverage")
+            own = own.get("mechanism_coverage") if isinstance(own, Mapping) else None
+            listed = own.get(key) if isinstance(own, Mapping) else None
+            if isinstance(listed, list):
+                names.update(name for name in listed if isinstance(name, str))
+        if names:
+            merged[key] = sorted(names)
+
+
 def _note_correction(corrected: dict[str, dict[str, str]], change: Change) -> None:
     """Note the new outcome of the test that ``change`` is about, if it has one."""
     if change.fails or change.offers or change.used:
@@ -1807,6 +1826,7 @@ def _merge_shard_bundle(
         if merged_report.exists()
         else None
     )
+    _add_mechanisms_of_whole_files(coverage, payloads)
     # Counters extract PER SHARD (fresh marker/pid provenance per source, like
     # the quality-evidence read above), never from the concatenated stream: a
     # truncated shard must not inherit its neighbour's marker, and a numeric
@@ -2349,7 +2369,14 @@ def _recompute_planned_shard(
             continue
         if _outcome_is_higher(effective, _winning.get(nodeid_value)):
             _winning[nodeid_value] = effective
-    for outcome_name in _winning.values():
+    # A worker names a test from its own root, so the same test can have another path here.
+    _winning_by_owner: dict[str, str] = {}
+    for raw, winner in _winning.items():
+        owners = _assigned_owners(raw, _ledger_outcome_by_node)
+        owner = owners[0] if len(owners) == 1 else raw
+        if _outcome_is_higher(winner, _winning_by_owner.get(owner)):
+            _winning_by_owner[owner] = winner
+    for outcome_name in _winning_by_owner.values():
         report_counts[outcome_name] = report_counts.get(outcome_name, 0) + 1
     # The other direction for a shard that is not completed: its summary may differ from
     # the evidence, but a failure that only the evidence has must not end in a clean merge.
@@ -2407,7 +2434,7 @@ def _recompute_planned_shard(
     _allowance: dict[str, int] = {}
     for row_nodeid in assignment.nodeids:
         ledger_outcome = _ledger_outcome_by_node.get(row_nodeid)
-        if ledger_outcome is not None and _winning.get(row_nodeid) != ledger_outcome:
+        if ledger_outcome is not None and _winning_by_owner.get(row_nodeid) != ledger_outcome:
             _allowance[ledger_outcome] = _allowance.get(ledger_outcome, 0) + 1
     for outcome_name in RESULT_OUTCOME_KEYS:
         if outcome_name not in summary:

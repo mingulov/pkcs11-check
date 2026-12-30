@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors
+from pkcs11_check.testcases.acvp.acvp_loader import decryption_must_work, load_acvp_vectors
 
 # Maximum vectors per direction for speed
 _MAX_PER_DIRECTION: int | None = None
@@ -36,8 +36,8 @@ def _load_vectors(
         tag_len_bits: Optional tag length from group data
         extra_group_fields: Additional fields to extract from group data
         include_decrypt_expectation: When true, every decrypt row carries
-            ``test_passed`` from its own paired answer (missing field means
-            expected success). Opt-in so other callers keep prior behavior.
+            ``test_passed`` from its own paired answer (a plaintext without the
+            field means expected success). Opt-in so other callers keep prior behavior.
 
     Returns:
         Tuple of (encrypt_vectors, decrypt_vectors), each a list of (vec_id, merged_dict)
@@ -203,7 +203,7 @@ def _load_vectors(
             # explicit entry on every decrypt row; others keep the
             # present-only behavior.
             if include_decrypt_expectation or "testPassed" in exp:
-                merged["test_passed"] = exp.get("testPassed", True)
+                merged["test_passed"] = decryption_must_work(vector_name, tc_id, exp)
 
             # Add extra group fields
             if extra_group_fields:

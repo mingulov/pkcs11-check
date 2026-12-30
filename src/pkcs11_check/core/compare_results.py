@@ -38,6 +38,7 @@ from pkcs11_check.core._compare_cases import (
     compare_cases,
     log_is_of_this_run,
     total,
+    with_known_files,
 )
 from pkcs11_check.core._report_records import _static_skip_from_markers
 from pkcs11_check.core._run_units import UNIT_STATUS_PRIORITY
@@ -312,6 +313,11 @@ def missing_results(data: Mapping[str, Any]) -> tuple[str, ...]:
     plan = plan if isinstance(plan, Mapping) else {}
     not_merged = len(plan.get("missing_nodeids") or ())
     refused = len(plan.get("excluded_nodeids") or ())
+    expected, given = (
+        shards.get(key) if isinstance(shards, Mapping) else None
+        for key in ("expected_count", "count")
+    )
+    absent = expected - given if isinstance(expected, int) and isinstance(given, int) else 0
     return tuple(
         f"{number} {what}"
         for number, what in (
@@ -320,6 +326,7 @@ def missing_results(data: Mapping[str, Any]) -> tuple[str, ...]:
             (limited, "test(s) left out by the crash limit"),
             (not_merged, "test(s) in missing shards"),
             (refused, "test(s) in shards that were not merged"),
+            (absent, "missing shard(s)"),
         )
         if number > 0
     )
@@ -423,6 +430,7 @@ def _failing_tests(
     data: Mapping[str, Any], normalize: Callable[[str], str]
 ) -> dict[str, tuple[set[str], bool]]:
     """Per file: the names of its failing tests, and whether every failure has a name."""
+    normalize = with_known_files(normalize, data.get("units", []))
     names: dict[str, set[str]] = {}
     unnamed: Counter[str] = Counter()
     for unit in data.get("units", []):
@@ -452,6 +460,7 @@ class _Crashes:
 
 
 def _crashes(data: Mapping[str, Any], normalize: Callable[[str], str]) -> dict[str, _Crashes]:
+    normalize = with_known_files(normalize, data.get("units", []))
     files: dict[str, _Crashes] = {}
     for unit in data.get("units", []):
         name = normalize(str(unit.get("target", ""))).partition("::")[0]

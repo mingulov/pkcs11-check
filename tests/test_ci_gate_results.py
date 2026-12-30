@@ -72,6 +72,16 @@ def test_new_trouble_is_red(tmp_path: Path, changes: dict[str, Any]) -> None:
         _check(_write(tmp_path, _doc(**changes)))
 
 
+@pytest.mark.parametrize(("failed", "exit_code"), [(0, 1), (1, 0)])
+def test_an_exit_code_that_the_failures_do_not_explain_is_red(
+    tmp_path: Path, failed: int, exit_code: int
+) -> None:
+    """The run can also exit with 1 because it could not write a report."""
+    doc = _doc(summary={"failed": failed, "passed": 9 - failed})
+    with pytest.raises(ValueError, match=f"failed={failed}, run exit code {exit_code}"):
+        _check(_write(tmp_path, doc), exit_code=exit_code)
+
+
 def test_an_entry_for_a_test_that_did_not_run_is_red(tmp_path: Path) -> None:
     """A renamed test would otherwise leave its old entry behind."""
     case = {"nodeid": "testcases/test_a.py::test_old", "note": "n", "decision": "not_observed"}

@@ -643,7 +643,8 @@ def read_crash_journal(
 
     The last incomplete call (a 'call' with no matching 'ret') is the call the
     process died inside — the crash forensics payload. A torn final line (the
-    crash interrupted a write) is skipped, not raised on.
+    crash interrupted a write) is skipped, not raised on. If several processes used
+    the file one after the other, this is about the last one.
     """
     completed: dict[int, dict[str, Any]] = {}
     pending: dict[int, dict[str, Any]] = {}
@@ -661,6 +662,8 @@ def read_crash_journal(
             if not isinstance(i, int):
                 continue  # malformed/corrupt record -- keep the parser total
             if rec.get("ev") == "call":
+                if i == 0:  # Another process writes to the same file: only the last one counts.
+                    completed, pending, order = {}, {}, []
                 pending[i] = rec
                 order.append(i)
             elif rec.get("ev") == "ret":

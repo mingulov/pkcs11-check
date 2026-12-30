@@ -55,7 +55,11 @@ from pkcs11_check.testcases.acvp._mldsa_helpers import (
     _ML_DSA_PARAM_MAP,
     get_mldsa_mechanism,
 )
-from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_vectors
+from pkcs11_check.testcases.acvp.acvp_loader import (
+    ACVP_AVAILABLE,
+    load_acvp_vectors,
+    require_explicit_test_passed,
+)
 from pkcs11_check.testcases.acvp.test_acvp_slhdsa import _PARAM_SET_MAP, _SLH_DSA_PUBKEY_LEN
 from pkcs11_check.testcases.conftest import skip_unless_mechanism_flag
 
@@ -118,7 +122,7 @@ def _hashed(vectors: list[dict[str, Any]]) -> list[Signed]:
             continue
         name, answer = row["hashAlg"], vector["expected"]
         is_slh = group["parameterSet"].startswith("SLH")
-        kind = "sigVer" if "testPassed" in answer else "sigGen"
+        kind = "sigVer" if row.get("signature") else "sigGen"
         if name not in HASH_SLH_DSA_OF:
             continue  # PKCS#11 has no mechanism with SHA-512/224 or SHA-512/256
         # The private key of SLH-DSA ends with the public one.
@@ -136,7 +140,8 @@ def _hashed(vectors: list[dict[str, Any]]) -> list[Signed]:
                 message=bytes.fromhex(row["message"]),
                 context=bytes.fromhex(row.get("context", "")),
                 signature=bytes.fromhex(row.get("signature") or answer["signature"]),
-                valid=answer.get("testPassed", True),
+                valid=kind == "sigGen"
+                or require_explicit_test_passed(f"{kind}-{name}", row["tcId"], answer),
             )
         )
     return sorted(found, key=lambda one: len(one.message) + len(one.signature))

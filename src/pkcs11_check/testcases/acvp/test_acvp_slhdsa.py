@@ -70,6 +70,7 @@ from pkcs11_check.testcases._signature_policy import (
 )
 from pkcs11_check.testcases.acvp.acvp_loader import (
     ACVP_AVAILABLE,
+    hex_field,
     load_acvp_vectors,
     require_explicit_test_passed,
 )
@@ -480,16 +481,11 @@ def _load_keygen_vectors() -> list[tuple[str, dict[str, Any]]]:
             continue
 
         exp = vec["expected"]
-        sk = exp.get("sk", "")
-        pk = exp.get("pk", "")
-        if not sk or not pk:
-            continue
-
         merged: dict[str, Any] = {
             "param_set": param_set,
             "param_name": param_name,
-            "sk": bytes.fromhex(sk),
-            "pk": bytes.fromhex(pk),
+            "sk": hex_field("SLH-DSA-keyGen-FIPS205", exp, "sk"),
+            "pk": hex_field("SLH-DSA-keyGen-FIPS205", exp, "pk"),
             "tc_id": vec["input"].get("tcId", 0),
         }
         vec_id = f"keyGen-{param_name}-tc{merged['tc_id']}"
@@ -523,21 +519,15 @@ def _load_sigver_vectors() -> list[tuple[str, dict[str, Any]]]:
         if param_set is None:
             continue
 
-        pk = inp.get("pk", "")
-        msg = inp.get("message", "")
-        sig = inp.get("signature", "")
         ctx_hex = inp.get("context", "")
-        if not pk or not msg or not sig:
-            continue
-
         tc_id = inp["tcId"]
         expected_pass = require_explicit_test_passed("SLH-DSA-sigVer-FIPS205", tc_id, exp)
         merged: dict[str, Any] = {
             "param_set": param_set,
             "param_name": param_name,
-            "pk": bytes.fromhex(pk),
-            "msg": bytes.fromhex(msg),
-            "sig": bytes.fromhex(sig),
+            "pk": hex_field("SLH-DSA-sigVer-FIPS205", inp, "pk"),
+            "msg": hex_field("SLH-DSA-sigVer-FIPS205", inp, "message", may_be_empty=True),
+            "sig": hex_field("SLH-DSA-sigVer-FIPS205", inp, "signature"),
             "context": bytes.fromhex(ctx_hex) if ctx_hex else b"",
             "expected_pass": expected_pass,
             "tc_id": tc_id,
@@ -602,18 +592,13 @@ def _load_siggen_vectors() -> list[tuple[str, dict[str, Any]]]:
         if param_set is None:
             continue
 
-        sk = inp.get("sk", "")
-        msg = inp.get("message", "")
-        if not sk or not msg:
-            continue
-
         ctx_hex = inp.get("context", "")
 
         merged: dict[str, Any] = {
             "param_set": param_set,
             "param_name": param_name,
-            "sk": bytes.fromhex(sk),
-            "msg": bytes.fromhex(msg),
+            "sk": hex_field("SLH-DSA-sigGen-FIPS205", inp, "sk"),
+            "msg": hex_field("SLH-DSA-sigGen-FIPS205", inp, "message", may_be_empty=True),
             "context": bytes.fromhex(ctx_hex) if ctx_hex else b"",
             "tc_id": inp.get("tcId", 0),
         }

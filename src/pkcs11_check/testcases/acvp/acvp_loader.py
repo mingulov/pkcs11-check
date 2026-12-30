@@ -14,6 +14,8 @@ Usage:
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -149,6 +151,10 @@ def _index_by_id(
     return index
 
 
+#: The files of this family say ``pqgGen``.
+_OTHER_MODE_UPSTREAM = frozenset({"DSA-PQGVer-1.0"})
+
+
 def _is_valid_header_value(field: str, value: Any) -> bool:
     """True when a paired vector-set header carries a scalar of its kind."""
     if field in ("algorithm", "revision", "mode"):
@@ -166,6 +172,47 @@ def require_explicit_test_passed(algorithm: str, tc_id: int, expected: dict[str,
     if not isinstance(outcome, bool):
         raise ValueError(f"ACVP {algorithm} tcId={tc_id} requires a boolean testPassed")
     return outcome
+
+
+def hex_field(
+    algorithm: str, row: Mapping[str, Any], name: str, *, may_be_empty: bool = False
+) -> bytes:
+    """A field that the test needs. Without it the test would be missing and nobody told."""
+    try:
+        value = bytes.fromhex(row[name])
+    except (KeyError, TypeError, ValueError):
+        value = None
+    if value is None or not (value or may_be_empty):
+        raise ValueError(f"ACVP {algorithm} tcId={row.get('tcId')} has no usable {name}")
+    return value
+
+
+def decryption_must_work(algorithm: str, tc_id: int, expected: dict[str, Any]) -> bool:
+    """Whether a decrypted row is right: it has the plaintext, or it says so itself."""
+    if "testPassed" in expected or "pt" not in expected:
+        return require_explicit_test_passed(algorithm, tc_id, expected)
+    return True
+
+
+def _letters(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _require_own_header(folder: str, header: dict[str, Any], file: Path) -> None:
+    """Refuse a file of another algorithm: its right answers would blame a right module."""
+    name, mode, revision = (header.get(key) for key in ("algorithm", "mode", "revision"))
+    if not isinstance(name, str):
+        return
+    rest = _letters(folder)
+    if revision is None:  # two families upstream do not name it
+        rest, revision = _letters(folder.rpartition("-")[0]), ""
+    start, end = _letters(name), _letters(str(revision))
+    if rest.startswith(start) and rest.endswith(end) and len(rest) >= len(start) + len(end):
+        between = rest[len(start) : len(rest) - len(end)]
+        # The mode of a DRBG is not in the name of its folder.
+        if between in ("", _letters(str(mode))) or folder in _OTHER_MODE_UPSTREAM:
+            return
+    raise ValueError(f"ACVP {file.name} in {folder} is for {name} {mode or ''} {revision}")
 
 
 def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
@@ -221,6 +268,8 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
                         f"{prompt[field]!r} in prompt {pf.name} != {results[field]!r} "
                         f"in {rf.name}"
                     )
+        _require_own_header(algorithm, prompt, pf)
+        _require_own_header(algorithm, results, rf)
 
         p_groups = _require_entries(
             prompt, "testGroups", algorithm=algorithm, context=f"prompt {pf.name}"

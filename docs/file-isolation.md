@@ -227,11 +227,12 @@ The default adaptive policy file is:
 .pkcs11-check-isolation-policy.json
 ```
 
-`--isolation auto` uses it to remember files that previously crashed or timed out
-for the same backend fingerprint. Those files are promoted to per-test isolation
-on later runs while the rest of the target set stays at file granularity. Fresh
-crashes in the current run are also escalated immediately without waiting for a
-second invocation.
+`--isolation auto` uses it to remember files that previously crashed for the same
+backend fingerprint. Those files are promoted to per-test isolation on later runs
+while the rest of the target set stays at file granularity. Fresh crashes in the
+current run are also escalated immediately without waiting for a second invocation.
+A timeout can be escalated in its own run, but it is not remembered: the next run
+starts that file at file granularity again.
 
 Use `--max-crashes-per-file` to cap how many crashing per-test units the runner
 will attribute before skipping the rest of that file:

@@ -490,6 +490,12 @@ def _say_how_it_ended(died: str | None) -> None:
         console.print(f"[yellow]Note:[/yellow] {escape(note_on_end(died))}.", soft_wrap=True)
 
 
+def _say_how_workers_ended(workers: WorkerSet | None) -> None:
+    for name, died in workers.endings() if workers is not None else ():
+        text = f"worker {name}: {note_on_end(died)}."
+        console.print(f"[yellow]Note:[/yellow] {escape(text)}", soft_wrap=True)
+
+
 def _login_refusal(probe: LoginProbe, slot: int) -> str | None:
     """Why no test could log in, so that none of them has to try the PIN again."""
     of_so = probe.status.startswith("so_")
@@ -529,11 +535,13 @@ def _warn_unused_settings(worker_set: WorkerSet | None) -> None:
         console.print(f"[yellow]Warning:[/yellow] {escape(text)}", soft_wrap=True)
 
 
-def _print_show_config(cli_values: dict[str, Any], explicit: Collection[str]) -> None:
+def _print_show_config(
+    cli_values: dict[str, Any], explicit: Collection[str], *, hidden: Collection[str] = ()
+) -> None:
     """Print effective value + source per config key (H-10, ``--show-config``).
 
     Goes to stdout (the deliverable), unlike the stderr diagnostics console.
-    Secrets render as set/unset, never values.
+    Secrets render as set/unset, never values. ``hidden`` are the keys that do not count here.
     """
     rows = resolve_config_rows(
         cli_values=cli_values,
@@ -548,7 +556,7 @@ def _print_show_config(cli_values: dict[str, Any], explicit: Collection[str]) ->
     for row in rows:
         # U13: dead keys live in docs/configuration.md, not in this table.
         # N3: keyed on deadness, never on the value text.
-        if is_dead_config_key(row.key):
+        if is_dead_config_key(row.key) or row.key in hidden:
             continue
         # R18-4: rows are data, never markup -- a hostile value like
         # "[/red]" must render literally, never crash the table.
@@ -4038,6 +4046,7 @@ def _run_planned_shard(
                     )
                     console.print(f"[red]✗[/red] {escape(f'worker {failed}: {why}')}")
                     return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
+                _say_how_workers_ended(worker_set)
                 if accepted and all(accepted):
                     os.environ[changed_pins.ACCEPTED_ENV] = "1"
             # --- tree / policy / corpus drift gates ---
@@ -6132,9 +6141,11 @@ def test_command(
                 **options,
             },
             explicit=options.keys() - {"slot", "interface"},
+            hidden={"slot"} if worker_set is not None else (),
         )
         if worker_set is not None:
             console.print(worker_set.summary())
+            console.print(worker_set.slots())
         elif target_uri is not None:
             console.print("Slot: the token selected by --uri, resolved when the run starts")
         raise typer.Exit(code=0)
@@ -7222,7 +7233,9 @@ def test_command(
                     counters=census_counters,
                     **preflight_options,
                 )
-            if worker_set is not None and worker_set.parallel and manifest.status == "ok":
+            if worker_set is not None and worker_set.parallel and manifest.status != "ok":
+                run_selection["failed_worker"] = worker_set.first.id
+            elif worker_set is not None and worker_set.parallel:
                 manifest = worker_set.preflight_others(module, manifest, manifest_path, look_up)
                 if worker_set.failed is not None:
                     run_selection["failed_worker"] = worker_set.failed
@@ -7428,6 +7441,7 @@ def test_command(
                 )
             raise typer.Exit(code=preflight_exit_code)
         _say_how_it_ended(manifest.died_at_end)
+        _say_how_workers_ended(worker_set)
 
         # U1: fail fast on a wrong PIN (one login probe, one message) instead
         # of per-test login tracebacks. Only when a PIN was actually supplied
@@ -7513,6 +7527,8 @@ def test_command(
                         login_slot = worker_set.slot_of(worker_set.failed)
                         run_selection["failed_worker"] = worker_set.failed
                         console.print(f"[red]✗[/red] worker {worker_set.failed}:")
+                elif worker_set is not None and worker_set.parallel:
+                    run_selection["failed_worker"] = worker_set.first.id
                 elif second is not None and try_second and login_probe.status not in LOGIN_REFUSALS:
                     # Its own PINs, to the slot that was found for it, once.
                     assert second.manifest is not None
@@ -7539,13 +7555,17 @@ def test_command(
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
             if manifest.died_at_end is None:
                 _say_how_it_ended(login_probe.died_at_end)
+            _say_how_workers_ended(worker_set)
             if login_probe.write_protected:
                 console.print(
                     f"[yellow]Note:[/yellow] {escape(login_probe.detail)}. The tests run in "
                     "read-only sessions; those that need more are skipped."
                 )
             refusal = _login_refusal(login_probe, login_slot)
-            if refusal is not None and login_slot != slot:
+            of_worker = worker_set is not None and worker_set.failed in {
+                target.id for target in worker_set.targets
+            }
+            if refusal is not None and login_slot != slot and not of_worker:
                 refusal = _second_token.refusal_text(refusal)
             if refusal is not None and not profile_user:
                 console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)

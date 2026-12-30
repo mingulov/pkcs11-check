@@ -1009,6 +1009,27 @@ def test_a_completed_shard_whose_report_says_something_else_is_refused(
     assert not out.exists()
 
 
+@pytest.mark.parametrize("folder", ["", "src/pkcs11_check/testcases/"])
+@pytest.mark.parametrize(("skipped", "code"), [(2, 0), (4, 2)])
+def test_a_skip_is_counted_once_whichever_path_the_report_has(
+    tmp_path: Path, folder: str, skipped: int, code: int
+) -> None:
+    plan, plan_file = _plan_file(tmp_path)
+    nodes = plan.shards[0].nodeids
+    s0 = _planned_shard(
+        tmp_path,
+        plan,
+        0,
+        outcomes=dict.fromkeys(nodes, "skipped"),
+        report_rows=[_report(folder + n, "setup", "skipped") for n in nodes],
+        summary_override={"skipped": skipped, "total": skipped, "incomplete": False},
+    )
+    s1 = _planned_shard(tmp_path, plan, 1)
+    command = ["--plan", str(plan_file), str(s0), str(s1), "--output", str(tmp_path / "merged")]
+    result = _merge_cli(command)
+    assert result.exit_code == code, result.output
+
+
 @pytest.mark.parametrize("source", ["ledger", "report", "report-without-a-name", "none"])
 def test_a_failure_that_the_summary_of_an_open_shard_does_not_count_is_not_clean(
     tmp_path: Path, source: str

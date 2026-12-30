@@ -10,6 +10,7 @@ import os
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
+from pkcs11_check.core._file_replace import write_whole_text
 from pkcs11_check.core._json_input import read_json_object
 from pkcs11_check.core._jsonl_extract import (
     _emit_external_provision_banner as _emit_external_provision_banner,
@@ -830,7 +831,7 @@ def save_isolation_policy(path: Path, policies: Mapping[str, BackendIsolationPol
             for fingerprint, policy in sorted(policies.items())
         }
     }
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    write_whole_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def load_promoted_files(

@@ -55,7 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA_1,
 )
 from pkcs11_check.testcases.acvp._duplicates import mark_duplicate_pkcs11_inputs
-from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors
+from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_explicit_test_passed
 
 # ACVP hashAlg -> PKCS#1 v1.5 mechanism mapping
 _HASH_TO_PKCS15_MECH: dict[str, tuple[Any, str]] = {
@@ -281,7 +281,6 @@ def load_sigver_pkcs15_vectors() -> list[tuple[str, dict[str, Any]]]:
             signature = bytes.fromhex(inp.get("signature", ""))
             n = bytes.fromhex(group.get("n", ""))
             e = bytes.fromhex(group.get("e", ""))
-            expected_pass = exp.get("testPassed", True)
             modulo = group.get("modulo", 0)
 
             if not (message and signature and n and e):
@@ -297,7 +296,7 @@ def load_sigver_pkcs15_vectors() -> list[tuple[str, dict[str, Any]]]:
                 "signature": signature,
                 "n": n,
                 "e": e,
-                "expected_pass": expected_pass,
+                "expected_pass": require_explicit_test_passed(algorithm, tc_id, exp),
                 "modulo": modulo,
             }
 
@@ -345,7 +344,6 @@ def load_sigver_pss_vectors() -> list[tuple[str, dict[str, Any]]]:
             signature = bytes.fromhex(inp.get("signature", ""))
             n = bytes.fromhex(group.get("n", ""))
             e = bytes.fromhex(group.get("e", ""))
-            expected_pass = exp.get("testPassed", True)
             salt_len = group.get("saltLen", 0)
             modulo = group.get("modulo", 0)
 
@@ -366,7 +364,7 @@ def load_sigver_pss_vectors() -> list[tuple[str, dict[str, Any]]]:
                 "signature": signature,
                 "n": n,
                 "e": e,
-                "expected_pass": expected_pass,
+                "expected_pass": require_explicit_test_passed(algorithm, tc_id, exp),
                 "modulo": modulo,
             }
 

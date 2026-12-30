@@ -771,7 +771,9 @@ nothing from the case above it, and only these ways count as expected.
 The entry of a test that failed with more than one classification record never matches: it
 stays `changed`.
 Path prefixes before the suite's `testcases/` root are layout-dependent;
-parameter spelling remains exact. Never include secrets. Policy entries,
+parameter spelling remains exact. A field that the report shows as `<redacted>` matches
+each value that fits, so do not use a PIN that is also a usual key size or length, such as
+`2048`. Never include secrets. Policy entries,
 including notes, go into the JSON result.
 
 Read `results.json.expected_failures` separately from `summary`:
@@ -1008,7 +1010,8 @@ of the failures and crashes with a test of each test function (the report shorte
 `<provider>.xfail.md`, all expected failures by function, mechanism and return code (the report
 shows the most frequent ones); and
 `<provider>.jsonl`, the findings for a program. It also writes
-`_index.md` + `_universal.md` when more than one provider is given. Two providers whose names
+`_index.md` + `_universal.md` when more than one provider is given; with only one, older ones
+stay as they are and a warning says so. Two providers whose names
 lead to the same file (`demo` and `demo.fail`, or `_index` beside another one), or a name that
 would overwrite an input, are an error: exit 2, and no file changes. Links in the output folder
 count as the file they lead to. The same holds for a `results.json` with a `contract_version`
