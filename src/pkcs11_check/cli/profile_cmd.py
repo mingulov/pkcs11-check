@@ -31,6 +31,7 @@ from pkcs11_check.core.characterization.profile_selection import (
     SELECTION_SCHEMA,
     bind_selection,
     profile_node,
+    profile_pytest_args,
     profile_pytest_root,
     profile_roster_scope,
     profile_slot_scope,
@@ -186,7 +187,9 @@ def _selector(text: str, root: Path, files: set[Path]) -> tuple[Path, str | None
 
 
 def _collect(root: Path, files: list[Path], args: list[str]) -> list[_Case]:
-    items, skips, completion = collect_pytest_items_authoritative(list(map(str, files)), args)
+    items, skips, completion = collect_pytest_items_authoritative(
+        list(map(str, files)), [*profile_pytest_args(root), *args]
+    )
     if not completion.completed or skips or (not args and completion.deselected):
         raise ValueError("Dedicated profiling collection was incomplete; no provider run started.")
     allowed = set(files)
@@ -560,7 +563,7 @@ def profile_command(
             with (
                 profile_deadline(deadline),
                 profile_user_credentials(user_pin, one_login=login == "once"),
-                profile_pytest_root(root, Path.cwd()),
+                profile_pytest_root(root),
                 profile_slot_scope(all_slots),
                 profile_roster_scope(out / ROSTER_FILE),
                 profile_discovery_scope(out, (case.nodeid for case in cases)) as early,
