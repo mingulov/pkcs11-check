@@ -62,6 +62,9 @@ class _FakeKeyMatMechanism:
     def byref(self) -> object:
         return object()
 
+    def buffer_storage(self, _name: str) -> tuple[list[int], int]:
+        return [0] * 16, 16
+
     def buffer_bytes(self, name: str) -> bytes:
         if name == "iv_client":
             return self._iv_client
@@ -111,7 +114,7 @@ def test_ssl3_key_and_mac_derive_uses_null_phkey(
 
     test_ssl3.TestSSL3KeyAndMacDerive().test_derive_key_material(rs)
 
-    assert raw.ph_keys == [None]
+    assert raw.ph_keys == [None] * 3
 
 
 def test_ssl3_key_material_rejects_template_protection_conflict(
