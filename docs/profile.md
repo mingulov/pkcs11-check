@@ -311,8 +311,8 @@ A merged log without trusted boundaries can supply a self-contained
 can lack snapshots entirely. A missing list leaves advertisement unknown.
 
 Cross-report mechanism IDs use the [published PKCS #11 v3.2 registry](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/published/3-02/pkcs11t.h).
-The raw bindings also recognize two ExternalMu IDs in the
-[TC working materials for v3.3](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/identifier_db/raw_ids.db#L530-L531).
+The raw bindings also recognize the mechanism IDs of the draft in the
+[TC working materials for v3.3](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/identifier_db/raw_ids.db).
 They retain their numeric IDs and display the documented draft names in a
 separate `namespace` field, local to each report label. Neither spelling nor
 numeric equality pairs these cases across reports. This label does not prove

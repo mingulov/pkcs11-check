@@ -194,14 +194,26 @@ PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bit
 
 ## Draft of PKCS #11 3.3
 
-The next version of the standard is not published yet, but some modules have parts of it. These parts are found and tested like all others, without an option: today KMAC, SHAKE with an output of any length, and two more key derivations for IKEv2. For the keys of SSH the draft has no number yet, so [you name it](configuration.md#vendor-range-mechanisms-kmac-ssh).
+The next version of the standard is not published yet, but some modules have parts of it. These parts are found and tested like all others, without an option:
+
+- KMAC, and SHAKE with an output of any length (`C_DigestXof`),
+- FrodoKEM and eFrodoKEM, all 12 parameter sets,
+- composite keys: ML-KEM or ML-DSA together with RSA or an elliptic curve,
+- two more key derivations for IKEv2,
+- functions that do start and operation in one call, such as `C_EncryptAtomic` and `C_FindObjectsAtomic`,
+- the flags and the list of parameter sets that a mechanism object has.
+
+For the keys of SSH the draft has no number yet, so [you name it](configuration.md#vendor-range-mechanisms-kmac-ssh-sm3-sm4). `C_VerifyRecoverAtomic` has no test yet, because the draft gives it no place for the recovered data.
+
+What these results mean:
 
 - A wrong result, a crash or an undefined code is a failure.
 - Any other difference from the draft is an expected failure (xfail), because the draft can still change.
+- What an algorithm itself asks for is no question of the draft: a FrodoKEM or composite key has to agree with the published algorithm.
 - A module that follows v3.2 gets no remark for a rule of the draft.
 - A module can use a number of the draft for something else. Then its flags do not fit, and the tests are skipped with `the module uses its number ... for another mechanism`.
 
-The numbers are from [the OASIS repository, state of 18 November 2026](https://github.com/oasis-tcs/pkcs11/tree/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6). The new functions, such as `C_DigestXof`, are found by their exported names, because the draft does not agree with itself about their place in the function list.
+The numbers are from [the OASIS repository, state of 18 November 2026](https://github.com/oasis-tcs/pkcs11/tree/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6). The new functions are found by their exported names, because the draft does not agree with itself about their place in the function list.
 
 ## Keys that a module makes only with a label or on the token
 

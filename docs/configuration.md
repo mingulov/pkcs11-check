@@ -74,7 +74,7 @@ The same decision applies in every mode, including `--isolation none`: a source-
 
 A configured path that does not exist is an error (exit 2), never a silent full run.
 
-## Vendor-range mechanisms (KMAC, SSH)
+## Vendor-range mechanisms (KMAC, SSH, SM3, SM4)
 
 PKCS #11 v3.2 has no number for KMAC (NIST SP 800-185). The [draft of v3.3](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/headers/pkcs11t.h#L1275-L1277) has: `CKM_KMAC128` is `0x1E` and `CKM_KMAC256` is `0x22`. A module that offers these numbers is tested without any option, see [Draft of PKCS #11 3.3](interpreting-results.md#draft-of-pkcs-11-33).
 
@@ -88,6 +88,8 @@ The keys of an SSH connection (RFC 4253) are another case, because the draft has
 
 - `SSH_KDF` for the one of the draft,
 - `SSHKDF_DERIVE` for the older one of Kryoptic: `--vendor-mechanism SSHKDF_DERIVE=0x8007678C`.
+
+SM3 and SM4, the hash and the cipher of the Chinese standards, have no numbers in PKCS #11 at all. The names are `SM3`, `SM3_HMAC`, `SM3_HMAC_GENERAL`, `SM4_KEY_GEN`, `SM4_ECB`, `SM4_CBC`, `SM4_CTR`, `SM4_GCM` and `SM4_CCM`. Give those that the module has. The parameters are those of the SHA-2 and AES mechanisms with the same ending. The tests of SM4 need `SM4_KEY_GEN`, because a new key tells them the number of the key type.
 
 The option works for each mechanism that has no number in the standard. It can be repeated. With `pytest` its name is `--p11-vendor-mechanism`.
 
