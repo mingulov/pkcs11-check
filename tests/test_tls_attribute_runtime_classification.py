@@ -418,6 +418,7 @@ def test_ssl3_key_material_reads_independent_outputs_before_hard_failure(
     mechanism = SimpleNamespace(
         key_mat_out=output,
         buffer_bytes=lambda _name: b"\x01" * 16,
+        buffer_storage=lambda _name: ([0] * 16, 16),
     )
     monkeypatch.setattr(ssl3, "_create_generic_secret", lambda *_args, **_kwargs: 11)
     monkeypatch.setattr(ssl3, "mech_ssl3_key_mat", lambda *_args, **_kwargs: mechanism)
@@ -549,6 +550,7 @@ def test_ssl3_iv_output_uses_derive_operation_evidence(
     mechanism = SimpleNamespace(
         key_mat_out=output,
         buffer_bytes=lambda _name: b"\x00" * 16,
+        buffer_storage=lambda _name: ([0] * 16, 16),
     )
     expected_block = bytes(range(96))
     monkeypatch.setattr(ssl3, "_create_generic_secret", lambda *_args, **_kwargs: 11)
@@ -606,6 +608,7 @@ def test_ssl3_derive_rejection_identifies_derive_operation(
     mechanism = SimpleNamespace(
         key_mat_out=output,
         buffer_bytes=lambda _name: b"\x01" * 16,
+        buffer_storage=lambda _name: ([0] * 16, 16),
     )
 
     def _reject(*_args: Any, **_kwargs: Any) -> None:
@@ -654,6 +657,7 @@ def test_ssl3_derive_zero_key_handle_is_structured_lifecycle_failure(
     mechanism = SimpleNamespace(
         key_mat_out=output,
         buffer_bytes=lambda _name: b"\x01" * 16,
+        buffer_storage=lambda _name: ([0] * 16, 16),
     )
     monkeypatch.setattr(ssl3, "_create_generic_secret", lambda *_args, **_kwargs: 11)
     monkeypatch.setattr(ssl3, "mech_ssl3_key_mat", lambda *_args, **_kwargs: mechanism)
@@ -680,7 +684,7 @@ def test_ssl3_derive_zero_key_handle_is_structured_lifecycle_failure(
     assert record.operation == "C_DeriveKey"
     assert record.mechanism == "CKM_SSL3_KEY_AND_MAC_DERIVE"
     assert record.expected_ckr is None and record.actual_ckr == "CKR_OK"
-    assert destroyed_returned == [101, 102, 0, 104]
+    assert destroyed_returned == [101, 102, 0, 104] * 3  # one call, and two for the IVs
     assert destroyed_master == [11]
 
 
@@ -750,6 +754,7 @@ def test_wtls_key_material_zero_handle_is_lifecycle_failure(
     mechanism = SimpleNamespace(
         key_mat_out=SimpleNamespace(hMacSecret=0, hKey=202),
         buffer_bytes=lambda _name: b"\x01" * 8,
+        buffer_storage=lambda _name: ([0] * 8, 8),
     )
     monkeypatch.setattr(wtls, "_create_generic_secret", lambda *_args, **_kwargs: 11)
     monkeypatch.setattr(wtls, "mech_wtls_key_mat", lambda *_args, **_kwargs: mechanism)
@@ -772,7 +777,7 @@ def test_wtls_key_material_zero_handle_is_lifecycle_failure(
             _rs("WTLS_SERVER_KEY_AND_MAC_DERIVE")
         )
 
-    assert destroyed_returned == [0, 202]
+    assert destroyed_returned == [0, 202] * 3  # one call, and two for the IVs
     assert destroyed_master == [11]
     record = C.get_records()[0]
     assert record.reason == "self_contradiction"
@@ -794,6 +799,7 @@ def test_tls_key_material_zero_handle_is_lifecycle_failure(
             hServerKey=202,
         ),
         buffer_bytes=lambda _name: b"\x01" * 16,
+        buffer_storage=lambda _name: ([0] * 16, 16),
     )
     monkeypatch.setattr(tls12, "_create_tls_pms", lambda *_args, **_kwargs: 11)
     monkeypatch.setattr(tls12, "mech_ssl3_key_mat", lambda *_args, **_kwargs: mechanism)
@@ -814,7 +820,7 @@ def test_tls_key_material_zero_handle_is_lifecycle_failure(
     with pytest.raises(pytest.fail.Exception):
         tls12.TestTLS10PreMasterKeyGen().test_tls_key_and_mac_derive(_rs("TLS_KEY_AND_MAC_DERIVE"))
 
-    assert destroyed_returned == [0, 0, 0, 202]
+    assert destroyed_returned == [0, 0, 0, 202] * 3  # one call, and two for the IVs
     assert destroyed_master == [11]
     record = C.get_records()[0]
     assert record.reason == "self_contradiction"
