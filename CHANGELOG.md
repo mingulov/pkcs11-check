@@ -11,6 +11,7 @@ See a whole run on one page, and test the draft of PKCS #11 3.3.
 - **PKCS #11 3.3 draft:** tests for KMAC, SHAKE, FrodoKEM, composite ML-KEM and ML-DSA, and more. They find by themselves what a module has.
 - **More modules:** keys are now asked for in the form that a module makes.
 - **Faster profile:** `profile --login once` helps where a login is slow.
+- **Profile in any folder:** the pytest settings of your project no longer disturb it.
 - **Fewer false alarms,** and more real faults found: wrong searches, broken return codes, missing IVs.
 - **Better evidence:** each finding has the exact call that failed.
 
