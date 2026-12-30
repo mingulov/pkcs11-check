@@ -337,6 +337,7 @@ def _inventory_or_unproved(
         raise AssertionError("unreachable: xfail_as always raises") from exc
 
 
+@pytest.mark.key_is_a_means
 class TestWrapKeyErrors:
     """Error conditions for C_WrapKey (Sec.5.14.3)."""
 

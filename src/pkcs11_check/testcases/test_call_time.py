@@ -32,6 +32,8 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes.runner import time_for_probes, time_limit_of_the_test
 
+pytestmark = pytest.mark.key_is_a_means
+
 _CALLS = 100
 #: A module may need seconds for each call. Fewer calls are measured then.
 _MOST_SECONDS = stretched(30.0)

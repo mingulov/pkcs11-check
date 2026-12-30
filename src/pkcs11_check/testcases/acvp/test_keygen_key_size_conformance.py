@@ -41,6 +41,8 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._well_formed import require_ec_pair, require_rsa_pair
 
+pytestmark = pytest.mark.key_is_a_means
+
 # Standard NIST P-curves ordered by field-bit size (ascending).
 # Used to pick the smallest curve whose field bits exceed the advertised max.
 _NIST_P_CURVES: list[tuple[int, str]] = [

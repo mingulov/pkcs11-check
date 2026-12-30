@@ -2,7 +2,8 @@
 
 pytest matches ``-k`` also against marker names. A marker with a common word in its name
 would so change saved selections: with ``fips186_4_legacy`` on the old RSA vectors,
-``-k "not legacy"`` would drop them all. ``-m`` sees these markers as usual.
+``-k "not legacy"`` would drop them all, and ``-k key`` would find each test with the mark
+``key_is_a_means``. ``-m`` sees these markers as usual.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from _pytest.mark import deselect_by_keyword
 
 from pkcs11_check._plugin_state import _is_testcase_item
 
-MARKERS_OUTSIDE_KEYWORDS = frozenset({"fips", "fips186_4_legacy"})
+MARKERS_OUTSIDE_KEYWORDS = frozenset({"fips", "fips186_4_legacy", "key_is_a_means"})
 _KEYWORD = pytest.StashKey[str]()
 
 

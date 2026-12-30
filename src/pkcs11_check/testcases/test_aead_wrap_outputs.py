@@ -59,7 +59,7 @@ from pkcs11_check.testcases.conftest import (
     unwrap_key_for_mechanism_roundtrip,
 )
 
-pytestmark = [pytest.mark.keymgmt, pytest.mark.wrap]
+pytestmark = [pytest.mark.keymgmt, pytest.mark.wrap, pytest.mark.key_is_a_means]
 
 
 def _require_wrap_flags(rs: Any, mechanism: CKM | int, name: str) -> None:

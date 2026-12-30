@@ -163,7 +163,7 @@ from pkcs11_check.testcases.mechanism_helpers import (
     make_mech_param_or_skip,
 )
 
-pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.negative]
+pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.negative, pytest.mark.key_is_a_means]
 
 _P256_OID: bytes = encode_named_curve_parameters("secp256r1")
 _SECRET_KEY_RECIPE_STYLES = frozenset({"symmetric", "fixed_length", "generic"})

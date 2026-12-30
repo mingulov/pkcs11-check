@@ -68,7 +68,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.fuzz
+pytestmark = [pytest.mark.fuzz, pytest.mark.key_is_a_means]
 
 _HC = [HealthCheck.function_scoped_fixture]
 

@@ -38,7 +38,7 @@ from pkcs11_check.testcases._ec_export import (
 from pkcs11_check.testcases._local_verify import ecdsa_local_prehashed
 from pkcs11_check.testcases.conftest import gen_nist_keypair_or_xfail
 
-pytestmark = pytest.mark.security
+pytestmark = [pytest.mark.security, pytest.mark.key_is_a_means]
 
 # Distinct-digest sample size for the repeated-r invariant below.
 _NONCE_REUSE_SAMPLES = 50

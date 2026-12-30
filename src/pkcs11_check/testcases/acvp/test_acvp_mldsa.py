@@ -80,7 +80,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.pqc]
+pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.pqc, pytest.mark.key_is_a_means]
 
 if not ACVP_AVAILABLE:
     pytest.skip(

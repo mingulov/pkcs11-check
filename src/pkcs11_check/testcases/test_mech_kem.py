@@ -34,7 +34,7 @@ from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._genuine_data import valid_key_inside
 from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 
-pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.kem]
+pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.kem, pytest.mark.key_is_a_means]
 
 
 def _ml_kem_keypair(rs: RawSession) -> tuple[int, int]:

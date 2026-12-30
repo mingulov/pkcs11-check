@@ -59,6 +59,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     refusal_for,
 )
+from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import skip_refused
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
@@ -68,7 +69,7 @@ from pkcs11_check.testcases.mechanism_helpers import (
     skip_if_judged_with_the_generator,
 )
 
-pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.keygen]
+pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.keygen, pytest.mark.key_is_a_means]
 
 _LOCAL_READ_UNSUPPORTED_RVS = (
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -182,7 +183,7 @@ class TestMechKeygen:
             pytest.skip("Domain parameter generation not covered by this test")
 
         if config.is_keypair:
-            pub, priv = gen_keypair_for_mech(rs, entry, config)
+            pub, priv = gen_keypair_for_mech(rs, entry, config, needs=KeyUse.ANY)
             try:
                 assert pub != 0, f"{entry.mech_name}: public key handle is 0"
                 assert priv != 0, f"{entry.mech_name}: private key handle is 0"
@@ -208,7 +209,7 @@ class TestMechKeygen:
         skip_if_judged_with_the_generator(rs, entry, config)
 
         if config.is_keypair:
-            pub, priv = gen_keypair_for_mech(rs, entry, config)
+            pub, priv = gen_keypair_for_mech(rs, entry, config, needs=KeyUse.ANY)
             try:
                 for label, handle in (("public", pub), ("private", priv)):
                     local = _read_local_flag(rs, handle, f"{entry.mech_name} {label} key")

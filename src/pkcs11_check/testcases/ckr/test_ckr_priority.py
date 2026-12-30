@@ -36,7 +36,7 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
 )
 
-pytestmark = pytest.mark.access
+pytestmark = [pytest.mark.access, pytest.mark.key_is_a_means]
 
 
 class TestErrorPriority:

@@ -82,7 +82,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 # Phase 5 P1b: first-leg "advertised but not operational" reject sets. These
 # guard the *produce* leg only (sign/wrap/encrypt/keygen); the dependent

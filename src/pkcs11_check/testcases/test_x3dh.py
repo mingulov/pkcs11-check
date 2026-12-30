@@ -67,7 +67,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import is_known_error, reject_or_classify, xfail_if_known_ckr
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 _X3DH_CURVES = (
     ("X25519", encode_named_curve_parameters("x25519")),

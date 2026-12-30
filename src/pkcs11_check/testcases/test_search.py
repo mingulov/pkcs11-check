@@ -36,7 +36,7 @@ from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypair_or_xfail
 
-pytestmark = pytest.mark.search
+pytestmark = [pytest.mark.search, pytest.mark.key_is_a_means]
 
 
 class TestObjectSearch:
@@ -263,7 +263,7 @@ class TestKeyPairSearch:
     def test_find_public_key(self, p11_raw_session: Any) -> None:
         """Find generated public key."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_PUBLIC_KEY))
             found = find_objects(rs.raw, rs.sh, tmpl)
@@ -277,7 +277,7 @@ class TestKeyPairSearch:
     def test_find_private_key(self, p11_raw_session: Any) -> None:
         """Find generated private key."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_PRIVATE_KEY))
             found = find_objects(rs.raw, rs.sh, tmpl)

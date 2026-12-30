@@ -74,7 +74,7 @@ from pkcs11_check.testcases.acvp._mlkem_helpers import (
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
 from pkcs11_check.testcases.conftest import assert_correct, is_known_error, xfail_if_known_ckr
 
-pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.pqc]
+pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.pqc, pytest.mark.key_is_a_means]
 
 if not ACVP_AVAILABLE:
     pytest.skip(

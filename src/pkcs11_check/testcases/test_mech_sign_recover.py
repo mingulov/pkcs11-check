@@ -29,7 +29,7 @@ from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import gen_rsa_keypair_or_xfail, skip_without_function
 
-pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.sign_recover]
+pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.sign_recover, pytest.mark.key_is_a_means]
 
 
 def _rsa_x509_keypair(rs: RawSession) -> tuple[int, int]:

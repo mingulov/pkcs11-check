@@ -55,7 +55,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 _DIGEST_KEY_PROTECTED_REJECT_RVS = (
     CKR_FUNCTION_FAILED,

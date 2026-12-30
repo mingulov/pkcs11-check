@@ -53,6 +53,8 @@ from pkcs11_check.testcases._mechanism_requirements import (
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypair_or_xfail
 
+pytestmark = pytest.mark.key_is_a_means
+
 _IV = bytes(range(1, 17))
 #: 65 blocks, so also a module that works in pieces of 64 or 1024 bytes has more than one.
 _DATA = bytes((7 * each + each // 251) % 256 for each in range(1040))

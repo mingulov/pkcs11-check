@@ -281,11 +281,12 @@ class TestSessionObjects:
         assert len(found) == 0, "a search finds objects that do not have the wanted label"
 
 
+@pytest.mark.key_is_a_means
 class TestKeyPairAttributes:
     def test_rsa_keypair_attributes(self, p11_raw_session: Any) -> None:
         """RSA key pair has correct object classes."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             pub_attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_CLASS, CKA_KEY_TYPE])
             priv_attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_CLASS, CKA_KEY_TYPE])
@@ -336,7 +337,7 @@ class TestKeyPairAttributes:
     def test_rsa_modulus_readable(self, p11_raw_session: Any) -> None:
         """RSA public key modulus is readable and correct size."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS])
             modulus = attr_or_record(
@@ -364,7 +365,7 @@ class TestKeyPairAttributes:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
-            KeyUse.SIGN,
+            KeyUse.ANY,
             public_attrs={CKA_PUBLIC_EXPONENT: requested.to_bytes(3, "big")},
         )
         try:
@@ -392,7 +393,7 @@ class TestKeyPairAttributes:
     def test_ec_keypair_attributes(self, p11_raw_session: Any) -> None:
         """EC key pair has correct key type and params."""
         rs = p11_raw_session
-        pub, priv = gen_nist_keypair_or_xfail(rs)
+        pub, priv = gen_nist_keypair_or_xfail(rs, needs=KeyUse.ANY)
         try:
             pub_attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_KEY_TYPE])
             priv_attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_KEY_TYPE])
@@ -421,7 +422,7 @@ class TestKeyPairAttributes:
     def test_ec_point_readable(self, p11_raw_session: Any) -> None:
         """EC public key point is readable."""
         rs = p11_raw_session
-        pub, priv = gen_nist_keypair_or_xfail(rs)
+        pub, priv = gen_nist_keypair_or_xfail(rs, needs=KeyUse.ANY)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_EC_POINT])
             point = attr_or_record(
@@ -438,6 +439,7 @@ class TestKeyPairAttributes:
             destroy_quietly(rs.raw, rs.sh, priv)
 
 
+@pytest.mark.key_is_a_means
 class TestKeyImportExport:
     def test_import_aes_key_bytes(self, p11_raw_session: Any) -> None:
         """Import raw AES key material."""
@@ -461,7 +463,7 @@ class TestKeyImportExport:
     def test_import_rsa_public_key(self, p11_raw_session: Any) -> None:
         """Import an RSA public key from modulus + exponent."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])
             modulus = attr_or_record(
@@ -1397,6 +1399,7 @@ def _import_unsealed_private_or_xfail(rs: Any, family: str) -> tuple[int, bytes,
     return handle, raw, der
 
 
+@pytest.mark.key_is_a_means
 class TestAttributeValueEncodings:
     """QC7a: raw CKA_VALUE encodings and the absent-VALUE inverse oracle."""
 
@@ -1405,9 +1408,9 @@ class TestAttributeValueEncodings:
         """A public key whose table has no CKA_VALUE refuses it, or shows only public data."""
         rs = p11_raw_session
         if family == "rsa":
-            pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+            pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         elif family == "ec":
-            pub, priv = gen_nist_keypair_or_xfail(rs)
+            pub, priv = gen_nist_keypair_or_xfail(rs, needs=KeyUse.ANY)
         elif family == "edwards":
             pub, priv = gen_edwards_keypair_or_xfail(rs, encode_named_curve_parameters("ed25519"))
         else:

@@ -34,7 +34,7 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_mechanism_flag,
 )
 
-pytestmark = pytest.mark.access
+pytestmark = [pytest.mark.access, pytest.mark.key_is_a_means]
 
 
 class TestSignInitErrors:

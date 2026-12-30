@@ -57,7 +57,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.crossverify
+pytestmark = [pytest.mark.crossverify, pytest.mark.key_is_a_means]
 
 # Private key attrs: enable derive usage
 _PRIV_DERIVE: dict[int, Any] = {CKA_DERIVE: True}

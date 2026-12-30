@@ -63,7 +63,7 @@ from pkcs11_check.testcases._signature_policy import require_rejected, vendor_co
 from pkcs11_check.testcases._usable_sizes import ML_DSA, key_size
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
-pytestmark = [pytest.mark.pqc]
+pytestmark = [pytest.mark.pqc, pytest.mark.key_is_a_means]
 # Each test skips for itself: there is no gate for the whole module.
 
 _MESSAGE = b"HashML-DSA pre-hash signature test message 2026"

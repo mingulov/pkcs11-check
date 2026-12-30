@@ -143,7 +143,7 @@ _WRONG_IV_BLOB_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
 )
 
-pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.wrap]
+pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.wrap, pytest.mark.key_is_a_means]
 
 # Setup-stage keygen duty only -- op-stage wrap/unwrap routes through claim_refusal_passes.
 _WRAP_RUNTIME_REJECT_RVS = (

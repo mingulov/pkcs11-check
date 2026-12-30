@@ -233,6 +233,7 @@ class TestCKRTemplateCompliance:
             )
 
 
+@pytest.mark.key_is_a_means
 class TestCKRMechanismCompliance:
     """Verify correct CKR codes for mechanism errors."""
 
@@ -354,6 +355,7 @@ class TestCKRObjectCompliance:
         )
 
 
+@pytest.mark.key_is_a_means
 class TestCKRVerifyCompliance:
     """Verify correct CKR codes for signature verification failures."""
 
@@ -401,6 +403,7 @@ class TestCKRVerifyCompliance:
             destroy_quietly(rs.raw, rs.sh, priv)
 
 
+@pytest.mark.key_is_a_means
 class TestCKRMultipartCompliance:
     """Verify correct CKR codes for multipart operation errors (task 7.9)."""
 

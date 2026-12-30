@@ -55,7 +55,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.crossverify
+pytestmark = [pytest.mark.crossverify, pytest.mark.key_is_a_means]
 
 _PUB_ATTRS: dict[int, Any] = {CKA_ENCRYPT: True, CKA_TOKEN: False}
 _PRIV_ATTRS: dict[int, Any] = {CKA_DECRYPT: True, CKA_TOKEN: False}

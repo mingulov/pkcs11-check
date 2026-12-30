@@ -76,7 +76,7 @@ from pkcs11_check.testcases.conftest import (
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
-pytestmark = [pytest.mark.kat, pytest.mark.acvp]
+pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.key_is_a_means]
 
 # Curve mapping: curve name -> (pkcs11 curve name, coordinate byte length, wycheproof file)
 _CURVE_MAP: dict[str, tuple[str, int, str]] = {

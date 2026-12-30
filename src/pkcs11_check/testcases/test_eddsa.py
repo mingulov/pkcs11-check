@@ -128,7 +128,7 @@ def _accepts_wrong(rs: Any, pub: int, data: bytes, sig: bytes, mech_param: Any =
         return _verify_eddsa_params(rs, pub, data, sig, mech_param or mech_simple(CKM_EDDSA))
 
 
-pytestmark = pytest.mark.crossverify
+pytestmark = [pytest.mark.crossverify, pytest.mark.key_is_a_means]
 
 ED25519_OID = encode_named_curve_parameters("ed25519")
 

@@ -74,7 +74,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = [pytest.mark.pqc]
+pytestmark = [pytest.mark.pqc, pytest.mark.key_is_a_means]
 
 _PLAINTEXT = b"post-quantum signature test message 2026"
 

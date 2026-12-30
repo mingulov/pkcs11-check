@@ -82,7 +82,7 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_mechanism_flag,
 )
 
-pytestmark = pytest.mark.security
+pytestmark = [pytest.mark.security, pytest.mark.key_is_a_means]
 
 # CKRs that constitute a correct rejection of a malformed EC_PARAMS OID.
 _OID_REJECT_RVS = (

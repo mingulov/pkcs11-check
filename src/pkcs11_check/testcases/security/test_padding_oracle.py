@@ -96,7 +96,7 @@ from pkcs11_check.testcases.conftest import (
 from pkcs11_check.testcases.security import _leak_statistics
 from pkcs11_check.testcases.security._leak_statistics import TwoLooks
 
-pytestmark = pytest.mark.security
+pytestmark = [pytest.mark.security, pytest.mark.key_is_a_means]
 
 #: For the two structured RSA tests, which make up to 1,100 calls.
 _ORACLE_LIMIT = stretched(600)

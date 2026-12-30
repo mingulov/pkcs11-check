@@ -83,7 +83,7 @@ from pkcs11_check.testcases._key_pairs import gen_nist_keypair
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 # OIDs for Montgomery curves (DER-encoded OID)
 _X25519_OID = encode_named_curve_parameters("x25519")

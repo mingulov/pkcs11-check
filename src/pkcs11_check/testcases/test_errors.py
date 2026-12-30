@@ -103,7 +103,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.security
+pytestmark = [pytest.mark.security, pytest.mark.key_is_a_means]
 
 # ---------------------------------------------------------------------------
 # Acceptable CKR sets per error category

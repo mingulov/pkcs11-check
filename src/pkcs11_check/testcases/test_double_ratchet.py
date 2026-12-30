@@ -88,7 +88,7 @@ from pkcs11_check.testcases.conftest import (
     reject_or_classify,
 )
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 # CKR values that indicate the mechanism is advertised but not yet operational.
 # We xfail rather than hard-fail so the suite stays green while still

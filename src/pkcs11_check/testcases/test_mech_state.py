@@ -176,6 +176,7 @@ def _classify_positive_rejection(
     )
 
 
+@pytest.mark.key_is_a_means
 class TestEncryptState:
     """Encrypt operation state enforcement."""
 
@@ -239,6 +240,7 @@ class TestEncryptState:
             destroy_quietly(rs.raw, rs.sh, key)
 
 
+@pytest.mark.key_is_a_means
 class TestDecryptState:
     """Decrypt operation state enforcement."""
 
@@ -274,6 +276,7 @@ class TestDecryptState:
         )
 
 
+@pytest.mark.key_is_a_means
 class TestSignState:
     """Sign operation state enforcement."""
 
@@ -378,6 +381,7 @@ class TestSignState:
                 destroy_quietly(rs.raw, rs.sh, key)
 
 
+@pytest.mark.key_is_a_means
 class TestVerifyState:
     """Verify operation state enforcement."""
 
@@ -641,6 +645,7 @@ class TestMultiPartCrossSession:
             close_session_quietly(rs.raw, sh_b)
 
 
+@pytest.mark.key_is_a_means
 class TestZeroDataFinal:
     """GAP-A1: zero-data multi-part Final calls.
 
@@ -837,6 +842,7 @@ _AEAD_REFUSALS = (
 )
 
 
+@pytest.mark.key_is_a_means
 @pytest.mark.parametrize("name", list(_AEADS))
 class TestAeadWithoutData:
     """Multi-part AEAD operations on an empty message.

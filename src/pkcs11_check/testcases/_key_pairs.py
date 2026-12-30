@@ -126,12 +126,13 @@ def _only(use: KeyUse, attrs: Attrs) -> dict[Any, Any]:
     return {k: v for k, v in attrs.items() if not (int(k) in spare and v is True)}
 
 
-def _single_uses(needs: KeyUse, uses: frozenset[KeyUse]) -> list[KeyUse]:
-    """The uses to ask for one by one, those of the usual template first."""
+def _single_uses(needs: KeyUse, mechanism: int) -> tuple[KeyUse, ...]:
+    """The uses to ask for one by one."""
     if needs is not KeyUse.ANY:
-        return [needs]
-    single = [each for each in KeyUse if each is not KeyUse.ANY]
-    return sorted(single, key=lambda each: each not in uses)
+        return (needs,)
+    if mechanism == CKM_EC_KEY_PAIR_GEN:
+        return (KeyUse.SIGN, KeyUse.DERIVE)
+    return (KeyUse.SIGN, KeyUse.DECRYPT, KeyUse.WRAP)
 
 
 def _for_one_use(
@@ -222,7 +223,7 @@ def generate_for_use(
         _ALL_USES_ACCEPTED.add(kind)
         return pair
     # Outside of the handler: a further error must not look like a consequence of this one.
-    for use in _single_uses(needs, uses) if learned is None else ():
+    for use in _single_uses(needs, int(mechanism)) if learned is None else ():
         if (one_use := send_one_use(use, refusal.rv)) is not None:
             if kind not in _ALL_USES_ACCEPTED:
                 _ONE_USE_ONLY[kind] = use, refusal.rv, refusal.unless_before

@@ -72,7 +72,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.crossverify
+pytestmark = [pytest.mark.crossverify, pytest.mark.key_is_a_means]
 
 # Unambiguous "advertised ECDSA sign is not operational" codes -> xfail (flag for
 # investigation). Deliberately NARROW: only FUNCTION_NOT_SUPPORTED (function/mech

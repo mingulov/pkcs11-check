@@ -125,7 +125,7 @@ from pkcs11_check.testcases.conftest import (
 )
 from pkcs11_check.testcases.mechanism_helpers import mech_otp
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 # RFC 4226 recommends 160 bits for HOTP; a SecurID seed has 128.
 _OTP_KEY_BYTES = {int(CKK_HOTP): 20, int(CKK_SECURID): 16, int(CKK_ACTI): 20}

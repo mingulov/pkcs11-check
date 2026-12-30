@@ -134,6 +134,7 @@ def test_digest_after_an_update(p11_raw_session: Any) -> None:
     _judge_mixed("C_Digest", *_output(rs, "C_Digest", _SECOND), [joined], alone)
 
 
+@pytest.mark.key_is_a_means
 @pytest.mark.parametrize("function", ["C_Encrypt", "C_Decrypt"])
 def test_cipher_after_an_update(p11_raw_session: Any, function: str) -> None:
     rs = p11_raw_session
@@ -216,6 +217,7 @@ def _judge_second_init(function: str, rv: int) -> None:
     classify_negative_rv(rv, (CKR_OPERATION_ACTIVE,), label=label, operation=function)
 
 
+@pytest.mark.key_is_a_means
 @pytest.mark.parametrize("function", ["C_VerifyInit", "C_SignRecoverInit", "C_VerifyRecoverInit"])
 def test_second_init(p11_raw_session: Any, function: str) -> None:
     """The other operations are in ckr/test_ckr_raw_state.py."""
@@ -281,6 +283,7 @@ def test_end_of_a_search_without_init(p11_raw_session: Any) -> None:
     _judge_without_init("C_FindObjectsFinal", int(rs.raw.C_FindObjectsFinal(rs.sh)))
 
 
+@pytest.mark.key_is_a_means
 def test_digest_key_without_init(p11_raw_session: Any) -> None:
     rs = p11_raw_session
     key = gen_aes_key_or_xfail(rs, attrs={CKA_TOKEN: False}, purpose="key to digest")
@@ -290,6 +293,7 @@ def test_digest_key_without_init(p11_raw_session: Any) -> None:
         destroy_quietly(rs.raw, rs.sh, key)
 
 
+@pytest.mark.key_is_a_means
 @pytest.mark.parametrize("half", ["public", "private"])
 def test_digest_key_that_is_not_secret(p11_raw_session: Any, half: str) -> None:
     """Section 5.12.4: the function digests "the value of a secret key", and a key pair has none."""

@@ -38,7 +38,7 @@ from pkcs11_check.testcases._signature_policy import (
 )
 from pkcs11_check.testcases.conftest import gen_nist_keypair_or_xfail
 
-pytestmark = pytest.mark.sign
+pytestmark = [pytest.mark.sign, pytest.mark.key_is_a_means]
 
 # Distinct-message sample size for the repeated-r invariant below.
 _DISTINCT_MESSAGE_SAMPLES = 20

@@ -89,7 +89,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 # The wrapped bytes say neither the class nor the type of the key: the caller names both, as
 # the example of PKCS#11 v3.2 section 5.18.7 does.

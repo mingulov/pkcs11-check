@@ -71,7 +71,7 @@ from pkcs11_check.testcases.conftest import (
     unwrap_key_for_mechanism_roundtrip,
 )
 
-pytestmark = pytest.mark.metamorphic
+pytestmark = [pytest.mark.metamorphic, pytest.mark.key_is_a_means]
 
 
 class TestRoundTripInvariants:

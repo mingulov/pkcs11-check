@@ -56,7 +56,7 @@ from pkcs11_check.testcases.conftest import (
 )
 from pkcs11_check.testcases.test_aes_kdf import _read_derived_value
 
-pytestmark = [pytest.mark.full, pytest.mark.compliance]
+pytestmark = [pytest.mark.full, pytest.mark.compliance, pytest.mark.key_is_a_means]
 
 _P256 = bytes.fromhex("06082a8648ce3d030107")
 _MESSAGE = b"message"

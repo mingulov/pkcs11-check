@@ -67,7 +67,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 
 @pytest.fixture(autouse=True)
@@ -219,7 +219,7 @@ class TestRSAKeySizes:
     def test_rsa_generate(self, p11_raw_session: Any, key_bits: int) -> None:
         """Generate RSA key pair at each size."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, key_bits, exact=True)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, key_bits, KeyUse.ANY, exact=True)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS])
             modulus = attr_or_record(

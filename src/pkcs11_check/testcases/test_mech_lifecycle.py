@@ -102,7 +102,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.lifecycle]
+pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.lifecycle, pytest.mark.key_is_a_means]
 
 # Setup-stage keygen duty only -- op-stage routes through claim_refusal_passes.
 _HKDF_KEYGEN_REJECT_CKRS = (

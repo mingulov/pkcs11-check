@@ -57,7 +57,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
 )
 
-pytestmark = pytest.mark.interop
+pytestmark = [pytest.mark.interop, pytest.mark.key_is_a_means]
 
 _CIPHER_KEY = {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
 _MAC_KEY = {CKA_SIGN: True, CKA_TOKEN: False, CKA_SENSITIVE: False}

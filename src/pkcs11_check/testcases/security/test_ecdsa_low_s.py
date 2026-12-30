@@ -47,7 +47,7 @@ from pkcs11_check.testcases._ec_export import nist_curve, read_ec_public_key_or_
 from pkcs11_check.testcases._local_verify import ecdsa_local_prehashed
 from pkcs11_check.testcases.conftest import gen_nist_keypair_or_xfail, xfail_if_known_ckr
 
-pytestmark = pytest.mark.security
+pytestmark = [pytest.mark.security, pytest.mark.key_is_a_means]
 
 # Fixed 32-byte test message digest (SHA-256 of a deterministic string).
 _DATA = hashlib.sha256(b"pkcs11-check:ecdsa-low-s-posture-probe").digest()

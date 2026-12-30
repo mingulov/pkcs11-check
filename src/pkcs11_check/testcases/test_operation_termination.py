@@ -139,6 +139,8 @@ from pkcs11_check.testcases.mechanism_helpers import (
     make_mech_param_or_skip,
 )
 
+pytestmark = pytest.mark.key_is_a_means
+
 # Crypto-operation rejection codes meaning "advertised but not operational" (an
 # xfail, not a termination finding) when a multipart encrypt cannot run.
 _ENCRYPT_RUNTIME_REJECT_RVS = (

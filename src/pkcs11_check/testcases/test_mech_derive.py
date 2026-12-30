@@ -131,7 +131,7 @@ from pkcs11_check.testcases.conftest import (
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import gen_generic_secret
 
-pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.derive]
+pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.derive, pytest.mark.key_is_a_means]
 
 
 # SHA key derivation mechanisms have no params and use a generic secret base key

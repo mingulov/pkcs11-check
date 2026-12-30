@@ -449,9 +449,10 @@ made for FIPS 186-2 and FIPS 186-4, in `acvp/test_acvp_rsa.py` and
 (`pkcs11-check fetch-data acvp`) the selection is empty. Old vectors are test data and no
 statement about an approval either.
 
-`--match` and `--category` do not see these two markers on the tests of the suite, so saved
-name patterns select the same tests as before they existed. Use `--marker` for them. Your own
-test files can use both markers; there `--match` sees them like any other marker.
+`--match` and `--category` do not see these two markers on the tests of the suite, nor
+`key_is_a_means`, so saved name patterns select the same tests as before they existed. Use
+`--marker` for them. Your own test files can use these markers; there `--match` sees them like
+any other marker.
 
 ### Fast vs full: long-running test cases (`slow`)
 

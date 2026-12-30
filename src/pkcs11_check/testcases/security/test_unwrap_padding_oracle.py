@@ -73,6 +73,7 @@ pytestmark = [
     pytest.mark.security,
     # 110 calls for most modules, and up to about 600 when there is a second look.
     pytest.mark.timeout(stretched(600)),
+    pytest.mark.key_is_a_means,
 ]
 
 #: A key value of this length is not by chance a part of the block that was decrypted.

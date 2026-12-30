@@ -74,7 +74,7 @@ from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
 from pkcs11_check.testcases.acvp.rsa.base_loader import load_keygen_vectors, with_legacy_mark
 from pkcs11_check.testcases.conftest import is_known_error, require_keygen_key_size
 
-pytestmark = [pytest.mark.kat, pytest.mark.acvp]
+pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.key_is_a_means]
 
 if not ACVP_AVAILABLE:
     pytest.skip(

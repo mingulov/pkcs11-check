@@ -98,7 +98,7 @@ from pkcs11_check.testcases.conftest import (
     unwrap_key_for_mechanism_roundtrip,
 )
 
-pytestmark = [pytest.mark.keymgmt, pytest.mark.wrap]
+pytestmark = [pytest.mark.keymgmt, pytest.mark.wrap, pytest.mark.key_is_a_means]
 
 SECRET_VALUE = bytes(range(0x40, 0x54))  # 20 bytes
 # A throwaway RSA-2048 key; its PKCS#8 encoding is one byte longer than a multiple of 8.

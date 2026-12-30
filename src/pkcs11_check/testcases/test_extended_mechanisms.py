@@ -89,7 +89,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 _CKM_SHAKE_128 = CKM(0x00000418, "CKM_SHAKE_128")
 _CKM_SHAKE_256 = CKM(0x00000419, "CKM_SHAKE_256")

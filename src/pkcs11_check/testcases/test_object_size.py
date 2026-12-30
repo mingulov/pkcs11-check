@@ -37,7 +37,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 CK_UNAVAILABLE = CK_UNAVAILABLE_INFORMATION
 

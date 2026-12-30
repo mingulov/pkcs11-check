@@ -130,7 +130,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = [pytest.mark.pqc, pytest.mark.keymgmt]
+pytestmark = [pytest.mark.pqc, pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 # ML-KEM parameter set sizes (ciphertext, shared-secret bytes)
 _ML_KEM_CIPHERTEXT_SIZES = {

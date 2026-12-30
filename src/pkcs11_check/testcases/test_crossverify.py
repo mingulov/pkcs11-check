@@ -71,7 +71,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_offered_size_refused,
 )
 
-pytestmark = pytest.mark.crossverify
+pytestmark = [pytest.mark.crossverify, pytest.mark.key_is_a_means]
 
 _CIPHER_KEY = {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
 _MAC_KEY = {CKA_SIGN: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
