@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check import compliance
 from pkcs11_check.raw import metadata_std
 from pkcs11_check.raw.api import OPTIONAL_ATOMIC_EXPORTS
 from pkcs11_check.raw.recipes import OutputLengthOverrunError
@@ -96,7 +97,6 @@ _FAIL, _XFAIL = pytest.fail.Exception, pytest.xfail.Exception
     (
         ("digest_clears_first", "digest in place", _FAIL, "output over the input"),
         ("digest_uses_the_running_one", "running digest", _FAIL, "the end of a digest after"),
-        ("digest_ends_the_running_one", "running digest", _XFAIL, "the end of a digest after"),
         ("signs_other_data", "mac", _FAIL, "1000 bytes"),
         ("signs_other_data", "signature", _FAIL, "calls the signature invalid"),
         ("signs_other_data", "recover", _FAIL, "the data in the signature"),
@@ -126,6 +126,15 @@ def test_a_difference_is_found(bug: str, name: str, outcome: Any, text: str) -> 
     with pytest.raises(outcome, match=text):
         _RUNS[name](token)
     assert not token.objects
+
+
+def test_the_end_of_a_running_digest_is_only_told() -> None:
+    """The draft has no sentence about a digest that already runs."""
+    compliance.clear_notes()
+    _RUNS["running digest"](AtomicToken("digest_ends_the_running_one"))
+    [told] = compliance.get_notes()
+    compliance.clear_notes()
+    assert told.description == "CKM_SHA256: C_DigestAtomic ends a running digest"
 
 
 def test_the_functions_are_found_by_name_only() -> None:

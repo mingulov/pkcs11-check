@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._composite_keys import _ML_DSA_SIZES
 from pkcs11_check.testcases._draft_signatures import DRAFT_SIGNATURES, DraftSignature
 from tests._draft_token import DraftToken
 from tests._fake_token import decode_template
@@ -173,13 +174,16 @@ class DraftSignatureToken(DraftToken):
             right = self._first_is_right(digest, given)
         if right:
             return int(CKR_OK)
+        if "undefined_code_for_a_short_one" in self.bugs:
+            short = size < scheme.first_signature_size
+            return 0x1234 if short else int(CKR_FUNCTION_FAILED)
         other = "invalid_other_code" in self.bugs
         return int(CKR_FUNCTION_FAILED if other else CKR_SIGNATURE_INVALID)
 
     def _first_is_right(self, digest: bytes, signature: bytes) -> bool:
         """What a module does that looks at the ML-DSA part only."""
         scheme = self._now["scheme"]
-        public = self._now["key"][: scheme.public_size - scheme.keys.public_size]
+        public = self._now["key"][: _ML_DSA_SIZES[scheme.level][0]]
         data = scheme._representative(digest, self._now["context"])
         try:
             scheme._first_public.from_public_bytes(public).verify(

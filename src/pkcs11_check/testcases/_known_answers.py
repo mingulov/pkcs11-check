@@ -99,6 +99,28 @@ _REFUSALS = (
 
 
 @contextmanager
+def optional_choice(choice: str | None) -> Iterator[None]:
+    """A skip if the request inside is refused because of a value that a token need not take.
+
+    ``choice`` names this value of the parameter, of a mechanism that other tests use with a
+    value that each token must take. No module can announce it, and for
+    CKR_MECHANISM_PARAM_INVALID the standard says: "Which parameter values are supported by a
+    given mechanism can vary from token to token."
+    """
+    try:
+        yield
+    except CkrAssertionError as exc:
+        if choice is not None and exc.rv == CKR_MECHANISM_PARAM_INVALID and not exc.accepted_before:
+            pytest.skip(f"the token does not take {choice}: CKR_MECHANISM_PARAM_INVALID")
+        raise
+
+
+def hash_choice(name: str, mechanism: Any) -> str | None:
+    """The hash as a choice for `optional_choice`: each token of a derivation takes SHA-256."""
+    return None if name == "SHA2-256" else f"{name} for {mechanism}"
+
+
+@contextmanager
 def without_an_answer(label: str, *more: int, choice: str | None = None) -> Iterator[None]:
     """An expected failure if the module refuses the request inside, for it gave no wrong answer.
 
@@ -106,21 +128,12 @@ def without_an_answer(label: str, *more: int, choice: str | None = None) -> Iter
     so the common rule for refusals does not judge this one. ``more`` are codes that also mean a
     refusal at this place.
 
-    ``choice`` names a value of the parameter that a token need not take, of a mechanism that
-    other tests use with a value that each must take. No module can announce it, and for
-    CKR_MECHANISM_PARAM_INVALID the standard says: "Which parameter values are supported by a
-    given mechanism can vary from token to token." So that answer is a skip.
+    ``choice`` as in `optional_choice`.
     """
     try:
-        yield
+        with optional_choice(choice):
+            yield
     except AssertionError as exc:
-        if (
-            choice is not None
-            and isinstance(exc, CkrAssertionError)
-            and exc.rv == CKR_MECHANISM_PARAM_INVALID
-            and not exc.accepted_before
-        ):
-            pytest.skip(f"the token does not take {choice}: CKR_MECHANISM_PARAM_INVALID")
         xfail_if_known_ckr(exc, (*_REFUSALS, *more), f"{label} is refused")
         raise
 

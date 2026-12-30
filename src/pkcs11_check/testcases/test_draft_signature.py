@@ -29,7 +29,11 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
 )
-from pkcs11_check.testcases._draft import draft_mechanism_or_skip, require_refused
+from pkcs11_check.testcases._draft import (
+    draft_mechanism_or_skip,
+    require_all_refused,
+    require_refused,
+)
 from pkcs11_check.testcases._draft_keys import (
     check_named_set,
     host_key,
@@ -229,14 +233,14 @@ def test_a_wrong_part_makes_a_wrong_signature(
     mechanism = draft_mechanism_or_skip(rs, CKM_COMP_SIG, use=CKF_VERIFY)
     host = host_key(scheme)
     genuine = scheme.software.sign(host.private, scheme.software.hash_of(MESSAGE))
-    other_code: tuple[int, str] | None = None
+    answers: dict[int, str] = {}
     with imported(rs, scheme, host) as public:
         _require_genuine(rs, scheme, _PLAIN, public, genuine, "the software")
         for what, signature in _wrong_signatures(scheme, host).items():
             try:
                 taken = verify_single(rs.raw, rs.sh, public, mechanism, MESSAGE, signature)
             except CkrAssertionError as exc:
-                other_code = other_code or (exc.rv, f"{what}, {scheme.name}")
+                answers.setdefault(exc.rv, f"{what}, {scheme.name}")
                 continue
             if taken:
                 label = _label(scheme, _PLAIN, what)
@@ -250,11 +254,8 @@ def test_a_wrong_part_makes_a_wrong_signature(
                     actual=CKR_OK,
                     summary=f"{label}: C_Verify takes the signature",
                 )
-    if other_code is not None:
-        wanted = (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE)
-        require_refused(
-            other_code[0], wanted, other_code[1], operation="C_Verify", mechanism=mechanism
-        )
+    wanted = (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE)
+    require_all_refused(answers.items(), wanted, operation="C_Verify", mechanism=mechanism)
 
 
 @_each_scheme

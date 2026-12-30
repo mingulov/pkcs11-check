@@ -9,6 +9,7 @@ of the draft begins with `draft_mechanism_or_skip`. What it may say afterwards:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 import pytest
@@ -29,7 +30,17 @@ from pkcs11_check.testcases.conftest import (
 def draft_mechanism_or_skip(
     rs: Any, mechanism: CKM, *older_names: str, use: CKF | None = None
 ) -> CKM:
-    """The number under which the module offers *mechanism* of the draft, or a skip.
+    """The number under which the module offers *mechanism* of the draft, or a skip."""
+    found = find_draft_mechanism(rs, mechanism, *older_names, use=use)
+    if isinstance(found, str):
+        pytest.skip(found)
+    return found
+
+
+def find_draft_mechanism(
+    rs: Any, mechanism: CKM, *older_names: str, use: CKF | None = None
+) -> CKM | str:
+    """The number under which the module offers *mechanism* of the draft, or why it does not.
 
     A number that the user gave for its name, or for one of *older_names*, with
     ``--vendor-mechanism`` comes first. The number of the draft counts only if the module
@@ -39,19 +50,19 @@ def draft_mechanism_or_skip(
     for name in (str(mechanism).removeprefix("CKM_"), *older_names):
         if (own := lookup_mechanism_id(name)) is not None:
             if not rs.has_mechanism(name):
-                pytest.skip(f"CKM_{name} not supported")
+                return f"CKM_{name} not supported"
             return CKM(own, f"CKM_{name}")
     number = int(mechanism)
     if rs.advertised_mechanism_id(number) is None:
-        pytest.skip(f"{mechanism} not supported (0x{number:X} in the draft of PKCS#11 3.3)")
+        return f"{mechanism} not supported (0x{number:X} in the draft of PKCS#11 3.3)"
     flags = int(get_mechanism_info(rs.raw, rs.slot_id, number)["flags"])
     if (other := other_use(mechanism, flags)) is not None:
-        pytest.skip(
+        return (
             f"{mechanism} not supported: the module uses its number 0x{number:X} "
             f"for another mechanism ({other})"
         )
     if use and not flags & use:
-        pytest.skip(f"{mechanism} not supported for this use: no {use}")
+        return f"{mechanism} not supported for this use: no {use}"
     return mechanism
 
 
@@ -65,6 +76,20 @@ def require_ok(rv: int, what: str, *, operation: str, mechanism: CKM) -> None:
             exc, CIPHER_OP_RUNTIME_REJECT_RVS, f"{mechanism}: {what} is not operational"
         )
         raise
+
+
+def require_all_refused(
+    answers: Iterable[tuple[int, str]], wanted: tuple[Any, ...], *, operation: str, mechanism: CKM
+) -> None:
+    """`require_refused` for each code with what it answered. A failure goes before a deviation."""
+    deviation: BaseException | None = None
+    for rv, what in answers:
+        try:
+            require_refused(rv, wanted, what, operation=operation, mechanism=mechanism)
+        except pytest.xfail.Exception as exc:
+            deviation = deviation or exc
+    if deviation is not None:
+        raise deviation
 
 
 def require_refused(

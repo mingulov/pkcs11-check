@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import secrets
 import sys
 from typing import Any
+
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -24,10 +27,12 @@ from pkcs11_check.raw.types_std import (
     CKF_DECAPSULATE,
     CKF_ENCAPSULATE,
     CKF_GENERATE_KEY_PAIR,
+    CKK_AES,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_REJECTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_OK,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
@@ -37,12 +42,21 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases._draft_kems import DRAFT_KEMS, DraftKem
+from pkcs11_check.testcases._draft_keys import HostKey
 from tests._draft_token import DraftToken
 from tests._fake_token import FakeToken, decode_template
 
 _TRUE = b"\x01"
 _KEMS = {(int(kem.key_type), kem.number): kem for kem in DRAFT_KEMS}
 _PAIRS = {int(kem.key_pair_mechanism): int(kem.key_type) for kem in DRAFT_KEMS}
+
+
+def _with_exponent_3(kem: DraftKem) -> HostKey:
+    """The IETF: the exponent may "vary in size"."""
+    software: Any = kem.software
+    partner = rsa.generate_private_key(public_exponent=3, key_size=software.keys.bits)
+    private = secrets.token_bytes(64) + software.keys.private_bytes(partner)
+    return HostKey(software.public_of(private), private)
 
 
 def _number(value: bytes) -> int:
@@ -59,7 +73,9 @@ class DraftKemToken(DraftToken):
     C_SignFinal = FakeToken.C_SignFinal
 
     def __init__(self, *bugs: str, only: tuple[str, ...] | None = None) -> None:
-        numbers = {int(k.mechanism) for k in DRAFT_KEMS} | set(_PAIRS)
+        numbers = {int(k.mechanism) for k in DRAFT_KEMS}
+        if "only_imports_nothing" not in bugs:
+            numbers |= set(_PAIRS)
         super().__init__(*bugs, offers=tuple(numbers))
         self.only = only
 
@@ -70,6 +86,17 @@ class DraftKemToken(DraftToken):
 
     def _has(self, kem: DraftKem) -> bool:
         return self.only is None or kem.name in self.only
+
+    def _is_public(self, kem: DraftKem, value: bytes) -> bool:
+        if kem.public_size is not None and len(value) != kem.public_size:
+            return False
+        if kem.public_size is None and "ignores_the_end" in self.bugs:
+            value = value.removesuffix(b"\0")
+        try:
+            kem.check_public(value)
+        except ValueError:
+            return False
+        return True
 
     def _refusal(self) -> int:
         other = "missing_set_other_code" in self.bugs
@@ -85,12 +112,16 @@ class DraftKemToken(DraftToken):
             return int(CKR_DEVICE_ERROR)
         if not self._has(kem):
             return self._refusal()
-        key = kem.new_key()
+        key = _with_exponent_3(kem) if "small_exponent" in self.bugs else kem.new_key()
         value = key.public[:-1] if "short_public" in self.bugs else key.public
+        if "damaged_public" in self.bugs:
+            value = value[:-1] + bytes([value[-1] ^ 1])
         common = {
             int(CKA_KEY_TYPE): bytes(CK_ULONG(key_type)),
             int(CKA_PARAMETER_SET): public[int(CKA_PARAMETER_SET)],
         }
+        if "another_key_type" in self.bugs:
+            common[int(CKA_KEY_TYPE)] = bytes(CK_ULONG(CKK_AES))
         if "names_another_set" in self.bugs:
             common[int(CKA_PARAMETER_SET)] = bytes(CK_ULONG(kem.number + 1))
         kept = {"kem": kem, "host": key}
@@ -103,12 +134,12 @@ class DraftKemToken(DraftToken):
         kem = _KEMS[_number(attrs[int(CKA_KEY_TYPE)]), _number(attrs[int(CKA_PARAMETER_SET)])]
         if not self._has(kem):
             return self._refusal()
-        if "imports_nothing" in self.bugs:
+        if "imports_nothing" in self.bugs or "only_imports_nothing" in self.bugs:
             return int(CKR_TEMPLATE_INCONSISTENT)
         value, seed = attrs.get(int(CKA_VALUE)), attrs.get(int(CKA_SEED))
         if int(CKA_DECAPSULATE) not in attrs:
             assert value is not None
-            if len(value) != kem.public_size and "takes_any_length" not in self.bugs:
+            if not self._is_public(kem, value) and "takes_any_length" not in self.bugs:
                 late = "refuses_the_use" in self.bugs
                 if not late:
                     return int(CKR_ATTRIBUTE_VALUE_INVALID)
@@ -139,10 +170,10 @@ class DraftKemToken(DraftToken):
         if "seals_nothing" in self.bugs:
             return int(CKR_FUNCTION_FAILED)
         value = attrs["host"].public if "host" in attrs else attrs[int(CKA_VALUE)]
-        if len(value) != kem.public_size:
+        right = self._is_public(kem, value)
+        if not right:
             if "takes_any_length" not in self.bugs:
                 return int(CKR_FUNCTION_FAILED)
-            value = (value + b"\0")[: kem.public_size]
             size = kem.ciphertext_size
             ciphertext, secret = bytes(size), bytes(kem.secret_size)
         else:
@@ -152,8 +183,10 @@ class DraftKemToken(DraftToken):
             return int(CKR_OK)
         if room < size:
             return int(CKR_BUFFER_TOO_SMALL)
-        if len(attrs[int(CKA_VALUE)]) == kem.public_size or "host" in attrs:
-            ciphertext, secret = kem.seal(value)
+        if right:
+            # The DER structure of an RSA key never ends with a zero byte.
+            key = value.removesuffix(b"\0") if kem.public_size is None else value
+            ciphertext, secret = kem.seal(key)
         if "own_way_to_the_secret" in self.bugs:
             secret = hashlib.sha3_512(secret).digest()[: len(secret)]
         if "wrong_secret" in self.bugs:
@@ -175,7 +208,8 @@ class DraftKemToken(DraftToken):
             secret = kem.open(self.objects[private][int(CKA_VALUE)], ciphertext)
         except ValueError:
             if "opens_everything" not in self.bugs and "takes_any_length" not in self.bugs:
-                return int(CKR_WRAPPED_KEY_INVALID)
+                other = "other_code_for_damage" in self.bugs
+                return int(CKR_FUNCTION_REJECTED if other else CKR_WRAPPED_KEY_INVALID)
             secret = bytes(kem.secret_size)
         if "own_way_to_the_secret" in self.bugs:
             secret = hashlib.sha3_512(secret).digest()[: len(secret)]

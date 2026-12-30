@@ -257,6 +257,7 @@ _MECH_SIMPLE_ALLOWLIST = {
     ("ckr/test_ckr_encrypt.py", "test_mechanism_invalid"),
     ("ckr/test_ckr_keygen.py", "test_mechanism_invalid"),
     ("ckr/test_ckr_wrap.py", "test_mechanism_invalid"),
+    ("test_xof_digest.py", "test_digest_of_a_fixed_length"),
 }
 
 

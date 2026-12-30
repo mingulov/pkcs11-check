@@ -70,7 +70,7 @@ _HASH_OF = {
 #: The number that the tests give for the SSH derivation, which has none in the draft.
 SSH_KDF = 0x80005353
 _SSH_HASH_OF = {int(number): name for number, name in HASHES.values()}
-_FUNCTIONS = ("Init", "", "Update", "Extract", "Final", "KeyValue")
+_FUNCTIONS = ("Init", "Update", "Extract", "Final", "KeyValue")
 
 
 class DraftToken(FakeToken):
@@ -172,14 +172,6 @@ class DraftToken(FakeToken):
         self._xof = None
         return int(rv)
 
-    def C_DigestXof(  # noqa: N802
-        self, sh: int, data: Any, size: int, out: Any, length: int
-    ) -> int:
-        if self._xof is not None and self._xof["data"] and "one_call_later" not in self.bugs:
-            return int(CKR_OPERATION_ACTIVE)
-        rv = self.C_DigestXofUpdate(sh, data, size)
-        return rv or self.C_DigestXofFinal(sh, out, length)
-
     def C_DigestXofKeyValue(self, sh: int, key: int) -> int:  # noqa: N802
         if "indigestible" in self.bugs:
             return int(CKR_KEY_INDIGESTIBLE)
@@ -241,6 +233,8 @@ class DraftToken(FakeToken):
         template = dict(decode_template(tmpl, count))
         size = template.get(int(CKA_VALUE_LEN))
         name, more = _HASH_OF[params.prfMechanism], several and bool(params.bPrfPlus)
+        if "only_sha256" in self.bugs and name != "sha256":
+            return int(CKR_MECHANISM_PARAM_INVALID)
         block = hashlib.new(name).digest_size
         if several:
             handles = [params.phSK[i] for i in range(params.ulNumKeys)]
@@ -282,6 +276,8 @@ class DraftToken(FakeToken):
         params = ctypes.cast(mech._obj.pParameter, ctypes.POINTER(kind)).contents
         purpose = params.derivedKeyType + (0 if older else 0x40)
         name = _SSH_HASH_OF.get(params.prfHashMechanism)
+        if "only_sha256" in self.bugs and name != "sha256":
+            return int(CKR_MECHANISM_PARAM_INVALID)
         if name is None or not 0x41 <= purpose <= 0x46:
             if "takes_any_parameter" not in self.bugs:
                 return int(CKR_MECHANISM_PARAM_INVALID)
@@ -300,6 +296,7 @@ class DraftToken(FakeToken):
             chr(purpose),
             ctypes.string_at(params.pSessionId, params.ulSessionIdLen),
             int.from_bytes(template[int(CKA_VALUE_LEN)], sys.byteorder),
+            encode="leaves_the_mpint" not in self.bugs,
         )
         rights: dict[int, Any] = {}
         if "sets_no_rights" not in self.bugs:

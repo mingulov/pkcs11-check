@@ -21,6 +21,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     import_pqc_public_key,
     read_attributes,
+    told_attribute,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
@@ -43,7 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._draft import draft_mechanism_or_skip
+from pkcs11_check.testcases._draft import draft_mechanism_or_skip, find_draft_mechanism
 from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._pqc_import_policy import skip_if_import_refused
 from pkcs11_check.testcases.conftest import KEYPAIR_RUNTIME_REJECT_RVS, xfail_if_known_ckr
@@ -76,7 +77,12 @@ class DraftSet:
     private_use: ClassVar[CKA]
 
     @property
-    def public_size(self) -> int:
+    def public_size(self) -> int | None:
+        """The size of each public key, or None if it is not always the same (RSA)."""
+        raise NotImplementedError
+
+    def check_public(self, value: bytes) -> None:
+        """ValueError if ``value`` has the right size and is no public key of this set."""
         raise NotImplementedError
 
     def new_key(self) -> HostKey:
@@ -101,8 +107,9 @@ _NOT_THIS_SET = (
 
 
 def generate(rs: Any, kind: DraftSet) -> tuple[int, int]:
+    """A key pair, or a skip if the number of the mechanism stands for keys of another kind."""
     mechanism = draft_mechanism_or_skip(rs, kind.key_pair_mechanism, use=CKF_GENERATE_KEY_PAIR)
-    return gen_keypair(
+    pair = gen_keypair(
         *(rs.raw, rs.sh, mechanism),
         pub_base=[attr_ulong(CKA_PARAMETER_SET, kind.number)],
         priv_base=[],
@@ -110,6 +117,18 @@ def generate(rs: Any, kind: DraftSet) -> tuple[int, int]:
         private_attrs={CKA_TOKEN: False, kind.private_use: True},
         pub_skip={CKA_PARAMETER_SET},
     )
+    try:
+        told = told_attribute(rs.raw, rs.sh, pair[0], CKA_KEY_TYPE)
+    except AssertionError:
+        told = None  # `check_named_set` judges that.
+    if told is not None and told != kind.key_type:
+        for handle in pair:
+            destroy_quietly(rs.raw, rs.sh, handle)
+        pytest.skip(
+            f"{kind.key_pair_mechanism} not supported: the module uses its number for keys of "
+            f"another type (0x{told:X})"
+        )
+    return pair
 
 
 @contextmanager
@@ -153,7 +172,8 @@ def imported(rs: Any, kind: DraftSet, key: HostKey, *private: Any) -> Iterator[i
     except CkrAssertionError as exc:
         only = str(private[0]) if len(private) == 1 and key.seed else None
         skip_if_import_refused(exc.rv, parameter_set=kind.name, only=only)
-        if exc.rv in _NOT_THIS_SET:
+        makes_keys = find_draft_mechanism(rs, kind.key_pair_mechanism, use=CKF_GENERATE_KEY_PAIR)
+        if exc.rv in _NOT_THIS_SET and not isinstance(makes_keys, str):
             # A set that the token does not have, or a key in another form?
             with new_pair(rs, kind):
                 pass
@@ -259,5 +279,18 @@ def public_value(rs: Any, kind: DraftSet, public: int) -> Any:
             mechanism=mechanism,
             summary=f"{mechanism}: a public key of {kind.name} does not tell its CKA_VALUE",
         )
-    check_size(kind, "public key", len(value), kind.public_size, kind.key_pair_mechanism)
+    if kind.public_size is not None:
+        check_size(kind, "public key", len(value), kind.public_size, kind.key_pair_mechanism)
+    try:
+        kind.check_public(value)
+    except ValueError as exc:
+        C.fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation="C_GetAttributeValue",
+            mechanism=mechanism,
+            source=kind.source,
+            summary=f"{label} is no key of {kind.name} as in {kind.source}: {exc}",
+        )
     return value

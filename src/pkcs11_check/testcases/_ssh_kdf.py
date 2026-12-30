@@ -60,10 +60,20 @@ def mpint(value: bytes) -> bytes:
 
 
 def ssh_kdf(
-    hash_name: str, secret: bytes, exchange_hash: bytes, letter: str, session: bytes, length: int
+    hash_name: str,
+    secret: bytes,
+    exchange_hash: bytes,
+    letter: str,
+    session: bytes,
+    length: int,
+    *,
+    encode: bool = True,
 ) -> bytes:
-    """The first ``length`` bytes for the purpose ``letter``. ``secret`` is a plain number."""
-    start = mpint(secret) + exchange_hash
+    """The first ``length`` bytes for the purpose ``letter``. ``secret`` is a plain number.
+
+    Without ``encode`` it is hashed as it is, as if the caller had made an mpint of it.
+    """
+    start = (mpint(secret) if encode else secret) + exchange_hash
     output = hashlib.new(hash_name, start + letter.encode() + session).digest()
     while len(output) < length:
         output += hashlib.new(hash_name, start + output).digest()

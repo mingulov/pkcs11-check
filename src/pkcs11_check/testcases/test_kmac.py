@@ -289,9 +289,11 @@ class TestMac:
                     rv = rs.raw.C_Sign(rs.sh, data, len(_DATA), out, length)
                     if rv == CKR_OK and bytes(out) == kmac(strength, KEY, _DATA, 32, _CUSTOM):
                         return  # It used the key of the call, which may sign.
+                codes = (CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_MECHANISM_PARAM_INVALID)
                 require_refused(
                     rv,
-                    (CKR_KEY_FUNCTION_NOT_PERMITTED, CKR_MECHANISM_PARAM_INVALID),
+                    # Two different keys are already wrong together, and the draft names no code.
+                    codes if argument == bad else (),
                     f"a key without CKA_SIGN {where}",
                     operation="C_SignInit",
                     mechanism=mechanism,

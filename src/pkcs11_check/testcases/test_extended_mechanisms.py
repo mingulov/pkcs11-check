@@ -94,23 +94,24 @@ _SHAKE_XOF_CASES = (
 class TestSHAKEDigest:
     """CKM_SHAKE_128 and CKM_SHAKE_256 with the C_DigestXof functions (draft of PKCS#11 3.3).
 
-    In one call and in parts, compared with hashlib. The rules for the calls are in
+    With one part and with several, compared with hashlib. The rules for the calls are in
     ``test_xof_digest.py``.
     """
 
     @pytest.mark.needs_function("C_DigestXofInit")
-    @pytest.mark.needs_function("C_DigestXof")
+    @pytest.mark.needs_function("C_DigestXofUpdate")
+    @pytest.mark.needs_function("C_DigestXofFinal")
     @pytest.mark.parametrize("case", _SHAKE_XOF_CASES)
     def test_single_shot_matches_hashlib(self, p11_raw_session: Any, case: _ShakeXofCase) -> None:
         rs = p11_raw_session
         mechanism = draft_mechanism_or_skip(rs, case.mechanism)
         data = b"pkcs11-check SHAKE XOF single-shot KAT"
-        output = Xof(rs, mechanism).one_call(data, case.single_output_len)
+        output = Xof(rs, mechanism).feed(data).final(case.single_output_len)
         assert_correct(
             actual=output,
             expected=case.software(data).digest(case.single_output_len),
-            label=f"{mechanism}: output in one call",
-            operation="C_DigestXof",
+            label=f"{mechanism}: output in one part",
+            operation="C_DigestXofFinal",
             mechanism=str(mechanism),
         )
 

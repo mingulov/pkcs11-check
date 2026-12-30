@@ -12,7 +12,12 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import xfail_as
-from pkcs11_check.raw.recipes import derive_key, destroy_quietly, read_attributes
+from pkcs11_check.raw.recipes import (
+    derive_key,
+    destroy_quietly,
+    read_attributes,
+    told_attribute,
+)
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_ALWAYS_SENSITIVE,
@@ -25,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
+    CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKK_AES,
@@ -40,7 +46,9 @@ from pkcs11_check.testcases._known_answers import (
     acvp_selection,
     check_key_value,
     derived_key_attrs,
+    hash_choice,
     import_base_key,
+    optional_choice,
     value_of,
 )
 from pkcs11_check.testcases._ssh_kdf import (
@@ -84,7 +92,8 @@ def _derived(
     session: bytes = SESSION,
 ) -> Iterator[int]:
     parameter = form.ask(HASHES[hash_name][0], purpose, exchange_hash, session)
-    rv, key = _ask(rs, form, base, parameter, attrs)
+    choice = hash_choice(hash_name, form.mechanism)
+    rv, key = _ask(rs, form, base, parameter, attrs, choice=choice)
     require_ok(
         rv, f"purpose {purpose}, {hash_name}", operation="C_DeriveKey", mechanism=form.mechanism
     )
@@ -94,14 +103,61 @@ def _derived(
         destroy_quietly(rs.raw, rs.sh, key)
 
 
-def _ask(rs: Any, form: Form, base: int, parameter: Any, attrs: dict[int, Any]) -> tuple[int, int]:
-    """The answer of C_DeriveKey and the new object, or 0."""
+def _ask(
+    rs: Any,
+    form: Form,
+    base: int,
+    parameter: Any,
+    attrs: dict[int, Any],
+    *,
+    choice: str | None = None,
+) -> tuple[int, int]:
+    """The answer of C_DeriveKey and the new object, or 0. ``choice`` as in `optional_choice`."""
     try:
-        return int(CKR_OK), derive_key(
-            rs.raw, rs.sh, base, form.mechanism, attrs=attrs, mech_param=parameter
-        )
+        with optional_choice(choice):
+            return int(CKR_OK), derive_key(
+                rs.raw, rs.sh, base, form.mechanism, attrs=attrs, mech_param=parameter
+            )
     except CkrAssertionError as exc:
         return exc.rv, 0
+
+
+def _check(
+    rs: Any,
+    form: Form,
+    key: int,
+    secret: bytes,
+    purpose: str,
+    expected: bytes,
+    *,
+    hash_name: str = "SHA2-256",
+    exchange_hash: bytes = EXCHANGE_HASH,
+    session: bytes = SESSION,
+    source: str = _SOURCE,
+    vector_id: str,
+) -> None:
+    """Compare the value of ``key`` with ``expected``.
+
+    The draft gives the base key as a number, and the token makes an mpint of it. A module that
+    leaves this to the application, as older ones do, computes right from what it understood.
+    """
+    if form.is_draft:
+        name = HASHES[hash_name][1]
+        other = ssh_kdf(
+            *(name, secret, exchange_hash, purpose, session, len(expected)), encode=False
+        )
+        if told_attribute(rs.raw, rs.sh, key, CKA_VALUE) == other:
+            xfail_as(
+                "honest_deviation",
+                label=f"{form.mechanism}: the base key",
+                operation="C_DeriveKey",
+                mechanism=str(form.mechanism),
+                summary=f"{form.mechanism}: the module hashes the base key as it is, as if the "
+                "application had made an mpint of it; the draft lets the token do that",
+            )
+    check_key_value(
+        *(rs, key, expected), mechanism=str(form.mechanism), source=source, vector_id=vector_id
+    )
 
 
 def _plain(purpose: str, length: int) -> dict[int, Any]:
@@ -118,18 +174,19 @@ def test_known_answer(p11_module_session: Any, row: dict[str, Any], purpose: str
     rs = p11_module_session
     form = form_or_skip(rs)
     expected = value_of(row, PURPOSES[purpose])
+    secret = value_of(row, "k")[4:].lstrip(b"\0")
+    request: dict[str, Any] = {
+        "hash_name": row["hash"],
+        "exchange_hash": value_of(row, "h"),
+        "session": value_of(row, "sessionId"),
+    }
     with (
-        _base(rs, form, value_of(row, "k")[4:].lstrip(b"\0")) as base,
-        _derived(
-            *(rs, form, base, purpose, _plain(purpose, len(expected))),
-            hash_name=row["hash"],
-            exchange_hash=value_of(row, "h"),
-            session=value_of(row, "sessionId"),
-        ) as key,
+        _base(rs, form, secret) as base,
+        _derived(rs, form, base, purpose, _plain(purpose, len(expected)), **request) as key,
     ):
-        check_key_value(
-            *(rs, key, expected),
-            mechanism=str(form.mechanism),
+        _check(
+            *(rs, form, key, secret, purpose, expected),
+            **request,
             source="ACVP kdf-components, SSH",
             vector_id=f"{row['id']}, purpose {purpose}",
         )
@@ -154,10 +211,8 @@ def test_shared_secret_as_a_number(p11_module_session: Any, secret: bytes) -> No
     form = form_or_skip(rs)
     expected = ssh_kdf("sha256", secret, EXCHANGE_HASH, "C", SESSION, 32)
     with _base(rs, form, secret) as base, _derived(rs, form, base, "C", _plain("C", 32)) as key:
-        check_key_value(
-            *(rs, key, expected),
-            mechanism=str(form.mechanism),
-            source=_SOURCE,
+        _check(
+            *(rs, form, key, secret, "C", expected),
             vector_id=f"a secret that begins with {secret[:4].hex()}",
         )
 
@@ -170,32 +225,22 @@ def test_length_of_the_key(p11_module_session: Any, length: int) -> None:
     expected = ssh_kdf("sha256", SECRET, EXCHANGE_HASH, "E", SESSION, length)
     with _base(rs, form, SECRET) as base:
         with _derived(rs, form, base, "E", _plain("E", length)) as key:
-            check_key_value(
-                *(rs, key, expected),
-                mechanism=str(form.mechanism),
-                source=_SOURCE,
-                vector_id=f"{length} bytes",
-            )
+            _check(rs, form, key, SECRET, "E", expected, vector_id=f"{length} bytes")
 
 
 def test_later_exchange_of_keys(p11_module_session: Any) -> None:
     """After a new exchange the hash is a new one, and the session keeps its first."""
     rs = p11_module_session
     form = form_or_skip(rs)
-    exchange_hash = bytes(reversed(range(64)))
-    expected = ssh_kdf("sha512", SECRET, exchange_hash, "D", SESSION, 32)
+    request: dict[str, Any] = {"hash_name": "SHA2-512", "exchange_hash": bytes(reversed(range(64)))}
+    expected = ssh_kdf("sha512", SECRET, request["exchange_hash"], "D", SESSION, 32)
     with (
         _base(rs, form, SECRET) as base,
-        _derived(
-            *(rs, form, base, "D", _plain("D", 32)),
-            hash_name="SHA2-512",
-            exchange_hash=exchange_hash,
-        ) as key,
+        _derived(rs, form, base, "D", _plain("D", 32), **request) as key,
     ):
-        check_key_value(
-            *(rs, key, expected),
-            mechanism=str(form.mechanism),
-            source=_SOURCE,
+        _check(
+            *(rs, form, key, SECRET, "D", expected),
+            **request,
             vector_id="a hash of 64 bytes and a session of 32",
         )
 

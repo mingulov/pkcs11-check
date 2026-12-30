@@ -21,7 +21,14 @@ from pkcs11_check.raw.draft33 import (
 )
 from pkcs11_check.raw.extensions import clear_extensions, register_extension
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
-from pkcs11_check.raw.types_std import CKF_DERIVE, CKF_HW, CKF_SIGN, CKF_VERIFY, CKM
+from pkcs11_check.raw.types_std import (
+    CKF_DERIVE,
+    CKF_HW,
+    CKF_SIGN,
+    CKF_VERIFY,
+    CKM,
+    CKR_MECHANISM_PARAM_INVALID,
+)
 from pkcs11_check.testcases import (
     test_extended_mechanisms,
     test_ike2_draft,
@@ -252,6 +259,15 @@ def test_ssh_without_a_number_is_a_skip() -> None:
             *("keeps_zeros", test_ssh_kdf.test_shared_secret_as_a_number, (_SSH_SECRETS[0],)),
             *(_FAIL, "known answer"),
         ),
+        *(
+            ("leaves_the_mpint", test, args, _XFAIL, "hashes the base key as it is")
+            for test, args in (
+                (test_ssh_kdf.test_known_answer, (_SSH_ROWS[0], "A")),
+                (test_ssh_kdf.test_shared_secret_as_a_number, (_SSH_SECRETS[0],)),
+                (test_ssh_kdf.test_length_of_the_key, (33,)),
+                (test_ssh_kdf.test_later_exchange_of_keys, ()),
+            )
+        ),
         ("sets_no_rights", test_ssh_kdf.test_rights_of_the_new_key, ("C",), _XFAIL, "CKA_ENCRYPT"),
         ("wrong_history", test_ssh_kdf.test_history_of_the_new_key, (), _XFAIL, "CKA_ALWAYS"),
         (
@@ -267,6 +283,32 @@ def test_a_difference_in_ssh_is_found(
     with pytest.raises(outcome, match=text):
         test(DraftToken(bug), *args)
     assert classification.get_records()[-1].mechanism == "CKM_SSH_KDF"
+
+
+# -- a hash that a token need not take ------------------------------------------
+_OTHER_HASH = {
+    "multi": (_SEVERAL.test_first_key, (1, "SHA2-384", None)),
+    "resume": (_RESUMED.test_first_key, ("SHA2-512",)),
+    "ssh": (test_ssh_kdf.test_later_exchange_of_keys, ()),
+}
+
+
+@pytest.mark.parametrize(("test", "args"), _OTHER_HASH.values(), ids=_OTHER_HASH)
+def test_a_hash_that_the_token_does_not_take_is_a_skip(
+    test: Callable[..., None], args: tuple[Any, ...]
+) -> None:
+    register_extension(namespace="cli", mechanisms={SSH_KDF: "CKM_SSH_KDF"})
+    with pytest.raises(_SKIP, match=r"does not take SHA2-\d+ for CKM_"):
+        test(DraftToken("only_sha256"), *args)
+    assert classification.get_records() == []
+
+
+def test_each_token_takes_sha_256(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = DraftToken()
+    refused = lambda *_args: int(CKR_MECHANISM_PARAM_INVALID)  # noqa: E731
+    monkeypatch.setattr(token, "C_DeriveKey", refused)
+    with pytest.raises(_XFAIL, match="is not operational"):
+        _RESUMED.test_first_key(token, "SHA2-256")
 
 
 # -- a module that does not ----------------------------------------------------
@@ -294,7 +336,6 @@ _FIRST = _SHAKES[0]
         # Any other difference is an expected failure.
         ("never_ends", "test_end_without_more_output", _FIRST, _XFAIL, "is accepted"),
         ("second_start", "test_second_start", _FIRST, _XFAIL, "a second start is accepted"),
-        ("one_call_later", "test_one_call_after_a_part", _FIRST, _XFAIL, "is accepted"),
         ("late_input_other_code", "test_input_after_output", _FIRST, _XFAIL, "ARGUMENTS_BAD"),
         ("any_digest", "test_digest_of_a_fixed_length", _FIRST, _XFAIL, "is accepted"),
         ("zero_length", _MAC.test_length_zero_is_no_mac, (256,), _XFAIL, "length 0 is accepted"),

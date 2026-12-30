@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hashes import SHA256
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import (
     PackedMechanism,
     attr_bytes,
@@ -164,18 +165,6 @@ class _Atomic:
             source=_FROM,
             summary=f"{label}: {what}",
             **fields,
-        )
-
-
-def _no_trace(rv: int, code: Any, what: str, operation: str) -> None:
-    """An atomic call left an operation behind, or ended another one, if *rv* is *code*."""
-    if rv == code:
-        C.xfail_as(
-            "honest_deviation",
-            label=what,
-            operation=operation,
-            actual=rv,
-            summary=f"{what}: {ckr_name(rv)}; an atomic call has no operation of its session",
         )
 
 
@@ -413,7 +402,10 @@ def test_nothing_is_left_behind(p11_raw_session: Any, room: int) -> None:
 
 @_needs("C_DigestAtomic")
 def test_a_running_digest_goes_on(p11_raw_session: Any) -> None:
-    """The call is refused, or it works. In both cases the running digest stays right."""
+    """The call is refused, or it works. A digest that still runs then stays right.
+
+    The draft does not say that it goes on, so its end is only told.
+    """
     rs = p11_raw_session
     mechanism = _mechanism_or_skip(rs, CKM_SHA256, CKF_DIGEST)
     packed = mech_simple(mechanism)
@@ -433,7 +425,9 @@ def test_a_running_digest_goes_on(p11_raw_session: Any) -> None:
     out, size = (CK_BYTE * 64)(), CK_ULONG(64)
     rv = rs.raw.C_DigestFinal(rs.sh, out, byref(size))
     what = "the end of a digest after C_DigestAtomic"
-    _no_trace(rv, CKR_OPERATION_NOT_INITIALIZED, what, "C_DigestFinal")
+    if rv == CKR_OPERATION_NOT_INITIALIZED:
+        note(f"{mechanism}: C_DigestAtomic ends a running digest", ComplianceLevel.EXTENDED)
+        return
     require_ok(rv, what, operation="C_DigestFinal", mechanism=mechanism)
     output = output_bytes("C_DigestFinal", out, size.value)
     digest.same(output, hashlib.sha256(_DATA).digest(), what)
@@ -526,5 +520,12 @@ def test_search(p11_raw_session: Any, room: int) -> None:
                 summary=text,
             )
     what = "a search after an atomic one"
-    _no_trace(after, CKR_OPERATION_ACTIVE, what, "C_FindObjectsInit")
+    if after == CKR_OPERATION_ACTIVE:
+        C.xfail_as(
+            "honest_deviation",
+            label=what,
+            operation="C_FindObjectsInit",
+            actual=after,
+            summary=f"{what}: {ckr_name(after)}; an atomic call leaves no operation behind",
+        )
     _search_ok(after, what, "C_FindObjectsInit")

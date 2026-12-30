@@ -40,10 +40,8 @@ _DER = serialization.Encoding.DER
 class _RsaKeys:
     bits: int
 
-    @property
-    def public_size(self) -> int:
-        """The size of the DER structure, with the usual exponent of three bytes."""
-        return self.bits // 8 + 14
+    #: The exponent may "vary in size", and so does the DER structure of a public key.
+    public_size = None
 
     @property
     def ciphertext_size(self) -> int:
@@ -167,8 +165,16 @@ class CompositeKem:
     secret_size = 32
 
     @property
-    def public_size(self) -> int:
-        return _ML_KEM_SIZES[self.level][0] + int(self.keys.public_size)
+    def public_size(self) -> int | None:
+        """The size of each public key, or None if it is not always the same."""
+        second = self.keys.public_size
+        return None if second is None else _ML_KEM_SIZES[self.level][0] + int(second)
+
+    def check_public(self, public: bytes) -> None:
+        """ValueError if ``public`` is not a public key of this set."""
+        size = _ML_KEM_SIZES[self.level][0]
+        self._first_public.from_public_bytes(public[:size])
+        self.keys.public_key(public[size:])
 
     @property
     def ciphertext_size(self) -> int:
@@ -296,8 +302,16 @@ class CompositeSignature:
     scheme: tuple[Any, ...] = ()
 
     @property
-    def public_size(self) -> int:
-        return _ML_DSA_SIZES[self.level][0] + int(self.keys.public_size)
+    def public_size(self) -> int | None:
+        """The size of each public key, or None if it is not always the same."""
+        second = self.keys.public_size
+        return None if second is None else _ML_DSA_SIZES[self.level][0] + int(second)
+
+    def check_public(self, public: bytes) -> None:
+        """ValueError if ``public`` is not a public key of this set."""
+        size = _ML_DSA_SIZES[self.level][0]
+        self._first_public.from_public_bytes(public[:size])
+        self.keys.public_key(public[size:])
 
     @property
     def first_signature_size(self) -> int:
