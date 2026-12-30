@@ -303,6 +303,10 @@ def test_a_saved_report_shows_the_same_text_without_a_module(tmp_path: Path) -> 
     assert "attribute LABEL: expected 'x', got 'public'" in shown.stdout
     again = command("--report", str(saved), "--output", "json")
     assert json.loads(again.stdout) == report
+    copy = tmp_path / "copy.json"
+    refused = command("--report", str(saved), "--output-file", str(copy))
+    assert refused.exit_code == 2 and "--output-file" in refused.stderr
+    assert not copy.exists()
 
 
 def test_an_expected_refusal_stops_later_files_even_after_a_crash(tmp_path: Path) -> None:
