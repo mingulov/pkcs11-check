@@ -41,6 +41,9 @@ FIXED_ORDER_OUTSIDE_TESTCASES = {
 # Spec-mandated little-endian, not platform-dependent. Keep this list minimal and justified.
 SPEC_MANDATED_LITTLE_ENDIAN = {
     "acvp/aes/test_xts.py",  # IEEE 1619 XTS tweak is little-endian by definition
+    # Algorithms in software. No number of a module goes in.
+    "_frodokem.py",  # FrodoKEM: the encoding of matrices, and the entries of the secret
+    "_keccak.py",  # FIPS 202, B.1: the lanes of the state
 }
 
 # Line-level mandates: (file, enclosing function qualname, code before the

@@ -857,6 +857,11 @@ def test_optional_absence_escape_hatch_is_scoped_to_kcv() -> None:
                 assert ancestor.name == "TestCheckValue"
                 guarded_calls.append(call)
                 continue
+            if source.name == "test_draft_mechanism_objects.py":
+                # Two attributes that only the draft of 3.3 has: no module of the published
+                # standard can know them.
+                assert ast.unparse(call.args[1]) == "attribute"
+                continue
             # B4: the CKA_ALLOWED_MECHANISMS hatch is reverted — Table 26
             # carries no optionality footnote for that row, and absence of
             # MUST-specify markers governs creation templates, not readback.

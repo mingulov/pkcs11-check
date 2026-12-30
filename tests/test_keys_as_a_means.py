@@ -30,6 +30,7 @@ from tests.test_key_forms import (
     _only_with,
     _session,
 )
+from tests.test_token_object_labels import marked_functions
 from tests.test_unnamed_refusals import outcome
 
 type Make = Callable[[Any, KeyUse | None], Any]
@@ -238,6 +239,22 @@ _TESTCASES = Path(conftest.__file__).parent
 _KEY_MAKERS = {"gen_aes_key", "gen_secret_key", "gen_rsa_keypair", "gen_ec_keypair", "gen_keypair"}
 
 
+#: What opens or closes a session, or ends its login.
+_ABOUT_SESSIONS = {"C_CloseSession", "C_CloseAllSessions", "C_OpenSession", "C_Logout"}
+_ABOUT_SESSIONS |= {"close_session", "close_session_quietly", "open_session", "quick_session"}
+_ABOUT_SESSIONS |= {"open_alongside", "open_in_place", "further_or_own_session", "so_session"}
+_ABOUT_SESSIONS |= {"logout", "logged_out", "logged_in_session"}
+
+
+def _about_sessions(tree: ast.AST) -> set[str]:
+    named = {
+        getattr(each, "attr", getattr(each, "id", ""))
+        for each in ast.walk(tree)
+        if isinstance(each, ast.Attribute | ast.Name)
+    }
+    return named & _ABOUT_SESSIONS
+
+
 def _files_with_the_mark() -> dict[str, ast.Module]:
     """The test files that have the mark as a whole."""
     found = {}
@@ -251,17 +268,31 @@ def _files_with_the_mark() -> dict[str, ast.Module]:
 
 def test_a_file_with_the_mark_does_not_depend_on_session_objects() -> None:
     """A key on the token outlives its session and its login, so such a test must not ask."""
-    about_sessions = {"C_CloseSession", "C_CloseAllSessions", "C_OpenSession", "C_Logout"}
-    about_sessions |= {"close_session", "open_session", "logout"}
     files = _files_with_the_mark()
     assert len(files) > 90
-    for name, tree in files.items():
-        used = {
-            getattr(each, "attr", getattr(each, "id", None))
-            for each in ast.walk(tree)
-            if isinstance(each, ast.Attribute | ast.Name)
-        }
-        assert not used & about_sessions, name
+    assert not {name: used for name, tree in files.items() if (used := _about_sessions(tree))}
+
+
+def test_a_class_or_function_with_the_mark_does_not_depend_on_session_objects() -> None:
+    marked = 0
+    for path in sorted(_TESTCASES.rglob("test_*.py")):
+        for each in marked_functions(ast.parse(path.read_text(encoding="utf-8"))):
+            marked += 1
+            assert not _about_sessions(each), f"{path.name}:{each.name}"
+    assert marked > 1500
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [
+        ("with logged_out(rs, pin): pass", True),
+        ("rs.raw.C_CloseSession(rs.sh)", True),
+        ("sh = _further_session.open_alongside(rs)", True),
+        ("find_objects(rs.raw, rs.sh, None)", False),
+    ],
+)
+def test_the_rule_knows_the_helpers_too(line: str, found: bool) -> None:
+    assert bool(_about_sessions(ast.parse(line))) is found
 
 
 def test_a_file_with_the_mark_uses_the_makers_that_know_the_forms() -> None:

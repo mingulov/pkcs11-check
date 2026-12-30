@@ -372,9 +372,9 @@ class _MechanismObject:
 def test_a_change_of_a_mechanism_object_is_told_and_taken_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The published standard does not forbid it, so it is an expected failure."""
+    """PKCS#11 v3.2, section 4.13: "The CKA_MECHANISM_TYPE attribute may not be set." """
     changed = _MechanismObject(monkeypatch, keeps=False)
-    with pytest.raises(pytest.xfail.Exception, match="the draft .* says that it cannot"):
+    with pytest.raises(Failed, match="the standard says that it may not be set"):
         changed.test()
     assert changed.written == [int(CKM_AES_KEY_GEN), int(CKM_SHA256)]
     assert changed.value == int(CKM_SHA256)

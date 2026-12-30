@@ -196,7 +196,7 @@ PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bit
 
 The next version of the standard is not published yet, but some modules have parts of it. These parts are found and tested like all others, without an option:
 
-- KMAC, and SHAKE with an output of any length (`C_DigestXof`),
+- KMAC, and SHAKE with an output of any length (`C_DigestXofInit` and the functions after it),
 - FrodoKEM and eFrodoKEM, all 12 parameter sets,
 - composite keys: ML-KEM or ML-DSA together with RSA or an elliptic curve,
 - two more key derivations for IKEv2,

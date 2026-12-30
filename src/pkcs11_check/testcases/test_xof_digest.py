@@ -152,26 +152,6 @@ def test_second_start(p11_raw_session: Any, mechanism: CKM, software: Software, 
 
 
 @_each
-@pytest.mark.needs_function("C_DigestXof")
-def test_one_call_after_a_part(
-    p11_raw_session: Any, mechanism: CKM, software: Software, block: int
-) -> None:
-    """C_DigestXof does not end an operation that has input already."""
-    del software
-    rs = p11_raw_session
-    offered = draft_mechanism_or_skip(rs, mechanism)
-    Xof(rs, offered).feed(_DATA)
-    out = (CK_BYTE * block)()
-    require_refused(
-        rs.raw.C_DigestXof(rs.sh, to_ubyte_buf(_DATA), len(_DATA), out, block),
-        (CKR_OPERATION_ACTIVE,),
-        "C_DigestXof after C_DigestXofUpdate",
-        operation="C_DigestXof",
-        mechanism=offered,
-    )
-
-
-@_each
 def test_input_after_output(
     p11_raw_session: Any, mechanism: CKM, software: Software, block: int
 ) -> None:

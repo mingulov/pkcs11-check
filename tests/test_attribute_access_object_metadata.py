@@ -76,7 +76,8 @@ def test_object_label_present_passes_without_recording(
 ) -> None:
     """Sanity: a present CKA_LABEL still asserts correctly and records nothing."""
     monkeypatch.setattr(obj, "gen_aes_key_or_xfail", lambda *_a, **_k: 42)
-    monkeypatch.setattr(obj, "read_attributes", lambda *_a, **_k: {CKA_LABEL: "test-key-object"})
+    monkeypatch.setattr(obj, "new_object_label", lambda: "its label")
+    monkeypatch.setattr(obj, "read_attributes", lambda *_a, **_k: {CKA_LABEL: "its label"})
     monkeypatch.setattr(obj, "destroy_quietly", lambda *_a: None)
 
     obj.TestSessionObjects().test_create_secret_key_with_label(_session())
@@ -134,7 +135,8 @@ def test_multiple_keys_loop_continues_past_missing_label(
 ) -> None:
     """A search result with a missing CKA_LABEL must not abort the whole loop."""
     destroyed: list[int] = []
-    handles = iter([1, 2])
+    handles, names = iter([1, 2]), iter(["multi-1", "multi-2"])
+    monkeypatch.setattr(obj, "new_object_label", lambda: next(names))
     monkeypatch.setattr(obj, "gen_aes_key_or_xfail", lambda *_a, **_k: next(handles))
     monkeypatch.setattr(obj, "find_object_witnesses", lambda *_a, **_k: [1, 999, 2])
     attrs_by_handle = {
@@ -167,7 +169,8 @@ def test_multiple_keys_aggregate_oracle_disabled_when_label_omitted(
     unclassified-record gate would then escalate to a HIGH unclassified failure).
     """
     destroyed: list[int] = []
-    handles = iter([1, 2])
+    handles, names = iter([1, 2]), iter(["multi-1", "multi-2"])
+    monkeypatch.setattr(obj, "new_object_label", lambda: next(names))
     monkeypatch.setattr(obj, "gen_aes_key_or_xfail", lambda *_a, **_k: next(handles))
     monkeypatch.setattr(obj, "find_object_witnesses", lambda *_a, **_k: [1, 2])
     # Handle 1 (the "multi-1" key) omits CKA_LABEL on readback; handle 2 ("multi-2")

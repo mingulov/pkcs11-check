@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import itertools
 from collections import deque
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -102,6 +103,8 @@ def test_bulk_labels_require_membership_not_a_page(
         reads.append(handle)
         return {CKA_LABEL: f"bulk-{handle - 1001:03d}" if handle in created else "unrelated"}
 
+    names = map("bulk-{:03d}".format, itertools.count())
+    monkeypatch.setattr(search, "new_object_label", lambda: next(names))
     monkeypatch.setattr(search, "gen_aes_key_or_xfail", lambda *_a, **_kw: next(generated))
     monkeypatch.setattr(search, "read_attributes", read)
     search.TestObjectSearch().test_find_many_objects(cursor.session)
@@ -297,6 +300,8 @@ def test_session_pair_needs_both_labels(monkeypatch: pytest.MonkeyPatch, case: s
             )
         }
 
+    names = iter(["multi-1", "multi-2"])
+    monkeypatch.setattr(objects, "new_object_label", lambda: next(names))
     monkeypatch.setattr(objects, "gen_aes_key_or_xfail", create)
     monkeypatch.setattr(objects, "read_attributes", read)
     check = objects.TestSessionObjects().test_multiple_keys_same_type

@@ -45,14 +45,15 @@ class TestObjectSearch:
     def test_find_by_label(self, p11_raw_session: Any) -> None:
         """Find object by exact label match."""
         rs = p11_raw_session
+        label = new_object_label()
         key = gen_aes_key_or_xfail(
             rs,
             128,
-            attrs={CKA_LABEL: "search-label"},
+            attrs={CKA_LABEL: label},
             purpose="object search by label",
         )
         try:
-            tmpl = template(attr_bytes(CKA_LABEL, b"search-label"))
+            tmpl = template(attr_bytes(CKA_LABEL, label.encode()))
             found = find_objects(rs.raw, rs.sh, tmpl)
             assert len(found) >= 1, "a search by label does not find the key that has it"
         finally:
@@ -99,7 +100,7 @@ class TestObjectSearch:
         key = gen_aes_key_or_xfail(
             rs,
             128,
-            attrs={CKA_LABEL: "search-class"},
+            attrs={CKA_LABEL: new_object_label()},
             purpose="object search by class",
         )
         try:
@@ -114,16 +115,17 @@ class TestObjectSearch:
     def test_find_by_multiple_attributes(self, p11_raw_session: Any) -> None:
         """Find objects matching multiple attributes."""
         rs = p11_raw_session
+        label = new_object_label()
         key = gen_aes_key_or_xfail(
             rs,
             128,
-            attrs={CKA_LABEL: "search-multi"},
+            attrs={CKA_LABEL: label},
             purpose="object search by multiple attributes",
         )
         try:
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
-                attr_bytes(CKA_LABEL, b"search-multi"),
+                attr_bytes(CKA_LABEL, label.encode()),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
             )
             found = find_objects(rs.raw, rs.sh, tmpl)
@@ -136,7 +138,7 @@ class TestObjectSearch:
     def test_find_nonexistent_returns_empty(self, p11_raw_session: Any) -> None:
         """Search for nonexistent label returns empty list."""
         rs = p11_raw_session
-        tmpl = template(attr_bytes(CKA_LABEL, b"this-label-does-not-exist-12345"))
+        tmpl = template(attr_bytes(CKA_LABEL, new_object_label().encode()))
         found = find_objects(rs.raw, rs.sh, tmpl)
         assert len(found) == 0, "a search finds objects that do not have the wanted label"
 
@@ -146,7 +148,7 @@ class TestObjectSearch:
         key = gen_aes_key_or_xfail(
             rs,
             128,
-            attrs={CKA_LABEL: "search-all"},
+            attrs={CKA_LABEL: new_object_label()},
             purpose="object search with empty template",
         )
         try:
@@ -160,10 +162,11 @@ class TestObjectSearch:
     def test_find_many_objects(self, p11_raw_session: Any) -> None:
         """Create up to 50 objects and verify all are findable."""
         rs = p11_raw_session
+        names = [new_object_label() for _ in range(50)]
 
         def make(index: int) -> int:
             return gen_aes_key_or_xfail(
-                rs, 128, attrs={CKA_LABEL: f"bulk-{index:03d}"}, purpose="bulk object search"
+                rs, 128, attrs={CKA_LABEL: names[index]}, purpose="bulk object search"
             )
 
         with many_objects(rs, 50, make) as keys:
@@ -188,7 +191,7 @@ class TestObjectSearch:
             # the omission itself is already recorded above via attr_or_record.
             if not label_omitted:
                 # Not the labels found: they may be those of the user.
-                missing = {f"bulk-{i:03d}" for i in range(len(keys))} - found_labels
+                missing = set(names[: len(keys)]) - found_labels
                 assert missing == set(), "objects missing from the search"
 
     @pytest.mark.parametrize("size", [1, 3])

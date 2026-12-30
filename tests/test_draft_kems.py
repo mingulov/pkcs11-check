@@ -88,6 +88,25 @@ def test_a_missing_set_is_a_skip(name: str, bug: str) -> None:
     assert C.get_records() == []
 
 
+@pytest.mark.parametrize("name", [name for name in _RUNS if name != "seed"])
+def test_an_rsa_key_may_have_another_exponent(name: str) -> None:
+    _RUNS[name](DraftKemToken("small_exponent"), _RSA)
+    assert C.get_records() == []
+
+
+@pytest.mark.parametrize("name", ("some", "pair", "of the software", "length"))
+def test_keys_of_another_type_mean_another_mechanism(name: str) -> None:
+    token = DraftKemToken("another_key_type")
+    with pytest.raises(pytest.skip.Exception, match=r"for keys of another type \(0x1F\)"):
+        _RUNS[name](token, _FRODO)
+    assert C.get_records() == [] and not token.objects
+
+
+def test_the_draft_names_no_code_for_a_damaged_ciphertext() -> None:
+    _RUNS["last byte"](DraftKemToken("other_code_for_damage"), _RSA)
+    assert C.get_records() == []
+
+
 def test_the_sets_of_a_token_are_no_finding() -> None:
     _RUNS["some"](DraftKemToken(only=(_RSA.name,)), _X25519)
     assert C.get_records() == []
@@ -122,6 +141,9 @@ _FAIL, _XFAIL = pytest.fail.Exception, pytest.xfail.Exception
         ("opens_everything", "last byte", _RSA, _FAIL, "there is none"),
         ("takes_any_length", "length", _FRODO, _FAIL, "there is none"),
         ("takes_any_length", "public length", _X25519, _FAIL, "is taken by C_CreateObject and by"),
+        ("ignores_the_end", "public length", _RSA, _XFAIL, "the byte behind the RSA key"),
+        ("damaged_public", "of the software", _P256, _FAIL, "is no key of MLKEM768_ECDH_P256"),
+        ("only_imports_nothing", "of the module", _P256, _XFAIL, "a public key of MLKEM768_ECDH"),
     ),
 )
 def test_a_difference_is_found(bug: str, name: str, kem: DraftKem, outcome: Any, text: str) -> None:

@@ -18,6 +18,7 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS,
 )
 from pkcs11_check.testcases._key_size_limits import sizes_contradict
+from pkcs11_check.testcases._slot_mechanisms import note_no_mechanism
 from pkcs11_check.testcases.mechanism_registry import get_config
 
 pytestmark = pytest.mark.mechflags
@@ -59,11 +60,7 @@ def _category_witnesses(mechanisms: list[int], axis: _Category) -> list[int]:
 
 
 def _require_witness(axis: _Category, mechanisms: list[int]) -> None:
-    """Skip if the token offers nothing of this category: PKCS#11 requires no mechanism.
-
-    A token that lists no mechanism at all still fails.
-    """
-    assert mechanisms, _no_witness_message(axis, mechanisms)
+    """Skip if the token offers nothing of this category: PKCS#11 requires no mechanism."""
     if not _category_witnesses(mechanisms, axis):
         pytest.skip(_no_witness_message(axis, mechanisms))
 
@@ -94,7 +91,8 @@ class TestMechanismInfo:
         """Mechanism info reports min/max key sizes."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
-        assert len(mechanisms) > 0
+        if not mechanisms:
+            note_no_mechanism(rs.slot_id)
         offenders: list[str] = []
         refused: list[str] = []
         for mech in mechanisms:
@@ -179,7 +177,7 @@ class TestMechanismCategories:
         _require_witness("asymmetric", mechanisms)
 
     def test_mechanism_count_reasonable(self, p11_raw_session: Any) -> None:
-        """The token lists a mechanism. How many is its own choice."""
+        """The list can be read. How many mechanisms the token offers is its own choice."""
         rs = p11_raw_session
-        mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
-        assert len(mechanisms) > 0
+        if not get_mechanism_list(rs.raw, rs.slot_id):
+            note_no_mechanism(rs.slot_id)

@@ -45,7 +45,6 @@ from pkcs11_check.testcases._draft_keys import (
     public_value,
     require_some_set,
 )
-from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._hidden_secret import new_secret
 from pkcs11_check.testcases._known_answers import derived_key_attrs
@@ -130,12 +129,15 @@ def _compare(rs: Any, kem: DraftKem, key: int, expected: bytes, operation: str, 
 
 
 def _check_refused(rs: Any, kem: DraftKem, private: int, ciphertext: bytes, what: str) -> None:
-    """The algorithm has no secret for ``ciphertext``, so the module must not give one."""
+    """The algorithm has no secret for ``ciphertext``, so the module must not give one.
+
+    The draft names no code for it.
+    """
     try:
         key = _ask_to_open(rs, kem, private, ciphertext)
     except CkrAssertionError as exc:
         require_refused(
-            *(exc.rv, DECAPSULATE_BAD_CIPHERTEXT_RVS, f"{what}, {kem.name}"),
+            *(exc.rv, (), f"{what}, {kem.name}"),
             operation="C_DecapsulateKey",
             mechanism=kem.mechanism,
         )
@@ -149,7 +151,6 @@ def _check_refused(rs: Any, kem: DraftKem, private: int, ciphertext: bytes, what
         operation="C_DecapsulateKey",
         mechanism=str(kem.mechanism),
         source=kem.source,
-        expected=DECAPSULATE_BAD_CIPHERTEXT_RVS,
         actual=CKR_OK,
         summary=f"{label}: C_DecapsulateKey gives a secret; by {kem.source} there is none",
     )
@@ -293,7 +294,11 @@ def test_ciphertext_with_a_wrong_length(p11_module_session: Any, kem: DraftKem) 
 @_each_kem
 @pytest.mark.needs_function("C_EncapsulateKey")
 def test_public_key_with_a_wrong_length(p11_module_session: Any, kem: DraftKem) -> None:
-    """The module refuses the key, or the use of it."""
+    """The module refuses the key, or the use of it.
+
+    An RSA key tells its own length, and the draft of the IETF says that a check of the whole
+    length "is not always possible". So a byte behind it is only told.
+    """
     rs = p11_module_session
     mechanism = draft_mechanism_or_skip(rs, kem.mechanism, use=CKF_ENCAPSULATE)
     host = host_key(kem)
@@ -320,6 +325,15 @@ def test_public_key_with_a_wrong_length(p11_module_session: Any, kem: DraftKem) 
             for handle in handles:
                 destroy_quietly(rs.raw, rs.sh, handle)
         label = f"{mechanism}: {what}"
+        if kem.public_size is None and len(wrong) > len(host.public):
+            C.xfail_as(
+                "honest_deviation",
+                label=label,
+                operation="C_EncapsulateKey",
+                mechanism=str(mechanism),
+                source=kem.source,
+                summary=f"{label} is taken: nobody looks at the byte behind the RSA key",
+            )
         C.fail_as(
             "accepted_invalid",
             kind="crypto",

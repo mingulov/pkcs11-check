@@ -42,7 +42,9 @@ from pkcs11_check.testcases._known_answers import (
     acvp_selection,
     check_key_value,
     derived_key_attrs,
+    hash_choice,
     import_base_key,
+    optional_choice,
     value_of,
 )
 from pkcs11_check.testcases.conftest import classify_negative_rv
@@ -96,17 +98,25 @@ def _keys(rs: Any, base: tuple[bytes, int], secrets: Sequence[bytes]) -> Iterato
             destroy_quietly(rs.raw, rs.sh, key)
 
 
-def _ask(rs: Any, base: int, parameter: PackedMechanism, length: int | None) -> tuple[int, int]:
-    """The answer of C_DeriveKey and the new key, or 0."""
+def _ask(
+    rs: Any,
+    base: int,
+    parameter: PackedMechanism,
+    length: int | None,
+    *,
+    choice: str | None = None,
+) -> tuple[int, int]:
+    """The answer of C_DeriveKey and the new key, or 0. ``choice`` as in `optional_choice`."""
     try:
-        key = derive_key(
-            rs.raw,
-            rs.sh,
-            base,
-            parameter.ck.mechanism,
-            attrs=derived_key_attrs(length),
-            mech_param=parameter,
-        )
+        with optional_choice(choice):
+            key = derive_key(
+                rs.raw,
+                rs.sh,
+                base,
+                parameter.ck.mechanism,
+                attrs=derived_key_attrs(length),
+                mech_param=parameter,
+            )
     except CkrAssertionError as exc:
         return exc.rv, 0
     return int(CKR_OK), key
@@ -120,10 +130,11 @@ def _check(
     expected: bytes,
     *,
     mechanism: CKM,
+    hash_name: str = "SHA2-256",
     source: str,
     vector_id: str,
 ) -> None:
-    rv, key = _ask(rs, base, parameter, length)
+    rv, key = _ask(rs, base, parameter, length, choice=hash_choice(hash_name, mechanism))
     require_ok(rv, f"derivation, {vector_id}", operation="C_DeriveKey", mechanism=mechanism)
     try:
         check_key_value(
@@ -195,6 +206,7 @@ class TestSeveralKeys:
             _check(
                 *(rs, keys[0], parameter, None, expected),
                 mechanism=mechanism,
+                hash_name=row["hash"],
                 source=source,
                 vector_id=row["id"],
             )
@@ -214,6 +226,7 @@ class TestSeveralKeys:
             _check(
                 *(rs, keys[0], _several(mechanism, name, keys[1:]), length, expected),
                 mechanism=mechanism,
+                hash_name=name,
                 source="HMAC in software, RFC 9370",
                 vector_id=f"{name}, {count} keys, {length or 'all'} bytes",
             )
@@ -317,6 +330,7 @@ class TestResumedSession:
             _check(
                 *(rs, keys[0], _resumed(mechanism, name), None, expected),
                 mechanism=mechanism,
+                hash_name=name,
                 source="HMAC in software, RFC 5723",
                 vector_id=name,
             )

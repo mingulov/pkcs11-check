@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
     find_objects,
@@ -112,8 +112,7 @@ class TestMechanismObjects:
     def test_mechanism_objects_are_read_only(self, p11_raw_session: Any) -> None:
         """An application cannot change what the token says about its mechanisms.
 
-        The published standard is silent here. The draft of 3.3 says "CKO_MECHANISM objects are
-        unmodifiable by applications".
+        PKCS#11 v3.2, section 4.13: "The CKA_MECHANISM_TYPE attribute may not be set."
         """
         rs = p11_raw_session
         mechs = _mechanism_objects(rs)
@@ -146,11 +145,11 @@ class TestMechanismObjects:
             )
         # The other tests need what the token itself said.
         set_attributes(rs.raw, rs.sh, obj_h, {CKA_MECHANISM_TYPE: before})
-        xfail_as(
-            "honest_deviation",
+        fail_as(
+            "accepted_invalid",
             kind="metadata",
             label="change of a CKO_MECHANISM object",
             operation="C_SetAttributeValue",
             summary="An application can change CKA_MECHANISM_TYPE of a CKO_MECHANISM object; "
-            "the draft of PKCS #11 3.3 says that it cannot",
+            "the standard says that it may not be set",
         )

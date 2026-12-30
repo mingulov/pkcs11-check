@@ -32,8 +32,12 @@ class DraftKem(DraftSet):
         return self.software.secret_size
 
     @property
-    def public_size(self) -> int:
+    def public_size(self) -> int | None:
         return self.software.public_size
+
+    def check_public(self, value: bytes) -> None:
+        if isinstance(self.software, CompositeKem):
+            self.software.check_public(value)
 
     @property
     def ciphertext_size(self) -> int:

@@ -112,6 +112,8 @@ _FAIL, _XFAIL = pytest.fail.Exception, pytest.xfail.Exception
         ("checks_one_part", "wrong part", _P256, _FAIL, "the classical part of another message"),
         ("checks_one_part", "wrong part", _ED448, _FAIL, "the classical part of another message"),
         ("invalid_other_code", "wrong part", _ED25519, _XFAIL, "the ML-DSA part of another"),
+        # A failure counts more than the expected failure before it.
+        ("undefined_code_for_a_short_one", "wrong part", _P256, _FAIL, "only the classical part"),
         ("keeps_the_last_part", "in parts", _P256, _FAIL, "for another implementation"),
         ("takes_any_hash", "short hash", _P256, _XFAIL, "63 bytes in place of 64"),
         ("takes_any_hash", "long hash", _RSA, _XFAIL, "33 bytes in place of 32"),

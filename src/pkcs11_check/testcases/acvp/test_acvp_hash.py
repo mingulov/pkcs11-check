@@ -141,7 +141,8 @@ def test_acvp_hash(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) ->
 
 
 @pytest.mark.needs_function("C_DigestXofInit")
-@pytest.mark.needs_function("C_DigestXof")
+@pytest.mark.needs_function("C_DigestXofUpdate")
+@pytest.mark.needs_function("C_DigestXofFinal")
 @pytest.mark.parametrize("vec_id,vec", _SHAKE_VECTORS, ids=[v[0] for v in _SHAKE_VECTORS])
 def test_acvp_shake(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
     """SHAKE XOF (extendable-output function) from NIST ACVP vectors.
@@ -152,12 +153,13 @@ def test_acvp_shake(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -
     """
     rs = p11_module_session
     mechanism = draft_mechanism_or_skip(rs, vec["mechanism"])
-    digest = Xof(rs, mechanism).one_call(vec["msg"], vec["out_len_bytes"])
+    message = vec["msg"]
+    digest = Xof(rs, mechanism).feed(*filter(None, (message,))).final(vec["out_len_bytes"])
     assert_correct(
         actual=digest,
         expected=vec["expected_md"],
-        label=f"{mechanism}:C_DigestXof KAT {vec_id}",
-        operation="C_DigestXof",
+        label=f"{mechanism}:C_DigestXofFinal KAT {vec_id}",
+        operation="C_DigestXofFinal",
         mechanism=str(mechanism),
         source=vec.get("_source"),
         vector_id=vec.get("_vector_id"),

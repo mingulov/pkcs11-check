@@ -1,4 +1,9 @@
-"""The digest functions with an output of any length, ``C_DigestXof*`` (draft of PKCS#11 3.3)."""
+"""The digest functions with an output of any length, ``C_DigestXof*`` (draft of PKCS#11 3.3).
+
+No test calls ``C_DigestXof`` itself, which does all in one call. The text of the draft gives it
+the length of the output as a number, and the header as a pointer. Until one of the two is
+corrected, a module may follow either, and the other form would crash it.
+"""
 
 from __future__ import annotations
 
@@ -45,7 +50,3 @@ class Xof:
     def end(self) -> None:
         """End the operation without more output."""
         self._ok("C_DigestXofFinal", "the end without output", None, 0)
-
-    def one_call(self, data: bytes, length: int) -> bytes:
-        what = "input and output in one call"
-        return self._output("C_DigestXof", what, length, to_ubyte_buf(data), len(data))

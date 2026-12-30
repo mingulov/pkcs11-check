@@ -14,17 +14,34 @@ from pkcs11_check.classification import get_records, record_as
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.rv import ckr_name, is_undefined_ckr
 from pkcs11_check.raw.same_object import read_with_code
-from pkcs11_check.raw.types_std import CKR_DEVICE_ERROR, CKR_GENERAL_ERROR
+from pkcs11_check.raw.types_std import (
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_FAILED,
+    CKR_GENERAL_ERROR,
+    CKR_VENDOR_DEFINED,
+)
+
+#: What each token and each session can answer: there is no "not this one" that a module may mean.
+_FOR_ALL = frozenset({"C_GetTokenInfo", "C_GetSessionInfo"})
+
+
+def _is_fault(rv: int, function: str) -> bool:
+    """Whether ``rv`` says that the module failed, and not that it refuses.
+
+    Of a mechanism, a key or an attribute, modules say CKR_FUNCTION_FAILED or a code of their own
+    for "this one does not work" too.
+    """
+    if rv in (CKR_DEVICE_ERROR, CKR_GENERAL_ERROR) or is_undefined_ckr(rv):
+        return True
+    return function in _FOR_ALL and (rv == CKR_FUNCTION_FAILED or rv >= CKR_VENDOR_DEFINED)
 
 
 def note_fault(rv: int | None, function: str, question: str) -> bool:
     """Record ``rv`` as a failure if it is a fault of the module, and say whether it is one.
 
-    ``question`` tells what the test wanted to know. CKR_FUNCTION_FAILED is no fault here:
-    modules say it for "this one does not work" too, as they do with a vendor-defined code.
-    The same fault is recorded once in a test.
+    ``question`` tells what the test wanted to know. The same fault is recorded once in a test.
     """
-    if rv is None or not (rv in (CKR_DEVICE_ERROR, CKR_GENERAL_ERROR) or is_undefined_ckr(rv)):
+    if rv is None or not _is_fault(int(rv), function):
         return False
     label = f"{function}: {question}"
     if any(each.label == label and each.actual_ckr == ckr_name(rv) for each in get_records()):

@@ -23,8 +23,11 @@ class DraftSignature(DraftSet):
     private_use = CKA_SIGN
 
     @property
-    def public_size(self) -> int:
+    def public_size(self) -> int | None:
         return self.software.public_size
+
+    def check_public(self, value: bytes) -> None:
+        self.software.check_public(value)
 
     def new_key(self) -> HostKey:
         return HostKey(*self.software.key_pair())
