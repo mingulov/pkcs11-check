@@ -90,19 +90,21 @@ def _multipart(
     iv: bytes,
     aad: bytes,
     tag_bits: int,
+    parts: list[bytes],
 ) -> bytes:
+    """The output, which is added to ``parts`` after each call."""
     init, update, final = stages
     packed = mech_gcm(CKM_AES_GCM, iv, aad=aad or None, tag_bits=tag_bits)
     expect_rv(getattr(s.raw, init)(s.sh, packed.byref(), key), CKR_OK, operation=init)
     # Each normal output needs at most the total output length. The native
     # output helper validates the reported size without refeeding any chunk.
     capacity = len(data) + tag_bits // 8
-    parts = [
-        _two_call_output(
-            s.raw, update, s.sh, to_ubyte_buf(chunk), len(chunk), output_size_hint=capacity
+    for chunk in (data[:13], data[13:]):
+        parts.append(
+            _two_call_output(
+                s.raw, update, s.sh, to_ubyte_buf(chunk), len(chunk), output_size_hint=capacity
+            )
         )
-        for chunk in (data[:13], data[13:])
-    ]
     parts.append(_two_call_output(s.raw, final, s.sh, output_size_hint=capacity))
     return b"".join(parts)
 
@@ -208,9 +210,10 @@ def test_aes_gcm_public_answer_by_call_shape(
         ),
     )
 
+    parts: list[bytes] = []
     try:
         actual = (
-            _multipart(s, handle, stages, data, iv, aad, tag_bits)
+            _multipart(s, handle, stages, data, iv, aad, tag_bits, parts)
             if shape == "multipart"
             else _message(s, handle, stages, data, iv, aad, tag, enc)
         )
@@ -221,6 +224,7 @@ def test_aes_gcm_public_answer_by_call_shape(
             stage,
             extra_rejections=_AUTH_REJECT if not enc and stage != stages[0] else (),
             error_context={"call_shape": obs.call_shape},
+            first_part=shape == "multipart" and stage == stages[1] and not parts,
         ):
             raise
         # Own fixture closes rather than borrowing or recovering another session.
