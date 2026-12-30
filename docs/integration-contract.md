@@ -486,7 +486,10 @@ Call-phase `TestReport` records may carry serialized `pkcs11_classification` ent
 `reason`/`outcome`/`severity` fields are the source evidence used by the per-provider report;
 reserved runtime-gate `unclassified` entries are fail-closed provider evidence, rendered and
 included in provider fail/severity totals, while also contributing to a separately labeled
-migration-backlog count. Only `harness_error` entries are excluded from provider totals. Consumers
+migration-backlog count. An entry of 0.5.1 or later also has `call`: the `function`, its `answer` and the `mechanism` of
+the module call that the finding is about, or `null` if that is not certain. Without one certain
+mechanism, `mechanisms` names the last ones that the test had used.
+Only `harness_error` entries are excluded from provider totals. Consumers
 that do not understand `HarnessError` may ignore it safely, but must not reinterpret it as a
 provider or collection result.
 
@@ -599,7 +602,9 @@ salvage/diagnostic arms, and counters guarantees are specified in
 
 A direct `results.json` may carry `run`: UTC `started_at` and `finished_at`,
 monotonic `wall_seconds`, latest `mode` (`fresh` or `resume`), and when
-available `isolation` and `selection`. With prior recorded segments,
+available `isolation` and `selection`. `selection.memory_watch` is there only if not all of the
+memory of a call was watched: `writes` (this system cannot see reads) or `off` (the setting).
+With prior recorded segments,
 `started_at` is the first start, `finished_at` the latest finish and
 `wall_seconds` sums the rounded durations in `segments`, **not** gaps
 between invocations. These are invocation facts, not unit timings, queue
@@ -850,6 +855,20 @@ spelling only (see the version-stamp gate below).
   (blank/NUL padding stripped, strict UTF-8, blank/invalid/controls omitted,
   leading spaces + case kept) and `CK_VERSION` renders `"major.minor"` decimal
   with no patch inference.
+- `module.slot` and `module.token` say what the selected slot and token told:
+  `manufacturer`, `flags`, `hardware_version`, `firmware_version`, and for the
+  token also `model`, `min_pin_length`, `max_pin_length`, `max_session_count`,
+  `max_rw_session_count` (`0`: no limit), `total_public_memory` and
+  `total_private_memory`. `null` means that the module says that it does not
+  know the number. A value that two calls did not agree about is left out.
+- `module.mechanism_info` has `min_key_size`, `max_key_size` and `flags` for each
+  mechanism that the slot offers. A refused `C_GetMechanismInfo` is an empty entry.
+- `module.crypto_libraries` names the crypto libraries that came with the module:
+  `name`, `file` (without its folder) and `version` if the file tells it. This is
+  what was loaded, while `crypto_backend` is what the build file says. It works on
+  Linux; on other systems only a library inside of the module file is found.
+- These four never stop a merge, because each shard can have its own token. The
+  merged block has the first ones.
 - `test_data[]` keeps the manifest pin fields and adds `fetched` receipts
   (`repo` / `commit` / `archive_sha256` / `fetched_at`, plus the recorded
   extraction `include_sha256` when the receipt stamps it) from the active
@@ -896,10 +915,8 @@ spelling only (see the version-stamp gate below).
   (`extra` only when a non-empty object). Values are type-checked only,
   never truth-checked; URLs must be credential-free (userinfo is rejected
   loudly and never recorded).
-- No reserved slot/token keys are emitted by this release; the
-  classification below is written for 0.4.0, when any such detail would be
-  module-reported, non-contractual, and strippable. The framework itself
-  never collects instance identity (serials, labels, slot descriptions,
+- The slot and token facts are module-reported, non-contractual, and
+  strippable. The framework itself never collects instance identity (serials, labels, slot descriptions,
   hostnames), endpoints, or config contents; a consented operator label
   can ride in `provenance.extra`, and operator-supplied `extra` values
   pass through subject only to type and credential-free-URL validation

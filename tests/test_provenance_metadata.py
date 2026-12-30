@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -937,8 +938,8 @@ def test_assemble_rejects_garbage_module_reported_with_warn(tmp_path: Path) -> N
     assert len(warnings) == 1
 
 
-def test_module_block_carries_no_reserved_slot_token_keys(tmp_path: Path) -> None:
-    """0.4.0 owns slot/token detail: PR-B emits no reserved keys for them."""
+def test_module_block_has_no_slot_or_token_that_nobody_read(tmp_path: Path) -> None:
+    """A child that was not asked for a slot, or died there, leaves no empty parts."""
     lib = tmp_path / "lib.so"
     lib.write_bytes(b"fake-module-bytes")
     prov = provenance_mod.assemble(
@@ -1379,3 +1380,121 @@ def test_collect_asks_for_the_interface_that_the_run_asked_for(
     manifest.requested_interface = 123
     test_cmd._collect_module_reported_info(manifest, on_warning=lambda message: None)
     assert seen["interface"] == "auto"
+
+
+# The slot and the token of the run
+# ---------------------------------------------------------------------------
+
+
+def _ends_after(output: Path, payload: dict[str, Any], *waits: Any) -> _FakePopen:
+    """A child that has saved ``payload`` and then ends in another way."""
+    output.write_text(json.dumps(payload), encoding="utf-8")
+    return _FakePopen(wait_results=list(waits))
+
+
+def test_a_crash_after_the_first_answer_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output, seen = tmp_path / "metadata.json", {}
+    payload = {"status": "ok", "rv": 0, **_reported_payload()}
+    _patch_popen(monkeypatch, _ends_after(output, payload, -11), seen)
+    result = metadata_probe.run_metadata_child(tmp_path / "m.so", output_path=output, slot=3)
+    assert seen["cmd"][-2:] == ["--slot", "3"]
+    assert (result.status, result.info) == ("ok", _reported_payload())
+    assert result.died_later is not None and "SIGSEGV" in result.died_later
+
+
+def test_a_timeout_after_the_first_answer_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "metadata.json"
+    payload = {"status": "ok", "rv": 0, **_reported_payload()}
+    late = subprocess.TimeoutExpired("x", 1)
+    _patch_popen(monkeypatch, _ends_after(output, payload, late, -9))
+    result = metadata_probe.run_metadata_child(tmp_path / "m.so", output_path=output, slot=0)
+    assert (result.status, result.died_later) == ("ok", "timed out")
+
+
+def test_a_crash_without_an_answer_stays_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = tmp_path / "metadata.json"
+    _patch_popen(monkeypatch, _ends_after(output, {"status": "error"}, -11))
+    result = metadata_probe.run_metadata_child(tmp_path / "m.so", output_path=output, slot=0)
+    assert (result.status, result.info) == ("crashed", None)
+
+
+def test_the_first_answer_is_saved_before_the_next_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _require_softhsm(tmp_path, monkeypatch)
+    order: list[str] = []
+    monkeypatch.setattr(
+        metadata_probe, "_slot_and_token", lambda p11, slot: order.append("slot") or {}
+    )
+    got = metadata_probe.collect_library_info(
+        module, slot=0, save=lambda answer: order.append(answer["status"])
+    )
+    assert order == ["ok", "slot"]
+    assert got["status"] == "ok" and isinstance(got["crypto_libraries"], list)
+
+
+def test_assemble_adds_slot_token_library_and_sizes(tmp_path: Path) -> None:
+    lib = tmp_path / "lib.so"
+    lib.write_bytes(b"fake-module-bytes")
+    more = {
+        "slot": {"flags": (1).to_bytes(struct.calcsize("L"), sys.byteorder).hex()},
+        "token": {"model": b"Model 1  ".hex()},
+        "crypto_libraries": [{"name": "OpenSSL", "file": "libcrypto.so.3", "version": "3.6.5"}],
+    }
+    sizes = {
+        "CKM_AES_CBC": {"flags": 0x300, "min_key_size": 16, "max_key_size": 32},
+        "ECDSA": {"error": "CkrAssertionError: refused"},
+        "0x80000001": {"flags": 1},
+    }
+    kwargs = _assemble_kwargs(tmp_path) | {
+        "module_path": lib,
+        "module_reported": _reported_payload() | more,
+        "mechanism_info": sizes,
+    }
+    module = provenance_mod.assemble(**kwargs)["module"]
+    assert module["slot"] == {"flags": 1}
+    assert module["token"] == {"model": "Model 1"}
+    assert module["crypto_libraries"] == more["crypto_libraries"]
+    assert module["mechanism_info"] == {
+        "CKM_AES_CBC": {"flags": 0x300, "min_key_size": 16, "max_key_size": 32},
+        "CKM_ECDSA": {},
+        "0x80000001": {"flags": 1},
+    }
+
+
+def test_a_damaged_token_costs_only_itself(tmp_path: Path) -> None:
+    lib = tmp_path / "lib.so"
+    lib.write_bytes(b"fake-module-bytes")
+    warnings: list[str] = []
+    kwargs = _assemble_kwargs(tmp_path) | {
+        "module_path": lib,
+        "module_reported": _reported_payload() | {"token": {"label": "00"}},
+        "on_warning": warnings.append,
+    }
+    module = provenance_mod.assemble(**kwargs)["module"]
+    assert module["manufacturer_id"] == "SoftHSM" and "token" not in module
+    assert len(warnings) == 1
+
+
+def test_shards_with_tokens_in_another_state_merge() -> None:
+    """Each shard has its own token, and a wrong PIN changes its flags."""
+    from pkcs11_check.core.merge import merge_results_payloads
+
+    def payload(**module: Any) -> dict[str, Any]:
+        file = {"basename": "lib.so", "size_bytes": 3, "sha256": "abc"}
+        return {"contract_version": "1", "provenance": {"module": {"file": file, **module}}}
+
+    shards = [
+        payload(),
+        payload(token={"flags": 0x40D}, mechanism_info={"CKM_AES_CBC": {}}),
+        payload(token={"flags": 0x1040D}, mechanism_info={"CKM_AES_CBC": {}}),
+    ]
+    module = merge_results_payloads(shards, coverage=None)["provenance"]["module"]
+    assert module["token"] == {"flags": 0x40D}
+    assert module["mechanism_info"] == {"CKM_AES_CBC": {}}

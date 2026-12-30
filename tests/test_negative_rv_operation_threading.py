@@ -59,6 +59,7 @@ def _exc(rv: int) -> CkrAssertionError:
 # in any field fails the byte-identity gate.
 _FROZEN_OK: dict[str, Any] = {
     "actual_ckr": "CKR_OK",
+    "call": None,
     "detail": None,
     "expected_ckr": ["CKR_KEY_FUNCTION_NOT_PERMITTED"],
     "kind": None,
@@ -77,6 +78,7 @@ _FROZEN_OK: dict[str, Any] = {
 }
 _FROZEN_CLEAN: dict[str, Any] = {
     "actual_ckr": "CKR_FUNCTION_FAILED",
+    "call": None,
     "detail": None,
     "expected_ckr": ["CKR_KEY_FUNCTION_NOT_PERMITTED"],
     "kind": None,
@@ -95,6 +97,7 @@ _FROZEN_CLEAN: dict[str, Any] = {
 }
 _FROZEN_VENDOR: dict[str, Any] = {
     "actual_ckr": "0x80000001",
+    "call": None,
     "detail": None,
     "expected_ckr": ["CKR_KEY_FUNCTION_NOT_PERMITTED"],
     "kind": None,
@@ -115,6 +118,7 @@ _FROZEN_VENDOR: dict[str, Any] = {
 }
 _FROZEN_UNDEFINED: dict[str, Any] = {
     "actual_ckr": "0x7fffffff",
+    "call": None,
     "detail": None,
     "expected_ckr": ["CKR_KEY_FUNCTION_NOT_PERMITTED"],
     "kind": "metadata",
@@ -138,6 +142,7 @@ _FROZEN_UNDEFINED: dict[str, Any] = {
 # mechanism / spec_ref triple (verified field-by-field at capture).
 _FROZEN_POLICY_OK: dict[str, Any] = {
     "actual_ckr": "CKR_OK",
+    "call": None,
     "detail": None,
     "expected_ckr": ["CKR_KEY_FUNCTION_NOT_PERMITTED"],
     "kind": "policy",
@@ -156,6 +161,7 @@ _FROZEN_POLICY_OK: dict[str, Any] = {
 }
 _FROZEN_POLICY_CLEAN: dict[str, Any] = {
     "actual_ckr": "CKR_FUNCTION_FAILED",
+    "call": None,
     "detail": None,
     "expected_ckr": ["CKR_KEY_FUNCTION_NOT_PERMITTED"],
     "kind": "policy",
@@ -174,6 +180,7 @@ _FROZEN_POLICY_CLEAN: dict[str, Any] = {
 }
 _FROZEN_POLICY_VENDOR: dict[str, Any] = {
     "actual_ckr": "0x80000001",
+    "call": None,
     "detail": None,
     "expected_ckr": ["CKR_KEY_FUNCTION_NOT_PERMITTED"],
     "kind": "policy",
@@ -193,6 +200,7 @@ _FROZEN_POLICY_VENDOR: dict[str, Any] = {
 }
 _FROZEN_POLICY_UNDEFINED: dict[str, Any] = {
     "actual_ckr": "0x7fffffff",
+    "call": None,
     "detail": None,
     "expected_ckr": ["CKR_KEY_FUNCTION_NOT_PERMITTED"],
     "kind": "metadata",

@@ -26,7 +26,7 @@ reference? What changed since the last release?
 | Your goal | Start here | What you can produce |
 | --- | --- | --- |
 | Bring up a new module | `info` and `profile --quick` | A first comparison of advertised capabilities and observed behavior |
-| Prepare a release | `test` and `pkcs11-check-report` | A grouped list of API deviations, failed operations and checks that need follow-up |
+| Prepare a release | `test` and `pkcs11-check-report page` | One page with the problems by cause, a grouped list of API deviations, failed operations and checks that need follow-up |
 | Change a provider, backend or version | `compare-results` and `compare-coverage` | A regression review for the operations your application uses |
 | Study several implementations | Repeat the same selection and record each configuration | A reproducible comparison with explicit gaps and limits |
 
@@ -64,6 +64,10 @@ pip install pkcs11-check
 pkcs11-check --version
 pkcs11-check --help
 ```
+
+With [uv](https://docs.astral.sh/uv/) there is nothing to install: write `uvx pkcs11-check`
+in the place of `pkcs11-check`, and `uvx --from pkcs11-check pkcs11-check-report` in the place
+of `pkcs11-check-report`.
 
 To use this checkout's commands from source, prefix them with `uv run` after
 installing the project.
@@ -178,6 +182,19 @@ That writes into `./reports/`:
 Use `--output junit --output-file ./reports/results.xml` for JUnit XML instead
 (for CI). The output directory is taken from the `--output-file` path, so point it
 wherever you want the files created.
+
+### One page about a module
+
+`pkcs11-check-report page` makes one Markdown page from the folder of a run: the result, the
+problems by cause, the module and its token, and each mechanism, post-quantum first. With an
+older run it also shows what became worse, better, new or is gone.
+
+```bash
+pkcs11-check-report page reports/new --before reports/old --before-name v1.2.0 --output page.md
+```
+
+`--short` gives about ten lines for release notes. More is in the
+[commands](https://github.com/mingulov/pkcs11-check/blob/main/docs/commands.md#one-page-about-a-run-pkcs11-check-report-page).
 
 ### Profile a configured test module
 

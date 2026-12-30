@@ -183,6 +183,7 @@ def test_each_field_of_a_record_is_a_name_or_a_free_text() -> None:
     """A new field with text of a module must not go into the report with the PIN in it."""
     names = {"reason", "outcome", "severity", "kind", "operation", "mechanism", "spec_ref"}
     names |= {"source", "vector_id", "schema", "level", "reference", "test_id"}
+    names |= {"call"}  # Its function, answer and mechanism: names or numbers.
     records = (Classification, ComplianceNote)
     fields = {field.name for record in records for field in dataclasses.fields(record)}
     assert fields - _secrets.FREE_TEXTS == names

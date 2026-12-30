@@ -1,0 +1,194 @@
+"""Read the folder of one run: its results, what happened to each test, and its profile."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from pkcs11_check.core._compare_cases import log_is_of_this_run
+from pkcs11_check.core.compare_results import normalize_target
+from pkcs11_check.core.report_log import (
+    has_outcome,
+    iter_report_log_records,
+    logical_test_vote,
+    map_report_record_outcome,
+    outcome_is_higher,
+    user_property,
+)
+from pkcs11_check.report.page.measured import read_profile
+from pkcs11_check.report.sanitize import finding_text
+
+#: The outcomes that a report has to explain.
+BAD = frozenset({"failed", "error", "crashed", "timeout"})
+
+
+class NoRunError(ValueError):
+    """The folder has no run in it that a page can be made from."""
+
+
+@dataclass
+class Case:
+    """One test: its outcome, and for one that did not pass also what was found."""
+
+    name: str
+    outcome: str
+    findings: list[dict[str, Any]] = field(default_factory=list)
+    text: str = ""
+
+
+@dataclass
+class Run:
+    """Everything that a page tells about one run."""
+
+    folder: Path
+    results: dict[str, Any]
+    cases: dict[str, Case]
+    profile: dict[str, Any] | None
+    #: What is wrong with the files. The page says it, because a number may be missing.
+    problems: list[str]
+
+    @property
+    def summary(self) -> dict[str, int]:
+        given = as_dict(self.results.get("summary"))
+        return {key: value for key, value in given.items() if type(value) is int}
+
+    @property
+    def provenance(self) -> dict[str, Any]:
+        given = as_dict(self.results.get("provenance"))
+        return as_dict(given.get("known_provenance")) or given
+
+    @property
+    def version(self) -> str | None:
+        found = as_dict(self.provenance.get("framework")).get("version")
+        return found if isinstance(found, str) else None
+
+    def number(self, *outcomes: str) -> int:
+        return sum(self.summary.get(outcome, 0) for outcome in outcomes)
+
+
+def as_dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def as_list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _results(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except FileNotFoundError:
+        raise NoRunError(f"{path.parent} has no results.json") from None
+    except (OSError, ValueError, RecursionError) as exc:
+        raise NoRunError(f"{path} cannot be read ({type(exc).__name__})") from exc
+    if not isinstance(data, dict) or data.get("tool") != "pkcs11-check":
+        raise NoRunError(f"{path} is not from pkcs11-check")
+    # A part of another form is a missing part, here and for each reader of the results.
+    for part in ("summary", "provenance", "coverage", "run"):
+        data[part] = as_dict(data.get(part))
+    data["units"] = as_list(data.get("units"))
+    return data
+
+
+def _text(record: Mapping[str, Any]) -> str:
+    """The reason of a skip or of an expected failure, or the last words of a failure."""
+    known = record.get("wasxfail")
+    if isinstance(known, str) and known:
+        return known.removeprefix("reason: ")
+    long = record.get("longrepr")
+    if isinstance(long, (list, tuple)) and len(long) == 3:
+        return str(long[2]).removeprefix("Skipped: ")
+    crash = as_dict(as_dict(long).get("reprcrash")).get("message")
+    return str(crash if crash is not None else long or "")
+
+
+def _findings(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """The records of a test that say why it did not pass."""
+    given = as_list(user_property(record, "pkcs11_classification"))
+    return [one for one in given if as_dict(one).get("outcome") in ("fail", "xfail")]
+
+
+def _cases(log: Path, problems: list[str]) -> dict[str, Case]:
+    """The outcome of each test. The worst try of a test counts, as in the results."""
+    found: dict[str, Case] = {}
+    damaged = 0
+
+    def broken() -> None:
+        nonlocal damaged
+        damaged += 1
+
+    try:
+        for record in iter_report_log_records(log, on_invalid=broken):
+            if record.get("$report_type") != "TestReport" or not has_outcome(record):
+                continue
+            name = normalize_target(str(record.get("nodeid", "")))
+            vote = logical_test_vote(record.get("when", "call"), map_report_record_outcome(record))
+            if vote is None:
+                continue
+            case = found.get(name)
+            if case is None:
+                case = found[name] = Case(name, vote)
+                case.text = "" if vote == "passed" else _text(record)
+            elif outcome_is_higher(vote, case.outcome):
+                case.outcome, case.text = vote, _text(record)
+            if vote != "passed":
+                case.findings += _findings(record)
+    except OSError as exc:
+        problems.append(f"report.jsonl cannot be read ({type(exc).__name__})")
+    if damaged:
+        problems.append(f"report.jsonl has {damaged} damaged lines")
+    return found
+
+
+def _add_from_results(results: dict[str, Any], cases: dict[str, Case]) -> None:
+    """Add the tests that left no record in the log: the process died, or the end went wrong."""
+    for unit in as_list(results.get("units")):
+        for test in map(as_dict, as_list(as_dict(unit).get("tests"))):
+            outcome, name = test.get("outcome"), str(test.get("nodeid", ""))
+            if outcome not in BAD:
+                continue
+            if test.get("lifecycle"):  # not a test: C_Finalize after the last one of a file
+                name = f"{as_dict(unit).get('target', '')}::{name}"
+            name = normalize_target(name)
+            case = cases.get(name)
+            if case is None or outcome_is_higher(outcome, case.outcome):
+                cases[name] = Case(name, outcome, [], str(test.get("longrepr") or ""))
+
+
+def read_run(folder: Path) -> Run:
+    """Read a folder with ``results.json``, or raise :class:`NoRunError`.
+
+    ``report.jsonl`` beside it tells about each test. A folder ``profile`` in it, or the folder
+    itself, can have the measurement of the Provider Behavior Profile. Both can be missing.
+    """
+    if not (folder / "results.json").is_file() and (folder / "profile/results.json").is_file():
+        folder = folder / "profile"
+    results = _results(folder / "results.json")
+    problems: list[str] = []
+    cases: dict[str, Case] = {}
+    log = folder / "report.jsonl"
+    is_profile = (folder / "profile-selection.json").is_file()
+    if is_profile:
+        profile = read_profile(folder, problems)
+    else:
+        profile = read_profile(folder / "profile", problems)
+        if not log.is_file():
+            problems.append("report.jsonl is missing, so the page has only the numbers")
+        elif log_is_of_this_run(results, log) is False:
+            problems.append("report.jsonl is from another run and was not used")
+        else:
+            cases = _cases(log, problems)
+        _add_from_results(results, cases)
+    return Run(folder, results, cases, profile, problems)
+
+
+def text_of(case: Case) -> str:
+    """One line that says what happened to a test."""
+    for outcome in ("fail", "xfail"):
+        for finding in case.findings:
+            if finding.get("outcome") == outcome:
+                return finding_text(finding)
+    return case.text.strip().split("\n")[0]

@@ -427,10 +427,17 @@ def _keep_inputs(
                 raise ConfigurationError(f"{option} would overwrite {name}, which is {path}")
 
 
-def _say_if_reads_are_not_seen(watch_memory: bool) -> None:
-    """At the end of the run: this system cannot do what the setting asks for."""
-    if watch_memory and (why := forbidden_pages.why_not()):
+def _say_if_reads_are_not_seen(watch_memory: bool) -> dict[str, str]:
+    """At the end of the run: this system cannot do what the setting asks for.
+
+    The return value is for the results. It is empty if all of the memory was watched.
+    """
+    if not watch_memory:
+        return {"memory_watch": "off"}
+    if why := forbidden_pages.why_not():
         _said_at_the_end.append(f"{red_zones.NOT_WATCHED}: {why}. Writes next to an output were.")
+        return {"memory_watch": "writes"}
+    return {}
 
 
 def _announce_missing_pin(token_flags: int | None) -> bool:
@@ -619,6 +626,7 @@ def _collect_module_reported_info(
         interface = getattr(manifest, "requested_interface", None) or "auto"
         if not isinstance(interface, str):
             interface = "auto"
+        slot = getattr(manifest, "slot_index", None)
         counters = metadata_probe.engaged_metadata_counters()
         try:
             with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as handle:
@@ -636,6 +644,7 @@ def _collect_module_reported_info(
                 timeout=metadata_probe.METADATA_CHILD_TIMEOUT_SECONDS,
                 output_path=output_path,
                 counters=counters,
+                slot=slot if isinstance(slot, int) else None,
             )
         finally:
             try:
@@ -656,6 +665,8 @@ def _collect_module_reported_info(
         return None
     if result.died_at_end is not None and getattr(manifest, "died_at_end", None) is None:
         on_warning(note_on_end(result.died_at_end))
+    if result.died_later is not None:
+        on_warning(f"module metadata child {result.died_later}; slot and token facts omitted")
     if result.status == "ok" and result.info is not None:
         return result.info
     if result.status == "non_ok":
@@ -747,6 +758,7 @@ def _build_run_provenance(
             environment=environment,
             module_path=None,
             module_identity=module_identity,
+            mechanism_info=getattr(manifest, "mechanism_info", None),
             module_reported=_collect_module_reported_info(
                 manifest,
                 on_warning=on_warning,
@@ -6561,7 +6573,7 @@ def test_command(
             targets = list(saved_files)
             run_selection["targets"] = targets
     _say_if_whole_suite(run_selection, case_selection, shard=_shard_requested)
-    _say_if_reads_are_not_seen(settings.watch_memory)
+    run_selection |= _say_if_reads_are_not_seen(settings.watch_memory)
 
     if not module.exists():
         console.print(f"[red]Error:[/red] Module not found: {module}")

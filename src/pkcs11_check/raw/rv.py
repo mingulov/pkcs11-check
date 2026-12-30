@@ -316,6 +316,23 @@ last_call = _LastCall()
 refused_mechanisms: set[tuple[str, int]] = set()
 #: The functions that answered CKR_FUNCTION_NOT_SUPPORTED in the current test, likewise.
 unsupported_functions: set[str] = set()
+#: The last mechanism and answer of each function that the current test called, and every
+#: mechanism that it used, in this order. A report says with them what a failure is about.
+#: A probe process does not tell which of its calls was the last, so all of them are there.
+calls_of_test: dict[str, tuple[tuple[int | None, int], ...]] = {}
+mechanisms_of_test: dict[int, None] = {}
+
+
+def note_call_of_test(
+    function: str, mechanism: int | None, rv: int, *, in_probe: bool = False
+) -> None:
+    """Remember a call of the current test for `classification.call_facts`."""
+    call = (mechanism, int(rv))
+    before = calls_of_test.get(function, ()) if in_probe else ()
+    calls_of_test[function] = before if call in before else (*before, call)
+    if mechanism is not None:
+        mechanisms_of_test[mechanism] = None
+
 
 #: Every kind of request that the module accepted in this process. A module that accepted
 #: a request once and refuses the same kind later contradicts itself, however many tests

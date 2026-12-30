@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, MutableMapping
 from typing import Any, Literal, cast
@@ -257,6 +258,8 @@ def classify_skip_reason(reason: str | None) -> SkipReasonCategory:
             "not implemented",
             "not yet operational",
             "unimplemented",
+            "not yet covered",
+            "not yet implemented",
             "future spec",
             "todo",
         )
@@ -291,6 +294,21 @@ def classify_skip_reason(reason: str | None) -> SkipReasonCategory:
             "no ec params for curve",
             "no ec params mapping",
             "no hash mechanism mapping",
+            "no generator of secret keys in the registry",
+            "requires external domain parameters",
+            "complex params, skipped here",
+            "not covered",
+            "covered in test_",
+            ", see test_",
+            "has a case here",
+            "have their own tests",
+            "no key_type in registry config",
+            "cannot create test params generically",
+            "rsa_aes hybrid wrap needs",
+            "signing smoke operations executed",
+            # What the user did not give.
+            "no user pin is configured",
+            "no so pin configured",
         )
     ):
         return "framework_constraint"
@@ -303,6 +321,9 @@ def classify_skip_reason(reason: str | None) -> SkipReasonCategory:
             "missing vector",
             "vector file",
             "test vectors",
+            "no kat vectors",
+            "kat answers in",
+            "no eligible positive vector rows",
             "no cko_",
             "no ckh_",
             "no cko_profile objects present",
@@ -345,8 +366,26 @@ def classify_skip_reason(reason: str | None) -> SkipReasonCategory:
             "mechanism not available",
             "curve ",
             "key pair generation not supported",
+            "not advertise",
+            "is advertised",
+            "in advertised list",
+            "no vendor mechanisms",
+            "none of the mechanisms",
+            "does not implement",
+            "not in function list",
+            "not present in module",
+            "did not negotiate v",
+            "v2.40 module",
+            "write-protected",
+            "allows no further session",
+            "refused by c_",
         )
+    ) or re.search(
+        r"\bthe (?:token|module) (?:lists no|does not \w+|makes no|announces no)\b", lower
     ):
+        return "missing_capability"
+    # An answer of the module, and not one that tells nothing about the reason.
+    if re.search(r"\bc_\w+.*\b(?:refused|ckr_\w*(?:not_supported|_invalid|prohibited))\b", lower):
         return "missing_capability"
 
     return "unknown"
@@ -1323,7 +1362,7 @@ def _normalize_mechanism_name(name: str) -> str:
     accepted mechanism otherwise also showed a false ``selected_but_not_invoked`` twin).
     """
     name = str(name)
-    return name if name.startswith("CKM_") else f"CKM_{name}"
+    return name if name.startswith(("CKM_", "0x")) else f"CKM_{name}"
 
 
 def _norm_mech_set(value: Any) -> set[str]:

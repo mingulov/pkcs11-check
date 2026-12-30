@@ -30,6 +30,7 @@ from .rv import (
     ckr_name,
     last_call,
     note_accepted,
+    note_call_of_test,
     note_worked,
     note_works,
     refused_mechanisms,
@@ -1259,6 +1260,8 @@ class RawPKCS11:
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         if result == _CKR_OK_INT:
             self._call_log_ok[name] += 1
+        if observed:
+            note_call_of_test(name, counter_mech_id, result)
         if asked is not None and result == _CKR_OK_INT:
             note_works(name)
             # Only its recipes know which object C_CreateObject made.

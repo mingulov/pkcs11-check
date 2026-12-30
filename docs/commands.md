@@ -1026,6 +1026,44 @@ version of pkcs11-check only if it ran all the tests. Otherwise it says `mixed`,
 versions if the results name them, or `not recorded`. See
 [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md).
 
+### One page about a run (`pkcs11-check-report page`)
+
+Makes one Markdown page from the folder of a run. It loads no module, so it works on any
+computer and in any CI, also for runs of version 0.5.0.
+
+```bash
+pkcs11-check-report page NEW_RUN
+pkcs11-check-report page NEW_RUN --before OLD_RUN --before-name v1.2.0 --name "My module" \
+    --output page.md
+```
+
+The folder has `results.json` and `report.jsonl`. A
+[Provider Behavior Profile](profile.md) in its folder `profile` adds what the module does with
+each mechanism. The page also works without the profile, without the log, or for a folder that
+has only a profile. A part that nobody recorded is not on the page.
+
+| Part | What it says |
+| --- | --- |
+| First line | The number of tests for each outcome, and whether the run is complete. |
+| Since the older run | What is worse, better, new or gone. A change that the tests and the profile both show is one line. A warning says when also the crypto library, the system, the interface, the chosen tests or the version of pkcs11-check is different. |
+| Problems | The failures by cause: many tests can fail for one reason. Each cause has the function, the answer, the number of tests, one example and the command to run it again. A crash also has its place in the module and the last words of the process. |
+| Module and token | Versions, crypto library, flags, PIN length, sessions, memory. A value that cannot be right has a warning. The label and the serial number of the token are not shown. |
+| Mechanisms | One table for each family, post-quantum first: key sizes, what was tried, the results, and the failed and xfailed tests. |
+| Differences from the standard | The xfailed tests by cause. |
+| Not tested | The skipped tests by reason, and the functions that no test called. |
+
+Flags and mechanisms that are not in the published standard keep their number: from the draft of
+3.3, of the vendor (from `0x80000000`), or unknown. A module can use a number of the draft for
+something else, so the name of the draft is only a hint.
+
+With another version of pkcs11-check in the older run, other cases ran. Then only another kind of
+result counts as a change, for example "refused" instead of "right".
+
+`--short` gives about ten lines without parts to open, for a README or release notes. The exit
+code is 0 when the page was made, also for a run with failures, and 2 when the folder has no run.
+A page never replaces a file of the run. It stays below the 1 MiB that GitHub allows for a job
+summary: long lists end with the number of the entries that are left out.
+
 ### What the tests checked (`pkcs11-check-report checks`)
 
 A test passes when its own check passes, and that check can be strong or weak: the right

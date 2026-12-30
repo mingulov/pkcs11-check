@@ -68,7 +68,7 @@ def test_named_commands_exist() -> None:
     import typer.main
 
     commands = {"pkcs11-check": set(typer.main.get_command(app).list_commands(None))}  # type: ignore[attr-defined, arg-type]
-    commands["pkcs11-check-report"] = {"profile", "checks"}
+    commands["pkcs11-check-report"] = {"page", "profile", "checks"}
     with open(SOURCES_TOML, "rb") as fh:
         sources = {"all", PROFILES, *tomllib.load(fh)}
     named = _named_commands()
