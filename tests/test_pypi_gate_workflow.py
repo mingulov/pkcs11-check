@@ -244,7 +244,10 @@ def test_the_profile_of_the_gate_needs_a_result_for_each_planned_case(
     )
     (tmp_path / "profile-selection.json").write_text('{"selected": 1003}', encoding="utf-8")
     done = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True, check=False
+        [sys.executable, "-c", script, str(tmp_path)],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
     )
     assert (done.returncode == 0) is accepted, done.stderr
     assert "profile OK" in done.stdout or not accepted
