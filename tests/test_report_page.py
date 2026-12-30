@@ -13,6 +13,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check._plugin_report_attach import _MEMORY_VERDICTS, _record_red_zones
+from pkcs11_check.core.crash_codes import death_text
 from pkcs11_check.raw import red_zones
 from pkcs11_check.report.__main__ import main
 from pkcs11_check.report.page.causes import causes
@@ -222,6 +223,15 @@ def test_two_crashes_in_one_function_are_two_causes(tmp_path: Path) -> None:
     tests = {f"test_{n}": ("crashed", text) for n, text in enumerate((_DIED, other, moved))}
     found = causes(read_run(run_folder(tmp_path / "run", tests)).cases.values())
     assert [len(one.tests) for one in found] == [2, 1]
+
+
+def test_a_kill_from_outside_is_no_crash_of_the_module(tmp_path: Path) -> None:
+    said_by_us = (
+        f"This call of the module had not returned: C_Sign\nThe test process {death_text(-9)}."
+    )
+    text = _page(run_folder(tmp_path / "run", {"test_dead": ("crashed", said_by_us)}))
+    assert "- the process was killed from outside in `C_Sign` · 1 test<br>signal 9" in text
+    assert "usually memory ran out" in text and "the process died" not in text
 
 
 def test_a_crash_without_details_is_still_there(tmp_path: Path) -> None:

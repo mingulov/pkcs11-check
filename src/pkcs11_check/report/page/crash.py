@@ -14,6 +14,7 @@ _ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|
 _REASON = re.compile(
     r"(?:Fatal Python error|Windows fatal exception): (?P<said>.+)"
     r"|The module ended the test process with (?P<code>exit code -?\d+)"
+    r"|The test process was killed from outside with (?P<signal>signal .+?)\.?$"
 )
 # The C stack as Python 3.14 writes it, and as the sanitizers of GCC and Clang write it.
 _FRAME = re.compile(r'\s*Binary file "(?P<file>[^"]*)", at (?P<name>\S+) \[0x[0-9a-f]+\]')
@@ -43,6 +44,8 @@ class Death:
     #: The innermost places first: the name of the file, and the function in it.
     places: list[tuple[str, str]] = field(default_factory=list)
     words: list[str] = field(default_factory=list)
+    #: Something else ended the process, often the system for lack of memory.
+    killed: bool = False
 
 
 def _places(lines: list[str]) -> list[tuple[str, str]]:
@@ -69,8 +72,8 @@ def death_of(text: str) -> Death:
     """Read the text of a test whose process died."""
     call = said_not_returned(text)
     lines = _ESCAPE.sub("", text).splitlines()
-    reasons = (_REASON.search(line) for line in lines)
-    reason = next((one["said"] or one["code"] for one in reasons if one), "")
+    known = next((one for one in map(_REASON.search, lines) if one), None)
+    reason = next((one for one in known.groups() if one), "") if known else ""
     words = [
         line.strip()
         for line in lines
@@ -79,7 +82,8 @@ def death_of(text: str) -> Death:
         and not _REASON.search(line)
         and not (call and call in line and said_not_returned(line))
     ]
-    return Death(call, reason, _places(lines), list(dict.fromkeys(words))[:_WORDS])
+    killed = bool(known and known["signal"])
+    return Death(call, reason, _places(lines), list(dict.fromkeys(words))[:_WORDS], killed)
 
 
 def places_text(places: list[tuple[str, str]]) -> str:

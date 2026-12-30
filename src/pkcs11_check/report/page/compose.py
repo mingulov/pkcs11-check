@@ -80,6 +80,8 @@ def _call(cause: Cause) -> str:
     """The function and its answer, which is what a developer looks for."""
     if cause.outcome in ("crashed", "timeout"):
         what = "the process died" if cause.outcome == "crashed" else "no answer in time"
+        if cause.death and cause.death.killed:
+            what = "the process was killed from outside"
         return f"{what} in {code(cause.function)}" if cause.function else what
     if cause.function and cause.answer and cause.answer != "CKR_OK":
         return f"{code(cause.function)} answered {code(cause.answer)}"
