@@ -71,7 +71,9 @@ The RV trace is a fourth sibling of that family.
    "in_len": <int>,                                // optional: byte length
    "out_form": "query"|"buffer",                   // optional: what the caller offered
    "out_cap": <int|null>,                          // optional: size of that buffer
-   "out_len": <int>}                               // optional: byte length
+   "out_len": <int>,                               // optional: byte length
+   "list": {"form": "query"|"fill", "room": <int|null>, "count": <int>,
+            "entries": [<label|null>, ...]}}       // optional: slot and mechanism lists
   ```
   - `i` - **absolute** call index within the test (0-based). Absolute, not
     list-position, so that compact mode (below) can elide a prefix and the
@@ -103,6 +105,22 @@ The RV trace is a fourth sibling of that family.
     identifiers are not output lengths. Traces written before a function was
     listed lack the field. **All optional fields are length/id only, never
     key/plaintext bytes.**
+  - `list` *(optional)* - what a `C_GetSlotList` or `C_GetMechanismList` call asked for and gave.
+    Both return `CKR_OK` for a whole list, a short one and one in another order, so without it the
+    trace cannot explain what a reader of the list decided. All numbers are entries, not bytes.
+    - `form`: `"query"` for a NULL list, `"fill"` for any other.
+    - `room`: the number of entries that the caller declared, with `"fill"`. `null`: no such number.
+    - `count`: the number that the module returned. Only on `CKR_OK` and `CKR_BUFFER_TOO_SMALL`.
+    - `entries`: only on `CKR_OK` with `"fill"`. At most `room` of them. A label is a number that
+      stands for one value of that function in this trace: the same label is the same value, also
+      in another row. The value itself is not recorded. `null` is an entry that has the value from
+      before the call, so the module did not write it, or wrote the same. `get_slot_ids` and
+      `observe_mechanism_list` fill the buffer in another way for the second call, so an entry with
+      a label in both was written.
+    - `not_shown`: how many entries are missing after the first 1024.
+
+    A field that is absent is unknown. A row of these two functions without `list` is from an older
+    version, or its arguments could not be read. The crash journal does not have the field.
 - Sidecar (compact mode only): property `pkcs11_rv_trace_dropped` = integer
   count of elided leading entries, so truncation is never silent.
 

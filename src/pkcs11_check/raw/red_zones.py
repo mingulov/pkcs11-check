@@ -420,6 +420,20 @@ def ulong_at(argument: Any) -> int | None:
     return int.from_bytes(data, byteorder) if len(data) == ULONG else None
 
 
+def ulongs_at(argument: Any, count: int) -> list[int]:
+    """The first ``count`` numbers of a list that a pointer argument leads to.
+
+    Fewer if its memory ends before, and none if the memory is not known.
+    """
+    found = None if argument is None or count <= 0 else _memory(argument)
+    if found is None:
+        return []
+    thing, _, offset = found
+    size = min(count, max(0, sizeof(thing) - offset) // ULONG) * ULONG
+    data = _contents(thing, offset, size)
+    return [int.from_bytes(data[at : at + ULONG], byteorder) for at in range(0, size, ULONG)]
+
+
 def _pointers_in(thing: Any) -> list[int]:
     """The addresses in a structure or an array of them, apart from NULL."""
     item: Any = thing._type_ if isinstance(thing, ctypes.Array) else type(thing)

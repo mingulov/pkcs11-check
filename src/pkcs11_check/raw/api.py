@@ -19,7 +19,15 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import known_state, metadata_std, operations, red_zones, types_std, without_login
+from . import (
+    known_state,
+    list_trace,
+    metadata_std,
+    operations,
+    red_zones,
+    types_std,
+    without_login,
+)
 from ._platform import close_library, is_library_loaded
 from ._platform import windows_dll_directory as _windows_dll_directory
 from .key_arguments import KEY_ARGS, NEW_HANDLE_ARGS, handles_in_parameter
@@ -750,6 +758,7 @@ class RawPKCS11:
         # When None, _call records nothing and output is byte-identical.
         self._rv_trace: deque[dict[str, Any]] | None = None
         self._rv_trace_total: int = 0
+        self._list_labels = list_trace.Labels()
         # Crash-survivable journal (off unless PKCS11_CHECK_RV_TRACE_JOURNAL set).
         if _RV_TRACE_JOURNAL_PATH:
             self._journal = _RvTraceJournal(_journal_path(_RV_TRACE_JOURNAL_PATH))
@@ -1105,6 +1114,7 @@ class RawPKCS11:
         """
         self._rv_trace = deque(maxlen=maxlen)
         self._rv_trace_total = 0
+        self._list_labels = list_trace.Labels()
 
     def disable_rv_trace(self) -> None:
         """Stop tracing and forget the entries, as if it had never been enabled."""
@@ -1119,6 +1129,7 @@ class RawPKCS11:
         if self._rv_trace is not None:
             self._rv_trace.clear()
         self._rv_trace_total = 0
+        self._list_labels = list_trace.Labels()
 
     @property
     def rv_trace_enabled(self) -> bool:
@@ -1201,6 +1212,7 @@ class RawPKCS11:
             self._mechanism_counts[mech_id] += 1
         in_len = _read_in_len(name, args) if tracing else None
         offer = _read_offer(name, args) if tracing else None
+        asked_list = list_trace.before(name, args) if self._rv_trace is not None else None
         journal_i = (
             self._journal.before(name, mech_id, mech_params, in_len, offer)
             if self._journal is not None
@@ -1276,6 +1288,8 @@ class RawPKCS11:
             entry.update(offer or {})
             if out_len is not None:
                 entry["out_len"] = out_len
+            if asked_list is not None:
+                entry["list"] = list_trace.after(asked_list, name, args, result, self._list_labels)
             self._rv_trace.append(entry)
             self._rv_trace_total += 1
         if asked is None:
