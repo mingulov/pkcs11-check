@@ -196,6 +196,8 @@ def demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Demo:
         return demo.selections[-1]
 
     monkeypatch.setattr(test_cmd, "_effective_run_selection", selection)
+    # The selection says so on a system that cannot watch reads.
+    monkeypatch.setattr(test_cmd.forbidden_pages, "why_not", lambda: "")
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", demo.preflight)
     monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", demo.login)
     monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", demo.run)

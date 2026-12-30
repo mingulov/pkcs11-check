@@ -164,6 +164,8 @@ def _normalize(value: Any, path: str = "") -> Any:
                 continue
             if key in ("pid", "worker_uuid"):
                 continue
+            if path == "/run/selection" and (key, item) == ("memory_watch", "writes"):
+                continue  # only Linux can watch reads too, and says nothing then
             if any(fragment in lowered for fragment in _VOLATILE_KEY_FRAGMENTS):
                 continue
             if path == "/provenance/module/file":

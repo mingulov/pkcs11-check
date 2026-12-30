@@ -19,13 +19,22 @@ from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.core._jsonl_extract import announce_provisioning
 from pkcs11_check.core.provisioning_events import clear_provisioning_events, get_provisioning_events
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.pack_mechanisms import mech_pbkdf2
+from pkcs11_check.raw.rv import (
+    ACCEPTED,
+    ASSUMED_NEW,
+    CkrAssertionError,
+    ckr_name,
+    ever_accepted,
+    share_requests,
+)
 from pkcs11_check.testcases import _usable_sizes
 from pkcs11_check.testcases import mechanism_helpers as helpers
 from pkcs11_check.testcases._import_negotiation import (
     create_object_negotiated,
     reset_import_negotiation_cache,
 )
+from pkcs11_check.testcases._key_forms import gen_secret_key, set_key_is_a_means
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
 from pkcs11_check.testcases.mechanism_registry import get_config
@@ -213,6 +222,39 @@ def test_a_template_that_worked_before_gets_no_other_form(
     module.asked.clear()
     assert outcome(lambda: generate(module)) != "pass"
     assert module.forms == [""]
+
+
+@pytest.mark.parametrize("code", [ck.CKR_MECHANISM_PARAM_INVALID, ck.CKR_ARGUMENTS_BAD])
+def test_a_wrong_parameter_does_not_rest_on_a_right_one(code: int) -> None:
+    """Another file of the run may have had the same template accepted with a right parameter.
+
+    A reader of the run compares what one process has seen accepted with what another one takes
+    for new. A match makes the refusal a contradiction, which this one is not.
+    """
+    answers = [int(ck.CKR_OK)]
+    module: Any = _Module(lambda _: answers[-1])
+    notes: list[dict[str, str]] = []
+    attrs = {ck.CKA_KEY_TYPE: ck.CKK_GENERIC_SECRET, ck.CKA_VALUE_LEN: 32}
+
+    def generate(prf: int) -> int:
+        packed = mech_pbkdf2(ck.CKM_PKCS5_PBKD2, salt=b"salt", iterations=2, prf=prf)
+        return gen_secret_key(module, 1, packed, attrs)
+
+    share_requests(notes.append)
+    set_key_is_a_means(True)
+    try:
+        generate(int(ck.CKP_PKCS5_PBKD2_HMAC_SHA256))
+        answers.append(int(code))
+        ever_accepted.clear()  # the next one is in another process
+        with pytest.raises(CkrAssertionError):
+            generate(0)
+    finally:
+        set_key_is_a_means(False)
+        share_requests(None)
+    accepted, taken_for_new = (
+        {note[name] for note in notes if name in note} for name in (ACCEPTED, ASSUMED_NEW)
+    )
+    assert accepted and not accepted & taken_for_new
 
 
 # -- what the report of the run says --------------------------------------------------------

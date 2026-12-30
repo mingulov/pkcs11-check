@@ -778,7 +778,8 @@ no entry matches.
 Path prefixes before the suite's `testcases/` root are layout-dependent;
 parameter spelling remains exact. A value of 8 bytes or more in `actual_ckr` or `expected_ckr`,
 such as a wrong plaintext, is compared by its length, because a new key gives another one in each
-run. With a `source` or `vector_id` it is a known answer and is compared exactly. A field that the report shows as `<redacted>` matches
+run. With a `source` or `vector_id` it is a known answer and is compared exactly.
+A field that the report shows as `<redacted>` matches
 each value that fits, so do not use a PIN that is also a usual key size or length, such as
 `2048`. Never include secrets. Policy entries,
 including notes, go into the JSON result.
