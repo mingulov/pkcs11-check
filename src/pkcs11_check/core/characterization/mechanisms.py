@@ -6,16 +6,13 @@ from collections import defaultdict
 from typing import Any
 
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.draft33 import DRAFT_MECHANISMS
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 
-# Reporter identity is anchored to the published PKCS #11 v3.2 registry, not
-# every name exposed by the generated raw bindings. These two additions are
-# absent from the OASIS published/3-02/pkcs11t.h (blob 9919248573...), even
-# though their draft-assigned values are below CKM_VENDOR_DEFINED.
-_DRAFT_NAMES = {
-    int(ck.CKM_ML_DSA_EXTERNAL_MU_GEN): str(ck.CKM_ML_DSA_EXTERNAL_MU_GEN),
-    int(ck.CKM_ML_DSA_EXTERNAL_MU): str(ck.CKM_ML_DSA_EXTERNAL_MU),
-}
+# Reporter identity is anchored to the published PKCS #11 v3.2 registry, not every name
+# exposed by the generated raw bindings: these have numbers of the 3.3 draft, too, but no
+# published standard names them.
+_DRAFT_NAMES = DRAFT_MECHANISMS
 _NAMES: dict[int, list[str]] = defaultdict(list)
 for _name, _constant in vars(ck).items():
     if (

@@ -74,42 +74,29 @@ The same decision applies in every mode, including `--isolation none`: a source-
 
 A configured path that does not exist is an error (exit 2), never a silent full run.
 
-## Vendor-range mechanisms (KMAC)
+## Vendor-range mechanisms (KMAC, SSH, SM3, SM4)
 
-KMAC (Keccak MAC, NIST SP 800-185) has no OASIS-assigned code point in
-PKCS #11 through v3.2. The [published PKCS #11 v3.2 header](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/published/3-02/pkcs11t.h)
-has no KMAC identifiers. The [TC working header for v3.3](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/headers/pkcs11t.h#L1275-L1277)
-lists `CKM_KMAC128` and `CKM_KMAC256`. Those draft values fall outside
-the vendor range and do not belong in this option.
+PKCS #11 v3.2 has no number for KMAC (NIST SP 800-185). The [draft of v3.3](https://github.com/oasis-tcs/pkcs11/blob/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6/working/headers/pkcs11t.h#L1275-L1277) has: `CKM_KMAC128` is `0x1E` and `CKM_KMAC256` is `0x22`. A module that offers these numbers is tested without any option, see [Draft of PKCS #11 3.3](interpreting-results.md#draft-of-pkcs-11-33).
 
-Use this option only for vendor-defined values at or above
-`CKM_VENDOR_DEFINED` (0x80000000). FreeHSM once advertised `CKM_KMAC128 = 0x4080` and
-`CKM_KMAC256 = 0x4081`, which are historical unassigned values below
-the vendor range, i.e. neither standard mechanisms nor vendor-range
-values (framework issue #22).
-
-For vendor-range KMAC, `TestKMAC` in
-`test_extended_mechanisms.py` runs only via explicit vendor opt-in.
-Register the module's code points with the repeatable flag:
+A module can also have KMAC under numbers of its own, at or above `CKM_VENDOR_DEFINED` (`0x80000000`). Name them, and the same tests run:
 
 ```console
 $ pkcs11-check test --vendor-mechanism KMAC_128=0x80001234 --vendor-mechanism KMAC_256=0x80001235 ...
 ```
 
-(The pytest plugin spelling is `--p11-vendor-mechanism`; both spellings
-feed the same registry.) Registered names feed `has_mechanism`, so the
-KMAC roundtrips execute against the module's vendor values.
+The keys of an SSH connection (RFC 4253) are another case, because the draft has no number for them yet. There are two forms:
 
-Skip-reporting semantics keep the two failure modes distinct, so a
-report never reads a harness limitation as a module gap:
+- `SSH_KDF` for the one of the draft,
+- `SSHKDF_DERIVE` for the older one of Kryoptic: `--vendor-mechanism SSHKDF_DERIVE=0x8007678C`.
 
-- No code point known to pkcs11-check at all (neither standard metadata
-  nor a vendor registration): the skip names the mechanism and the feed,
-  e.g. `CKM_KMAC_128: no code point known to pkcs11-check (pass
-  --p11-vendor-mechanism KMAC_128=0x... for a vendor mechanism)`.
-- Known code point the module does not advertise (standard or
-  vendor-registered): the plain `CKM_<name> not supported` skip, i.e.
-  genuine lack of support.
+SM3 and SM4, the hash and the cipher of the Chinese standards, have no numbers in PKCS #11 at all. The names are `SM3`, `SM3_HMAC`, `SM3_HMAC_GENERAL`, `SM4_KEY_GEN`, `SM4_ECB`, `SM4_CBC`, `SM4_CTR`, `SM4_GCM` and `SM4_CCM`. Give those that the module has. The parameters are those of the SHA-2 and AES mechanisms with the same ending. The tests of SM4 need `SM4_KEY_GEN`, because a new key tells them the number of the key type.
+
+The option works for each mechanism that has no number in the standard. It can be repeated. With `pytest` its name is `--p11-vendor-mechanism`.
+
+A skip says why a test did not run:
+
+- `no code point known to pkcs11-check`: nobody knows a number, so give one with the option.
+- `not supported`: the number is known, and the module does not offer it.
 
 ## Isolation and resuming
 

@@ -232,6 +232,16 @@ OPTIONAL_XOF_EXPORTS = (
     "C_DigestXofFinal",
     "C_DigestXofKeyValue",
 )
+#: They start an operation and carry it out in one call (draft of PKCS#11 3.3).
+OPTIONAL_ATOMIC_EXPORTS = (
+    "C_FindObjectsAtomic",
+    "C_EncryptAtomic",
+    "C_DecryptAtomic",
+    "C_SignAtomic",
+    "C_SignRecoverAtomic",
+    "C_VerifyAtomic",
+    "C_DigestAtomic",
+)
 
 
 #: Where the handles of the used keys are among the arguments.
@@ -257,6 +267,11 @@ _KEY_ARGS: dict[str, tuple[int, ...]] = {
             "C_VerifyInit",
             "C_VerifyRecoverInit",
             "C_VerifySignatureInit",
+            "C_DecryptAtomic",
+            "C_EncryptAtomic",
+            "C_SignAtomic",
+            "C_SignRecoverAtomic",
+            "C_VerifyAtomic",
         ),
         (2,),
     ),
@@ -289,7 +304,15 @@ _NEW_HANDLE_ARGS: dict[str, tuple[int, ...]] = {
 
 
 #: Where the calls that can be asked for a length only get their output buffer.
-_OUTPUT_ARGS = {"C_WrapKey": 4, "C_WrapKeyAuthenticated": 6, "C_EncapsulateKey": 5}
+_OUTPUT_ARGS = {
+    "C_DecryptAtomic": 7,
+    "C_EncapsulateKey": 5,
+    "C_EncryptAtomic": 7,
+    "C_SignAtomic": 5,
+    "C_SignRecoverAtomic": 5,
+    "C_WrapKey": 4,
+    "C_WrapKeyAuthenticated": 6,
+}
 
 
 def _follow(name: str, args: tuple[Any, ...]) -> None:
@@ -469,6 +492,13 @@ _MECHANISM_ARG_FUNCS = frozenset(
         "C_DecapsulateKey",
         "C_WrapKeyAuthenticated",
         "C_UnwrapKeyAuthenticated",
+        # functions of the 3.3 draft
+        "C_EncryptAtomic",
+        "C_DecryptAtomic",
+        "C_SignAtomic",
+        "C_SignRecoverAtomic",
+        "C_VerifyAtomic",
+        "C_DigestAtomic",
     }
 )
 
@@ -502,6 +532,11 @@ _OUTPUT_LEN_POINTER_ARG = {
     "C_SignMessageNext": 6,
     "C_EncapsulateKey": 6,
     "C_WrapKeyAuthenticated": 7,
+    "C_EncryptAtomic": 8,
+    "C_DecryptAtomic": 8,
+    "C_SignAtomic": 6,
+    "C_SignRecoverAtomic": 6,
+    "C_DigestAtomic": 5,
 }
 # These take the output length by value.
 _OUTPUT_LEN_VALUE_ARG = {
@@ -520,6 +555,11 @@ _INPUT_LEN_ARG = {
     "C_DigestXof": 2,
     "C_DigestXofUpdate": 2,
     "C_SignRecover": 2,
+    "C_EncryptAtomic": 6,
+    "C_DecryptAtomic": 6,
+    "C_SignAtomic": 4,
+    "C_SignRecoverAtomic": 4,
+    "C_DigestAtomic": 3,
 }
 
 # out_len is meaningful only when the module actually set the length pointer.
@@ -841,7 +881,7 @@ class RawPKCS11:
         """Load draft/extension C_* exports without changing function-list ABI."""
         if self._lib is None:
             return
-        for name in OPTIONAL_XOF_EXPORTS:
+        for name in OPTIONAL_XOF_EXPORTS + OPTIONAL_ATOMIC_EXPORTS:
             if name in self._funcs:
                 continue
             try:

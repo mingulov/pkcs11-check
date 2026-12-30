@@ -56,6 +56,66 @@ the source distribution. Each file names its source files and their commit. The
 license terms are those of
 [the whole repository](#usnistgovacvp-server---nist-public-domain), quoted below.
 
+## Examples for the tests of pkcs11-check itself
+
+Two files in `tests/data/` hold published examples. They check the software that
+pkcs11-check compares a module with. They are in the source distribution and not in
+the wheel. Each file names its source, with the commit.
+
+### `microsoft/PQCrypto-LWEKE` - MIT
+
+`tests/data/frodokem_examples.json`: one example for each parameter set of FrodoKEM.
+
+> MIT License. Copyright (c) Microsoft Corporation. All rights reserved.
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this
+> software and associated documentation files (the "Software"), to deal in the Software
+> without restriction, including without limitation the rights to use, copy, modify, merge,
+> publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+> to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or
+> substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+> INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+> PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+> FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+> OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+> DEALINGS IN THE SOFTWARE.
+
+### IETF drafts of composite ML-KEM and composite ML-DSA - BSD-3-Clause
+
+`tests/data/composite_examples.json`: the examples of
+`draft-ietf-lamps-pq-composite-kem-12` and `draft-ietf-lamps-pq-composite-sigs-14`. The IETF
+Trust licenses such parts of a draft under the
+[Revised BSD License](https://trustee.ietf.org/license-info).
+
+> Copyright (c) 2026 IETF Trust and the persons identified as authors of the code. All rights
+> reserved.
+>
+> Redistribution and use in source and binary forms, with or without modification, are
+> permitted provided that the following conditions are met:
+>
+> - Redistributions of source code must retain the above copyright notice, this list of
+>   conditions and the following disclaimer.
+> - Redistributions in binary form must reproduce the above copyright notice, this list of
+>   conditions and the following disclaimer in the documentation and/or other materials
+>   provided with the distribution.
+> - Neither the name of Internet Society, IETF or IETF Trust, nor the names of specific
+>   contributors, may be used to endorse or promote products derived from this software
+>   without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS
+> OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+> MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+> COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+> EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+> SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+> HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+> TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+> EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 ## Downloaded at runtime by `pkcs11-check fetch-data`
 
 These archives are not bundled in the wheel. When you run `fetch-data`, each

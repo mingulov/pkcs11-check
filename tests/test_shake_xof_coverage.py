@@ -1,193 +1,90 @@
-"""Guardrails for SHAKE/XOF KAT-backed product tests."""
+"""The SHAKE rows of NIST ACVP: what the module gets, and which number the test takes for it."""
 
 from __future__ import annotations
 
 import hashlib
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from pkcs11_check import plugin
-from pkcs11_check.raw import extensions
-from pkcs11_check.raw.types_std import CKR_OK
-from pkcs11_check.testcases import test_extended_mechanisms as tem
+from pkcs11_check import classification, fixtures
+from pkcs11_check.raw import recipes
+from pkcs11_check.raw.draft33 import CKM_SHAKE_128, CKM_SHAKE_256
+from pkcs11_check.raw.extensions import clear_extensions, register_extension
+from pkcs11_check.raw.types_std import CKM_SHAKE_128_KEY_DERIVATION
+from pkcs11_check.testcases.acvp import test_acvp_hash
+from tests._draft_token import DraftToken
 
 
-class _FakeXofRaw:
-    def __init__(self, output: bytes) -> None:
-        self._output = output
-        self._offset = 0
-        self.calls: list[Any] = []
-
-    def C_DigestXofInit(self, session: int, _mechanism: Any) -> int:  # noqa: N802
-        self.calls.append(("init", session))
-        self._offset = 0
-        return int(CKR_OK)
-
-    def C_DigestXof(  # noqa: N802
-        self,
-        _session: int,
-        data: Any,
-        data_len: int,
-        output: Any,
-        output_len: int,
-    ) -> int:
-        self.calls.append(("single", bytes(data[:data_len]), output_len))
-        self._write(output, self._output[:output_len])
-        return int(CKR_OK)
-
-    def C_DigestXofUpdate(self, _session: int, data: Any, data_len: int) -> int:  # noqa: N802
-        self.calls.append(("update", bytes(data[:data_len])))
-        return int(CKR_OK)
-
-    def C_DigestXofExtract(self, _session: int, output: Any, output_len: int) -> int:  # noqa: N802
-        self.calls.append(("extract", output_len))
-        chunk = self._output[self._offset : self._offset + output_len]
-        self._offset += output_len
-        self._write(output, chunk)
-        return int(CKR_OK)
-
-    def C_DigestXofFinal(self, _session: int, output: Any, output_len: int) -> int:  # noqa: N802
-        self.calls.append(("final", output_len))
-        chunk = self._output[self._offset : self._offset + output_len]
-        self._offset += output_len
-        self._write(output, chunk)
-        return int(CKR_OK)
-
-    @staticmethod
-    def _write(output: Any, data: bytes) -> None:
-        for index, value in enumerate(data):
-            output[index] = value
+@pytest.fixture(autouse=True)
+def _clean() -> Any:
+    classification.clear()
+    yield
+    classification.clear()
+    clear_extensions("cli")
 
 
-def _session(raw: Any) -> SimpleNamespace:
-    return SimpleNamespace(raw=raw, sh=7, has_mechanism=lambda _name: True)
+def _row(message: bytes, bits: int, digest: bytes) -> dict[str, Any]:
+    data = {"tcId": 3, "msg": message.hex() or "00", "len": bits, "outLen": 8 * len(digest)}
+    expected = {"tcId": 3, "md": digest.hex()}
+    return {"input": data, "expected": expected, "group": {"testType": "VOT"}}
 
 
-def _register_xof_code_points(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The helpers resolve the declared code point; register the placeholder
-    # IDs these fakes were written against (restored after the test).
-    monkeypatch.setattr(extensions, "_EXTENSIONS", {})
-    assert plugin.register_cli_vendor_mechanisms(["SHAKE_128=0x418", "SHAKE_256=0x419"]) == {
-        0x418: "CKM_SHAKE_128",
-        0x419: "CKM_SHAKE_256",
-    }
+def _run(monkeypatch: pytest.MonkeyPatch, rs: Any, name: str, *row: Any) -> None:
+    rows = {f"{name}-1.0": [_row(*row)]}
+    monkeypatch.setattr(test_acvp_hash, "load_acvp_vectors", lambda alg: rows.get(alg, []))
+    (selected,) = test_acvp_hash._load_shake_vectors()
+    test_acvp_hash.test_acvp_shake(rs, *selected)
 
 
-def _acvp_hash_module() -> Any:
-    return pytest.importorskip("pkcs11_check.testcases.acvp.test_acvp_hash")
+_NAMES = {"SHAKE-128": hashlib.shake_128, "SHAKE-256": hashlib.shake_256}
 
 
-def test_shake_xof_case_table_has_hashlib_reference_outputs() -> None:
-    cases = tem._SHAKE_XOF_CASES
-
-    assert [case.name for case in cases] == ["SHAKE_128", "SHAKE_256"]
-    assert cases[0].reference(b"abc", 16) == hashlib.shake_128(b"abc").digest(16)
-    assert cases[1].reference(b"abc", 32) == hashlib.shake_256(b"abc").digest(32)
-
-
-def test_shake_xof_single_shot_helper_detects_wrong_output(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _register_xof_code_points(monkeypatch)
-    case = tem._SHAKE_XOF_CASE_BY_NAME["SHAKE_128"]
-    raw = _FakeXofRaw(b"\x00" * 16)
-
-    with pytest.raises(AssertionError, match="CKM_SHAKE_128 XOF single-shot"):
-        tem._shake_xof_single_shot_matches_reference(_session(raw), case, b"abc", 16)
-
-
-def test_shake_xof_multipart_helper_uses_update_extract_and_final(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _register_xof_code_points(monkeypatch)
-    case = tem._SHAKE_XOF_CASE_BY_NAME["SHAKE_256"]
-    data_parts = (b"abc", b"def")
-    expected = case.reference(b"".join(data_parts), 32)
-    raw = _FakeXofRaw(expected)
-
-    tem._shake_xof_multipart_matches_reference(
-        _session(raw),
-        case,
-        data_parts,
-        extract_len=13,
-        final_len=19,
-    )
-
-    assert raw.calls == [
-        ("init", 7),
-        ("update", b"abc"),
-        ("update", b"def"),
-        ("extract", 13),
-        ("final", 19),
-    ]
-
-
-def test_acvp_shake_map_uses_digest_xof_mechanisms() -> None:
-    test_acvp_hash = _acvp_hash_module()
-
-    assert test_acvp_hash._SHAKE_ALG_MAP == {
-        "SHAKE-128-1.0": (tem._CKM_SHAKE_128, "SHAKE_128"),
-        "SHAKE-256-1.0": (tem._CKM_SHAKE_256, "SHAKE_256"),
-    }
-
-
-def test_acvp_shake_helper_uses_single_shot_digest_xof(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _register_xof_code_points(monkeypatch)
-    test_acvp_hash = _acvp_hash_module()
-    expected = hashlib.shake_128(b"abc").digest(16)
-    raw = _FakeXofRaw(expected)
-    vec = {
-        "mech_int": tem._CKM_SHAKE_128,
-        "mech_name": "SHAKE_128",
-        "msg": b"abc",
-        "out_len_bytes": 16,
-        "expected_md": expected,
-    }
-
-    test_acvp_hash._run_acvp_shake_vector(_session(raw), "SHAKE-128-1.0-tc1", vec)
-
-    assert raw.calls == [
-        ("init", 7),
-        ("single", b"abc", 16),
-    ]
-
-
-@pytest.mark.parametrize(("bits", "message"), [(0, b""), (8, b"\0")])
-def test_acvp_projection_reaches_xof_unchanged(
-    monkeypatch: pytest.MonkeyPatch, bits: int, message: bytes
-) -> None:
-    _register_xof_code_points(monkeypatch)
-    leaf = _acvp_hash_module()
-    expected = hashlib.shake_128(message).digest(17)
-    row = {
-        "input": {"tcId": 3, "msg": "00", "len": bits, "outLen": 136},
-        "expected": {"tcId": 3, "md": expected.hex()},
-        "group": {"testType": "VOT"},
-    }
-    monkeypatch.setattr(
-        leaf, "load_acvp_vectors", lambda alg: [row] if alg == "SHAKE-128-1.0" else []
-    )
-    (selected,) = leaf._load_shake_vectors()
-    raw = _FakeXofRaw(expected)
-    leaf.test_acvp_shake(_session(raw), *selected)
-    assert raw.calls == [("init", 7), ("single", message, 17)]
-
-
-def test_acvp_shake_helper_detects_wrong_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    _register_xof_code_points(monkeypatch)
-    test_acvp_hash = _acvp_hash_module()
-    raw = _FakeXofRaw(b"\x00" * 16)
-    vec = {
-        "mech_int": tem._CKM_SHAKE_128,
-        "mech_name": "SHAKE_128",
-        "msg": b"abc",
-        "out_len_bytes": 16,
-        "expected_md": hashlib.shake_128(b"abc").digest(16),
-    }
-
+@pytest.mark.parametrize("name", _NAMES)
+@pytest.mark.parametrize("message", (b"", b"\0", b"abc"))
+def test_a_row_of_nist(monkeypatch: pytest.MonkeyPatch, name: str, message: bytes) -> None:
+    right = _NAMES[name](message).digest(17)
+    _run(monkeypatch, DraftToken(), name, message, 8 * len(message), right)
+    assert not classification.get_records()
     with pytest.raises(pytest.fail.Exception, match="does not match known answer"):
-        test_acvp_hash._run_acvp_shake_vector(_session(raw), "SHAKE-128-1.0-tc1", vec)
+        _run(monkeypatch, DraftToken(), name, message, 8 * len(message), bytes(17))
+
+
+class _AtTheCallError(Exception):
+    """The test asks the module for this mechanism."""
+
+
+def _stop(mechanism: int) -> None:
+    raise _AtTheCallError(int(mechanism))
+
+
+@pytest.mark.parametrize(
+    ("offered", "given", "wanted"),
+    [
+        pytest.param(int(CKM_SHAKE_128), None, int(CKM_SHAKE_128), id="of the draft"),
+        pytest.param(0x80000072, 0x80000072, 0x80000072, id="of the user"),
+        pytest.param(int(CKM_SHAKE_256), None, None, id="the other one"),
+        pytest.param(int(CKM_SHAKE_128_KEY_DERIVATION), None, None, id="the key derivation"),
+        pytest.param(0x80000072, None, None, id="a number without a name"),
+        pytest.param(int(CKM_SHAKE_128), 0x80000072, None, id="not the one of the user"),
+    ],
+)
+def test_the_number(
+    monkeypatch: pytest.MonkeyPatch, offered: int, given: int | None, wanted: int | None
+) -> None:
+    """With the real session object: a number counts only for the mechanism that it stands for."""
+    monkeypatch.setattr(fixtures, "_MECHANISM_CACHE", None)
+    monkeypatch.setattr(fixtures, "_MECHANISM_ID_CACHE", None)
+    monkeypatch.setattr(recipes, "get_mechanism_list", lambda _raw, _slot: [offered])
+    monkeypatch.setattr("pkcs11_check.testcases._xof.mech_simple", _stop)
+    if given is not None:
+        register_extension(namespace="cli", mechanisms={given: "CKM_SHAKE_128"})
+    rs = fixtures.RawSession(raw=DraftToken().raw, sh=1, slot_id=0)
+    digest = hashlib.shake_128(b"abc").digest(16)
+    if wanted is None:
+        with pytest.raises(pytest.skip.Exception, match="CKM_SHAKE_128 not supported"):
+            _run(monkeypatch, rs, "SHAKE-128", b"abc", 24, digest)
+    else:
+        with pytest.raises(_AtTheCallError) as asked:
+            _run(monkeypatch, rs, "SHAKE-128", b"abc", 24, digest)
+        assert asked.value.args == (wanted,)

@@ -15,6 +15,8 @@ from pkcs11_check.raw.types_std import (
     CKA_VALIDATION_LEVEL,
     CKA_VALIDATION_MODULE_ID,
     CKA_VALIDATION_TYPE,
+    CKM_AES_KEY_GEN,
+    CKM_SHA256,
     CKP_BASELINE_PROVIDER,
     CKV_TYPE_SOFTWARE,
 )
@@ -347,10 +349,37 @@ def test_profile_id_read_failure_is_not_empty_capability(
     assert raw.closed == 1
 
 
-def test_mechanism_read_only_acceptance_is_a_finding(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mechanisms, "_mechanism_objects", lambda _rs: [1])
-    monkeypatch.setattr(mechanisms, "set_attributes", lambda *_a, **_k: None)
-    with pytest.raises(Failed, match="read-only CKO_MECHANISM"):
-        mechanisms.TestMechanismObjects().test_mechanism_objects_are_read_only(
-            SimpleNamespace(raw=object(), sh=1)
-        )
+class _MechanismObject:
+    """An object of a mechanism; ``keeps``: a change is accepted and not made."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, keeps: bool) -> None:
+        self.value, self.written = int(CKM_SHA256), []
+        self.keeps = keeps
+        monkeypatch.setattr(mechanisms, "_mechanism_objects", lambda _rs: [1])
+        monkeypatch.setattr(mechanisms, "_mechanism_type", lambda *_a: self.value)
+        monkeypatch.setattr(mechanisms, "set_attributes", self._set)
+
+    def _set(self, _raw: object, _sh: int, _handle: int, attrs: dict[int, int]) -> None:
+        self.written += attrs.values()
+        if not self.keeps:
+            (self.value,) = attrs.values()
+
+    def test(self) -> None:
+        rs = SimpleNamespace(raw=object(), sh=1)
+        mechanisms.TestMechanismObjects().test_mechanism_objects_are_read_only(rs)
+
+
+def test_a_change_of_a_mechanism_object_is_told_and_taken_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PKCS#11 v3.2, section 4.13: "The CKA_MECHANISM_TYPE attribute may not be set." """
+    changed = _MechanismObject(monkeypatch, keeps=False)
+    with pytest.raises(Failed, match="the standard says that it may not be set"):
+        changed.test()
+    assert changed.written == [int(CKM_AES_KEY_GEN), int(CKM_SHA256)]
+    assert changed.value == int(CKM_SHA256)
+
+
+def test_a_change_that_is_accepted_and_not_made_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(Failed, match="returned CKR_OK and did not change"):
+        _MechanismObject(monkeypatch, keeps=True).test()

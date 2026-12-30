@@ -54,6 +54,7 @@ from zlib import crc32
 from pkcs11_check.core import process_log
 
 from . import forbidden_pages, metadata_std, operations, types_std
+from .draft33 import DRAFT_MECHANISMS
 from .forbidden_pages import Hit, Lent, Region
 from .nonce_units import sends_bytes
 from .pointer_fields import POINTER, ULONG, PointerField, pointer_fields
@@ -195,6 +196,7 @@ _SPECIAL: dict[tuple[str, int], Role] = {
     ("C_DigestXofFinal", 1): Output(1, 2, 1, False),
     ("C_Finalize", 0): LeftOut(0, "reserved"),
     ("C_FindObjects", 1): Output(1, 2, sizeof(types_std.CK_OBJECT_HANDLE), False, 3),
+    ("C_FindObjectsAtomic", 3): Output(3, 4, sizeof(types_std.CK_OBJECT_HANDLE), False, 5),
     ("C_GenerateRandom", 1): Output(1, 2, 1, False),
     ("C_GetAttributeValue", 2): Values(2, 3),
     ("C_GetInterface", 0): Input(0, None),
@@ -610,6 +612,7 @@ _MAKES_IV = frozenset(
     {"C_EncryptInit", "C_WrapKey", "C_WrapKeyAuthenticated", "C_MessageEncryptInit"}
     | {"C_EncryptMessage", "C_EncryptMessageBegin", "C_EncryptMessageNext"}
     | {"C_SignInit"}  # AES-GMAC
+    | {"C_EncryptAtomic", "C_SignAtomic"}  # of the draft of PKCS#11 3.3
 )
 
 
@@ -734,10 +737,10 @@ def _names(prefix: str) -> set[int]:
     return {int(getattr(types_std, name)) for name in dir(types_std) if name.startswith(prefix)}
 
 
-#: Of these the standard says what each output and parameter is.
+#: Of these the standard, or the draft of its next version, says what each output and parameter is.
 _PLAIN_MECHANISMS = frozenset(
     number
-    for number in _names("CKM_") - _ONE_TIME_PASSWORDS - _IV_FROM_TOKEN
+    for number in (_names("CKM_") | DRAFT_MECHANISMS.keys()) - _ONE_TIME_PASSWORDS - _IV_FROM_TOKEN
     if not number & CKM_VENDOR_DEFINED
 )
 #: And of these that the value has no pointers.

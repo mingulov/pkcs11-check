@@ -223,3 +223,20 @@ def test_a_crash_and_a_missing_result(monkeypatch: pytest.MonkeyPatch) -> None:
     test = subject.TestTemplateAttributeReadback().test_read_back
     assert outcome(lambda: test(config, None, "CKA_WRAP_TEMPLATE")) == "fail"
     assert outcome(lambda: subject.judge("CKA_WRAP_TEMPLATE", "")) == "fail"
+
+
+@pytest.mark.parametrize("name", sorted(subject._OF_THE_DRAFT))
+def test_a_module_that_does_not_know_the_new_number(
+    name: str, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """It may take a template with an unknown attribute; only reading it tells."""
+    module = Module("refuses the length", int(ck.CKR_ATTRIBUTE_TYPE_INVALID))
+    assert _run(module, name, monkeypatch, capsys) == "skip"
+    assert not C.get_records()
+    assert _run(module, name.removesuffix(" of the draft"), monkeypatch, capsys) == "xfail"
+
+
+def test_the_new_numbers_differ_only_in_the_mark() -> None:
+    for name in subject._OF_THE_DRAFT:
+        published = int(subject.ATTRIBUTES[name.removesuffix(" of the draft")])
+        assert int(subject.ATTRIBUTES[name]) == published | int(ck.CKF_ARRAY_ATTRIBUTE)

@@ -61,6 +61,13 @@ FLAG_OF_FUNCTION: dict[str, int] = {
     "C_MessageDecryptInit": int(CKF_MESSAGE_DECRYPT),
     "C_MessageSignInit": int(CKF_MESSAGE_SIGN),
     "C_MessageVerifyInit": int(CKF_MESSAGE_VERIFY),
+    # Of the draft of PKCS#11 3.3: start and operation in one call.
+    "C_EncryptAtomic": int(CKF_ENCRYPT),
+    "C_DecryptAtomic": int(CKF_DECRYPT),
+    "C_DigestAtomic": int(CKF_DIGEST),
+    "C_SignAtomic": int(CKF_SIGN),
+    "C_SignRecoverAtomic": int(CKF_SIGN_RECOVER),
+    "C_VerifyAtomic": int(CKF_VERIFY),
 }
 
 

@@ -86,6 +86,38 @@ OPTIONAL_EXPORTED_FUNCTIONS = [
     ("C_DigestXofExtract", ["CK_SESSION_HANDLE", "CK_BYTE_PTR", "CK_ULONG"]),
     ("C_DigestXofFinal", ["CK_SESSION_HANDLE", "CK_BYTE_PTR", "CK_ULONG"]),
     ("C_DigestXofKeyValue", ["CK_SESSION_HANDLE", "CK_OBJECT_HANDLE"]),
+    # The atomic functions of the 3.3 draft. C_VerifyRecoverAtomic is left out: the draft gives it
+    # no output for the data that it recovers.
+    (
+        "C_FindObjectsAtomic",
+        ["CK_SESSION_HANDLE", "CK_ATTRIBUTE_PTR", "CK_ULONG"]
+        + ["CK_OBJECT_HANDLE_PTR", "CK_ULONG", "CK_ULONG_PTR"],
+    ),
+    *(
+        (
+            name,
+            ["CK_SESSION_HANDLE", "CK_MECHANISM_PTR", "CK_OBJECT_HANDLE", "CK_BYTE_PTR", "CK_ULONG"]
+            + ["CK_BYTE_PTR", "CK_ULONG", "CK_BYTE_PTR", "CK_ULONG_PTR"],
+        )
+        for name in ("C_EncryptAtomic", "C_DecryptAtomic")
+    ),
+    *(
+        (
+            name,
+            ["CK_SESSION_HANDLE", "CK_MECHANISM_PTR", "CK_OBJECT_HANDLE"]
+            + ["CK_BYTE_PTR", "CK_ULONG", "CK_BYTE_PTR", length],
+        )
+        for name, length in (
+            ("C_SignAtomic", "CK_ULONG_PTR"),
+            ("C_SignRecoverAtomic", "CK_ULONG_PTR"),
+            ("C_VerifyAtomic", "CK_ULONG"),
+        )
+    ),
+    (
+        "C_DigestAtomic",
+        ["CK_SESSION_HANDLE", "CK_MECHANISM_PTR"]
+        + ["CK_BYTE_PTR", "CK_ULONG", "CK_BYTE_PTR", "CK_ULONG_PTR"],
+    ),
 ]
 # OASIS typedefs that the base header does not declare.
 EXTRA_ALIASES = {

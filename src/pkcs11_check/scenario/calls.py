@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cache
 
+from pkcs11_check.raw.api import OPTIONAL_ATOMIC_EXPORTS, OPTIONAL_XOF_EXPORTS
+
 _CRYPT = "Session:handle {0}:bytes {1}:out"
 _INIT = "Session:handle Mechanism:mechanism Key:handle"
 _SESSION = "Session:handle"
@@ -157,6 +159,10 @@ NOT_SUPPORTED = {
     **dict.fromkeys(
         ("C_AsyncComplete", "C_AsyncGetID", "C_AsyncJoin"),
         "asynchronous functions are not supported by this version",
+    ),
+    **dict.fromkeys(
+        OPTIONAL_XOF_EXPORTS + OPTIONAL_ATOMIC_EXPORTS,
+        "functions of the draft of PKCS #11 3.3 are not supported by this version",
     ),
 }
 

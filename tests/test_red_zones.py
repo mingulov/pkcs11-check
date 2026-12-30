@@ -607,14 +607,20 @@ def test_nobody_knows_the_parameter_of_a_vendor() -> None:
         ("C_DecryptInit", lambda: mech_gcm(ck.CKM_AES_GCM, bytes(12)), "pIv", True),
         ("C_SignInit", lambda: mech_gcm(ck.CKM_AES_GMAC, bytes(12)), "pIv", False),
         ("C_VerifyInit", lambda: mech_gcm(ck.CKM_AES_GMAC, bytes(12)), "pIv", True),
+        ("C_SignAtomic", lambda: mech_gcm(ck.CKM_AES_GMAC, bytes(12)), "pIv", False),
+        ("C_VerifyAtomic", lambda: mech_gcm(ck.CKM_AES_GMAC, bytes(12)), "pIv", True),
     ],
-    ids=["generated IV", "IV", "additional data", "IV to decrypt", "IV to sign", "IV to verify"],
+    ids=["generated IV", "IV", "additional data", "IV to decrypt", "IV to sign", "IV to verify"]
+    + ["IV to sign in one call", "IV to verify in one call"],
 )
 def test_the_iv_is_an_output_of_an_encryption(
     name: str, make: Callable[[], Any], changed: str, is_found: bool
 ) -> None:
     raw = _module(**{name: _changes_pointers_of(ck.CK_AES_GCM_PARAMS, changed)})
-    assert getattr(raw, name)(SESSION, make().byref(), 1) == OK
+    data = (Buffer(), 32, Buffer()) if name.endswith("Atomic") else ()
+    length = {"C_SignAtomic": ctypes.byref(CK_ULONG(0)), "C_VerifyAtomic": 32}
+    rest = (*data, length[name]) if data else ()
+    assert getattr(raw, name)(SESSION, make().byref(), 1, *rest) == OK
     assert len(red_zones.take_findings()) == is_found
 
 
@@ -636,6 +642,30 @@ def test_the_parameter_of_a_message(encrypts: bool, generated: bool, changed: st
     given = (ctypes.byref(params), ctypes.sizeof(params), None, 0, Buffer(), 32)
     raw = _module(**{name: function})
     assert getattr(raw, name)(SESSION, *given, Buffer(), ctypes.byref(length)) == OK
+    is_output = encrypts and (changed == "pTag" or generated)
+    assert len(red_zones.take_findings()) == (not is_output)
+
+
+@pytest.mark.parametrize("encrypts", [True, False], ids=["encrypts", "decrypts"])
+@pytest.mark.parametrize("generated", [True, False], ids=["generated IV", "own IV"])
+@pytest.mark.parametrize("changed", ["pIv", "pTag"])
+def test_the_parameter_of_a_call_that_does_it_all(
+    encrypts: bool, generated: bool, changed: str
+) -> None:
+    """The draft of PKCS#11 3.3 has the parameters of the message functions here too."""
+    make: Any = mech_gcm_message_generated_iv if generated else mech_gcm_message
+    mechanism = make(ck.CKM_AES_GCM) if generated else make(ck.CKM_AES_GCM, bytes(12))
+    name = "C_EncryptAtomic" if encrypts else "C_DecryptAtomic"
+
+    def function(_session: int, used: Any, *rest: Any) -> int:
+        kind = ctypes.POINTER(ck.CK_GCM_MESSAGE_PARAMS)
+        _write(getattr(ctypes.cast(used[0].pParameter, kind)[0], changed), 0)
+        _set(rest[-2], 32)
+        return OK
+
+    raw, length = _module(**{name: function}), CK_ULONG(32)
+    given = (mechanism.byref(), 1, None, 0, Buffer(), 32, Buffer(), ctypes.byref(length))
+    assert getattr(raw, name)(SESSION, *given) == OK
     is_output = encrypts and (changed == "pTag" or generated)
     assert len(red_zones.take_findings()) == (not is_output)
 

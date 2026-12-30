@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
     find_objects,
@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_MECHANISM_TYPE,
     CKM_AES_KEY_GEN,
+    CKM_SHA256,
     CKO_MECHANISM,
     CKR_ACTION_PROHIBITED,
     CKR_ATTRIBUTE_READ_ONLY,
@@ -109,21 +110,21 @@ class TestMechanismObjects:
                 )
 
     def test_mechanism_objects_are_read_only(self, p11_raw_session: Any) -> None:
-        """CKO_MECHANISM objects reject C_SetAttributeValue."""
+        """An application cannot change what the token says about its mechanisms.
+
+        PKCS#11 v3.2, section 4.13: "The CKA_MECHANISM_TYPE attribute may not be set."
+        """
         rs = p11_raw_session
         mechs = _mechanism_objects(rs)
         if not mechs:
             pytest.skip("No CKO_MECHANISM objects present")
         obj_h = mechs[0]
-        # Attempt to modify CKA_MECHANISM_TYPE - should be rejected
+        before = _mechanism_type(rs, obj_h)
+        if before is MISSING_ATTRIBUTE:
+            pytest.skip("The object has no CKA_MECHANISM_TYPE")
+        other = CKM_AES_KEY_GEN if before != CKM_AES_KEY_GEN else CKM_SHA256
         try:
-            set_attributes(rs.raw, rs.sh, obj_h, {CKA_MECHANISM_TYPE: CKM_AES_KEY_GEN})
-            classify(
-                "self_contradiction",
-                kind="metadata",
-                label="CKO_MECHANISM read-only policy",
-                summary="Module accepted C_SetAttributeValue on read-only CKO_MECHANISM",
-            )
+            set_attributes(rs.raw, rs.sh, obj_h, {CKA_MECHANISM_TYPE: other})
         except CkrAssertionError as exc:
             reject_or_classify(
                 exc,
@@ -131,3 +132,24 @@ class TestMechanismObjects:
                 label="write read-only CKO_MECHANISM",
                 kind="metadata",
             )
+            return
+        after = _mechanism_type(rs, obj_h)
+        if after == before:
+            fail_as(
+                "self_contradiction",
+                kind="metadata",
+                label="change of a CKO_MECHANISM object",
+                operation="C_SetAttributeValue",
+                summary="C_SetAttributeValue returned CKR_OK and did not change "
+                "CKA_MECHANISM_TYPE of a CKO_MECHANISM object",
+            )
+        # The other tests need what the token itself said.
+        set_attributes(rs.raw, rs.sh, obj_h, {CKA_MECHANISM_TYPE: before})
+        fail_as(
+            "accepted_invalid",
+            kind="metadata",
+            label="change of a CKO_MECHANISM object",
+            operation="C_SetAttributeValue",
+            summary="An application can change CKA_MECHANISM_TYPE of a CKO_MECHANISM object; "
+            "the standard says that it may not be set",
+        )

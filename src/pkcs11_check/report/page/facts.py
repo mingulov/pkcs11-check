@@ -9,7 +9,7 @@ from typing import Any
 from pkcs11_check.core.characterization.fields import _FLAG_NAMES
 from pkcs11_check.core.characterization.mechanisms import size_unit
 from pkcs11_check.raw import types_std
-from pkcs11_check.raw.draft_names import DRAFT_MECHANISMS, VENDOR_DEFINED
+from pkcs11_check.raw.draft33 import DRAFT_MECHANISMS, VENDOR_DEFINED
 from pkcs11_check.report.page.run import Run, as_dict, as_list
 from pkcs11_check.report.page.text import code, joined, memory, names, plain, short
 

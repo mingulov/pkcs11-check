@@ -67,13 +67,15 @@ _WORKED = "worked without a login"
 #: has the token flags that are known.
 NO_PIN_ENV = "_P11CHECK_NO_PIN"
 
-#: The functions that list CKR_USER_NOT_LOGGED_IN among their return values (PKCS#11 v3.2).
+#: The functions that list CKR_USER_NOT_LOGGED_IN among their return values (PKCS#11 v3.2, and
+#: the draft of 3.3 for those that end with "Atomic").
 MAY_NEED_A_LOGIN = frozenset(
     {
         "C_CopyObject",
         "C_CreateObject",
         "C_DecapsulateKey",
         "C_Decrypt",
+        "C_DecryptAtomic",
         "C_DecryptFinal",
         "C_DecryptInit",
         "C_DecryptMessage",
@@ -81,8 +83,10 @@ MAY_NEED_A_LOGIN = frozenset(
         "C_DecryptMessageNext",
         "C_DecryptUpdate",
         "C_DeriveKey",
+        "C_DigestAtomic",
         "C_DigestInit",
         "C_EncapsulateKey",
+        "C_EncryptAtomic",
         "C_EncryptInit",
         "C_EncryptMessageBegin",
         "C_GenerateKey",
@@ -99,6 +103,7 @@ MAY_NEED_A_LOGIN = frozenset(
         "C_SeedRandom",
         "C_SetAttributeValue",
         "C_Sign",
+        "C_SignAtomic",
         "C_SignEncryptUpdate",
         "C_SignFinal",
         "C_SignInit",
@@ -106,10 +111,12 @@ MAY_NEED_A_LOGIN = frozenset(
         "C_SignMessageBegin",
         "C_SignMessageNext",
         "C_SignRecover",
+        "C_SignRecoverAtomic",
         "C_SignRecoverInit",
         "C_SignUpdate",
         "C_UnwrapKey",
         "C_UnwrapKeyAuthenticated",
+        "C_VerifyAtomic",
         "C_VerifyInit",
         "C_VerifyMessageBegin",
         "C_VerifyRecoverInit",
@@ -149,7 +156,7 @@ _TEMPLATE_ARGS: dict[str, tuple[int, ...]] = {
 #: Of `MAY_NEED_A_LOGIN`, those that say what they want without a template. The others go on
 #: with an operation.
 _WITHOUT_TEMPLATE = frozenset(
-    name for name in MAY_NEED_A_LOGIN if name.endswith("Init") or "Random" in name
+    name for name in MAY_NEED_A_LOGIN if name.endswith(("Init", "Atomic")) or "Random" in name
 ) | {"C_WrapKey", "C_WrapKeyAuthenticated"}
 
 #: They may change whether the token wants a login at all.
@@ -303,6 +310,8 @@ def _changed() -> None:
 def _may_ask_for_a_length(function: str, args: tuple[Any, ...]) -> bool:
     """Whether an argument is missing that may be the output. An empty template is none."""
     places = [place for first in _TEMPLATE_ARGS.get(function, ()) for place in (first, first + 1)]
+    if function in ("C_DecryptAtomic", "C_EncryptAtomic"):
+        places += (3, 4)  # associated data, only for some mechanisms
     return not all(each for place, each in enumerate(args) if place not in places)
 
 
@@ -328,7 +337,7 @@ def _kind(
         what = _with_template(function, args, session)
     elif function in _WITHOUT_TEMPLATE and last_call.seen is not None:
         what = tuple(last_call.seen[0][:3])
-        if started:
+        if started and not function.endswith("Atomic"):  # that is start and end in one call
             _state.started[session, _operation(function)] = what
     else:
         what = _state.started.get((session, _operation(function)))

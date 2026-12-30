@@ -192,6 +192,29 @@ The same goes for three more things that a token does not offer:
 
 PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bits. Many modules count bytes and refuse 96. The tests ask with bits first. After a refusal they ask with bytes and stay with the unit that works, so the cipher itself is tested. The deviation is one expected failure of `test_length_of_the_nonce_counts_bits`, and each test that used bytes has a note. A module that takes the 96 as bytes and reads them all, although only 12 are there, fails in that test.
 
+## Draft of PKCS #11 3.3
+
+The next version of the standard is not published yet, but some modules have parts of it. These parts are found and tested like all others, without an option:
+
+- KMAC, and SHAKE with an output of any length (`C_DigestXofInit` and the functions after it),
+- FrodoKEM and eFrodoKEM, all 12 parameter sets,
+- composite keys: ML-KEM or ML-DSA together with RSA or an elliptic curve,
+- two more key derivations for IKEv2,
+- functions that do start and operation in one call, such as `C_EncryptAtomic` and `C_FindObjectsAtomic`,
+- the flags and the list of parameter sets that a mechanism object has.
+
+For the keys of SSH the draft has no number yet, so [you name it](configuration.md#vendor-range-mechanisms-kmac-ssh-sm3-sm4). `C_VerifyRecoverAtomic` has no test yet, because the draft gives it no place for the recovered data.
+
+What these results mean:
+
+- A wrong result, a crash or an undefined code is a failure.
+- Any other difference from the draft is an expected failure (xfail), because the draft can still change.
+- What an algorithm itself asks for is no question of the draft: a FrodoKEM or composite key has to agree with the published algorithm.
+- A module that follows v3.2 gets no remark for a rule of the draft.
+- A module can use a number of the draft for something else. Then its flags do not fit, and the tests are skipped with `the module uses its number ... for another mechanism`.
+
+The numbers are from [the OASIS repository, state of 18 November 2026](https://github.com/oasis-tcs/pkcs11/tree/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6). The new functions are found by their exported names, because the draft does not agree with itself about their place in the function list.
+
 ## Keys that a module makes only with a label or on the token
 
 The tests ask for a session key without a name. Some modules refuse that, but take the same template with `CKA_LABEL`, or with `CKA_TOKEN=TRUE` as well. The tests that need a key only as a means then use such a key, and a note says so. Tests about sessions, logins, templates or access rights try the label at most. A key on the token is destroyed after the test. If a run is aborted, `pkcs11-check cleanup` finds it.

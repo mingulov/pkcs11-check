@@ -12,11 +12,10 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import digest_single, to_ubyte_buf
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.draft33 import CKM_SHAKE_128, CKM_SHAKE_256
+from pkcs11_check.raw.recipes import digest_single
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
-    CK_BYTE,
     CKM,
     CKM_SHA3_224,
     CKM_SHA3_256,
@@ -27,32 +26,14 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA384,
     CKM_SHA512,
     CKM_SHA_1,
-    CKR_ARGUMENTS_BAD,
-    CKR_DATA_LEN_RANGE,
-    CKR_DEVICE_ERROR,
-    CKR_DEVICE_MEMORY,
-    CKR_DEVICE_REMOVED,
-    CKR_FUNCTION_CANCELED,
-    CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
-    CKR_HOST_MEMORY,
-    CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
-    CKR_OK,
-    CKR_OPERATION_ACTIVE,
-    CKR_OPERATION_NOT_INITIALIZED,
-    CKR_PENDING,
-    CKR_SESSION_CLOSED,
-    CKR_SESSION_HANDLE_INVALID,
-    CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases._draft import draft_mechanism_or_skip
 from pkcs11_check.testcases._error_tuples import DIGEST_RUNTIME_REJECT_RVS
+from pkcs11_check.testcases._xof import Xof
 from pkcs11_check.testcases.acvp._digest_cases import digest_cases
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_vectors
 from pkcs11_check.testcases.conftest import (
     assert_correct,
-    resolve_mechanism_or_skip,
     xfail_if_known_ckr,
 )
 
@@ -81,34 +62,10 @@ _ALG_MAP: dict[str, tuple[Any, str, int]] = {
 }
 
 
-_CKM_SHAKE_128 = CKM(0x00000418, "CKM_SHAKE_128")
-_CKM_SHAKE_256 = CKM(0x00000419, "CKM_SHAKE_256")
-
-_SHAKE_ALG_MAP: dict[str, tuple[Any, str]] = {
-    "SHAKE-128-1.0": (_CKM_SHAKE_128, "SHAKE_128"),
-    "SHAKE-256-1.0": (_CKM_SHAKE_256, "SHAKE_256"),
+_SHAKE_ALG_MAP: dict[str, CKM] = {
+    "SHAKE-128-1.0": CKM_SHAKE_128,
+    "SHAKE-256-1.0": CKM_SHAKE_256,
 }
-
-_SHAKE_RUNTIME_REJECT_RVS = (
-    CKR_ARGUMENTS_BAD,
-    CKR_DATA_LEN_RANGE,
-    CKR_DEVICE_ERROR,
-    CKR_DEVICE_MEMORY,
-    CKR_DEVICE_REMOVED,
-    CKR_FUNCTION_CANCELED,
-    CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
-    CKR_HOST_MEMORY,
-    CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
-    CKR_OPERATION_ACTIVE,
-    CKR_OPERATION_NOT_INITIALIZED,
-    CKR_PENDING,
-    CKR_SESSION_CLOSED,
-    CKR_SESSION_HANDLE_INVALID,
-    CKR_USER_NOT_LOGGED_IN,
-)
 
 
 def _load_hash_vectors() -> list[tuple[str, dict[str, Any]]]:
@@ -133,10 +90,10 @@ def _load_hash_vectors() -> list[tuple[str, dict[str, Any]]]:
 def _load_shake_vectors() -> list[tuple[str, dict[str, Any]]]:
     """Select byte-aligned one-shot SHAKE cases at their requested output lengths."""
     result = []
-    for alg_name, (mech_int, mech_name) in _SHAKE_ALG_MAP.items():
+    for alg_name, mechanism in _SHAKE_ALG_MAP.items():
         rows = load_acvp_vectors(alg_name)
         for vec_id, case in digest_cases(alg_name, rows, digest_bytes=None, limit=15):
-            case.update(mech_int=mech_int, mech_name=mech_name)
+            case.update(mechanism=mechanism, mech_name=str(mechanism))
             result.append((vec_id, case))
     return result
 
@@ -183,41 +140,9 @@ def test_acvp_hash(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) ->
     )
 
 
-def _run_acvp_shake_vector(rs: Any, vec_id: str, vec: dict[str, Any]) -> None:
-    for function_name in ("C_DigestXofInit", "C_DigestXof"):
-        if not hasattr(rs.raw, function_name):
-            pytest.skip(f"{function_name} not available in this raw binding")
-
-    mech = mech_simple(resolve_mechanism_or_skip(vec["mech_name"]))
-    rv = rs.raw.C_DigestXofInit(rs.sh, mech.byref())
-    try:
-        expect_rv(rv, CKR_OK, context=f"{vec_id} C_DigestXofInit")
-    except AssertionError as exc:
-        xfail_if_known_ckr(exc, _SHAKE_RUNTIME_REJECT_RVS, f"{vec_id} XOF init not operational")
-
-    msg: bytes = vec["msg"]
-    expected_md: bytes = vec["expected_md"]
-    msg_buf = to_ubyte_buf(msg)
-    out_len: int = vec["out_len_bytes"]
-    output = (CK_BYTE * out_len)()
-    rv = rs.raw.C_DigestXof(rs.sh, msg_buf, len(msg), output, out_len)
-    try:
-        expect_rv(rv, CKR_OK, context=f"{vec_id} C_DigestXof")
-    except AssertionError as exc:
-        xfail_if_known_ckr(exc, _SHAKE_RUNTIME_REJECT_RVS, f"{vec_id} XOF not operational")
-
-    digest = bytes(output)
-    assert_correct(
-        actual=digest,
-        expected=expected_md,
-        label=f"{vec.get('mech_name', 'SHAKE')}:C_DigestXof KAT {vec_id}",
-        operation="C_DigestXof",
-        mechanism=vec.get("mech_name"),
-        source=vec.get("_source"),
-        vector_id=vec.get("_vector_id"),
-    )
-
-
+@pytest.mark.needs_function("C_DigestXofInit")
+@pytest.mark.needs_function("C_DigestXofUpdate")
+@pytest.mark.needs_function("C_DigestXofFinal")
 @pytest.mark.parametrize("vec_id,vec", _SHAKE_VECTORS, ids=[v[0] for v in _SHAKE_VECTORS])
 def test_acvp_shake(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
     """SHAKE XOF (extendable-output function) from NIST ACVP vectors.
@@ -227,10 +152,15 @@ def test_acvp_shake(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -
     the PKCS#11 digest operation.
     """
     rs = p11_module_session
-    mech_name: str = vec["mech_name"]
-
-    # Check mechanism availability
-    if not rs.has_mechanism(mech_name):
-        pytest.skip(f"{mech_name} not supported")
-
-    _run_acvp_shake_vector(rs, vec_id, vec)
+    mechanism = draft_mechanism_or_skip(rs, vec["mechanism"])
+    message = vec["msg"]
+    digest = Xof(rs, mechanism).feed(*filter(None, (message,))).final(vec["out_len_bytes"])
+    assert_correct(
+        actual=digest,
+        expected=vec["expected_md"],
+        label=f"{mechanism}:C_DigestXofFinal KAT {vec_id}",
+        operation="C_DigestXofFinal",
+        mechanism=str(mechanism),
+        source=vec.get("_source"),
+        vector_id=vec.get("_vector_id"),
+    )

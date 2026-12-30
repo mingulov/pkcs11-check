@@ -237,6 +237,7 @@ def _license_sync_gaps(text: str, sources: dict[str, Any]) -> list[str]:
     known_repos = {
         *(e.get("repo") for e in sources.values() if isinstance(e.get("repo"), str)),
         "latchset/pkcs11-headers",
+        "microsoft/PQCrypto-LWEKE",  # tests/data/frodokem_examples.json
     }
     for heading in headings:
         if "/" in heading and heading not in known_repos:

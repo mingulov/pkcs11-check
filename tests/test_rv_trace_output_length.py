@@ -35,6 +35,7 @@ _NOT_AN_OUTPUT_LENGTH = {
     "C_GetMechanismList": "number of mechanisms in the list",
     "C_GetInterfaceList": "number of interfaces in the list",
     "C_FindObjects": "number of object handles returned",
+    "C_FindObjectsAtomic": "number of object handles returned",
     "C_GetObjectSize": "size of an object; no output is written",
     "C_AsyncGetID": "identifier of an asynchronous operation",
 }

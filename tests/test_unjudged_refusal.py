@@ -536,7 +536,7 @@ def test_what_a_probe_reported_besides_the_refusal_is_not_dropped(line: str, fir
 
 
 _NOT_PERMITTED = int(ck.CKR_KEY_FUNCTION_NOT_PERMITTED)
-_DIGESTS = {"C_DigestInit", "C_DigestXofInit"}
+_DIGESTS = {"C_DigestInit", "C_DigestXofInit", "C_DigestAtomic"}
 
 
 def _refused_use(

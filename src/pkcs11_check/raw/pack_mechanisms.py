@@ -7,8 +7,14 @@ Callers should import mechanism packers from ``pkcs11_check.raw.pack``
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Sequence
 from typing import Any, Literal
 
+from .draft33 import (
+    CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS,
+    CK_IKE2_PRF_RESUME_DERIVE_PARAMS,
+    CK_SSH_KDF_PARAMS,
+)
 from .pack import (
     KeyMatMechanism,
     PackedMechanism,
@@ -39,6 +45,7 @@ from .types_std import (
     CK_IKE_PRF_DERIVE_PARAMS,
     CK_KEY_DERIVATION_STRING_DATA,
     CK_KMAC_PARAMS,
+    CK_OBJECT_HANDLE,
     CK_PBE_PARAMS,
     CK_PKCS5_PBKD2_PARAMS2,
     CK_RC2_CBC_PARAMS,
@@ -1210,6 +1217,81 @@ def mech_ike2_prf_plus_derive(
     )
 
 
+def mech_ike2_prf_resume_derive(
+    mechanism_type: CKM | int,
+    *,
+    prf_mechanism: CKM | int,
+    initiator_nonce: bytes,
+    responder_nonce: bytes,
+) -> PackedMechanism:
+    """Pack CK_IKE2_PRF_RESUME_DERIVE_PARAMS of the PKCS #11 3.3 draft."""
+    ka: list[Any] = []
+    params = CK_IKE2_PRF_RESUME_DERIVE_PARAMS()
+    params.prfMechanism = prf_mechanism
+    params.pNi, params.ulNiLen = _pack_bytes(initiator_nonce, ka)
+    params.pNr, params.ulNrLen = _pack_bytes(responder_nonce, ka)
+    return _mech_struct(
+        mechanism_type,
+        params,
+        "mech_ike2_prf_resume_derive",
+        ka,
+        sub_mechanisms={"prfMechanism": int(prf_mechanism)},
+    )
+
+
+def mech_ike2_prf_multi_key_derive(
+    mechanism_type: CKM | int,
+    *,
+    prf_mechanism: CKM | int,
+    initiator_nonce: bytes,
+    responder_nonce: bytes,
+    keys: Sequence[int],
+    prf_plus: bool = False,
+) -> PackedMechanism:
+    """Pack CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS of the PKCS #11 3.3 draft."""
+    ka: list[Any] = []
+    params = CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS()
+    params.prfMechanism = prf_mechanism
+    params.bPrfPlus = CK_BBOOL(1 if prf_plus else 0)
+    params.pNi, params.ulNiLen = _pack_bytes(initiator_nonce, ka)
+    params.pNr, params.ulNrLen = _pack_bytes(responder_nonce, ka)
+    handles = (CK_OBJECT_HANDLE * len(keys))(*keys)
+    ka.append(handles)
+    params.phSK = ctypes.cast(handles, ctypes.POINTER(CK_OBJECT_HANDLE)) if keys else None
+    params.ulNumKeys = len(keys)
+    return _mech_struct(
+        mechanism_type,
+        params,
+        "mech_ike2_prf_multi_key_derive",
+        ka,
+        sub_mechanisms={"prfMechanism": int(prf_mechanism)},
+    )
+
+
+def mech_ssh_kdf(
+    mechanism_type: CKM | int,
+    *,
+    hash_mechanism: CKM | int,
+    derived_key_type: int,
+    exchange_hash: bytes,
+    session_id: bytes,
+) -> PackedMechanism:
+    """Pack CK_SSH_KDF_PARAMS of the PKCS #11 3.3 draft."""
+    ka: list[Any] = []
+    params = CK_SSH_KDF_PARAMS()
+    params.prfHashMechanism = hash_mechanism
+    params.derivedKeyType = derived_key_type
+    params.pExchangeHash, params.ulExchangeHashLen = _pack_bytes(exchange_hash, ka)
+    params.pSessionId, params.ulSessionIdLen = _pack_bytes(session_id, ka)
+    return _mech_struct(
+        mechanism_type,
+        params,
+        "mech_ssh_kdf",
+        ka,
+        sub_mechanisms={"prfHashMechanism": int(hash_mechanism)},
+    )
+
+
 def _fill_random_data(
     random_info: Any,
     client_random: bytes,
@@ -1685,7 +1767,9 @@ __all__ = [
     "mech_hkdf",
     "mech_ike1_extended_derive",
     "mech_ike1_prf_derive",
+    "mech_ike2_prf_multi_key_derive",
     "mech_ike2_prf_plus_derive",
+    "mech_ike2_prf_resume_derive",
     "mech_ike_prf_derive",
     "mech_kmac",
     "mech_oaep",
@@ -1704,6 +1788,7 @@ __all__ = [
     "mech_sign_context",
     "mech_ssl3_key_mat",
     "mech_ssl3_master_key_derive",
+    "mech_ssh_kdf",
     "mech_string_data",
     "mech_tls12_extended_master_key_derive",
     "mech_tls12_key_mat",

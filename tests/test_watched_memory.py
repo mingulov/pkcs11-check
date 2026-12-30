@@ -23,7 +23,7 @@ from pkcs11_check import plugin
 from pkcs11_check._plugin_report_attach import _record_red_zones
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.core import changed_pins
-from pkcs11_check.raw import forbidden_pages, known_state, pointer_fields, red_zones
+from pkcs11_check.raw import draft33, forbidden_pages, known_state, pointer_fields, red_zones
 from pkcs11_check.raw import pack_mechanisms as packers
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import _FUNCTION_TYPES, RawPKCS11, constant_name
@@ -473,6 +473,19 @@ _MECHANISMS: dict[str, Callable[[], Any]] = {
     ),
     "IKE2": lambda: packers.mech_ike2_prf_plus_derive(
         ck.CKM_IKE2_PRF_PLUS_DERIVE, prf_mechanism=ck.CKM_SHA256_HMAC, seed_data=b"seeds"
+    ),
+    "IKE2 several keys": lambda: packers.mech_ike2_prf_multi_key_derive(
+        draft33.CKM_IKE2_PRF_MULTI_KEY_DERIVE,
+        prf_mechanism=ck.CKM_SHA256_HMAC,
+        initiator_nonce=b"initiator",
+        responder_nonce=b"responder 2",
+        keys=[3, 4, 5],
+    ),
+    "IKE2 resumed": lambda: packers.mech_ike2_prf_resume_derive(
+        draft33.CKM_IKE2_PRF_RESUME_DERIVE,
+        prf_mechanism=ck.CKM_SHA256_HMAC,
+        initiator_nonce=b"initiator",
+        responder_nonce=b"responder 2",
     ),
     "TLS KDF": lambda: packers.mech_tls_kdf(
         ck.CKM_TLS_KDF, ck.CKM_SHA256, b"label", _RANDOM, _RANDOM[::-1], context_data=b"context"

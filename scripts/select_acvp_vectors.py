@@ -66,6 +66,24 @@ def ike(directory: Path) -> list[Row]:
     return chosen
 
 
+def ssh(directory: Path) -> list[Row]:
+    """For each hash one shared secret whose first bit is 1, and one whose first bit is 0.
+
+    SSH writes a number with a 0 byte in front if its first bit is 1. The keys for AES-256 are
+    longer than the output of the first two hashes.
+    """
+    chosen = {}
+    for group, test in rows(directory, "kdf-components-ssh-1.0"):
+        if group["cipher"] == "AES-256":
+            high_bit = test["k"][8:10] == "00"
+            chosen.setdefault(
+                (group["hashAlg"], high_bit),
+                {"id": f"SSH-tc{test['tcId']}", "hash": group["hashAlg"], "high_bit": high_bit}
+                | {f"{name}_hex": test[name].lower() for name in test if name != "tcId"},
+            )
+    return [chosen[kind] for kind in sorted(chosen)]
+
+
 def tls(directory: Path) -> list[Row]:
     chosen = []
     for name in ("kdf-components-tls-1.0", "TLS-v1.2-KDF-RFC7627"):
@@ -156,6 +174,7 @@ def rsa_primitives(directory: Path) -> list[Row]:
 
 SELECTIONS = {
     "ike": (ike, "kdf-components-IKEv1-1.0 and kdf-components-ikev2-1.0"),
+    "ssh_kdf": (ssh, "kdf-components-ssh-1.0"),
     "tls_kdf": (tls, "kdf-components-tls-1.0 and TLS-v1.2-KDF-RFC7627"),
     "ecdh_cofactor": (ecdh_cofactor, "KAS-ECC-CDH-Component"),
     "ecdsa": (ecdsa, "ECDSA-SigVer-1.0"),

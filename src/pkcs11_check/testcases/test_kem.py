@@ -109,10 +109,10 @@ from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._hidden_secret import HiddenSecret, hides_values, look_at, new_secret
 from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._key_pairs import discard_with
-from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._negotiation import negotiate_request
 from pkcs11_check.testcases._oaep import with_usable_oaep
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
+from pkcs11_check.testcases._shared_secret import compare_secret, with_host
 from pkcs11_check.testcases._usable_sizes import ML_KEM, key_size, with_usable_size
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -444,13 +444,6 @@ def _can_be_compared(secret: Any) -> bool:
     if isinstance(secret, HiddenSecret):
         return True
     return isinstance(secret, bytes) and len(secret) == _ML_KEM_SHARED_SECRET_BYTES
-
-
-def _with_host(found: bytes | HiddenSecret, secret: bytes) -> tuple[bytes, bytes]:
-    """What the token showed of a secret, and what it shows if that is ``secret``."""
-    if isinstance(found, HiddenSecret):
-        return found.output, found.expected(secret)
-    return found, secret
 
 
 def _encapsulate(
@@ -1105,7 +1098,7 @@ class TestMLKEMWithAnotherImplementation:
             )
             found = _read_secret(rs, opened, "secret from a ciphertext of the host")
             if found is not MISSING_ATTRIBUTE:
-                actual, expected = _with_host(found, secret)
+                actual, expected = with_host(found, secret)
                 assert_correct(
                     actual=actual,
                     expected=expected,
@@ -1131,7 +1124,7 @@ class TestMLKEMWithAnotherImplementation:
                 )
                 return
             other = _read_secret(rs, changed, "secret from a changed ciphertext")
-            if other is not MISSING_ATTRIBUTE and len(set(_with_host(other, secret))) == 1:
+            if other is not MISSING_ATTRIBUTE and len(set(with_host(other, secret))) == 1:
                 classify(
                     "accepted_invalid",
                     kind="crypto",
@@ -1184,7 +1177,7 @@ class TestMLKEMWithAnotherImplementation:
             )
             sent = _read_secret(rs, shared, "encapsulated secret")
             if sent is not MISSING_ATTRIBUTE:
-                actual, expected = _with_host(sent, host_key.decapsulate(ciphertext))
+                actual, expected = with_host(sent, host_key.decapsulate(ciphertext))
                 assert_correct(
                     actual=actual,
                     expected=expected,
@@ -2279,17 +2272,7 @@ def _offers(rs: Any, kem: Any, flag: int) -> bool:
 
 
 def _compare_secret(rs: Any, key: int, expected: bytes, kem: Any, operation: str) -> None:
-    value: bytes | HiddenSecret | None = None
-    if not hides_values():
-        value = read_value_if_given(rs, key, label=f"CKM_{kem.name} secret", secret=True)
-    actual, wanted = _with_host(look_at(rs, key) if value is None else value, expected)
-    assert_correct(
-        actual=actual,
-        expected=wanted,
-        label=f"CKM_{kem.name}: secret of {operation} and of another implementation",
-        operation=operation,
-        mechanism=f"CKM_{kem.name}",
-    )
+    compare_secret(rs, key, expected, operation=operation, mechanism=f"CKM_{kem.name}")
 
 
 @pytest.mark.v32
