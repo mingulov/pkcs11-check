@@ -826,7 +826,7 @@ It asks `C_WaitForSlotEvent` without blocking, twice a second, for at most `--se
 | `unsupported`, `refused` | `C_WaitForSlotEvent` is missing or returned an error. |
 | `ambiguous identity` | The card shows no serial number, or two tokens look the same. The command stops then. |
 
-The exit code is 0 only for the first result, 1 for the others, 2 for a mistake in the options and 3 if the module failed. This was tested with a scripted module with two slots, and not yet with a real reader.
+The exit code is 0 only for the first result, 1 for the others, 2 for a mistake in the options and 3 if the module failed. An event that the module has before the watch begins is named and does not count. This was tested with a scripted module with two slots, and with OpenSC and a virtual card reader (vsmartcard): a card that leaves and comes back, a very short move, another card, and no move. It was not yet tested with a physical reader.
 
 ## Recovering a crashing daemon
 
