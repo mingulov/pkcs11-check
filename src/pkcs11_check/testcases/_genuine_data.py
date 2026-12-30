@@ -34,14 +34,14 @@ from pkcs11_check.testcases._error_tuples import lists_refusal
 #: The functions that open or check data, and so can call it invalid.
 _DECRYPT = frozenset(
     {"C_Decrypt", "C_DecryptUpdate", "C_DecryptFinal", "C_DecryptMessage", "C_DecryptMessageNext"}
-    | {"C_DecryptDigestUpdate", "C_DecryptVerifyUpdate"}
+    | {"C_DecryptDigestUpdate", "C_DecryptVerifyUpdate", "C_DecryptAtomic"}
 )
 _UNWRAP = frozenset({"C_UnwrapKey", "C_UnwrapKeyAuthenticated", "C_DecapsulateKey"})
 GETS_A_SIGNATURE = frozenset(
     {"C_Verify", "C_VerifyFinal", "C_VerifyRecover", "C_VerifyMessage", "C_VerifyMessageNext"}
     # The start of this one already gets the signature.
     | {"C_VerifySignatureInit", "C_VerifySignatureUpdate"}
-    | {"C_VerifySignature", "C_VerifySignatureFinal"}
+    | {"C_VerifySignature", "C_VerifySignatureFinal", "C_VerifyAtomic"}
 )
 #: A genuine signature has the length that the key and the parameters ask for. A module that
 #: does not take the key, the hash or the length of the salt has codes about those.

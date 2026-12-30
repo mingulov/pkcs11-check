@@ -67,13 +67,15 @@ _WORKED = "worked without a login"
 #: has the token flags that are known.
 NO_PIN_ENV = "_P11CHECK_NO_PIN"
 
-#: The functions that list CKR_USER_NOT_LOGGED_IN among their return values (PKCS#11 v3.2).
+#: The functions that list CKR_USER_NOT_LOGGED_IN among their return values (PKCS#11 v3.2, and
+#: the draft of 3.3 for those that end with "Atomic").
 MAY_NEED_A_LOGIN = frozenset(
     {
         "C_CopyObject",
         "C_CreateObject",
         "C_DecapsulateKey",
         "C_Decrypt",
+        "C_DecryptAtomic",
         "C_DecryptFinal",
         "C_DecryptInit",
         "C_DecryptMessage",
@@ -81,8 +83,10 @@ MAY_NEED_A_LOGIN = frozenset(
         "C_DecryptMessageNext",
         "C_DecryptUpdate",
         "C_DeriveKey",
+        "C_DigestAtomic",
         "C_DigestInit",
         "C_EncapsulateKey",
+        "C_EncryptAtomic",
         "C_EncryptInit",
         "C_EncryptMessageBegin",
         "C_GenerateKey",
@@ -99,6 +103,7 @@ MAY_NEED_A_LOGIN = frozenset(
         "C_SeedRandom",
         "C_SetAttributeValue",
         "C_Sign",
+        "C_SignAtomic",
         "C_SignEncryptUpdate",
         "C_SignFinal",
         "C_SignInit",
@@ -106,10 +111,12 @@ MAY_NEED_A_LOGIN = frozenset(
         "C_SignMessageBegin",
         "C_SignMessageNext",
         "C_SignRecover",
+        "C_SignRecoverAtomic",
         "C_SignRecoverInit",
         "C_SignUpdate",
         "C_UnwrapKey",
         "C_UnwrapKeyAuthenticated",
+        "C_VerifyAtomic",
         "C_VerifyInit",
         "C_VerifyMessageBegin",
         "C_VerifyRecoverInit",

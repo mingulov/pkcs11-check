@@ -620,6 +620,8 @@ _S4_CENSUS: tuple[tuple[str, str], ...] = (
     ("src/pkcs11_check/core/process_log.py", "_NOT_GIVEN"),
     # the generated 32-bit seam definition itself
     ("src/pkcs11_check/raw/types_std.py", "CK_UNAVAILABLE_INFORMATION_32"),
+    # a lane of Keccak has 64 bits on every platform (FIPS 202)
+    ("src/pkcs11_check/testcases/_keccak.py", "_MASK"),
     # 32-bit-max / oversized-length stimuli (fixed 32-bit values by design)
     ("src/pkcs11_check/testcases/_probes/arithmetic_overflow.py", "_ULONG_32BIT_MAX"),
     ("src/pkcs11_check/testcases/security/test_arithmetic_overflow.py", "_ULONG_32BIT_MAX"),

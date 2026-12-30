@@ -196,6 +196,7 @@ _SPECIAL: dict[tuple[str, int], Role] = {
     ("C_DigestXofFinal", 1): Output(1, 2, 1, False),
     ("C_Finalize", 0): LeftOut(0, "reserved"),
     ("C_FindObjects", 1): Output(1, 2, sizeof(types_std.CK_OBJECT_HANDLE), False, 3),
+    ("C_FindObjectsAtomic", 3): Output(3, 4, sizeof(types_std.CK_OBJECT_HANDLE), False, 5),
     ("C_GenerateRandom", 1): Output(1, 2, 1, False),
     ("C_GetAttributeValue", 2): Values(2, 3),
     ("C_GetInterface", 0): Input(0, None),

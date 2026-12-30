@@ -514,7 +514,7 @@ def test_the_places_of_new_handles_are_those_of_the_standard() -> None:
     found = {
         name: tuple(i for i, each in enumerate(args) if each == "CK_OBJECT_HANDLE_PTR")
         for name, args in metadata_std.FUNCTION_SIGNATURES.items()
-        if "CK_OBJECT_HANDLE_PTR" in args and name != "C_FindObjects"
+        if "CK_OBJECT_HANDLE_PTR" in args and not name.startswith("C_FindObjects")
     }
     assert found == api._NEW_HANDLE_ARGS
 

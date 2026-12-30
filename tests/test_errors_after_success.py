@@ -192,7 +192,8 @@ def test_every_function_of_an_operation_is_known() -> None:
     }
     of_a_key = {"C_DigestKey", "C_DigestXofKeyValue"}  # its size is not known
     of_any_length = {"C_DigestXofExtract", "C_DigestXofFinal"}  # the caller chooses the output
-    assert names - operations.DOES.keys() == of_a_key | of_any_length
+    in_one_call = {name for name in names if name.endswith("Atomic")}  # of the draft, no start
+    assert names - operations.DOES.keys() == of_a_key | of_any_length | in_one_call
 
 
 _WHOLE = sorted(operations.WHOLE_CALLS)

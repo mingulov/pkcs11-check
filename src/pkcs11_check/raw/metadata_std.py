@@ -364,6 +364,71 @@ FUNCTION_SIGNATURES = {
     "C_DigestXofExtract": ["CK_SESSION_HANDLE", "CK_BYTE_PTR", "CK_ULONG"],
     "C_DigestXofFinal": ["CK_SESSION_HANDLE", "CK_BYTE_PTR", "CK_ULONG"],
     "C_DigestXofKeyValue": ["CK_SESSION_HANDLE", "CK_OBJECT_HANDLE"],
+    "C_FindObjectsAtomic": [
+        "CK_SESSION_HANDLE",
+        "CK_ATTRIBUTE_PTR",
+        "CK_ULONG",
+        "CK_OBJECT_HANDLE_PTR",
+        "CK_ULONG",
+        "CK_ULONG_PTR",
+    ],
+    "C_EncryptAtomic": [
+        "CK_SESSION_HANDLE",
+        "CK_MECHANISM_PTR",
+        "CK_OBJECT_HANDLE",
+        "CK_BYTE_PTR",
+        "CK_ULONG",
+        "CK_BYTE_PTR",
+        "CK_ULONG",
+        "CK_BYTE_PTR",
+        "CK_ULONG_PTR",
+    ],
+    "C_DecryptAtomic": [
+        "CK_SESSION_HANDLE",
+        "CK_MECHANISM_PTR",
+        "CK_OBJECT_HANDLE",
+        "CK_BYTE_PTR",
+        "CK_ULONG",
+        "CK_BYTE_PTR",
+        "CK_ULONG",
+        "CK_BYTE_PTR",
+        "CK_ULONG_PTR",
+    ],
+    "C_SignAtomic": [
+        "CK_SESSION_HANDLE",
+        "CK_MECHANISM_PTR",
+        "CK_OBJECT_HANDLE",
+        "CK_BYTE_PTR",
+        "CK_ULONG",
+        "CK_BYTE_PTR",
+        "CK_ULONG_PTR",
+    ],
+    "C_SignRecoverAtomic": [
+        "CK_SESSION_HANDLE",
+        "CK_MECHANISM_PTR",
+        "CK_OBJECT_HANDLE",
+        "CK_BYTE_PTR",
+        "CK_ULONG",
+        "CK_BYTE_PTR",
+        "CK_ULONG_PTR",
+    ],
+    "C_VerifyAtomic": [
+        "CK_SESSION_HANDLE",
+        "CK_MECHANISM_PTR",
+        "CK_OBJECT_HANDLE",
+        "CK_BYTE_PTR",
+        "CK_ULONG",
+        "CK_BYTE_PTR",
+        "CK_ULONG",
+    ],
+    "C_DigestAtomic": [
+        "CK_SESSION_HANDLE",
+        "CK_MECHANISM_PTR",
+        "CK_BYTE_PTR",
+        "CK_ULONG",
+        "CK_BYTE_PTR",
+        "CK_ULONG_PTR",
+    ],
 }
 
 FUNCTION_INDICES = {
@@ -474,7 +539,7 @@ FUNCTION_INDICES = {
 }
 
 STANDARD_COUNTS = {
-    "functions": 110,
+    "functions": 117,
     "attrs": 160,
     "mechanisms": 482,
 }

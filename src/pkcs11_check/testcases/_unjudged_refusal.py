@@ -89,6 +89,8 @@ _STARTS_USE = frozenset(
     | {"C_SignRecoverInit", "C_VerifyRecoverInit", "C_VerifySignatureInit"}
     | {"C_MessageEncryptInit", "C_MessageDecryptInit", "C_MessageSignInit"}
     | {"C_MessageVerifyInit"}
+    | {"C_EncryptAtomic", "C_DecryptAtomic", "C_DigestAtomic"}
+    | {"C_SignAtomic", "C_SignRecoverAtomic", "C_VerifyAtomic"}
 )
 
 #: Calls that go on with an operation in parts. A module may have none of them. It did start
@@ -135,7 +137,7 @@ _POLICY_REFUSALS = {
         {CKR_ACTION_PROHIBITED, CKR_ATTRIBUTE_READ_ONLY, CKR_OPERATION_NOT_VALIDATED}
     ),
 }
-_WITHOUT_KEY = frozenset({"C_DigestInit", "C_DigestXofInit"})
+_WITHOUT_KEY = frozenset({"C_DigestInit", "C_DigestXofInit", "C_DigestAtomic"})
 #: The origins of a key that the module made by itself, see `_refuses_the_use`.
 _GENERATES_KEY = frozenset({"C_GenerateKey", "C_GenerateKeyPair"})
 

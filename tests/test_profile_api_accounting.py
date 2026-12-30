@@ -10,7 +10,7 @@ import pytest
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.inventory import INVENTORY_PROPERTY, valid_inventory
 from pkcs11_check.core.loader import InterfaceDiscovery
-from pkcs11_check.raw.api import OPTIONAL_XOF_EXPORTS
+from pkcs11_check.raw.api import OPTIONAL_ATOMIC_EXPORTS, OPTIONAL_XOF_EXPORTS
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES, FUNCTION_SIGNATURES
 from pkcs11_check.raw.types_std import CK_FUNCTION_LIST_3_2
 from pkcs11_check.report.profile import main
@@ -26,9 +26,10 @@ def test_indexed_slots_and_optional_exports_cover_all_binding_identities() -> No
     assert len(slots) == 104
     assert FUNCTION_INDICES == {name: index for index, name in enumerate(slots)}
     assert len(OPTIONAL_XOF_EXPORTS) == len(set(OPTIONAL_XOF_EXPORTS)) == 6
-    assert set(slots).isdisjoint(OPTIONAL_XOF_EXPORTS)
-    identities = {*slots, *OPTIONAL_XOF_EXPORTS}
-    assert len(identities) == 110
+    assert len(OPTIONAL_ATOMIC_EXPORTS) == len(set(OPTIONAL_ATOMIC_EXPORTS)) == 7
+    assert set(slots).isdisjoint({*OPTIONAL_XOF_EXPORTS, *OPTIONAL_ATOMIC_EXPORTS})
+    identities = {*slots, *OPTIONAL_XOF_EXPORTS, *OPTIONAL_ATOMIC_EXPORTS}
+    assert len(identities) == 117
     assert identities == FUNCTION_SIGNATURES.keys()
 
 

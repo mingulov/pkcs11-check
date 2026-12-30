@@ -99,8 +99,7 @@ def test_every_function_of_the_standard_is_known_with_all_its_parameters() -> No
             3 if p.kind == "find" else 2 if p.kind in wide else 1 for p in parameters(name) or ()
         )
         assert count == len(FUNCTION_SIGNATURES[name]), name
-    missing = FUNCTION_SIGNATURES.keys() - set(functions()) - NOT_SUPPORTED.keys()
-    assert all(name.startswith("C_DigestXof") for name in missing)
+    assert FUNCTION_SIGNATURES.keys() == set(functions()) | NOT_SUPPORTED.keys()
 
 
 @pytest.mark.parametrize(
