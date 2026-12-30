@@ -40,6 +40,15 @@ _DER = serialization.Encoding.DER
 class _RsaKeys:
     bits: int
 
+    @property
+    def public_size(self) -> int:
+        """The size of the DER structure, with the usual exponent of three bytes."""
+        return self.bits // 8 + 14
+
+    @property
+    def ciphertext_size(self) -> int:
+        return self.bits // 8
+
     def generate(self) -> rsa.RSAPrivateKey:
         return rsa.generate_private_key(public_exponent=65537, key_size=self.bits)
 
@@ -74,6 +83,12 @@ class _EcKeys:
     def _size(self) -> int:
         return (self.curve.key_size + 7) // 8
 
+    @property
+    def public_size(self) -> int:
+        return 1 + 2 * self._size
+
+    ciphertext_size = public_size
+
     def generate(self) -> ec.EllipticCurvePrivateKey:
         return ec.generate_private_key(self.curve)
 
@@ -97,7 +112,7 @@ class _EcKeys:
         return key
 
     def public_key(self, data: bytes) -> ec.EllipticCurvePublicKey:
-        if len(data) != 1 + 2 * self._size:
+        if len(data) != self.public_size:
             raise ValueError(f"the second part is no uncompressed point on {self.curve.name}")
         return ec.EllipticCurvePublicKey.from_encoded_point(self.curve, data)
 
@@ -108,6 +123,11 @@ class _RawKeys:
 
     private: Any
     public: Any
+    public_size: int
+
+    @property
+    def ciphertext_size(self) -> int:
+        return self.public_size
 
     def generate(self) -> Any:
         return self.private.generate()
@@ -143,6 +163,16 @@ class CompositeKem:
     level: int
     keys: Any
     label: bytes
+
+    secret_size = 32
+
+    @property
+    def public_size(self) -> int:
+        return _ML_KEM_SIZES[self.level][0] + int(self.keys.public_size)
+
+    @property
+    def ciphertext_size(self) -> int:
+        return _ML_KEM_SIZES[self.level][1] + int(self.keys.ciphertext_size)
 
     @property
     def _first(self) -> Any:
@@ -201,8 +231,8 @@ def _agreed(private: Any, public: Any) -> bytes:
     return bytes(private.exchange(public))
 
 
-_X25519 = _RawKeys(x25519.X25519PrivateKey, x25519.X25519PublicKey)
-_X448 = _RawKeys(x448.X448PrivateKey, x448.X448PublicKey)
+_X25519 = _RawKeys(x25519.X25519PrivateKey, x25519.X25519PublicKey, 32)
+_X448 = _RawKeys(x448.X448PrivateKey, x448.X448PublicKey, 56)
 
 #: By the number of the parameter set in the draft of PKCS #11 3.3 (CKP_COMP_KEM_...).
 COMPOSITE_KEMS: dict[int, tuple[str, CompositeKem]] = {
@@ -266,6 +296,10 @@ class CompositeSignature:
     scheme: tuple[Any, ...] = ()
 
     @property
+    def public_size(self) -> int:
+        return _ML_DSA_SIZES[self.level][0] + int(self.keys.public_size)
+
+    @property
     def label(self) -> bytes:
         return f"COMPSIG-MLDSA{self.level}-{self.name}-{self.hash_name}".encode()
 
@@ -326,8 +360,8 @@ class CompositeSignature:
         return True
 
 
-_ED25519 = _RawKeys(ed25519.Ed25519PrivateKey, ed25519.Ed25519PublicKey)
-_ED448 = _RawKeys(ed448.Ed448PrivateKey, ed448.Ed448PublicKey)
+_ED25519 = _RawKeys(ed25519.Ed25519PrivateKey, ed25519.Ed25519PublicKey, 32)
+_ED448 = _RawKeys(ed448.Ed448PrivateKey, ed448.Ed448PublicKey, 57)
 
 
 def _rsa(level: int, bits: int, form: str, hash_name: str) -> CompositeSignature:

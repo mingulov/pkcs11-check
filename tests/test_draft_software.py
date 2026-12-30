@@ -56,6 +56,7 @@ def test_composite_kem(row: dict[str, Any]) -> None:
     assert _fingerprint(public) == row["public"]
     assert kem.decapsulate(private, ciphertext) == secret
     own_ciphertext, own_secret = kem.encapsulate(public)
+    assert (len(public), len(own_ciphertext)) == (kem.public_size, kem.ciphertext_size)
     assert kem.decapsulate(private, own_ciphertext) == own_secret
     new_public, new_private = kem.key_pair()
     assert (len(new_public), kem.public_of(new_private)) == (len(public), new_public)
@@ -67,7 +68,7 @@ def test_composite_signature(row: dict[str, Any]) -> None:
     private, signature = (base64.b64decode(row[name]) for name in ("private", "with_context"))
     message, context = (base64.b64decode(_COMPOSITE[name]) for name in ("message", "context"))
     public, digest = scheme.public_of(private), scheme.hash_of(message)
-    assert _fingerprint(public) == row["public"]
+    assert (_fingerprint(public), len(public)) == (row["public"], scheme.public_size)
     assert scheme.verify(public, digest, signature, context)
     assert not scheme.verify(public, digest, signature)
     if "without_context" in row:
