@@ -462,7 +462,7 @@ def test_aes_kw_invalid_vector_unwrap_success_is_reported(monkeypatch: pytest.Mo
     monkeypatch.setattr(aes, "read_attributes", lambda *_a, **_k: {CKA_VALUE: msg})
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
 
-    with pytest.raises(pytest.fail.Exception, match="accepted invalid wrapped key"):
+    with pytest.raises(pytest.fail.Exception, match="accepted a wrapped key of 8 bytes"):
         aes.test_aes_key_wrap(_AesSession("AES_KEY_WRAP"), vec_id, vec)
 
 

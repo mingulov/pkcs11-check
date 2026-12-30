@@ -17,7 +17,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CBC,
     CKM_RSA_PKCS,
 )
-from pkcs11_check.testcases._key_size_limits import uses_key_sizes
+from pkcs11_check.testcases._key_size_limits import sizes_contradict
 from pkcs11_check.testcases.mechanism_registry import get_config
 
 pytestmark = pytest.mark.mechflags
@@ -109,7 +109,7 @@ class TestMechanismInfo:
                 offenders.append(f"{name}: {', '.join(lost)} not written")
                 continue
             low, high = info["min_key_size"], info["max_key_size"]
-            if low > high and uses_key_sizes(mech, high):
+            if sizes_contradict(mech, low, high):
                 offenders.append(f"{name}: min {low} > max {high}")
         if offenders:
             fail_as(
