@@ -165,6 +165,7 @@ def test_gate_runs_install_version_doctor_fetch_smoke_report_in_order() -> None:
             "doctor (post-fetch)",
             "Smoke (installed package)",
             "Vector slice (fetch-then-test proof)",
+            "Behavior profile",
             "Report",
             "Summarize",
             _UPLOAD_ARTIFACT_ACTION,
@@ -219,6 +220,34 @@ def test_gate_runs_install_version_doctor_fetch_smoke_report_in_order() -> None:
         run_body = _run_of(steps, needle)
         assert 'summary["passed"] > 0' in run_body, needle
         assert 'summary["failed"] == 0' in run_body, needle
+
+
+@pytest.mark.parametrize(
+    ("change", "accepted"),
+    [
+        ({}, True),
+        ({"failed": 3}, True),  # a finding about the module
+        ({"total": 999}, False),
+        ({"incomplete": True}, False),
+        ({"passed": 0}, False),
+    ],
+)
+def test_the_profile_of_the_gate_needs_a_result_for_each_planned_case(
+    tmp_path: Path, change: dict[str, Any], accepted: bool
+) -> None:
+    body = _run_of(_steps(_workflow()["jobs"]["validate"]), "Behavior profile")
+    assert "profile --disposable" in body and 'test "$code" -le 1' in body
+    script = body.partition("<<'PY'\n")[2].rpartition("PY")[0]
+    summary = {"passed": 391, "failed": 0, "skipped": 612, "total": 1003, "incomplete": False}
+    (tmp_path / "results.json").write_text(
+        json.dumps({"summary": summary | change}), encoding="utf-8"
+    )
+    (tmp_path / "profile-selection.json").write_text('{"selected": 1003}', encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True, check=False
+    )
+    assert (done.returncode == 0) is accepted, done.stderr
+    assert "profile OK" in done.stdout or not accepted
 
 
 def test_gate_linux_softhsm_install_retries_transient_mirror_failures() -> None:

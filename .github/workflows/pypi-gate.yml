@@ -5,7 +5,7 @@ name: PyPI gate
 # into fresh interpreters on ubuntu/windows/macos and drive the installed
 # package (never the source tree) through install -> version check ->
 # entry points -> doctor -> fetch data -> smoke subset -> vector slice ->
-# report. This automates the manual index-validation pass; the
+# behavior profile -> report. This automates the manual index-validation pass; the
 # published-artifact assertions live in tests/test_published_artifact.py and
 # the workflow contract in tests/test_pypi_gate_workflow.py.
 #
@@ -639,11 +639,38 @@ jobs:
           print("vector slice OK:", {k: summary[k] for k in ("passed", "failed", "skipped", "xfailed", "total")})
           PY
 
+      - name: Behavior profile
+        run: |
+          # Exit code 1 is a finding about the module. This gate is about the package: each
+          # planned case must have its result.
+          code=0
+          pkcs11-check profile --disposable \
+            --module "$P11_MODULE" --slot "$P11_SLOT" --pin "$P11_PIN" \
+            --timeout 120 --run-dir gate-out/smoke/profile || code=$?
+          test "$code" -le 1
+          pkcs11-check-report profile --report gate-out/smoke/profile/report.jsonl \
+            --results-json gate-out/smoke/profile/results.json \
+            --selection gate-out/smoke/profile/profile-selection.json \
+            --summary > gate-out/profile-summary.txt
+          python - gate-out/smoke/profile <<'PY'
+          import json
+          import pathlib
+          import sys
+          run = pathlib.Path(sys.argv[1])
+          summary = json.loads((run / "results.json").read_text(encoding="utf-8"))["summary"]
+          plan = json.loads((run / "profile-selection.json").read_text(encoding="utf-8"))
+          assert plan["selected"] > 900 and summary["total"] == plan["selected"], (plan, summary)
+          assert summary["incomplete"] is False and summary["passed"] > 0, summary
+          print("profile OK:", {k: summary[k] for k in ("passed", "failed", "skipped", "total")})
+          PY
+
       - name: Report
         run: |
           pkcs11-check-report --report-log gate-out/smoke/report.jsonl \
             --results-json gate-out/smoke/results.json \
             --provider softhsm2 --out gate-out/report
+          pkcs11-check-report page gate-out/smoke --output gate-out/page.md
+          grep -q '^## ' gate-out/page.md
           ls gate-out gate-out/report
 
       - name: Summarize
