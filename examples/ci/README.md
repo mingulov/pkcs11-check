@@ -10,7 +10,7 @@ pipeline examples, not active workflows in this repository.
 Set `P11CHECK_VERSION` to an exact version that supports planned sharding
 in GitHub repository variables or GitLab CI/CD variables. Use the same
 build for planning, execution and merging. The pipeline examples install
-from PyPI. Use `0.5.0` once published. The 0.4.x builds are unavailable there.
+from PyPI. Use `0.5.0` or later. The 0.4.x builds are unavailable there.
 
 For a local rehearsal, install the candidate separately, set `CHECKER`
 to its absolute executable path and set `P11CHECK_VERSION` to its exact

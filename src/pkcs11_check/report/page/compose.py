@@ -98,12 +98,13 @@ def _cause_lines(cause: Cause, *, repeat: bool) -> list[str]:
         count(len(cause.tests), "test"),
         names(cause.mechanisms, 6),
     )
-    out = [f"- {lead}<br>{said(cause.text)}"]
+    parts = [f"- {lead}", said(cause.text)]
     if cause.death and cause.death.places:
-        out.append(f"  <br>in {code(places_text(cause.death.places))}")
+        parts.append(f"in {code(places_text(cause.death.places))}")
     if repeat and (command := repeat_command(cause.tests[0].name)):
-        out.append(f"  <br>{code(command)}")
-    return out
+        parts.append(code(command))
+    # On one line: in a comment GitHub makes a line break of its own out of each new line.
+    return ["<br>".join(parts)]
 
 
 def _only_measured(module: Module, found: list[Cause]) -> list[str]:
@@ -131,8 +132,8 @@ def _problem_lines(found: list[Cause], measured: list[str]) -> list[str]:
     rest = found[_OPEN:_MOST]
     lines = [line for cause in rest for line in _cause_lines(cause, repeat=False)]
     if len(found) > _MOST:
-        lines.append(f"- … and {len(found) - _MOST} more causes")
-    out += folded(f"{len(found) - _OPEN} more causes", lines)
+        lines.append(f"- … and {count(len(found) - _MOST, 'more cause')}")
+    out += folded(count(len(found) - _OPEN, "more cause"), lines)
     return out + folded("The tests of each cause", _tests_of(found))
 
 

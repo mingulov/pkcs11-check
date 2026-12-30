@@ -145,6 +145,31 @@ def test_a_bare_assertion_has_the_name_of_its_test(tmp_path: Path) -> None:
     assert r"<br>test\_ro\_flag: assert True is False" in made
 
 
+@pytest.mark.parametrize(
+    ("actual", "is_answer"),
+    [
+        ("7b0a487b2b83adb3e7e6eb416148a34b", False),
+        ("32 bytes", False),
+        ("session state 3", False),
+        ("CKR_DEVICE_ERROR", True),
+        ("0x80000105", True),
+    ],
+)
+def test_only_a_return_code_is_an_answer(tmp_path: Path, actual: str, is_answer: bool) -> None:
+    """The same field of a finding can have a length or the wrong data."""
+    found = finding("fail", "the key is wrong", operation="C_UnwrapKey", actual_ckr=actual)
+    text = _page(run_folder(tmp_path / "run", {"test_a": ("failed", found)}))
+    assert (f"answered `{actual}`" in text) is is_answer
+
+
+def test_a_cause_has_no_empty_line_before_its_command(tmp_path: Path) -> None:
+    """In a comment GitHub makes a line break out of a new line, beside the one of ``<br>``."""
+    found = finding("fail", "the key is wrong", operation="C_UnwrapKey")
+    text = _page(run_folder(tmp_path / "run", {"test_a": ("failed", found)}))
+    assert "the key is wrong<br>`pkcs11-check test " in text
+    assert not re.search(r"\n\s*<br>", text)
+
+
 def test_another_answer_or_function_is_another_cause(tmp_path: Path) -> None:
     calls = [("C_Sign", "CKR_A"), ("C_Sign", "CKR_B"), ("C_Verify", "CKR_A"), ("C_Sign", "CKR_A")]
     tests = {f"test_{n}": ("failed", refused(*call)) for n, call in enumerate(calls)}

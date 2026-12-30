@@ -375,11 +375,12 @@ def test_live_thread_check_always_measures_the_configured_module(
     monkeypatch: pytest.MonkeyPatch, destructive: bool
 ) -> None:
     probed: list[tuple[str, bool]] = []
-    monkeypatch.setattr(
-        test_finalize_live_threads,
-        "run_probe",
-        lambda _name, case, **_kw: probed.append((case["module_path"], case["throwaway"])),
-    )
+
+    def probe(_name: str, case: dict[str, Any], **_kw: Any) -> SimpleNamespace:
+        probed.append((case["module_path"], case["throwaway"]))
+        return SimpleNamespace(returncode=0, stdout="OK\n", stderr="")
+
+    monkeypatch.setattr(test_finalize_live_threads, "run_probe", probe)
     monkeypatch.setattr(test_finalize_live_threads, "_verdict_from_result", lambda *_a, **_k: None)
     config = SimpleNamespace(module="m.so", slot=0, pin=None, destructive=destructive)
     test_finalize_live_threads._run_finalize_case(config, workers=4, join_first=False, context="c")

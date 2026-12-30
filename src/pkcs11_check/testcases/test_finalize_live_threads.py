@@ -558,6 +558,15 @@ _LESS_WORK = {
 
 def note_less_work(records: ChildRecords, *, context: str) -> None:
     """Note why the threads did less than planned, so that a pass says what it covers."""
+    for line in dict.fromkeys(records.stimulus_skipped):
+        if line.endswith(_REFUSED):
+            step, _, why = line.removesuffix(_REFUSED).partition(":")
+            answer = ckr_name(int(why, 16)) if why.startswith("0x") else why
+            note(
+                f"{context}: the threads went on without {step}, which the module refused "
+                f"to one thread alone too ({answer})",
+                ComplianceLevel.STANDARD,
+            )
     for ending, text in _LESS_WORK.items():
         count = sum(line.endswith(ending) for line in records.stimulus_skipped)
         if count:
@@ -611,6 +620,34 @@ def sessions_the_workers_got(result: ProbeResult, *, workers: int) -> int | None
     return workers - refused
 
 
+#: Behind a step that the module refused, and that has nothing to do with the threads.
+_REFUSED = ":refused"
+
+
+def ordinary_refusals(
+    result: ProbeResult, *, one_thread: Callable[[], ProbeResult]
+) -> list[str] | None:
+    """What the threads were refused, if one thread alone is refused all of it too.
+
+    None when no step was refused, or when a refusal needs several threads.
+    """
+    records = parse_child_records(result.stdout)
+    if result.returncode != 0 or records.worker_crash or records.cleanup_failed:
+        return None
+    refused = {
+        line.partition(":")[2]
+        for line in records.worker_failed
+        if not line.endswith(_STOPPED_BY_ANOTHER)
+    }
+    if not refused:
+        return None
+    alone = parse_child_records(one_thread().stdout).stimulus_skipped
+    known = {line.removesuffix(_REFUSED) for line in alone if line.endswith(_REFUSED)}
+    # A missing function has its own word there.
+    named = {line.replace(":AttributeError", ":missing") for line in refused}
+    return sorted(known) if named <= known else None
+
+
 def _run_finalize_case(
     p11_config: Any,
     *,
@@ -629,15 +666,18 @@ def _run_finalize_case(
     ours = unload and sys.platform == "linux" and "GLIBC_TUNABLES" not in os.environ
     env = {"GLIBC_TUNABLES": SHOW_USE_OF_FREED_MEMORY} if ours else {}
 
-    def child(count: int) -> ProbeResult:
+    def child(count: int, refusals: str | list[str] = "", first: bool = join_first) -> ProbeResult:
+        # One thread alone has nothing to be compared with.
+        refusals = "any" if count == 1 else refusals
         return run_probe(
             "finalize_live_threads",
             {
                 "module_path": str(p11_config.module),
                 "slot_id": p11_config.slot,
                 "workers": count,
-                "join_first": join_first,
+                "join_first": first,
                 "throwaway": False,
+                **({"refusals": refusals} if refusals else {}),
                 **({"unload": True} if unload else {}),
             },
             pin=pin_from_config(p11_config),
@@ -660,6 +700,9 @@ def _run_finalize_case(
         )
         workers = fitting
         result = child(workers)
+    known = ordinary_refusals(result, one_thread=lambda: child(1, first=True))
+    if known is not None:
+        result = child(workers, refusals=known)
     _verdict_from_result(
         result,
         workers=workers,

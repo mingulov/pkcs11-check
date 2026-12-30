@@ -32,7 +32,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager, suppress
 from typing import Any, NoReturn
 
@@ -46,8 +46,20 @@ from pkcs11_check.raw.bootstrap import (
     open_session,
     resolve_slot_id,
 )
-from pkcs11_check.raw.recipes import destroy_quietly, digest_single, generate_random
-from pkcs11_check.raw.rv import Asked, CkrAssertionError, ckr_name, last_asked, was_accepted
+from pkcs11_check.raw.recipes import (
+    ImplausibleModuleLengthError,
+    destroy_quietly,
+    digest_single,
+    generate_random,
+)
+from pkcs11_check.raw.rv import (
+    Asked,
+    CkrAssertionError,
+    ckr_name,
+    is_undefined_ckr,
+    last_asked,
+    was_accepted,
+)
 from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
     CK_MECHANISM_INFO,
@@ -67,8 +79,10 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CANT_LOCK,
+    CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_PIN_INCORRECT,
@@ -116,6 +130,10 @@ _RSA_CAPABILITY_RVS = frozenset(
         int(CKR_MECHANISM_PARAM_INVALID),
     }
 )
+
+#: Codes that no thread goes on after: two are a finding in every call, and a wrong PIN is a
+#: mistake of the settings.
+_BROKEN_RVS = frozenset({int(CKR_DEVICE_ERROR), int(CKR_GENERAL_ERROR), int(CKR_PIN_INCORRECT)})
 
 #: Time for the work of all threads. The rest of the outer budget belongs to the start of
 #: the child, C_Finalize and the join.
@@ -242,6 +260,37 @@ def _may_want_a_login(step: str, pin: bytes | None) -> Iterator[None]:
         _say(f"STIMULUS_SKIPPED:{step}:0x{exc.rv:08x}")
 
 
+class Refusals:
+    """The refusals after which a thread goes on with its other work.
+
+    ``"any"`` is for one thread alone: nothing disturbs it, so a refusal says nothing about
+    threads, or about what comes after it. For several threads it is what the module answers to
+    one thread too, as ``step:why``. A broken code and a wrong PIN are never left out.
+    """
+
+    def __init__(self, known: str | Collection[str] = ()) -> None:
+        self._known = known
+
+    @contextmanager
+    def may_end(self, step: str) -> Iterator[None]:
+        try:
+            yield
+        except (CkrAssertionError, AttributeError, ImplausibleModuleLengthError) as error:
+            why = self._why(error)
+            if not why or (self._known != "any" and f"{step}:{why}" not in self._known):
+                raise
+            _say(f"STIMULUS_SKIPPED:{step}:{why}:refused")
+
+    @staticmethod
+    def _why(error: Exception) -> str:
+        if isinstance(error, CkrAssertionError):
+            broken = error.rv in _BROKEN_RVS or is_undefined_ckr(error.rv)
+            return "" if broken else f"0x{error.rv:08x}"
+        if isinstance(error, ImplausibleModuleLengthError):
+            return type(error).__name__
+        return "missing" if str(error).startswith("C_") else ""
+
+
 def _worker(
     idx: int,
     raw: RawPKCS11,
@@ -255,50 +304,54 @@ def _worker(
     errors_lock: threading.Lock,
     pace: Pace,
     left_out: LeftOut,
+    refusals: Refusals,
 ) -> None:
     op = "open_session"
     try:
         sh = open_session(raw, slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
         if pin is not None:
             op = "login"
-            login_user(raw, sh, CKU_USER, pin)
+            with refusals.may_end(op):
+                login_user(raw, sh, CKU_USER, pin)
         if stimulus["random"]:
             op = "random"
-            with _may_want_a_login(op, pin):
+            with refusals.may_end(op), _may_want_a_login(op, pin):
                 generate_random(raw, sh, 64)
         handles: list[int] = []
         if stimulus["aes"] and _in_time(pace.time_left() > 0, "aes"):
             op = "aes_keygen"
-            try:
-                handles.append(gen_aes_key(raw, sh, 256, attrs={CKA_TOKEN: False}))
-            except CkrAssertionError as exc:
-                if exc.rv != CKR_DEVICE_MEMORY and not left_out.is_missing(
-                    f"{idx}:{op}", exc.rv, "C_GenerateKey", int(CKM_AES_KEY_GEN)
-                ):
-                    raise
-                _say(f"STIMULUS_SKIPPED:aes:0x{exc.rv:08x}")
+            with refusals.may_end(op):
+                try:
+                    handles.append(gen_aes_key(raw, sh, 256, attrs={CKA_TOKEN: False}))
+                except CkrAssertionError as exc:
+                    if exc.rv != CKR_DEVICE_MEMORY and not left_out.is_missing(
+                        f"{idx}:{op}", exc.rv, "C_GenerateKey", int(CKM_AES_KEY_GEN)
+                    ):
+                        raise
+                    _say(f"STIMULUS_SKIPPED:aes:0x{exc.rv:08x}")
         if stimulus["rsa"] and _in_time(pace.start_pair(), "rsa"):
             op = "rsa_keygen"
-            try:
-                pub, priv = gen_rsa_keypair(
-                    raw,
-                    sh,
-                    RSA_STIMULUS_BITS,
-                    public_attrs={CKA_TOKEN: False},
-                    private_attrs={CKA_TOKEN: False},
-                )
-            except CkrAssertionError as exc:
-                refused = exc.rv in _RSA_CAPABILITY_RVS or exc.rv == CKR_DEVICE_MEMORY
-                if refused or left_out.is_missing(
-                    f"{idx}:{op}", exc.rv, "C_GenerateKeyPair", int(CKM_RSA_PKCS_KEY_PAIR_GEN)
-                ):
-                    _say(f"STIMULUS_SKIPPED:rsa:0x{exc.rv:08x}")
+            with refusals.may_end(op):
+                try:
+                    pub, priv = gen_rsa_keypair(
+                        raw,
+                        sh,
+                        RSA_STIMULUS_BITS,
+                        public_attrs={CKA_TOKEN: False},
+                        private_attrs={CKA_TOKEN: False},
+                    )
+                except CkrAssertionError as exc:
+                    refused = exc.rv in _RSA_CAPABILITY_RVS or exc.rv == CKR_DEVICE_MEMORY
+                    if refused or left_out.is_missing(
+                        f"{idx}:{op}", exc.rv, "C_GenerateKeyPair", int(CKM_RSA_PKCS_KEY_PAIR_GEN)
+                    ):
+                        _say(f"STIMULUS_SKIPPED:rsa:0x{exc.rv:08x}")
+                    else:
+                        raise
                 else:
-                    raise
-            else:
-                handles.extend((pub, priv))
-            finally:
-                pace.end_pair()
+                    handles.extend((pub, priv))
+                finally:
+                    pace.end_pair()
         if stimulus["digest"] and _in_time(pace.time_left() > 0, "digest"):
             # The parent only enables this stimulus when SHA-256 is
             # advertised (_mech_supported), so a refusal here is a
@@ -306,7 +359,7 @@ def _worker(
             # stimulus -- mirroring the RSA precedent, which excludes
             # CKR_MECHANISM_INVALID from capability refusals.
             op = "digest"
-            with _may_want_a_login(op, pin):
+            with refusals.may_end(op), _may_want_a_login(op, pin):
                 digest_single(raw, sh, CKM_SHA256, _DIGEST_MESSAGE)
         for handle in handles:
             op = "destroy"
@@ -335,8 +388,10 @@ def _worker(
                 return
         # Logout is token-wide: no worker logs out until ALL crypto is done.
         crypto_barrier.wait()
-        op = "logout"
-        logout(raw, sh)
+        if pin is not None:
+            op = "logout"
+            with refusals.may_end(op):
+                logout(raw, sh)
         op = "close"
         crv = int(raw.C_CloseSession(sh))
         if crv != int(CKR_OK):
@@ -609,6 +664,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     errors_lock = threading.Lock()
     pace = Pace()
     left_out = LeftOut()
+    refusals = Refusals(extra.get("refusals", ()))
     threads = [
         threading.Thread(
             target=_worker,
@@ -625,6 +681,7 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 errors_lock,
                 pace,
                 left_out,
+                refusals,
             ),
             daemon=False,
             name=f"flive-w{i}",
