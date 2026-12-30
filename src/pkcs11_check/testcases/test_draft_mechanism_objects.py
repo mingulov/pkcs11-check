@@ -47,7 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SLH_DSA_KEY_PAIR_GEN,
     CKR_ATTRIBUTE_TYPE_INVALID,
 )
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._draft_kems import COMPOSITE_KEM_SETS, FRODO_KEMS
 from pkcs11_check.testcases._draft_signatures import DRAFT_SIGNATURES
 from pkcs11_check.testcases.conftest import reject_or_classify
@@ -82,8 +82,11 @@ def _numbers(rs: Any, handle: int, attribute: CKA) -> list[int] | None:
             exc, (CKR_ATTRIBUTE_TYPE_INVALID,), label=f"read {attribute}", kind="metadata"
         )
         return None
-    value = read.get(attribute)
-    if value is None:
+    label = f"{attribute} of a mechanism object"
+    value = attr_or_record(
+        read, attribute, label=label, inherit_mechanism=False, optional_if_absent=True
+    )
+    if value is MISSING_ATTRIBUTE:
         return None
     size = len(bytes(CK_ULONG()))
     if len(value) % size or (attribute == CKA_FLAGS and len(value) != size):

@@ -21,6 +21,7 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.recipes import AttrReadResult
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import (
+    _draft,
     _local_verify,
     test_cctv_mldsa,
     test_extended_mechanisms,
@@ -53,6 +54,7 @@ class _Token:
 
     raw = object()
     sh = 1
+    slot_id = 0
 
     def __init__(self, parameter_set: int, *faults: str) -> None:
         self.key = _PRIVATE_KEYS[int(parameter_set)].generate()
@@ -62,6 +64,9 @@ class _Token:
 
     def has_mechanism(self, name: str) -> bool:
         return name not in self.faults
+
+    def advertised_mechanism_id(self, mechanism: int) -> int:
+        return mechanism
 
     def has_mechanism_flag(self, _mechanism: Any, flag: int) -> bool:
         return {ck.CKF_SIGN: "no sign", ck.CKF_VERIFY: "no verify"}[flag] not in self.faults
@@ -152,6 +157,7 @@ def _install(token: _Token, monkeypatch: pytest.MonkeyPatch, module: Any) -> Non
         if hasattr(module, name):
             monkeypatch.setattr(module, name, answer)
     monkeypatch.setattr(_local_verify, "read_attributes", token.read)
+    monkeypatch.setattr(_draft, "get_mechanism_info", lambda *_a: {"flags": ck.CKF_SIGN})
 
 
 def _run_context(token: _Token, monkeypatch: pytest.MonkeyPatch) -> None:

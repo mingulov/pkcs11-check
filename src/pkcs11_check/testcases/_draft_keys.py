@@ -189,8 +189,7 @@ def check_size(kind: DraftSet, what: str, size: int, wanted: int, mechanism: CKM
         label=label,
         mechanism=str(mechanism),
         source=kind.source,
-        expected=wanted,
-        actual=size,
+        detail={"expected_bytes": wanted, "actual_bytes": size},
         summary=f"{label} has {size} bytes, not {wanted} as in {kind.source}",
     )
 
@@ -244,14 +243,18 @@ def check_named_set(rs: Any, kind: DraftSet, handle: int, what: str) -> None:
             )
 
 
-def public_value(rs: Any, kind: DraftSet, public: int) -> bytes:
+def public_value(rs: Any, kind: DraftSet, public: int) -> Any:
     """CKA_VALUE of the public key. The draft says that the mechanism gives it to the key."""
-    value = read_attributes(rs.raw, rs.sh, public, [CKA_VALUE]).get(CKA_VALUE)
+    given = read_attributes(rs.raw, rs.sh, public, [CKA_VALUE])
     mechanism = str(kind.key_pair_mechanism)
-    if not isinstance(value, bytes):
+    label = f"{mechanism}: CKA_VALUE of a public key"
+    value = attr_or_record(
+        given, CKA_VALUE, label=label, reason="not_operational", inherit_mechanism=False
+    )
+    if value is MISSING_ATTRIBUTE:
         C.xfail_as(
             "not_operational",
-            label=f"{mechanism}: CKA_VALUE of a public key",
+            label=label,
             operation="C_GetAttributeValue",
             mechanism=mechanism,
             summary=f"{mechanism}: a public key of {kind.name} does not tell its CKA_VALUE",

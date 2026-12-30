@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as shared
+from pkcs11_check.raw.draft33 import CKM_SHAKE_128
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKK_SHA256_HMAC,
@@ -84,9 +85,9 @@ def _acvp_sha3(monkeypatch: pytest.MonkeyPatch, code: int = CKR_DATA_LEN_RANGE) 
 
 def _acvp_shake(monkeypatch: pytest.MonkeyPatch) -> None:
     hashes = _acvp(monkeypatch, "test_acvp_hash")
-    monkeypatch.setattr(hashes, "resolve_mechanism_or_skip", lambda _name: 1)
-    vector = {"mech_name": "SHAKE_128", "msg": b"", "expected_md": bytes(16), "out_len_bytes": 16}
-    hashes._run_acvp_shake_vector(_RS, "tc1", vector)
+    monkeypatch.setattr(hashes, "draft_mechanism_or_skip", lambda _rs, mechanism: mechanism)
+    vector = {"mechanism": CKM_SHAKE_128, "msg": b"", "out_len_bytes": 16}
+    hashes.test_acvp_shake(_RS, "tc1", vector)
 
 
 def _acvp_hmac(monkeypatch: pytest.MonkeyPatch) -> None:

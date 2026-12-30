@@ -32,7 +32,13 @@ from pkcs11_check.raw.pack import (
     template,
 )
 from pkcs11_check.raw.pack_mechanisms import mech_gcm_message
-from pkcs11_check.raw.recipes import destroy_quietly, to_ubyte_buf
+from pkcs11_check.raw.recipes import (
+    destroy_quietly,
+    fitting,
+    output_bytes,
+    output_of,
+    to_ubyte_buf,
+)
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_BYTE,
@@ -115,7 +121,7 @@ class _Atomic:
         """The code, the bytes in a buffer of *room*, and the length that the module names."""
         out, length = (CK_BYTE * room)(), CK_ULONG(room)
         rv = self.call(*_given(inputs), out, byref(length))
-        return rv, bytes(out[: min(room, length.value)]), length.value
+        return rv, output_of(self.function, rv, out, length.value), length.value
 
     def output(self, *inputs: bytes) -> bytes:
         """Ask for the length, then for the output."""
@@ -231,7 +237,9 @@ def test_digest_over_its_input(p11_raw_session: Any) -> None:
     length = CK_ULONG(len(_DATA))
     digest.ok(digest.call(data, len(_DATA), data, byref(length)), "output over the input")
     digest.same(
-        bytes(data[: length.value]), hashlib.sha256(_DATA).digest(), "output over the input"
+        output_bytes("C_DigestAtomic", data, length.value, room=len(_DATA)),
+        hashlib.sha256(_DATA).digest(),
+        "output over the input",
     )
 
 
@@ -423,7 +431,8 @@ def test_a_running_digest_goes_on(p11_raw_session: Any) -> None:
     what = "the end of a digest after C_DigestAtomic"
     _no_trace(rv, CKR_OPERATION_NOT_INITIALIZED, what, "C_DigestFinal")
     require_ok(rv, what, operation="C_DigestFinal", mechanism=mechanism)
-    digest.same(bytes(out[: size.value]), hashlib.sha256(_DATA).digest(), what)
+    output = output_bytes("C_DigestFinal", out, size.value)
+    digest.same(output, hashlib.sha256(_DATA).digest(), what)
 
 
 @pytest.mark.parametrize(
@@ -500,7 +509,7 @@ def test_search(p11_raw_session: Any, room: int) -> None:
     what = f"3 objects with room for {room}"
     if room >= 3 or rv != CKR_BUFFER_TOO_SMALL:
         _search_ok(rv, what, "C_FindObjectsAtomic")
-        handles = found[: min(room, count.value)]
+        handles = found[: fitting("C_FindObjectsAtomic", room, count.value, "handles")]
         right = len(set(handles) & set(keys[:3]))
         if not right == len(handles) == min(room, 3):
             text = f"C_FindObjectsAtomic: {what}: {count.value} found, and {right} of them fit"

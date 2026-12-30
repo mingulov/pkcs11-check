@@ -10,6 +10,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw import metadata_std
 from pkcs11_check.raw.api import OPTIONAL_ATOMIC_EXPORTS
+from pkcs11_check.raw.recipes import OutputLengthOverrunError
 from pkcs11_check.raw.rv import ever_accepted
 from pkcs11_check.raw.types_std import (
     CKF_DECRYPT,
@@ -107,7 +108,7 @@ _FAIL, _XFAIL = pytest.fail.Exception, pytest.xfail.Exception
         ("ignores_the_data_beside", "decrypt gcm", _FAIL, "a genuine message"),
         ("writes_no_tag", "encrypt gcm", _FAIL, "the tag"),
         ("opens_anything", "decrypt gcm", _FAIL, "a changed tag is accepted"),
-        ("too_small_is_ok", "small buffer", _FAIL, "is called enough"),
+        ("too_small_is_ok", "small buffer", OutputLengthOverrunError, "claiming 32 output bytes"),
         ("names_no_length", "small buffer", _FAIL, "0 bytes are named and 32 are needed"),
         ("leaves_an_operation", "afterwards", _XFAIL, "C_Sign after C_SignAtomic"),
         ("waits_after_a_small_buffer", "small buffer", _XFAIL, "C_Sign after C_SignAtomic"),

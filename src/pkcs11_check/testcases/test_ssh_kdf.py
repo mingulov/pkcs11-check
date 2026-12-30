@@ -34,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._draft import require_ok, require_refused
 from pkcs11_check.testcases._known_answers import (
     acvp_selection,
@@ -217,16 +218,20 @@ def test_rights_of_the_new_key(p11_module_session: Any, purpose: str) -> None:
     template, wanted = next(rule for names, rule in _SET_BY_THE_TOKEN.items() if purpose in names)
     attrs = {CKA_CLASS: CKO_SECRET_KEY, CKA_TOKEN: False, CKA_VALUE_LEN: 32, **template}
     with _base(rs, form, SECRET) as base, _derived(rs, form, base, purpose, attrs) as key:
-        found = read_attributes(rs.raw, rs.sh, key, list(wanted))
-    other = [str(name) for name, value in wanted.items() if found.get(name) != value]
+        given = read_attributes(rs.raw, rs.sh, key, list(wanted))
+    label = f"{form.mechanism}: rights for the purpose {purpose}"
+    other = {}
+    for name, value in wanted.items():
+        found = attr_or_record(given, name, label=label, inherit_mechanism=False)
+        if found is not MISSING_ATTRIBUTE and found != value:
+            other[str(name)] = found
     if other:
         xfail_as(
             "honest_deviation",
-            label=f"{form.mechanism}: rights for the purpose {purpose}",
+            label=label,
             operation="C_DeriveKey",
             mechanism=str(form.mechanism),
-            expected=str(wanted),
-            actual=str(found),
+            detail={"wrong": str(other)},
             summary=f"{form.mechanism}: the token did not set {', '.join(other)} by itself "
             f"for the purpose {purpose}",
         )
@@ -239,16 +244,19 @@ def test_history_of_the_new_key(p11_module_session: Any) -> None:
     attrs = derived_key_attrs(32) | {CKA_SENSITIVE: True, CKA_EXTRACTABLE: False}
     names: list[int] = [CKA_ALWAYS_SENSITIVE, CKA_NEVER_EXTRACTABLE]
     with _base(rs, form, SECRET) as base, _derived(rs, form, base, "C", attrs) as key:
-        found = read_attributes(rs.raw, rs.sh, key, names)
-    wrong = [str(name) for name in names if found.get(name)]
+        given = read_attributes(rs.raw, rs.sh, key, names)
+    label = f"{form.mechanism}: history of the new key"
+    wrong = []
+    for name in names:
+        value = attr_or_record(given, name, label=label, inherit_mechanism=False)
+        if value is not MISSING_ATTRIBUTE and value:
+            wrong.append(str(name))
     if wrong:
         xfail_as(
             "honest_deviation",
-            label=f"{form.mechanism}: history of the new key",
+            label=label,
             operation="C_DeriveKey",
             mechanism=str(form.mechanism),
-            expected="CK_FALSE",
-            actual=str(found),
             summary=f"{form.mechanism}: {', '.join(wrong)} is CK_TRUE, but the base key was not",
         )
 

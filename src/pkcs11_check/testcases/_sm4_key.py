@@ -72,10 +72,11 @@ def sm4_key(rs: Any, value: bytes | None = None) -> Iterator[int]:
             )
             if key_type is MISSING_ATTRIBUTE:
                 pytest.skip("The number of the key type of SM4 is not known")
-            destroy_quietly(rs.raw, rs.sh, key)
-            key = import_secret_key_negotiated(
-                rs, key_type, value, attrs={**_USE, CKA_SENSITIVE: False}, purpose="SM4 key"
-            )
+            else:
+                destroy_quietly(rs.raw, rs.sh, key)
+                key = import_secret_key_negotiated(
+                    rs, key_type, value, attrs={**_USE, CKA_SENSITIVE: False}, purpose="SM4 key"
+                )
         yield key
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
