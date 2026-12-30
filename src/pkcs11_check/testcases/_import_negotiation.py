@@ -8,7 +8,6 @@ re-exports these names, so ``from ...conftest import create_object_negotiated, .
 
 from __future__ import annotations
 
-import itertools
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, NoReturn
 
@@ -68,6 +67,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._side_question import note_fault
 
 
@@ -126,8 +126,6 @@ ABOUT_THE_SESSION: tuple[int, ...] = (
 # what the KAT asserts. Crypto-visible attributes are never touched.
 _IMPORT_DROPPABLE_POLICY_ATTRS: tuple[Any, ...] = (CKA_SENSITIVE, CKA_EXTRACTABLE)
 
-_import_label_counter = itertools.count(1)
-
 # Winning storage-variant cache, keyed by template shape (class, key type,
 # attr-type set). One negotiation walk per shape per process; subsequent
 # imports go straight to the learned variant instead of re-rejecting the
@@ -163,8 +161,11 @@ def reset_import_negotiation_cache() -> None:
 
 
 def next_label() -> bytes:
-    """Unique short label for label-keyed object stores (max 32 bytes)."""
-    return f"p11chk-import-{next(_import_label_counter)}".encode()
+    """A new label for a store that keeps one key for each label.
+
+    New also in the next process: a key that a crashed process left still has its label.
+    """
+    return new_object_label().encode()
 
 
 def _storage_variants(

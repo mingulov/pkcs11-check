@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 import runpy
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,7 +66,6 @@ def test_declare_only_complete_feedback_parameter_families(
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(negotiation, "_IMPORT_SHAPE_WINNERS", {})
-    monkeypatch.setattr(negotiation, "_import_label_counter", itertools.count(1))
     # Do not change the production chain length.
     assert runner._MCT_ITERATIONS == 1000
     monkeypatch.setattr(runner, "_MCT_ITERATIONS", 3)

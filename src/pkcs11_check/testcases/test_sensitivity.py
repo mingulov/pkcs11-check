@@ -8,7 +8,6 @@ keys must not be wrappable.
 from __future__ import annotations
 
 import ctypes
-import itertools
 from collections.abc import Mapping
 from ctypes import byref
 from dataclasses import dataclass
@@ -126,6 +125,7 @@ from pkcs11_check.testcases._attribute_values import (
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -2655,9 +2655,6 @@ def _matrix_fragment(secret: bytes | None, observed: bytes) -> tuple[int, int] |
     return _find_copied_secret_fragment(secret, observed, _matrix_sentinel_block(len(observed)))
 
 
-_matrix_alt_label_counter = itertools.count(1)
-
-
 def _matrix_supports_differential(family_id: str, attr: int) -> bool:
     """Whether the disclosure differential can plant distinct material.
 
@@ -2763,7 +2760,7 @@ def _matrix_differential_import(
     refusal honestly records why). RSA regenerates, and its alternate is
     selected to vary the compared span (see _matrix_rsa_alt_components).
     """
-    label = f"p11chk-qc1d-{next(_matrix_alt_label_counter)}".encode()
+    label = new_object_label().encode()
     try:
         if family.family == "aes":
             return _matrix_import_aes(
