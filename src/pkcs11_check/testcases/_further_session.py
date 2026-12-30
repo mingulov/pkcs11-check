@@ -22,7 +22,7 @@ from pkcs11_check import classification
 from pkcs11_check.compliance import ComplianceLevel, get_notes, note
 from pkcs11_check.raw import write_protection
 from pkcs11_check.raw.bootstrap import close_session_quietly, login_user, open_session
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_EFFECTIVELY_INFINITE,
     CK_TOKEN_INFO,
@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKF_SERIAL_SESSION,
     CKR_OK,
     CKR_SESSION_COUNT,
+    CKR_SESSION_READ_ONLY,
     CKU_USER,
 )
 
@@ -323,3 +324,30 @@ def check_probe_refusal(rs: Any, stdout: str) -> None:
                 )
     if _NONE_LINE in lines:
         pytest.skip(NO_FURTHER_SESSION)
+
+
+def key_of_read_only_session(rs: Any, sh: int) -> int:
+    """An AES key that is a session object of the read-only session ``sh``.
+
+    Such a session is only read-only for token objects. A module that refuses the key with
+    CKR_SESSION_READ_ONLY is clean but offers less than the standard says.
+    """
+    from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
+
+    try:
+        return gen_aes_key_or_xfail(rs, 128, sh=sh)
+    except CkrAssertionError as exc:
+        if exc.rv != CKR_SESSION_READ_ONLY:
+            raise
+        classification.xfail_as(
+            "nonspec_reject",
+            label="C_GenerateKey with CKA_TOKEN=False on a read-only session",
+            operation="C_GenerateKey",
+            mechanism="CKM_AES_KEY_GEN",
+            expected=CKR_OK,
+            actual=exc.rv,
+            summary=(
+                "the module refuses a session object in a read-only session with "
+                f"{ckr_name(exc.rv)}; the standard forbids only new token objects there"
+            ),
+        )

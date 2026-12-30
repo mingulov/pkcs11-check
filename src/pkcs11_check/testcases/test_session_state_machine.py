@@ -117,6 +117,7 @@ from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._further_session import (
     check_probe_refusal,
     further_or_own_session,
+    key_of_read_only_session,
     open_alongside,
     open_in_place,
     several_writers,
@@ -1856,8 +1857,8 @@ class TestROvsRWSessionState:
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             _login_user_raw(rs.raw, test_sh, pin_bytes)
-            key_h = gen_aes_key_or_xfail(rs, sh=test_sh)
-            assert key_h != 0
+            key_h = key_of_read_only_session(rs, test_sh)
+            assert key_h != 0, "C_GenerateKey returned CKR_OK and the handle 0"
             destroy_quietly(rs.raw, test_sh, key_h)
         finally:
             _logout_safe(rs.raw, test_sh)
