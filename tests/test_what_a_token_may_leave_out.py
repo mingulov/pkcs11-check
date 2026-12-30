@@ -11,7 +11,13 @@ import pytest
 from pkcs11_check import compliance
 from pkcs11_check.core.loader import RawSlot
 from pkcs11_check.raw import types_std as t
-from pkcs11_check.testcases import test_init, test_slot, test_vendor_extensions
+from pkcs11_check.testcases import (
+    test_init,
+    test_mechanism,
+    test_slot,
+    test_surface_audit,
+    test_vendor_extensions,
+)
 from tests.test_unnamed_refusals import outcome
 
 NO_SKIP_OR_XFAIL = True
@@ -31,6 +37,10 @@ class _Raw:
     def __init__(self, *mechanisms: int, rv: int = t.CKR_OK) -> None:
         self.mechanisms, self.rv = mechanisms, rv
 
+    def C_GetMechanismInfo(self, _slot: int, _mechanism: int, info: Any) -> int:  # noqa: N802
+        info._obj.ulMinKeySize = info._obj.ulMaxKeySize = info._obj.flags = 0
+        return int(t.CKR_OK)
+
     def C_GetMechanismList(self, _slot: int, out: Any, count: Any) -> int:  # noqa: N802
         if self.rv == t.CKR_OK:
             count._obj.value = len(self.mechanisms)
@@ -49,13 +59,35 @@ def _slot(raw: _Raw) -> str:
     return outcome(lambda: test_slot.TestMechanismDiscovery().test_slot_has_mechanisms(session))
 
 
-@pytest.mark.parametrize("run", [_init, _slot])
+def _with(test: Any) -> Any:
+    return lambda raw: outcome(lambda: test(SimpleNamespace(raw=raw, slot_id=3)))
+
+
+_CATEGORIES = test_mechanism.TestMechanismCategories()
+_LISTS = {
+    "init": _init,
+    "slot": _slot,
+    "key-sizes": _with(test_mechanism.TestMechanismInfo().test_mechanism_info_has_key_sizes),
+    "count": _with(_CATEGORIES.test_mechanism_count_reasonable),
+    "inventory": _with(test_vendor_extensions.TestVendorMechanisms().test_report_all_mechanisms),
+    "surface": _with(test_surface_audit.TestHiddenMechanisms().test_mechanism_count_reasonable),
+}
+
+
+@pytest.mark.parametrize("category", ["symmetric", "asymmetric", "hash"])
+def test_a_token_without_mechanisms_has_none_of_a_category(category: str) -> None:
+    test = _with(getattr(_CATEGORIES, f"test_has_{category}_mechanisms"))
+    assert test(_Raw()) == "skip"
+    assert test(_Raw(int(_VENDOR))) == "skip"
+
+
+@pytest.mark.parametrize("run", _LISTS.values(), ids=_LISTS)
 def test_a_token_that_only_stores_objects_lists_no_mechanism(run: Any) -> None:
+    wanted = "the token in slot 3 lists no mechanism, so no test can use one"
     assert run(_Raw(int(t.CKM_SHA256))) == "pass"
-    assert not compliance.get_notes()
+    assert wanted not in [told.description for told in compliance.get_notes()]
     assert run(_Raw()) == "pass"
-    [told] = compliance.get_notes()
-    assert told.description == "the token in slot 3 lists no mechanism, so no test can use one"
+    assert [told.description for told in compliance.get_notes()].count(wanted) == 1
 
 
 def test_a_module_without_the_list_is_another_case() -> None:

@@ -11,7 +11,9 @@ import inspect
 import mmap
 import os
 import subprocess
+import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -315,22 +317,22 @@ def _large_probe(**limits: Any) -> runner.ProbeResult:
     )
 
 
-def _samples(*, cpu: float, pages: int, memory: int = 0) -> list[_progress.Sample]:
+def _samples(*, cpu: float, reached: int, memory: int = 0) -> list[_progress.Sample]:
     """What two measurements, 10 s apart, may give."""
     return [
-        _progress.Sample(at=100.0, cpu_seconds=1.0, memory_bytes=50 << 20, page_faults=500),
+        _progress.Sample(at=100.0, cpu_seconds=1.0, memory_bytes=50 << 20, reached_bytes=99 << 20),
         _progress.Sample(
             at=110.0,
             cpu_seconds=1.0 + cpu,
             memory_bytes=memory or 50 << 20,
-            page_faults=500 + pages,
+            reached_bytes=(99 << 20) + reached,
         ),
     ]
 
 
-_SLEEP = _samples(cpu=0.1, pages=0)
-_LOOP = _samples(cpu=10.0, pages=3)
-_WORK = _samples(cpu=5.0, pages=5000, memory=90 << 20)
+_SLEEP = _samples(cpu=0.1, reached=0)
+_LOOP = _samples(cpu=10.0, reached=8 << 20)
+_WORK = _samples(cpu=5.0, reached=700 << 20, memory=90 << 20)
 
 
 @pytest.mark.parametrize(
@@ -338,7 +340,11 @@ _WORK = _samples(cpu=5.0, pages=5000, memory=90 << 20)
     [
         (_SLEEP, "it was waiting", "endless loop"),
         (_LOOP, "so does an endless loop", "using new memory"),
-        (_WORK, "5000 new memory pages (its memory changed by +40 MiB)", "endless loop"),
+        (
+            _WORK,
+            "went on to 700 MiB that it had not touched before (its memory changed by +40 MiB)",
+            "endless loop",
+        ),
         ([], "what it did cannot be measured on this system", "endless loop"),
     ],
     ids=["sleep", "loop", "work", "unknown"],
@@ -508,11 +514,74 @@ def test_a_child_is_ended_early_only_if_it_has_taken_a_lot_of_memory(
 
 def test_progress_is_that_of_the_second_half() -> None:
     samples = [
-        _progress.Sample(at=at, cpu_seconds=at / 2, memory_bytes=0, page_faults=int(at) * 100)
+        _progress.Sample(at=at, cpu_seconds=at / 2, memory_bytes=0, reached_bytes=int(at) << 20)
         for at in (10.0, 20.0, 30.0, 40.0, 50.0)
     ]
-    assert _progress.progress(samples) == _progress.Progress(20.0, 10.0, 0, 2000)
+    # From 30 to 50, and what it had reached is the least of 50 and the least of 30 and 40.
+    assert _progress.progress(samples) == _progress.Progress(20.0, 10.0, 0, 20 << 20)
     assert _progress.progress(samples[:1]) is None
+
+
+@pytest.mark.parametrize(
+    ("reached", "advancing"),
+    [
+        (lambda at: at * 100, True),  # it reads on
+        (lambda at: min(at, 20) * 100, False),  # it has stopped to read
+        (lambda at: 500 * (at % 3), False),  # it takes memory and gives it back
+        (lambda at: 100 * at if at < 30 else 0, False),  # it gave everything back
+    ],
+    ids=["reads-on", "stopped", "takes-and-returns", "gave-back"],
+)
+def test_only_memory_that_the_process_keeps_is_progress(
+    reached: Callable[[int], int], advancing: bool
+) -> None:
+    samples = [
+        _progress.Sample(at=at, cpu_seconds=at, memory_bytes=0, reached_bytes=reached(at) << 20)
+        for at in range(60)
+    ]
+    done = _progress.progress(samples)
+    assert done is not None and done.is_advancing is advancing
+
+
+_MEMORY = """
+import ctypes, mmap, sys, time
+libc = ctypes.CDLL(None)
+for name in ("mmap", "munmap", "memchr"):
+    getattr(libc, name).restype = ctypes.c_void_p
+place = mmap.mmap(-1, 1 << 40, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | mmap.MAP_NORESERVE)
+start = ctypes.addressof(ctypes.c_char.from_buffer(place))
+print("ready", flush=True)
+size, at = 4 << 20, 0
+while True:
+    if sys.argv[1] == "walk":
+        libc.memchr(ctypes.c_void_p(start + at), 1, ctypes.c_size_t(size))
+        at += size
+        time.sleep(0.001)
+    else:
+        piece = mmap.mmap(-1, size)
+        piece[:] = bytes(size)
+        piece.close()
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="the memory of a process is measured on Linux only"
+)
+@pytest.mark.parametrize(("kind", "advancing"), [("walk", True), ("loop", False)])
+def test_a_walk_through_a_list_is_told_from_a_loop_that_takes_and_returns_memory(
+    kind: str, advancing: bool
+) -> None:
+    """Reading a list of zeros takes no memory, and a loop has as many page faults as a walk."""
+    with subprocess.Popen([sys.executable, "-c", _MEMORY, kind], stdout=subprocess.PIPE) as child:
+        assert child.stdout is not None
+        child.stdout.readline()
+        samples = []
+        for _ in range(12):
+            time.sleep(0.05)
+            samples.append(_progress.take_sample(child.pid))
+        child.kill()
+    done = _progress.progress([sample for sample in samples if sample is not None])
+    assert done is not None and done.is_advancing is advancing, done
 
 
 @pytest.mark.skipif(
@@ -529,9 +598,9 @@ def test_a_sample_shows_work_and_new_memory() -> None:
         regions.append(region)
         after = _progress.take_sample(os.getpid())
         assert after is not None
-        if after.cpu_seconds > before.cpu_seconds and len(regions) >= 20:
+        if after.cpu_seconds > before.cpu_seconds and len(regions) >= 40:
             break
-        if len(regions) == 60:
+        if len(regions) == 80:
             regions.clear()
 
     done = _progress.progress([before, after])

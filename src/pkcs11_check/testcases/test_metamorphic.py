@@ -56,6 +56,7 @@ from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._signature_policy import (
     require_rejected,
     signature_rejected_or_xfail,
@@ -317,7 +318,7 @@ class TestCopyEquivalence:
                     rs.raw,
                     rs.sh,
                     original,
-                    {CKA_LABEL: "copy-equiv"},
+                    {CKA_LABEL: new_object_label()},
                 )
             except AssertionError as exc:
                 if is_known_error(exc, {CKR_FUNCTION_NOT_SUPPORTED}):
@@ -345,7 +346,7 @@ class TestCopyEquivalence:
                     rs.raw,
                     rs.sh,
                     original,
-                    {CKA_LABEL: "copy-decrypt"},
+                    {CKA_LABEL: new_object_label()},
                 )
             except AssertionError as exc:
                 if is_known_error(exc, {CKR_FUNCTION_NOT_SUPPORTED}):

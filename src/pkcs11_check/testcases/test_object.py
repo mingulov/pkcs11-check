@@ -106,10 +106,11 @@ class TestSessionObjects:
     def test_create_secret_key_with_label(self, p11_raw_session: Any) -> None:
         """Create a named AES key and verify its label."""
         rs = p11_raw_session
+        label = new_object_label()
         key = gen_aes_key_or_xfail(
             rs,
             bits=128,
-            attrs={CKA_LABEL: "test-key-object"},
+            attrs={CKA_LABEL: label},
             purpose="object label setup",
         )
         try:
@@ -122,7 +123,7 @@ class TestSessionObjects:
                 inherit_mechanism=False,
             )
             if label_value is not MISSING_ATTRIBUTE:
-                assert label_value == "test-key-object", "the label of a new key is another one"
+                assert label_value == label, "the label of a new key is another one"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -130,14 +131,15 @@ class TestSessionObjects:
     def test_find_objects_by_label(self, p11_raw_session: Any) -> None:
         """Find objects matching a label template."""
         rs = p11_raw_session
+        label = new_object_label()
         key = gen_aes_key_or_xfail(
             rs,
             bits=128,
-            attrs={CKA_LABEL: "findme-obj"},
+            attrs={CKA_LABEL: label},
             purpose="object label search setup",
         )
         try:
-            tmpl = template(attr_bytes(CKA_LABEL, b"findme-obj"))
+            tmpl = template(attr_bytes(CKA_LABEL, label.encode()))
             found = find_objects(rs.raw, rs.sh, tmpl)
             assert len(found) >= 1, "a search by label does not find the key that has it"
         finally:
@@ -150,7 +152,7 @@ class TestSessionObjects:
         key = gen_aes_key_or_xfail(
             rs,
             bits=128,
-            attrs={CKA_LABEL: "attr-test"},
+            attrs={CKA_LABEL: new_object_label()},
             purpose="object attribute readback setup",
         )
         try:
@@ -197,10 +199,11 @@ class TestSessionObjects:
     def test_multiple_keys_same_type(self, p11_raw_session: Any) -> None:
         """Multiple keys of same type coexist."""
         rs = p11_raw_session
+        names = (new_object_label(), new_object_label())
         k1 = gen_aes_key_or_xfail(
             rs,
             bits=128,
-            attrs={CKA_LABEL: "multi-1"},
+            attrs={CKA_LABEL: names[0]},
             purpose="multi-object setup",
         )
         k2 = 0
@@ -208,7 +211,7 @@ class TestSessionObjects:
             k2 = gen_aes_key_or_xfail(
                 rs,
                 bits=128,
-                attrs={CKA_LABEL: "multi-2"},
+                attrs={CKA_LABEL: names[1]},
                 purpose="multi-object setup",
             )
             tmpl = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY))
@@ -230,11 +233,11 @@ class TestSessionObjects:
                     labels.add(label_value)
             # The aggregate membership oracle below depends on EVERY found handle's label
             # having been readable; a single omission means we cannot tell whether the
-            # missing label belonged to "multi-1"/"multi-2", so it must disable only this
+            # missing label belonged to one of the two keys, so it must disable only this
             # dependent oracle, not surface as a hard AssertionError (contract rule 4).
             if not label_omitted:
                 # Not the labels found: they may be those of the user.
-                missing = [name for name in ("multi-1", "multi-2") if name not in labels]
+                missing = [name for name in names if name not in labels]
                 assert missing == [], "objects missing from the search"
         finally:
             destroy_quietly(rs.raw, rs.sh, k1)
@@ -248,7 +251,7 @@ class TestSessionObjects:
         key = gen_aes_key_or_xfail(
             rs,
             bits=128,
-            attrs={CKA_LABEL: "class-search"},
+            attrs={CKA_LABEL: new_object_label()},
             purpose="object class search setup",
         )
         try:

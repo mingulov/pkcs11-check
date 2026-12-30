@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     gen_nist_keypair_or_xfail,
@@ -826,7 +827,7 @@ class TestRSAModulusBits:
         n, n_bytes, e_bytes = _known_rsa_public()
         true_bits = n.bit_length()
         supplied_bits = true_bits if supplied == "correct" else 1024
-        label_text = f"qc7-forbidden-modulus-bits-{supplied}"
+        label_text = new_object_label()
         attrs: dict[Any, Any] = {
             CKA_CLASS: CKO_PUBLIC_KEY,
             CKA_KEY_TYPE: CKK_RSA,

@@ -86,16 +86,9 @@ def test_rsa_limits(monkeypatch: pytest.MonkeyPatch, low: int, high: int, good: 
 
 
 @pytest.mark.parametrize("listed", [0, 1, 11])
-def test_any_number_of_mechanisms_but_none_is_fine(
-    monkeypatch: pytest.MonkeyPatch, listed: int
-) -> None:
+def test_any_number_of_mechanisms_is_fine(monkeypatch: pytest.MonkeyPatch, listed: int) -> None:
     monkeypatch.setattr(mechanism, "get_mechanism_list", lambda *_a: list(range(listed)))
-    check = mechanism.TestMechanismCategories().test_mechanism_count_reasonable
-    if listed:
-        check(_token())
-    else:
-        with pytest.raises(AssertionError):
-            check(_token())
+    mechanism.TestMechanismCategories().test_mechanism_count_reasonable(_token())
 
 
 def _generates(sizes: set[int], code: int, asked: list[int]) -> Any:

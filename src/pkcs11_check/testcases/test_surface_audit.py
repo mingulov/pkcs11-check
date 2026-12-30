@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._error_tuples import KEY_SIZE_ERRORS, TEMPLATE_ERRORS
+from pkcs11_check.testcases._slot_mechanisms import note_no_mechanism
 from pkcs11_check.testcases._well_formed import (
     require_generator,
     require_import,
@@ -105,7 +106,7 @@ class TestHiddenMechanisms:
             get_mechanism_info(rs.raw, rs.slot_id, mech)
 
     def test_mechanism_count_reasonable(self, p11_raw_session: Any) -> None:
-        """Inventory: 1 to 999 entries. A token may offer very few mechanisms."""
+        """Inventory: below 1000 entries. A token that only stores objects has none."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
         standard = sum(m < CKM_VENDOR_DEFINED for m in mechanisms)
@@ -114,7 +115,8 @@ class TestHiddenMechanisms:
             compliance.ComplianceLevel.EXTENDED,
             reference="pkcs11-check:inventory/surface-count-v2",
         )
-        assert mechanisms, "the token lists no mechanism"
+        if not mechanisms:
+            note_no_mechanism(rs.slot_id)
         assert standard < 1000, f"too many standard-range entries: {standard}"
 
     def test_deprecated_mechanisms_flagged(

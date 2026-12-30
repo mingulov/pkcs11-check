@@ -21,6 +21,7 @@ method.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Generator
 from types import SimpleNamespace
 from typing import Any
@@ -321,6 +322,8 @@ def test_find_many_objects_continues_past_one_missing_label(
     real bulk-labeled objects."""
     made = iter(range(1000, 1050))
     destroyed: list[int] = []
+    names = map("bulk-{:03d}".format, itertools.count())
+    monkeypatch.setattr(search, "new_object_label", lambda: next(names))
     monkeypatch.setattr(search, "gen_aes_key_or_xfail", lambda *_a, **_k: next(made))
     found_handles = [9000 + i for i in range(50)] + [9999]
     monkeypatch.setattr(search, "find_object_witnesses", lambda *_a, **_k: found_handles)
@@ -350,8 +353,8 @@ def test_find_many_objects_omission_on_a_real_bulk_object_disables_completeness_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """CRITICAL regression: the omission must land on one of the 50 REAL bulk objects
-    the completeness oracle (``assert f"bulk-{i:03d}" in found_labels`` for all 50)
-    actually checks -- not a decoy outside its domain. Historically this shape raised
+    the completeness oracle (the labels of all 50) actually checks -- not a decoy
+    outside its domain. Historically this shape raised
     a bare ``AssertionError`` (reason="unclassified", the reserved bucket) because the
     guard stopped the assignment while the aggregate oracle still consumed the
     degraded ``found_labels`` set. The omission must instead disable only the
@@ -359,6 +362,8 @@ def test_find_many_objects_omission_on_a_real_bulk_object_disables_completeness_
     must still be recorded."""
     made = iter(range(2000, 2050))
     destroyed: list[int] = []
+    names = map("bulk-{:03d}".format, itertools.count())
+    monkeypatch.setattr(search, "new_object_label", lambda: next(names))
     monkeypatch.setattr(search, "gen_aes_key_or_xfail", lambda *_a, **_k: next(made))
     # No decoy -- exactly the 50 real handles, one of which omits CKA_LABEL.
     found_handles = [9000 + i for i in range(50)]

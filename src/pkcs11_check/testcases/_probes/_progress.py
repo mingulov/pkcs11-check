@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 #: A probe of a request that can take more memory every second is ended early at this size.
@@ -21,8 +21,8 @@ EARLY_MEMORY_LIMIT_BYTES = 2 << 30
 _MIB = 1 << 20
 #: Up to here it does not matter if shared pages are counted more than once.
 _SHARED_BYTES = 256 << 20
-#: Fewer new pages than this in the whole time are no sign of work (stack, allocator).
-_FEW_PAGES = 16
+#: Less new memory than this in the last half of the time is no sign of work.
+_LITTLE_BYTES = 16 << 20
 
 
 @dataclass(frozen=True)
@@ -32,7 +32,8 @@ class Sample:
     at: float
     cpu_seconds: float
     memory_bytes: int
-    page_faults: int
+    #: So much of its memory the process has touched so far and still has.
+    reached_bytes: int
 
 
 def can_measure() -> bool:
@@ -64,6 +65,19 @@ def _memory_bytes(pid: int, status: dict[str, str]) -> int:
         return taken - shared
 
 
+def _reached_bytes(status: dict[str, str], page_faults: int) -> int:
+    """How much memory the process has read or written, as far as it still has it.
+
+    The tables of the kernel for it have eight bytes for each page. They grow also where a
+    module only reads zeros, which takes no memory. They shrink when memory is given back, so a
+    loop that takes and returns memory stays where it is. The number of page faults grows there
+    too, and it is used only where the kernel does not tell the size of the tables.
+    """
+    page = os.sysconf("SC_PAGE_SIZE")
+    tables = status.get("VmPTE")
+    return page_faults * page if tables is None else int(tables.split()[0]) * 1024 // 8 * page
+
+
 def take_sample(pid: int) -> Sample | None:
     """Measure the process, or ``None`` where this is not possible."""
     try:
@@ -76,7 +90,7 @@ def take_sample(pid: int) -> Sample | None:
             at=time.monotonic(),
             cpu_seconds=(int(stat[11]) + int(stat[12])) / os.sysconf("SC_CLK_TCK"),
             memory_bytes=_memory_bytes(pid, status),
-            page_faults=int(stat[7]) + int(stat[9]),
+            reached_bytes=_reached_bytes(status, page_faults=int(stat[7]) + int(stat[9])),
         )
     except (OSError, ValueError, IndexError, AttributeError):
         return None
@@ -93,12 +107,12 @@ class Progress:
     seconds: float
     cpu_seconds: float
     memory_bytes: int
-    page_faults: int
+    reached_bytes: int
 
     @property
     def is_advancing(self) -> bool:
-        """It got new memory pages. A loop that takes and returns memory does so too."""
-        return self.page_faults > _FEW_PAGES
+        """It went on to memory that it had not touched before, and keeps it."""
+        return self.reached_bytes >= _LITTLE_BYTES
 
     def __str__(self) -> str:
         used = (
@@ -107,8 +121,9 @@ class Progress:
         )
         if self.is_advancing:
             return (
-                f"{used} and went on to {self.page_faults} new memory pages (its memory changed by "
-                f"{self.memory_bytes / _MIB:+.0f} MiB), {NEW_MEMORY_NOTE}"
+                f"{used} and went on to {self.reached_bytes / _MIB:.0f} MiB that it had not "
+                f"touched before (its memory changed by {self.memory_bytes / _MIB:+.0f} MiB), "
+                f"{NEW_MEMORY_NOTE}"
             )
         if self.cpu_seconds >= self.seconds / 4:
             return (
@@ -127,13 +142,19 @@ def progress(samples: Sequence[Sample]) -> Progress | None:
         return None
     last = samples[-1]
     middle = (samples[0].at + last.at) / 2
-    before = samples[0]
-    for sample in samples[:-1]:
-        if sample.at <= middle:
-            before = sample
+    before = [sample for sample in samples[:-1] if sample.at <= middle][-1]
+    then = (before.at + last.at) / 2
+    first = [sample for sample in samples if before.at <= sample.at <= then]
+    second = [sample for sample in samples if sample.at > then]
+
+    def kept(size: Callable[[Sample], int]) -> int:
+        """The least of each half: a loop may just have taken what it gives back."""
+        return min(map(size, second)) - min(map(size, first))
+
     return Progress(
         seconds=last.at - before.at,
         cpu_seconds=last.cpu_seconds - before.cpu_seconds,
         memory_bytes=last.memory_bytes - before.memory_bytes,
-        page_faults=last.page_faults - before.page_faults,
+        # New memory may also be between pages that were in use, and needs no new table then.
+        reached_bytes=max(kept(lambda one: one.reached_bytes), kept(lambda one: one.memory_bytes)),
     )
