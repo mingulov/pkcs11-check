@@ -33,9 +33,8 @@ def _local_notes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _require_note(owner: str, tag: str, version: str = "v2") -> str:
-    notes = compliance.get_notes()
-    assert len(notes) == 1
-    entry = notes[0]
+    # A token without mechanisms gets a second note, about that.
+    [entry] = [each for each in compliance.get_notes() if each.test_id != "no mechanism"]
     assert entry.test_id == owner
     assert entry.reference == f"pkcs11-check:{tag}-{version}"
     assert entry.level == compliance.ComplianceLevel.EXTENDED
@@ -48,7 +47,7 @@ _THREE = [CKM_SHA512, CKM_RSA_PKCS_KEY_PAIR_GEN, CKM_RSA_PKCS]
 @pytest.mark.parametrize(
     ("inventory", "expected"),
     [
-        ([], "fail fail skip skip skip"),
+        ([], "pass pass skip skip skip"),
         (_THREE, "pass pass skip pass skip"),
         ([CKM_AES_CBC], "pass pass pass skip pass"),
         ([CKM_AES_GCM], "pass pass pass skip skip"),
