@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from types import MethodType, SimpleNamespace
 from typing import Any
 
@@ -112,6 +113,8 @@ def test_another_error_stays_a_failure(monkeypatch: pytest.MonkeyPatch, test: An
 def test_a_missing_object_still_fails(
     monkeypatch: pytest.MonkeyPatch, test: Any, hidden: str
 ) -> None:
+    names = map("bulk-{:03d}".format, itertools.count())
+    monkeypatch.setattr(test_search, "new_object_label", lambda: next(names))
     token = _Token(20, hidden=hidden)
     with pytest.raises(AssertionError):
         test(_use(monkeypatch, token))

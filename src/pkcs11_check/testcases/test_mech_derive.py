@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import ctypes
 import os
-import uuid
 from collections.abc import Sized
 from typing import Any, Literal, NamedTuple, NoReturn
 
@@ -118,6 +117,7 @@ from pkcs11_check.testcases._exact_search import (
 )
 from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._key_pairs import gen_ec_keypair, gen_nist_keypair
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     IMPORT_STORAGE_SHAPE_REJECTS,
@@ -1659,7 +1659,7 @@ class TestDerivedECPublicSearch:
         if not rs.has_mechanism("PUB_KEY_FROM_PRIV_KEY"):
             pytest.skip("CKM_PUB_KEY_FROM_PRIV_KEY not supported")
 
-        search_label = f"pkcs11-check-qc6a-ec-{uuid.uuid4().hex[:8]}"
+        search_label = new_object_label()
         pub_a, priv_a = 0, 0
         derived_pub: int = 0
         try:
@@ -1770,7 +1770,7 @@ class TestDerivedECPublicSearch:
         if not rs.has_mechanism("PUB_KEY_FROM_PRIV_KEY"):
             pytest.skip("CKM_PUB_KEY_FROM_PRIV_KEY not supported")
 
-        search_label = f"pkcs11-check-qc6a-ec-sep-{uuid.uuid4().hex[:8]}"
+        search_label = new_object_label()
         pub_a, priv_a = 0, 0
         derived_pub: int = 0
         try:

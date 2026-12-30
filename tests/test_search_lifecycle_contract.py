@@ -33,6 +33,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check._plugin_report_attach import _apply_recorded_outcome
 from pkcs11_check.classification import get_records
+from pkcs11_check.core.leftovers import LABEL_PREFIX
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
@@ -1858,7 +1859,7 @@ def test_derived_ec_exact_search_template_is_scoped(
     assert get_records() == []
     attrs = raw.init_calls[0]["attrs"]
     label = attrs.pop(int(CKA_LABEL))
-    assert isinstance(label, str) and label.startswith("pkcs11-check-qc6a-ec-")
+    assert isinstance(label, str) and label.startswith(LABEL_PREFIX)
     assert captured["derive_kwargs"]["attrs"][CKA_LABEL] == label
     assert attrs == {
         int(CKA_CLASS): int(CKO_PUBLIC_KEY),

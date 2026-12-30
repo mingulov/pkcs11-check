@@ -44,10 +44,38 @@ def _is_text(node: ast.expr, local: dict[str, ast.expr]) -> bool:
     )
 
 
+def marked_functions(tree: ast.Module) -> set[ast.FunctionDef]:
+    """The functions with the mark ``key_is_a_means``, on themselves, their class or the file.
+
+    Such a test may get each of its keys as an object of the token.
+    """
+
+    def has_mark(nodes: list[ast.expr]) -> bool:
+        return any("mark.key_is_a_means" in ast.unparse(each) for each in nodes)
+
+    def names(node: ast.stmt) -> list[ast.expr]:
+        return node.targets if isinstance(node, ast.Assign) else []
+
+    whole = [
+        each.value
+        for each in tree.body
+        if isinstance(each, ast.Assign) and "pytestmark" in map(_name, names(each))
+    ]
+    scopes: list[ast.AST] = [tree] if has_mark(whole) else []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef | ast.FunctionDef) and has_mark(node.decorator_list):
+            scopes.append(node)
+    return {
+        inner for scope in scopes for inner in ast.walk(scope) if isinstance(inner, ast.FunctionDef)
+    }
+
+
 def _own_labels(source: str) -> list[int]:
     """The lines with a token object whose label the test wrote itself."""
     lines = set()
-    for scope in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    marked = marked_functions(tree)
+    for scope in ast.walk(tree):
         if not isinstance(scope, ast.FunctionDef):
             continue
         assigned = [each for each in ast.walk(scope) if isinstance(each, ast.Assign)]
@@ -58,10 +86,10 @@ def _own_labels(source: str) -> list[int]:
         for node in ast.walk(scope):
             found = _attributes(node)
             token = found.get("CKA_TOKEN")
-            if token is None or "CKA_LABEL" not in found:
+            if "CKA_LABEL" not in found:
                 continue
-            of_session = isinstance(token, ast.Constant) and token.value is False
-            if not of_session and _is_text(found["CKA_LABEL"], local):
+            of_session = token is None or (isinstance(token, ast.Constant) and token.value is False)
+            if (scope in marked or not of_session) and _is_text(found["CKA_LABEL"], local):
                 lines.add(found["CKA_LABEL"].lineno)
     return sorted(lines)
 
@@ -89,6 +117,27 @@ def test_no_token_object_has_a_label_of_its_own_making() -> None:
 )
 def test_the_rule_sees_what_it_is_about(body: str, found: bool) -> None:
     assert bool(_own_labels(f"def test():\n    {body}\n")) is found
+
+
+_MARK = "@pytest.mark.key_is_a_means\n"
+_BODY = "def test(self):\n    make({CKA_LABEL: 'fixed'})\n"
+_IN_A_CLASS = "class Test:\n    " + _BODY.replace("\n    ", "\n        ")
+
+
+@pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        (_BODY, False),
+        (_MARK + _BODY, True),
+        (_IN_A_CLASS, False),
+        (_MARK + _IN_A_CLASS, True),
+        ("pytestmark = pytest.mark.key_is_a_means\n" + _BODY, True),
+        ("pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]\n" + _IN_A_CLASS, True),
+        (_MARK + _BODY.replace("'fixed'", "new_object_label()"), False),
+    ],
+)
+def test_a_key_that_is_a_means_can_get_onto_the_token(source: str, found: bool) -> None:
+    assert bool(_own_labels(source)) is found
 
 
 def test_all_labels_have_the_prefix_that_cleanup_looks_for() -> None:

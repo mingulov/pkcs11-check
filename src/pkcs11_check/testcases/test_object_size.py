@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_INFORMATION_SENSITIVE,
 )
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases._well_formed import skip_missing_function
@@ -149,7 +150,7 @@ class TestObjectSize:
                 rs.sh,
                 {
                     CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: f"size-{length}",
+                    CKA_LABEL: new_object_label(),
                     CKA_VALUE: b"x" * length,
                     CKA_TOKEN: False,
                 },
