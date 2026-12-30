@@ -168,7 +168,11 @@ def test_a_fault_is_a_finding_of_its_own(
 def test_an_answer_that_may_have_a_reason_is_none(
     name: str, code: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert _ask(name, code, monkeypatch) == []
+    """No token and no session has a reason to refuse its own data with a code without a reason."""
+    function = _ASKS[name][1]
+    for_all = function in ("C_GetTokenInfo", "C_GetSessionInfo")
+    wanted = [("fail", function)] if for_all and code != CKR_MECHANISM_INVALID else []
+    assert _ask(name, code, monkeypatch) == wanted
 
 
 class _Key:
