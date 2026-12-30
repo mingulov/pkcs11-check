@@ -935,7 +935,11 @@ class _Call:
             self.add_parameter(plan.parameter, plan.has_mechanism)
         self.check_overlap()
         if self.written:
-            self.same = [each for each in self.same if not each.is_in(self.written)]
+            kept = [each for each in self.same if not each.is_in(self.written)]
+            if any(not isinstance(each.what, _Behind) for each in self.same if each not in kept):
+                is_unknown = any(stop - start >= LARGEST for start, stop in self.written)
+                self.leave_out("unknown memory" if is_unknown else "overlap", ("inputs",))
+            self.same = kept
 
     def check_overlap(self) -> None:
         """No copy if anything else in the call leads to the same memory."""

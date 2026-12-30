@@ -82,13 +82,27 @@ def test_a_call_without_a_fault() -> None:
     assert call.findings == call.late == ()
 
 
+def _input_and_bare_output(*, input_first: bool) -> tuple[Any, Any, Any]:
+    """An input, and an output of which the call has only the address. The first is lower."""
+    memory = sorted((_bytes(bytes(32)) for _ in range(40)), key=ctypes.addressof)
+    data, out = (memory[0], memory[-1]) if input_first else (memory[-1], memory[0])
+    assert abs(ctypes.addressof(data) - ctypes.addressof(out)) < red_zones.LARGEST
+    return data, ctypes.cast(ctypes.addressof(out), ctypes.POINTER(ctypes.c_ubyte)), memory
+
+
+def test_an_input_behind_an_output_of_unknown_size_is_left_out() -> None:
+    """The module may have been allowed to write there, so nobody can say that it must not."""
+    data, address, _kept = _input_and_bare_output(input_first=False)
+    call = _one(_digests(), data=data, out=address)
+    assert call.checks["inputs"] == Check("left out", ("unknown memory",))
+
+
 def test_two_calls_with_the_same_answer_are_told_apart() -> None:
     """The first was looked at. The second gave an address that only the caller knows."""
     raw = _digests()
-    known = (ctypes.c_ubyte * 32)()
-    address = ctypes.cast(ctypes.addressof(known), ctypes.POINTER(ctypes.c_ubyte))
+    data, address, _kept = _input_and_bare_output(input_first=True)
     with call_checks.observe() as seen:
-        answers = [_digest(raw), _digest(raw, out=address)]
+        answers = [_digest(raw), _digest(raw, data=data, out=address)]
     first, second = seen.calls
     assert answers == [first.rv, second.rv] == [OK, OK]
     assert (first.number, second.number) == (1, 2)
