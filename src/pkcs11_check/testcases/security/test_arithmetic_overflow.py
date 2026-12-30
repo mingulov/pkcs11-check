@@ -228,8 +228,21 @@ def _judge_answer(
     context: str,
     steps: Sequence[tuple[str, str]] = (),
     may_accept: bool = False,
+    true_list: bool = False,
 ) -> None:
-    """Judge how ``function`` answered an impossible size that it could look at safely."""
+    """Judge how ``function`` answered an impossible size that it could look at safely.
+
+    ``true_list``: a template that really has all its attributes. A module may read and copy each
+    of them, so the end of the probe for its use of memory says nothing against the module.
+    """
+    if true_list and took_the_memory(result.stderr):
+        note(
+            f"{context}: the module worked on the list, which really has that many attributes, "
+            "until the probe was ended for its use of memory",
+            ComplianceLevel.EXTENDED,
+            test_id="true template list",
+        )
+        return
     assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
     judge_bad_argument(
         result.stdout, function, expected, context=context, steps=steps, may_accept=may_accept
@@ -641,6 +654,7 @@ class TestTemplateCountOverflow:
             context=context,
             # The empty value matches no object: a search like any other.
             may_accept=op == "C_FindObjectsInit",
+            true_list=True,
         )
 
 
@@ -697,15 +711,6 @@ class TestTemplateCountOverflowValidHandles:
             )
             return
         reads = op == "C_GetAttributeValue"
-        if reads and took_the_memory(result.stderr):
-            # Each attribute gets a length or a value, so our own template needs all that memory.
-            note(
-                f"{context}: the module filled one attribute after the other, as it has to, until "
-                "the probe was ended for its use of memory",
-                ComplianceLevel.EXTENDED,
-                test_id="TestTemplateCountOverflowValidHandles",
-            )
-            return
         _judge_answer(
             result,
             op,
@@ -713,6 +718,7 @@ class TestTemplateCountOverflowValidHandles:
             context=context,
             # An attribute without a buffer asks for the length.
             may_accept=reads,
+            true_list=True,
         )
         value = printed_number(result.stdout, "class_of_the_object")
         accepted = printed_number(result.stdout, "rv") == CKR_OK
@@ -777,7 +783,7 @@ class TestDeriveTemplateCountOverflowValidBase:
                 "test_derive_key_template_count_overflow_with_valid_base_key",
             )
             return
-        _judge_answer(result, "C_DeriveKey", _TEMPLATE_RVS, context=context)
+        _judge_answer(result, "C_DeriveKey", _TEMPLATE_RVS, context=context, true_list=True)
 
 
 # ---------------------------------------------------------------------------
@@ -847,6 +853,7 @@ class TestKemTemplateCountOverflow:
             context=context,
             # The probe passes no ciphertext buffer, so the call asks for the length.
             may_accept=op == "C_EncapsulateKey",
+            true_list=True,
         )
 
 
@@ -1028,4 +1035,6 @@ class TestGenerateKeyPairCountOverflow:
                 test_id="TestGenerateKeyPairCountOverflow.test_generate_key_pair_count_overflow",
             )
             return
-        _judge_answer(result, "C_GenerateKeyPair", _TEMPLATE_RVS, context=context)
+        _judge_answer(
+            result, "C_GenerateKeyPair", _TEMPLATE_RVS, context=context, true_list=True
+        )
