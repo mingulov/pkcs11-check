@@ -13,6 +13,7 @@ import sys
 from typing import Any
 
 from pkcs11_check.raw.types_std import (
+    CK_ULONG,
     CKA_DECAPSULATE,
     CKA_ENCAPSULATE,
     CKA_KEY_TYPE,
@@ -87,11 +88,11 @@ class DraftKemToken(DraftToken):
         key = kem.new_key()
         value = key.public[:-1] if "short_public" in self.bugs else key.public
         common = {
-            int(CKA_KEY_TYPE): key_type.to_bytes(8, sys.byteorder),
+            int(CKA_KEY_TYPE): bytes(CK_ULONG(key_type)),
             int(CKA_PARAMETER_SET): public[int(CKA_PARAMETER_SET)],
         }
         if "names_another_set" in self.bugs:
-            common[int(CKA_PARAMETER_SET)] = (kem.number + 1).to_bytes(8, sys.byteorder)
+            common[int(CKA_PARAMETER_SET)] = bytes(CK_ULONG(kem.number + 1))
         kept = {"kem": kem, "host": key}
         self._store({**public, **common, **kept, int(CKA_VALUE): value}, out[0])
         private = dict(decode_template(tmpl2, count2)) | {int(CKA_SENSITIVE): _TRUE}

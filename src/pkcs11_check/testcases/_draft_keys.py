@@ -228,7 +228,9 @@ def check_named_set(rs: Any, kind: DraftSet, handle: int, what: str) -> None:
     given = read_attributes(rs.raw, rs.sh, handle, list(wanted))
     label = f"{kind.key_pair_mechanism}: {what} key of {kind.name}"
     for name, number in wanted.items():
-        value = attr_or_record(given, name, label=label, reason="not_operational")
+        value = attr_or_record(
+            given, name, label=label, reason="not_operational", inherit_mechanism=False
+        )
         if value is not MISSING_ATTRIBUTE and value != number:
             C.fail_as(
                 "wrong_result",

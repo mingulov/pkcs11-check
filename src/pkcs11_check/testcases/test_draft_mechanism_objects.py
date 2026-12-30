@@ -92,6 +92,7 @@ def _numbers(rs: Any, handle: int, attribute: CKA) -> list[int] | None:
             kind="metadata",
             label=f"length of {attribute}",
             operation="C_GetAttributeValue",
+            inherit_mechanism=False,
             summary=f"{attribute} has {len(value)} bytes, and a CK_ULONG has {size}",
         )
     parts = [value[at : at + size] for at in range(0, len(value), size)]

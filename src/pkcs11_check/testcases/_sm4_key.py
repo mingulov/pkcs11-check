@@ -67,7 +67,9 @@ def sm4_key(rs: Any, value: bytes | None = None) -> Iterator[int]:
     try:
         if value is not None:
             read = read_attributes(rs.raw, rs.sh, key, [CKA_KEY_TYPE])
-            key_type = attr_or_record(read, CKA_KEY_TYPE, label="CKA_KEY_TYPE of an SM4 key")
+            key_type = attr_or_record(
+                read, CKA_KEY_TYPE, label="CKA_KEY_TYPE of an SM4 key", inherit_mechanism=False
+            )
             if key_type is MISSING_ATTRIBUTE:
                 pytest.skip("The number of the key type of SM4 is not known")
             destroy_quietly(rs.raw, rs.sh, key)

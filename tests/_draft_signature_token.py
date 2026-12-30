@@ -19,6 +19,7 @@ from pkcs11_check.raw.draft33 import (
 )
 from pkcs11_check.raw.types_std import (
     CK_SIGN_ADDITIONAL_CONTEXT,
+    CK_ULONG,
     CKA_KEY_TYPE,
     CKA_PARAMETER_SET,
     CKA_SENSITIVE,
@@ -71,7 +72,7 @@ class DraftSignatureToken(DraftToken):
             return int(CKR_PARAMETER_SET_NOT_SUPPORTED)
         key = scheme.new_key()
         common: dict[Any, Any] = {
-            int(CKA_KEY_TYPE): int(CKK_COMP_SIG).to_bytes(8, sys.byteorder),
+            int(CKA_KEY_TYPE): bytes(CK_ULONG(CKK_COMP_SIG)),
             int(CKA_PARAMETER_SET): public[int(CKA_PARAMETER_SET)],
             "scheme": scheme,
         }
