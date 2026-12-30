@@ -610,7 +610,11 @@ def test_folders_are_left_out_in_each_form(text: str, rest: str) -> None:
     assert said(text).replace("\\", "") == rest
 
 
-@pytest.mark.parametrize("end", ["", " now", ", see a/b", ": no", "/", "/x.so", " example/x.so"])
+@pytest.mark.parametrize(
+    "end",
+    ["", " now", ", see a/b", ": no", "/", "/x.so", " example/x.so"]
+    + [r"\n", r"\x00", r" and a\b", r" and a\b/c", r"\n and a/b", "'", '" x/y'],
+)
 @pytest.mark.parametrize(
     "folder",
     ["/home/", "/Users/", "/var/home/", "/export/home/", "/mnt/home/", "/mnt/c/Users/"]
