@@ -51,6 +51,20 @@ mechanism = "CKM_CONCATENATE_BASE_AND_DATA"
 operation = "C_DeriveKey"
 
 [[case]]
+nodeid = 'testcases/test_object_search_patterns.py::TestSearchByUnusualValues::test_a_value_longer_than_any_finds_nothing[id]'
+note = "A search by a CKA_ID that is too long for the module leaves it out and returns other objects"
+reason = "wrong_result"
+kind = "metadata"
+operation = "C_FindObjects"
+
+[[case]]
+nodeid = 'testcases/test_object_search_patterns.py::TestSearchByUnusualValues::test_what_follows_a_zero_byte_counts[label]'
+note = "A search by CKA_LABEL ignores what follows a zero byte"
+reason = "wrong_result"
+kind = "metadata"
+operation = "C_FindObjects"
+
+[[case]]
 nodeid = 'testcases/x509/test_search.py::TestCertificateSearchExtended::test_search_by_attributes_extracted[pathological::nc-dos-1]'
 note = "C_FindObjects does not find a certificate by a CKA_SUBJECT of more than 8192 bytes"
 reason = "wrong_result"
