@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, cast
 
@@ -202,6 +203,111 @@ def test_github_release_rerun_verifies_and_heals_assets() -> None:
     # would swallow its failure.
     assert '.state == "uploaded"' in run_body
     assert 'is_draft="$(gh release view' in run_body
+
+
+_FAKE_GIT = """#!/bin/sh
+echo "git $*" >> calls
+if [ "$1" = ls-remote ]; then
+  case "$4" in
+    *"^{}") if [ -n "$PEELED" ]; then printf '%s\\trefs/tags/x\\n' "$PEELED"; fi ;;
+    *) if [ -n "$TAG" ]; then printf '%s\\trefs/tags/x\\n' "$TAG"; fi ;;
+  esac
+fi
+"""
+
+# Knows the release in the folder `served`; the file `draft` says that it is a draft.
+_FAKE_GH = """#!/bin/sh
+echo "gh $*" >> calls
+case "$2 $*" in
+  view*isDraft*) if [ -e draft ]; then echo true; else echo false; fi ;;
+  view*assets*) ls served ;;
+  view*) [ -d served ] ;;
+  download*) mkdir -p "$7"; cp "served/$5" "$7/" ;;
+  upload*) cp dist/* served/ ;;
+  edit*) rm draft ;;
+  create*) mkdir served; cp dist/* served/ ;;
+esac
+"""
+
+
+def _run_step(job: str, name: str, tool: str, folder: Path, **env: str) -> tuple[int, str, str]:
+    """The code, the output and the calls of a step of the workflow with a scripted ``tool``."""
+    step = next(s for s in _workflow()["jobs"][job]["steps"] if s.get("name") == name)
+    (folder / "bin").mkdir()
+    program = folder / "bin" / tool
+    program.write_text(_FAKE_GIT if tool == "git" else _FAKE_GH, encoding="utf-8", newline="\n")
+    program.chmod(0o755)
+    path = f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}"
+    ended = subprocess.run(
+        ["bash", "-e", "-c", str(step["run"])],
+        cwd=folder,
+        env=dict(os.environ, PATH=path, VERSION="9.9.9", GITHUB_SHA="abc", **env),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    calls = (folder / "calls").read_text(encoding="utf-8")
+    return ended.returncode, ended.stdout + ended.stderr, calls
+
+
+_NEEDS_BASH = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None, reason="the steps run on Linux"
+)
+
+
+@_NEEDS_BASH
+@pytest.mark.parametrize(
+    ("tag", "peeled", "code", "pushed"),
+    [
+        ("", "", 0, True),
+        ("abc", "", 0, False),
+        ("object", "abc", 0, False),
+        ("def", "", 1, False),
+        ("object", "def", 1, False),
+    ],
+    ids=["no tag", "here", "annotated here", "elsewhere", "annotated elsewhere"],
+)
+def test_a_tag_that_was_pushed_meanwhile_must_point_here(
+    tag: str, peeled: str, code: int, pushed: bool, tmp_path: Path
+) -> None:
+    """`verify` looked before the build. A tag that came later may be on another commit."""
+    ended, output, calls = _run_step(
+        "tag", "Create and push the annotated tag", "git", tmp_path, TAG=tag, PEELED=peeled
+    )
+    assert ended == code, output
+    assert ("git push" in calls) is pushed
+
+
+@_NEEDS_BASH
+@pytest.mark.parametrize(
+    ("served", "draft", "code"),
+    [
+        (None, False, 0),
+        ({"a.whl": "new", "SHA256SUMS": "sums"}, False, 0),
+        ({"a.whl": "new"}, True, 0),
+        ({"a.whl": "old", "SHA256SUMS": "old"}, True, 0),
+        ({"a.whl": "old", "SHA256SUMS": "sums"}, False, 1),
+    ],
+    ids=["no release", "complete", "draft without a file", "old draft", "old release"],
+)
+def test_a_release_gets_the_files_of_this_run(
+    served: dict[str, str] | None, draft: bool, code: int, tmp_path: Path
+) -> None:
+    """Files of another build under the right names are replaced in a draft, and never blessed."""
+    built = {"a.whl": "new", "SHA256SUMS": "sums"}
+    for folder, files in (("dist", built), ("served", served)):
+        for name, text in (files or {}).items():
+            (tmp_path / folder).mkdir(exist_ok=True)
+            (tmp_path / folder / name).write_text(text, encoding="utf-8")
+    if draft:
+        (tmp_path / "draft").touch()
+    ended, output, calls = _run_step("github-release", "Create the release", "gh", tmp_path)
+    assert ended == code, output
+    now = {p.name: p.read_text(encoding="utf-8") for p in (tmp_path / "served").iterdir()}
+    assert now == (served if code else built)
+    assert not (tmp_path / "draft").exists()
+    assert ("gh release upload" in calls) is (served is not None and now != served)
 
 
 _EXPECTED_SHA_STEP = "Require the rehearsed head SHA on production runs"
