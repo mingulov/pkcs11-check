@@ -43,10 +43,9 @@ behavior is documented in the README and the rest of `docs/`.
   Leave the default verdict and coverage untouched, and infer no
   service-request counts from test or session counts.
 
-- *PKCS#11 v3.3.* The suite follows the published v3.2. Identifiers from
-  drafts are not built in, except for the two ML-DSA mechanisms with an external
-  mu. For others, `--vendor-mechanism` accepts the number that a module uses (see
-  [configuration.md](configuration.md)). Support for v3.3 is considered once the
+- *PKCS#11 v3.3.* The draft is tested where a module offers a part of it, see
+  [interpreting-results.md](interpreting-results.md#draft-of-pkcs-11-33). A
+  difference from the draft alone is never a failure. That changes when the
   standard is published.
 
 - *A full provider round on Windows.* The Windows ABI is supported and CI runs

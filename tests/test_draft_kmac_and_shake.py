@@ -1,0 +1,207 @@
+"""KMAC and SHAKE of the PKCS #11 3.3 draft: how they are found, and what the tests say."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification
+from pkcs11_check.raw.draft33 import (
+    CKM_KMAC128,
+    CKM_KMAC256,
+    CKM_SHAKE_128,
+    CKM_SHAKE_256,
+    DRAFT_MECHANISMS,
+    USES,
+    other_use,
+)
+from pkcs11_check.raw.extensions import clear_extensions, register_extension
+from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
+from pkcs11_check.raw.types_std import CKF_DERIVE, CKF_HW, CKF_SIGN, CKF_VERIFY, CKM
+from pkcs11_check.testcases import test_extended_mechanisms, test_kmac, test_xof_digest
+from pkcs11_check.testcases._draft import draft_mechanism_or_skip
+from pkcs11_check.testcases._keccak import kmac, sponge
+from pkcs11_check.testcases._kmac_examples import EXAMPLES, KEY
+from tests._draft_token import DraftToken
+
+_XFAIL = pytest.xfail.Exception
+_FAIL = pytest.fail.Exception
+_SKIP = pytest.skip.Exception
+
+
+@pytest.fixture(autouse=True)
+def _clean() -> Any:
+    classification.clear()
+    yield
+    classification.clear()
+    clear_extensions("cli")
+
+
+# -- software ---------------------------------------------------------------
+@pytest.mark.parametrize("size", (0, 1, 135, 136, 137, 167, 168, 169, 500))
+def test_the_sponge_is_the_one_of_hashlib(size: int) -> None:
+    data = os.urandom(size)
+    assert sponge(136, data, 0x06, 32) == hashlib.sha3_256(data).digest()
+    assert sponge(168, data, 0x1F, 400) == hashlib.shake_128(data).digest(400)
+    assert sponge(136, data, 0x1F, 300) == hashlib.shake_256(data).digest(300)
+
+
+@pytest.mark.parametrize("example", EXAMPLES, ids=lambda example: str(example.number))
+def test_kmac_gives_the_examples_of_nist(example: Any) -> None:
+    for xof, text in ((False, example.kmac), (True, example.kmac_xof)):
+        expected = bytes.fromhex(text)
+        args = (example.strength, KEY, example.data, len(expected), example.custom)
+        assert kmac(*args, xof=xof) == expected
+
+
+# -- how a mechanism is found -------------------------------------------------
+def test_the_numbers_of_the_draft_are_free_in_the_standard() -> None:
+    """Two numbers of the draft are in the generated table already, with the same names."""
+    known = {number: MECHANISM_NAMES.get(number) for number in DRAFT_MECHANISMS}
+    assert {name for name in known.values() if name} == {
+        "CKM_ML_DSA_EXTERNAL_MU_GEN",
+        "CKM_ML_DSA_EXTERNAL_MU",
+    }
+    assert all(name in (None, DRAFT_MECHANISMS[number]) for number, name in known.items())
+
+
+def test_a_mechanism_is_found_by_its_number() -> None:
+    assert draft_mechanism_or_skip(DraftToken(), CKM_KMAC128, "KMAC_128") == 0x1E
+
+
+def test_a_missing_one_is_a_skip_that_names_the_number() -> None:
+    with pytest.raises(_SKIP, match=r"CKM_KMAC128 not supported \(0x1E in the draft"):
+        draft_mechanism_or_skip(DraftToken(offers=()), CKM_KMAC128)
+
+
+def test_another_use_of_the_number_is_a_skip_without_a_remark() -> None:
+    with pytest.raises(_SKIP, match=r"0x2F for another mechanism \(CKF_DERIVE\)"):
+        draft_mechanism_or_skip(DraftToken("other_use"), CKM_SHAKE_128)
+    assert classification.get_records() == []
+
+
+@pytest.mark.parametrize(
+    ("flags", "wanted"),
+    [
+        (0, None),
+        (CKF_HW | CKF_SIGN | CKF_VERIFY, None),
+        (0x80000000, None),
+        (CKF_SIGN | CKF_DERIVE, "CKF_DERIVE"),
+    ],
+)
+def test_only_flags_of_a_use_count(flags: int, wanted: str | None) -> None:
+    assert other_use(CKM_KMAC256, flags) == wanted
+    assert set(USES) >= {CKM_KMAC128, CKM_SHAKE_256}
+
+
+def test_a_use_that_is_not_announced_is_a_skip() -> None:
+    with pytest.raises(_SKIP, match="no CKF_SIGN"):
+        draft_mechanism_or_skip(DraftToken("no_sign"), CKM_KMAC128, use=CKF_SIGN)
+
+
+@pytest.mark.parametrize("name", ("KMAC128", "KMAC_128"))
+def test_a_number_of_the_user_comes_first(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    register_extension(namespace="cli", mechanisms={0x80001234: f"CKM_{name}"})
+    token = DraftToken()
+    assert draft_mechanism_or_skip(token, CKM_KMAC128, "KMAC_128") == 0x80001234
+    monkeypatch.setattr(token, "has_mechanism", lambda _name: False)
+    with pytest.raises(_SKIP, match=f"CKM_{name} not supported"):
+        draft_mechanism_or_skip(token, CKM_KMAC128, "KMAC_128")
+
+
+# -- a module that follows the draft ------------------------------------------
+_SHAKES = [(CKM_SHAKE_128, test_xof_digest._shake_128, 168)]
+_SHAKES.append((CKM_SHAKE_256, test_xof_digest._shake_256, 136))
+_XOF_TESTS = [name for name in vars(test_xof_digest) if name.startswith("test_")]
+_MAC = test_kmac.TestMac()
+_EXAMPLE = test_kmac.TestExamplesOfNist()
+_LONG = EXAMPLES[4]
+
+
+def _no_finding(run: Callable[..., None], *args: Any) -> None:
+    run(*args)
+    assert classification.get_records() == []
+
+
+@pytest.mark.parametrize("shake", _SHAKES, ids=("128", "256"))
+@pytest.mark.parametrize("name", _XOF_TESTS)
+@pytest.mark.parametrize("bug", ("", "indigestible"))
+def test_shake_of_a_good_module(name: str, shake: tuple[CKM, Any, int], bug: str) -> None:
+    _no_finding(getattr(test_xof_digest, name), DraftToken(bug), *shake)
+
+
+@pytest.mark.parametrize("strength", (128, 256))
+def test_kmac_of_a_good_module(strength: int) -> None:
+    for length in (16, 33, 256):
+        _no_finding(_MAC.test_every_length, DraftToken(), strength, length)
+    for key_type in (test_kmac.CKK_GENERIC_SECRET, test_kmac.CKK_KMAC):
+        _no_finding(_MAC.test_both_types_of_key, DraftToken(), strength, key_type, 16)
+    for change in ("mac", "data", "custom", "cut", "longer"):
+        _no_finding(_MAC.test_changed_mac, DraftToken(), strength, change)
+    _no_finding(_MAC.test_text_for_the_purpose, DraftToken(), strength, b"")
+    _no_finding(_MAC.test_data_in_parts, DraftToken(), strength)
+    _no_finding(_MAC.test_length_zero_is_no_mac, DraftToken(), strength)
+    _no_finding(_MAC.test_key_without_the_right_to_sign, DraftToken(), strength)
+    _no_finding(test_kmac.test_more_output_than_agreed, DraftToken(), strength)
+
+
+@pytest.mark.parametrize("example", EXAMPLES, ids=lambda example: str(example.number))
+def test_examples_with_a_good_module(example: Any) -> None:
+    _no_finding(_EXAMPLE.test_mac, DraftToken(), example)
+    for any_length in (True, False):
+        _no_finding(_EXAMPLE.test_output_in_parts, DraftToken(), example, any_length)
+
+
+def test_the_older_tests_with_a_good_module() -> None:
+    older = test_extended_mechanisms.TestKMAC()
+    _no_finding(older.test_kmac_128_sign_roundtrip, DraftToken())
+    _no_finding(older.test_kmac_256_short_output_roundtrip, DraftToken())
+    shake = test_extended_mechanisms.TestSHAKEDigest()
+    for case in test_extended_mechanisms._SHAKE_XOF_CASES:
+        _no_finding(shake.test_single_shot_matches_hashlib, DraftToken(), *case.values)
+        _no_finding(shake.test_multipart_matches_hashlib, DraftToken(), *case.values)
+
+
+# -- a module that does not ----------------------------------------------------
+_FIRST = _SHAKES[0]
+
+
+@pytest.mark.parametrize(
+    ("bug", "run", "args", "outcome", "text"),
+    [
+        # Wrong results are failures, also in a draft.
+        ("starts_again", "test_output_in_parts_goes_on_where_it_stopped", _FIRST, _FAIL, "known"),
+        ("wrong_key_value", "test_value_of_a_key_as_input", _FIRST, _FAIL, "known answer"),
+        ("cut_mac", _MAC.test_changed_mac, (128, "cut"), _FAIL, "accepted a KMAC"),
+        ("starts_again", _EXAMPLE.test_output_in_parts, (_LONG, True), _FAIL, "known answer"),
+        # An operation that the module says it has ended, and that goes on.
+        (
+            *("keeps_operation", "test_start_without_a_mechanism_ends_the_operation", _FIRST),
+            *(_FAIL, "known answer"),
+        ),
+        # Any other difference is an expected failure.
+        ("never_ends", "test_end_without_more_output", _FIRST, _XFAIL, "is accepted"),
+        ("second_start", "test_second_start", _FIRST, _XFAIL, "a second start is accepted"),
+        ("one_call_later", "test_one_call_after_a_part", _FIRST, _XFAIL, "is accepted"),
+        ("late_input_other_code", "test_input_after_output", _FIRST, _XFAIL, "ARGUMENTS_BAD"),
+        ("any_digest", "test_digest_of_a_fixed_length", _FIRST, _XFAIL, "is accepted"),
+        ("zero_length", _MAC.test_length_zero_is_no_mac, (256,), _XFAIL, "length 0 is accepted"),
+        (
+            *("no_rights", _MAC.test_key_without_the_right_to_sign, (128,)),
+            *(_XFAIL, "without CKA_SIGN in both places is accepted"),
+        ),
+        ("too_much", test_kmac.test_more_output_than_agreed, (128,), _XFAIL, "is accepted"),
+    ],
+)
+def test_a_difference_is_found(
+    bug: str, run: str | Callable[..., None], args: tuple[Any, ...], outcome: Any, text: str
+) -> None:
+    test = getattr(test_xof_digest, run) if isinstance(run, str) else run
+    with pytest.raises(outcome, match=text):
+        test(DraftToken(bug), *args)
+    record = classification.get_records()[-1]
+    assert record.mechanism in {str(name) for name in USES} | {"CKM_SHA256"}
