@@ -117,13 +117,13 @@ class _Atomic:
     def call(self, *args: Any) -> int:
         return int(getattr(self._rs.raw, self.function)(*self._first, *args))
 
-    def answer(self, *inputs: bytes, room: int = 4096) -> tuple[int, bytes, int]:
+    def answer(self, *inputs: bytes | None, room: int = 4096) -> tuple[int, bytes, int]:
         """The code, the bytes in a buffer of *room*, and the length that the module names."""
         out, length = (CK_BYTE * room)(), CK_ULONG(room)
         rv = self.call(*_given(inputs), out, byref(length))
         return rv, output_of(self.function, rv, out, length.value), length.value
 
-    def output(self, *inputs: bytes) -> bytes:
+    def output(self, *inputs: bytes | None) -> bytes:
         """Ask for the length, then for the output."""
         length = CK_ULONG(0)
         self.ok(self.call(*_given(inputs), None, byref(length)), "the length of the output")
@@ -179,9 +179,13 @@ def _no_trace(rv: int, code: Any, what: str, operation: str) -> None:
         )
 
 
-def _given(inputs: tuple[bytes, ...]) -> list[Any]:
-    """Each input with its length, and NULL for one without bytes."""
-    return [each for data in inputs for each in (to_ubyte_buf(data) if data else None, len(data))]
+def _given(inputs: tuple[bytes | None, ...]) -> list[Any]:
+    """Each input with its length, and NULL for one that the call does not have.
+
+    Empty data get an address: whether NULL stands for them is a question of its own.
+    """
+    pairs = ((None, 0) if data is None else (to_ubyte_buf(data), len(data)) for data in inputs)
+    return [each for pair in pairs for each in pair]
 
 
 _ATTRIBUTES = {
@@ -319,7 +323,7 @@ def test_encryption(p11_raw_session: Any) -> None:
     cipher = Cipher(algorithms.AES(_AES_KEY), modes.CBC(_IV)).encryptor()
     with _secret_key(rs, CKK_AES, _AES_KEY, encrypt=True) as key:
         encrypt = _Atomic(rs, "C_EncryptAtomic", mech_bytes(mechanism, _IV), mechanism, key)
-        output = encrypt.output(b"", plain)
+        output = encrypt.output(None, plain)
     encrypt.same(output, cipher.update(plain) + cipher.finalize(), "the ciphertext")
 
 
@@ -332,7 +336,7 @@ def test_decryption(p11_raw_session: Any) -> None:
     sealed = cipher.update(plain) + cipher.finalize()
     with _secret_key(rs, CKK_AES, _AES_KEY, decrypt=True) as key:
         decrypt = _Atomic(rs, "C_DecryptAtomic", mech_bytes(mechanism, _IV), mechanism, key)
-        output = decrypt.output(b"", sealed)
+        output = decrypt.output(None, sealed)
     decrypt.same(output, plain, "the plaintext")
 
 
@@ -463,7 +467,7 @@ def test_key_without_the_right(
         if use == "verify":
             rv = atomic.call(*_given((_DATA, hmac.digest(_MAC_KEY, _DATA, "sha256"))))
         else:
-            rv = atomic.answer(*((b"", bytes(32)) if is_cipher else (_DATA,)))[0]
+            rv = atomic.answer(*((None, bytes(32)) if is_cipher else (_DATA,)))[0]
     what = f"a key without {_ATTRIBUTES[use]}"
     atomic.refused(rv, (CKR_KEY_FUNCTION_NOT_PERMITTED,), what)
 
