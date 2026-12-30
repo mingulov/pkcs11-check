@@ -11,17 +11,26 @@ from pkcs11_check.report.sanitize import sanitize_line
 _MANY = 12
 _LONGEST = 300
 # Folders in front of a file name: they are of the machine where the tests ran, and can have the
-# name of a person. What stays is the name of the file.
+# name of a person. What stays is the name of the file. The order counts.
 _FOLDERS = (
+    # The folder of a person at the end, where its name would stay like the one of a file.
+    (re.compile(r"[\\/](?:home|Users)[\\/]+[^\\/:'\"<>|\s]+(?![^\\/:'\"<>|]*[\\/])", re.I), "/…"),
     # Windows: with a drive or with a server.
-    re.compile(r"(?:\b[A-Za-z]:|\\\\[^\\/:*?\"<>|\s]+)[\\/]+(?:[^\\/:*?\"'<>|]+[\\/]+)*"),
+    (
+        re.compile(r"(?:\b[A-Za-z]:|\\\\[^\\/:*?\"<>|\s]+)[\\/]+(?:[^\\/:*?\"'<>|]+[\\/]+)*"),
+        "",
+    ),
     # Below the folder of a person or of a disk. Only here a folder may have a space, or words
     # would be lost.
-    re.compile(r"(?<![\w/.-])(?:file://)?/(?:home|Users|media|mnt|Volumes)/(?:[^/:'\"<>|]+/)+"),
-    re.compile(r"(?<![\w/.-])(?:file://)?/(?:[\w.+@~-]+/){2,}(?=[\w.+-])"),
+    (
+        re.compile(
+            r"(?<![\w/.-])(?:file://)?(?:/[\w.+@~-]+)*/(?:home|Users|media|mnt|Volumes)/"
+            r"(?:[^/:'\"<>|]+/)+"
+        ),
+        "",
+    ),
+    (re.compile(r"(?<![\w/.-])(?:file://)?/(?:[\w.+@~-]+/){2,}(?=[\w.+-])"), ""),
 )
-# The folder of a person alone: its name is the one of the person.
-_HOME = re.compile(r"/(?:home|Users)/[\w.+@~-]+(?![\w/.+@~-])")
 #: What a shell takes as it is between two single quotes, and Markdown between two backticks.
 _QUOTED = re.compile(r"[ -&(-_a-{}~]{1,250}")
 
@@ -40,10 +49,10 @@ def plain(text: object) -> str:
 
 def said(text: object) -> str:
     """The words of a finding, without folders and without long values."""
-    line = sanitize_line(str(text))
-    for folders in _FOLDERS:
-        line = folders.sub("", line)
-    return plain(_HOME.sub("…", line))
+    line = sanitize_line(str(text))[: 4 * _LONGEST]
+    for folders, instead in _FOLDERS:
+        line = folders.sub(instead, line)
+    return plain(line)
 
 
 def code(text: object) -> str:

@@ -587,7 +587,7 @@ def test_a_command_is_only_there_when_it_can_be_pasted(tmp_path: Path, name: str
         ("see file:///home/anna/x.so", "see x.so"),
         ("see file:///srv/build/x.so", "see x.so"),
         ("no folder /Users/anna/", "no folder"),
-        ("no folder /home/anna, stop", "no folder …, stop"),
+        ("no folder /home/anna, stop", "no folder /… stop"),
         (r"no C:\Users\Anna Example\x.dll here", "no x.dll here"),
         ("no C:/Users/anna/x.dll here", "no x.dll here"),
         (r"no \\server\share\x.dll here", "no x.dll here"),
@@ -598,6 +598,17 @@ def test_a_command_is_only_there_when_it_can_be_pasted(tmp_path: Path, name: str
 )
 def test_folders_are_left_out_in_each_form(text: str, rest: str) -> None:
     assert said(text).replace("\\", "") == rest
+
+
+@pytest.mark.parametrize("end", ["", " now", ", see a/b", ": no", "/", "/x.so", " example/x.so"])
+@pytest.mark.parametrize(
+    "folder",
+    ["/home/", "/Users/", "/var/home/", "/export/home/", "/mnt/home/", "/mnt/c/Users/"]
+    + ["C:/Users/", "C:\\Users\\", "c:\\users\\", "file:///home/", r"\\server\home\\"[:-1]],
+)
+def test_the_name_of_a_person_is_never_there(folder: str, end: str) -> None:
+    assert "anna" not in said(f"cannot open {folder}anna{end}")
+    assert "anna" not in said(f"path={folder}anna{end}")
 
 
 def test_no_folder_of_the_person_who_ran_it(tmp_path: Path) -> None:
