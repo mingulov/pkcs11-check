@@ -19,6 +19,7 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     read_attributes,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_ID,
@@ -31,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
+    CKR_ATTRIBUTE_VALUE_INVALID,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse
@@ -42,6 +44,10 @@ from pkcs11_check.testcases._search_match import (
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypair_or_xfail
 
 pytestmark = pytest.mark.keymgmt
+
+
+# Longer than what modules keep for an ID or a label: 64, 128, 255, 256 or 1024 bytes.
+_LONG_VALUES = (65, 129, 257, 1025)
 
 
 def _unique_id() -> bytes:
@@ -111,6 +117,60 @@ class TestSearchByID:
 
         with wanted_and_other(rs, make) as keys:
             check_selects(rs, CKA_START_DATE, *dates, keys, within={CKA_LABEL: label})
+
+
+_ID_AND_LABEL = pytest.mark.parametrize("attribute", [CKA_ID, CKA_LABEL], ids=["id", "label"])
+
+
+class TestSearchByUnusualValues:
+    """Values that a module may not be able to keep, or may take for the end of a text."""
+
+    @_ID_AND_LABEL
+    def test_a_value_longer_than_any_finds_nothing(
+        self, p11_raw_session: Any, attribute: int
+    ) -> None:
+        """A search for a value that is too long for the module must not give other objects.
+
+        A module that leaves such a value out of the comparison returns every object. It may
+        say CKR_ATTRIBUTE_VALUE_INVALID instead, because no object can have this value.
+        """
+        rs = p11_raw_session
+        value = _unique_id().hex().encode()
+        key = gen_aes_key_or_xfail(
+            rs, 128, attrs={attribute: value}, purpose="search for a value that is too long"
+        )
+        try:
+            for length in _LONG_VALUES:
+                try:
+                    check_search(rs, attribute, value.ljust(length, b"x"), leaves_out=(key,))
+                except CkrAssertionError as exc:
+                    if exc.rv != CKR_ATTRIBUTE_VALUE_INVALID:
+                        raise
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+    @_ID_AND_LABEL
+    def test_what_follows_a_zero_byte_counts(self, p11_raw_session: Any, attribute: int) -> None:
+        """Two values that differ only after a zero byte are two values.
+
+        CKA_ID is any array of bytes, and CKA_LABEL a text with a length, not with an end.
+        """
+        rs = p11_raw_session
+        start = _unique_id().hex().encode() + b"\0"
+        values = (start + b"one", start + b"two")
+
+        def make(index: int) -> int:
+            return gen_aes_key_or_xfail(
+                rs,
+                128,
+                attrs={attribute: values[index]},
+                purpose="search for a value with a zero byte",
+            )
+
+        with wanted_and_other(rs, make) as keys:
+            check_selects(rs, attribute, *values, keys)
+            made = [key for key in keys if key is not None]
+            check_search(rs, attribute, start[:-1], leaves_out=made)
 
 
 class TestKeypairIDLinkage:

@@ -771,6 +771,7 @@ class TestFinalizeLiveThreads:
         )
 
 
+@pytest.mark.smoke
 class TestUnloadAfterFinalize:
     """The module leaves the memory after C_Finalize. One thread has used it."""
 
