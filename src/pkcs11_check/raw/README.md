@@ -290,6 +290,47 @@ expect_rv(rv, CKR_OK)
 
 `expect_rv()` is opt-in. It is not part of the dispatch core.
 
+## Memory Checks of One Call
+
+The return value does not say whether the memory of the caller was looked at. A program that
+decides after each call can ask for that:
+
+```python
+from pkcs11_check.raw import call_checks, red_zones
+
+red_zones.watch_memory()  # also looks for reads, and for output that was not written
+with call_checks.observe() as seen:
+    rv = raw.C_Digest(session, data, len(data), out, byref(length))
+[call] = seen.calls
+is_good = rv == CKR_OK and call.checks["written"].state == "done" and not call.findings
+```
+
+| Check | What it looks for |
+| --- | --- |
+| `outputs` | a write in front of a buffer of the caller, or behind it |
+| `inputs` | a change of what the module only has to read |
+| `written` | output that the module reports and did not write |
+| `neighbours` | a read or write in the page next to the data (Linux, if the kernel can tell it) |
+
+| State | Meaning |
+| --- | --- |
+| `done` | all of the call was looked at |
+| `partly` | some of it was not, see `reasons` |
+| `left out` | none of it was, see `reasons` |
+| `nothing` | the call has nothing for this check |
+| `off` | not switched on, or this system cannot do it |
+| `unknown` | the call did not come back, or it was no call of a module |
+
+- `call.findings` are about this call. `call.late` are about an earlier one: the module used memory
+  that it had to leave alone since then.
+- `call.number` counts the calls from 1. `call.record()` is all of it for JSON, without values,
+  addresses or handles.
+- `observe(most=1000)` keeps the first calls. `seen.not_kept` counts the others.
+- Only calls through `RawPKCS11` in the same thread are seen, and none of a probe process.
+- A late use that is found only after the last call is in no observation.
+  `red_zones.take_findings()` gives it, and still gives each finding of the test once.
+- A worker that ends in a call leaves no observation. Take that as `unknown`.
+
 ## Vendor Extensions
 
 Vendor-specific symbols and helpers belong in `extensions.py`, not in the generated standard layer.

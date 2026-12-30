@@ -53,7 +53,8 @@ from zlib import crc32
 
 from pkcs11_check.core import process_log
 
-from . import forbidden_pages, metadata_std, operations, types_std
+from . import call_checks, forbidden_pages, metadata_std, operations, types_std
+from .call_checks import CallChecks, Name
 from .draft33 import DRAFT_MECHANISMS
 from .forbidden_pages import Hit, Lent, Region
 from .nonce_units import sends_bytes
@@ -797,23 +798,49 @@ def _template_parts(array: Any) -> Iterator[Any]:
 def call(name: str, function: Any, args: tuple[Any, ...], mechanism: int | None) -> int:
     """Call ``function`` of the module, and note what it wrote where it must not."""
     _state.was_called = True
-    plan = _PLANS.get(name)
+    plan, note = _PLANS.get(name), call_checks.begin(name)
     # Something else than a function of a library is a stand-in of a unit test.
     if plan is None or not isinstance(function, _Function) or len(args) != plan.size:
-        return int(process_log.call(name, function, args))
+        if note is not None and not isinstance(function, _Function):
+            note.is_unknown("no function of a library")
+        elif note is not None and plan is not None:
+            note.left_out("another number of arguments")
+        rv = int(process_log.call(name, function, args))
+        if note is not None:
+            note.rv = rv
+        return rv
     is_plain = mechanism in _PLAIN_MECHANISMS or not plan.has_mechanism
     is_plain = is_plain or args[plan.parameter or 0] is None
     if name in operations.STARTS and not is_plain:
         _state.unusual.add((_number(args[0]), name))
     if why := plan.why_not or ("" if is_plain else "mechanism") or _why_not(name, args):
-        _state.left_out[name, why] += 1
+        _leave_out(name, why, note)
         rv = int(process_log.run(name, function, args, mechanism))
     else:
-        rv = _call(name, function, args, mechanism, plan)
+        rv = _call(name, function, args, mechanism, plan, note)
+    if note is not None:
+        _note_what_is_off(note)
+        note.rv = rv
     if rv == _OK and name in _CHANGES_A_SESSION:
         _follow(name, args, is_plain)
     process_log.follow(name, args, rv)
     return rv
+
+
+def _leave_out(
+    name: str, why: str, note: CallChecks | None, checks: tuple[Name, ...] = call_checks.NAMES
+) -> None:
+    """Count what is not looked at, and tell it to a program that observes this call."""
+    _state.left_out[name, why] += 1
+    if note is not None:
+        note.left_out(why, checks)
+
+
+def _note_what_is_off(note: CallChecks) -> None:
+    if not _state.fills_outputs:
+        note.is_off("written")
+    if not _state.watches_pages:
+        note.is_off("neighbours")
 
 
 _CHANGES_A_SESSION = operations.STARTS | {"C_OpenSession", "C_SetOperationState"}
@@ -851,6 +878,10 @@ def _follow(name: str, args: tuple[Any, ...], is_plain: bool) -> None:
         _state.unusual.discard((_number(args[0]), name))
 
 
+_OF_AN_OUTPUT: tuple[Name, ...] = ("outputs", "written")
+_OF_AN_INPUT: tuple[Name, ...] = ("inputs", "neighbours")
+
+
 class _Call:
     """What is looked at in one call."""
 
@@ -861,14 +892,16 @@ class _Call:
         "groups",
         "moved",
         "name",
+        "note",
         "places",
         "same",
         "written",
     )
 
-    def __init__(self, name: str, args: tuple[Any, ...]) -> None:
+    def __init__(self, name: str, args: tuple[Any, ...], note: CallChecks | None = None) -> None:
         self.name = name
         self.args = args
+        self.note = note
         self.copies: list[_Copy] = []
         #: The arguments that then point to a copy.
         self.moved: dict[int, _Copy] = {}
@@ -881,8 +914,8 @@ class _Call:
         #: From where to where the module may write without a copy.
         self.written: list[_Range] = []
 
-    def leave_out(self, why: str) -> None:
-        _state.left_out[self.name, why] += 1
+    def leave_out(self, why: str, checks: tuple[Name, ...] = call_checks.NAMES) -> None:
+        _leave_out(self.name, why, self.note, checks)
 
     def look_at(self, plan: _Plan) -> None:
         """Find out what each argument is. Raises `_NotPlainError` if that is not certain."""
@@ -923,9 +956,16 @@ class _Call:
         self.add_place(copy.address, declared, is_copy=True)
         return copy
 
-    def leave(self, argument: Any, size: int, found: tuple[Any, int, int] | None) -> int:
+    def leave(
+        self,
+        argument: Any,
+        size: int,
+        found: tuple[Any, int, int] | None,
+        checks: tuple[Name, ...],
+    ) -> int:
         """The module gets this argument as it is: it is not known, or the test lies about it."""
-        self.leave_out("unknown memory" if found is None else "declared more than there is")
+        why = "unknown memory" if found is None else "declared more than there is"
+        self.leave_out(why, checks)
         if not (address := _address(argument)):
             raise _NotPlainError("unknown address")
         room = LARGEST if found is None else _owner(found[0])[1] - address
@@ -938,7 +978,7 @@ class _Call:
             return
         found = _memory(argument)
         if found is None or sizeof(found[0]) - found[2] < one.size:
-            address = self.leave(argument, one.size, found)
+            address = self.leave(argument, one.size, found, _OF_AN_OUTPUT)
             self.written.append((address, address + one.size))
         else:
             self.moved[one.place] = self.copy(one.place, found, one.size)
@@ -961,9 +1001,9 @@ class _Call:
                 copy.reported = _Reported(there, 0, item)
             return
         if found is None or declared > room:
-            address = self.leave(argument, declared, found)
+            address = self.leave(argument, declared, found, _OF_AN_OUTPUT)
         else:
-            self.leave_out("large")
+            self.leave_out("large", _OF_AN_OUTPUT)
             address = found[1] + found[2]
             self.add_place(address, declared)
             if declared < room:
@@ -987,7 +1027,7 @@ class _Call:
         elif size is None:
             size = room
         if found is None or size > room:
-            self.leave(argument, size, found)
+            self.leave(argument, size, found, _OF_AN_INPUT)
             return
         self.add_place(found[1] + found[2], size)
         self.same.append(_Same(place, found[0], found[2], size))
@@ -1072,9 +1112,14 @@ def _leads_into(data: bytes, start: int, end: int) -> bool:
 
 
 def _call(
-    name: str, function: Any, args: tuple[Any, ...], mechanism: int | None, plan: _Plan
+    name: str,
+    function: Any,
+    args: tuple[Any, ...],
+    mechanism: int | None,
+    plan: _Plan,
+    note: CallChecks | None,
 ) -> int:
-    this = _Call(name, args)
+    this = _Call(name, args, note)
     try:
         this.look_at(plan)
     except _NotPlainError as error:
@@ -1085,6 +1130,11 @@ def _call(
     if _state.fills_outputs:
         for copy in this.copies:
             copy.filled = _fill(name, copy)
+            if note is not None and copy.reported is not None and not copy.filled:
+                is_short = copy.declared < _JUDGED
+                note.left_out(
+                    _TOO_SHORT if is_short else "the output of a decryption", ("written",)
+                )
     arena = _lay_out(this.copies) if this.copies else None
     if arena is not None:
         for place, copy in this.moved.items():
@@ -1093,6 +1143,13 @@ def _call(
             given[this.attributes.place] = this.attributes.point_to_copies(arena)
     rv = int(process_log.run(name, function, given, mechanism))
     found: list[_Found] = []
+    if note is not None:
+        if arena is not None:
+            note.did("outputs")
+        if this.same or (inputs is not None and inputs.placed):
+            note.did("inputs")
+        if rv == _PENDING:
+            note.left_out("CKR_PENDING")
     _compare(this.same, found)
     if inputs is not None:
         inputs.judge(found)
@@ -1110,7 +1167,7 @@ def _call(
         if inputs is not None:
             _look_at_pages(name, inputs, rv, found)
     if found:
-        _note(name, args, mechanism, found, rv)
+        _note(name, args, mechanism, found, rv, note)
     return rv
 
 
@@ -1125,7 +1182,7 @@ def _take_back(this: _Call, arena: _Arena, rv: int, found: list[_Found]) -> None
         copy.give_back(copy.declared, copy.size, now)
     for copy, now in contents:
         if copy.filled:
-            _give_back_output(arena, copy, now, rv, found)
+            _give_back_output(arena, copy, now, rv, found, this.note)
         elif this.attributes is None or copy is not this.attributes.template:
             copy.give_back(0, copy.declared, now)
     if this.attributes is not None:
@@ -1173,7 +1230,7 @@ class _Attributes:
                 if _is_own(buffer):
                     break
             else:
-                this.leave_out("unknown memory")
+                this.leave_out("unknown memory", _OF_AN_OUTPUT)
                 this.add_place(address, min(size, LARGEST))
                 continue
             offset = address - addressof(buffer)
@@ -1184,7 +1241,8 @@ class _Attributes:
                 self.values.append((i, value))
             else:
                 is_lie = size > sizeof(buffer) - offset
-                this.leave_out("declared more than there is" if is_lie else "large")
+                why = "declared more than there is" if is_lie else "large"
+                this.leave_out(why, _OF_AN_OUTPUT)
                 this.add_place(address, min(size, _owner(buffer)[1] - address))
         return self
 
@@ -1374,10 +1432,13 @@ class _Inputs:
     missing.
     """
 
-    __slots__ = ("lent", "mechanism", "name", "placed", "pools", "regions", "side", "turn")
+    __slots__ = ("lent", "mechanism", "name", "note", "placed", "pools", "regions", "side", "turn")
 
-    def __init__(self, name: str, mechanism: int | None, lent: Lent) -> None:
+    def __init__(
+        self, name: str, mechanism: int | None, lent: Lent, note: CallChecks | None = None
+    ) -> None:
         self.name = name
+        self.note = note
         self.mechanism = mechanism
         self.lent = lent
         self.pools = lent.pools
@@ -1397,10 +1458,14 @@ class _Inputs:
             for each in this.same
             if isinstance(each.what, int) and (this.name, each.what) not in _USED_LATER
         ]
+        if this.note is not None and any(
+            (this.name, each.what) in _USED_LATER for each in this.same
+        ):
+            this.note.left_out("the module may use it after the call", ("neighbours",))
         if not tops:
             return None
         try:
-            self = cls(this.name, mechanism, forbidden_pages.take())
+            self = cls(this.name, mechanism, forbidden_pages.take(), this.note)
         except OSError as error:
             _stop_watching(error)
             return None
@@ -1426,7 +1491,7 @@ class _Inputs:
         return self
 
     def leave_out(self, why: str) -> None:
-        _state.left_out[self.name, why] += 1
+        _leave_out(self.name, why, self.note, ("neighbours",))
 
     def place(
         self,
@@ -1632,9 +1697,11 @@ def _look_at_pages(name: str, inputs: _Inputs, rv: int, found: list[_Found]) -> 
         _stop_watching(error)
         return  # what is in it now, nobody knows
     forbidden_pages.put_back(inputs.lent)
+    if inputs.note is not None and inputs.regions:
+        inputs.note.did("neighbours")
     for hit in hits:
         if hit.where == "after the call":
-            _add_late_use(hit, name, rv)
+            _add_late_use(hit, name, rv, inputs.note)
             continue
         if _is_only_zeros(hit):
             continue
@@ -1657,7 +1724,7 @@ def _stop_watching(error: OSError) -> None:
         _state.remark = text
 
 
-def _add_late_use(hit: Hit, name: str | None, rv: int) -> None:
+def _add_late_use(hit: Hit, name: str | None, rv: int, note: CallChecks | None = None) -> None:
     """The memory of an earlier call was used, which the application may have freed since then.
 
     ``name`` is the function that has just returned. A look costs time, so there is none after a
@@ -1678,7 +1745,7 @@ def _add_late_use(hit: Hit, name: str | None, rv: int) -> None:
     )
     if tag.test != _state.tests:
         text += ". The first call was in an earlier test"
-    _add_finding(Finding(tag.function, used, how, where, text, rv))
+    _add_finding(Finding(tag.function, used, how, where, text, rv), note)
 
 
 # -- output that the module does not write -------------------------------------------------
@@ -1695,6 +1762,7 @@ _RANDOM = (
 _NO_OUTPUT, _NOT_WRITTEN = re.compile(rb"\0{8,}"), re.compile(rb"\0{3,}")
 #: Less output than this could be equal to the pattern by accident.
 _JUDGED = 4
+_TOO_SHORT = "too short to judge"
 #: And of longer output so much in a row.
 _IN_A_ROW = 8
 
@@ -1715,7 +1783,12 @@ def _fill(name: str, copy: _Copy) -> bytes:
 
 
 def _give_back_output(
-    arena: _Arena, copy: _Copy, now: bytes | memoryview, rv: int, found: list[_Found]
+    arena: _Arena,
+    copy: _Copy,
+    now: bytes | memoryview,
+    rv: int,
+    found: list[_Found],
+    note: CallChecks | None,
 ) -> None:
     """Give back what the module has written, and note if that is less than it says."""
     assert copy.reported is not None
@@ -1724,6 +1797,13 @@ def _give_back_output(
     if source is not None:
         start = source.start + offset
         size = int.from_bytes(arena.view[start : start + ULONG], byteorder) * item
+    if note is not None and rv == _OK:
+        if size > declared:
+            note.left_out("reported more than there is", ("written",))
+        elif 0 < size < _JUDGED:
+            note.left_out(_TOO_SHORT, ("written",))
+        elif size:
+            note.did("written")
     if size > declared or (rv != _OK and not isinstance(copy.what, _Value)):
         size = 0
     changed = _difference(now[:declared], copy.filled)
@@ -1888,7 +1968,12 @@ def _describe(found: _Found, where: str, is_pin: bool) -> str:
 
 
 def _note(
-    name: str, args: tuple[Any, ...], mechanism: int | None, found: list[_Found], rv: int
+    name: str,
+    args: tuple[Any, ...],
+    mechanism: int | None,
+    found: list[_Found],
+    rv: int,
+    note: CallChecks | None,
 ) -> None:
     from .api import ckm_name
 
@@ -1906,11 +1991,14 @@ def _note(
             how = "read"
         is_pin = (name, each.what) in _PINS
         text = f"{name}{f' ({used})' if used else ''} {_describe(each, where, is_pin)}"
-        _add_finding(Finding(name, used, how, where, f"{text}; it returned {ckr_name(rv)}", rv))
+        text += f"; it returned {ckr_name(rv)}"
+        _add_finding(Finding(name, used, how, where, text, rv), note)
 
 
-def _add_finding(finding: Finding) -> None:
-    """Note it, once for each function, mechanism and place in a test."""
+def _add_finding(finding: Finding, note: CallChecks | None = None) -> None:
+    """Note it, once for each function, mechanism and place in a test. ``note``: for each call."""
+    if note is not None:
+        note.found(finding)
     key = finding[:4]
     if key in _state.seen:
         return
