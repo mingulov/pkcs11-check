@@ -13,8 +13,10 @@ import pytest
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import resolve_slot_id
+from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED
 from pkcs11_check.testcases._interface_version import check_interface_version
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._slot_mechanisms import note_no_mechanism
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 
@@ -62,12 +64,15 @@ class TestSlotDiscovery:
         assert len(token_slots) <= len(all_slots)
 
     def test_slot_mechanisms_queryable(self, p11_module: Any) -> None:
-        """Each slot's mechanism list is queryable."""
+        """Each slot's mechanism list is queryable. It may be empty."""
         slots = p11_module.get_slots(token_present=True)
         for slot in slots:
             mechs = slot.get_mechanisms()
-            assert isinstance(mechs, (list, set, frozenset))
-            assert len(mechs) > 0
+            if not mechs:
+                assert CKR_FUNCTION_NOT_SUPPORTED not in slot.inspect_mechanisms().ckrs, (
+                    "the module has no C_GetMechanismList, so nobody can know its mechanisms"
+                )
+                note_no_mechanism(slot.slot_id)
 
 
 class TestEndOfTheProcess:

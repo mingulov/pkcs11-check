@@ -69,7 +69,12 @@ class TestVendorMechanismEnumeration:
     """Enumerate and report all vendor mechanisms (CKM_VENDOR_DEFINED range)."""
 
     def test_vendor_mechanisms_have_valid_info(self, p11_raw_session: Any) -> None:
-        """Every vendor mechanism should return valid mechanism info."""
+        """The info of every vendor mechanism can be read, and the module fills it.
+
+        "For some mechanisms, the ulMinKeySize and ulMaxKeySize fields have meaningless values"
+        (PKCS#11 v3.2, CK_MECHANISM_INFO). For these only the vendor knows, so sizes that make no
+        sense are only told.
+        """
         rs = p11_raw_session
         mechs = get_mechanism_list(rs.raw, rs.slot_id)
         vendor_mechs = [m for m in mechs if m >= CKM_VENDOR_DEFINED]
@@ -79,10 +84,13 @@ class TestVendorMechanismEnumeration:
 
         for mech in vendor_mechs:
             info = get_mechanism_info(rs.raw, rs.slot_id, mech, require_written=True)
-            assert info["min_key_size"] >= 0
-            # Only its vendor knows whether the mechanism has key sizes. Maximum 0 says no.
-            assert info["max_key_size"] == 0 or info["max_key_size"] >= info["min_key_size"]
-            assert info["flags"] >= 0
+            if 0 < info["max_key_size"] < info["min_key_size"]:
+                compliance.note(
+                    f"vendor mechanism {mech:#x}: the largest key size {info['max_key_size']} is "
+                    f"below the smallest one, {info['min_key_size']}",
+                    compliance.ComplianceLevel.EXTENDED,
+                    test_id="key sizes of a vendor mechanism",
+                )
 
     def test_vendor_mechanism_flags_report(self, p11_raw_session: Any) -> None:
         """Log all vendor mechanisms with their flags for human review."""

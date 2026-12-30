@@ -608,7 +608,7 @@ class TestSessionFlags:
         test_sh = open_in_place(rs, flags, opener=_open_writer)
         try:
             is_rw = bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION)
-            assert is_rw is True
+            assert is_rw is True, "C_GetSessionInfo calls a read-write session read-only"
         finally:
             close_session_quietly(rs.raw, test_sh)
 
@@ -619,7 +619,7 @@ class TestSessionFlags:
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
         try:
             is_rw = bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION)
-            assert is_rw is False
+            assert is_rw is False, "C_GetSessionInfo calls a read-only session read-write"
         finally:
             close_session_quietly(rs.raw, test_sh)
 
@@ -631,9 +631,11 @@ class TestSessionFlags:
             with further_or_own_session(
                 rs, held=2, opener=_open_writer, closer=close_session_quietly
             ) as rw_sh:
-                assert bool(get_session_info(rs.raw, rw_sh)["flags"] & CKF_RW_SESSION) is True
+                is_rw = bool(get_session_info(rs.raw, rw_sh)["flags"] & CKF_RW_SESSION)
+                assert is_rw is True, "C_GetSessionInfo calls a read-write session read-only"
 
-                assert bool(get_session_info(rs.raw, ro_sh)["flags"] & CKF_RW_SESSION) is False
+                is_rw = bool(get_session_info(rs.raw, ro_sh)["flags"] & CKF_RW_SESSION)
+                assert is_rw is False, "C_GetSessionInfo calls a read-only session read-write"
         finally:
             close_session_quietly(rs.raw, ro_sh)
 
@@ -642,7 +644,8 @@ class TestSessionFlags:
         rs = p11_raw_session
         with several_writers(rs, 3, opener=_open_writer, closer=close_session_quietly) as sessions:
             for sh in sessions:
-                assert bool(get_session_info(rs.raw, sh)["flags"] & CKF_RW_SESSION) is True
+                is_rw = bool(get_session_info(rs.raw, sh)["flags"] & CKF_RW_SESSION)
+                assert is_rw is True, "C_GetSessionInfo calls a read-write session read-only"
 
 
 # ---------------------------------------------------------------------------
@@ -1602,7 +1605,9 @@ class TestSessionCloseEffects:
                     # s2 should still work. Witness liveness on s2 itself, not via
                     # C_GenerateRandom: a token may honestly have no RNG.
                     info = get_session_info(rs.raw, s2)
-                    assert info["slot_id"] == rs.slot_id
+                    assert info["slot_id"] == rs.slot_id, (
+                        "C_GetSessionInfo names another slot than the one of the session"
+                    )
                 finally:
                     _logout_safe(rs.raw, s2)
         finally:
@@ -2012,7 +2017,11 @@ class TestSessionContextManager:
         rs = p11_raw_session
         flags = usual_flags(rs.slot_id)
         test_sh = open_in_place(rs, flags, opener=raw_open_session)
-        assert (get_session_info(rs.raw, test_sh)["flags"] ^ flags) & CKF_RW_SESSION == 0
+        reported = get_session_info(rs.raw, test_sh)["flags"]
+        assert (reported ^ flags) & CKF_RW_SESSION == 0, (
+            f"a session was opened with the flags {flags:#x}, and C_GetSessionInfo says "
+            f"{reported:#x}"
+        )
         close_session_quietly(rs.raw, test_sh)
 
         # Session should be closed - operations should fail

@@ -54,7 +54,7 @@ class TestObjectSearch:
         try:
             tmpl = template(attr_bytes(CKA_LABEL, b"search-label"))
             found = find_objects(rs.raw, rs.sh, tmpl)
-            assert len(found) >= 1
+            assert len(found) >= 1, "a search by label does not find the key that has it"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -105,7 +105,9 @@ class TestObjectSearch:
         try:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY))
             found = find_objects(rs.raw, rs.sh, tmpl)
-            assert len(found) >= 1
+            assert len(found) >= 1, (
+                "a search for secret keys finds none, although one was just made"
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -125,7 +127,9 @@ class TestObjectSearch:
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
             )
             found = find_objects(rs.raw, rs.sh, tmpl)
-            assert len(found) >= 1
+            assert len(found) >= 1, (
+                "a search by class, label and key type does not find the key that has them"
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -134,7 +138,7 @@ class TestObjectSearch:
         rs = p11_raw_session
         tmpl = template(attr_bytes(CKA_LABEL, b"this-label-does-not-exist-12345"))
         found = find_objects(rs.raw, rs.sh, tmpl)
-        assert len(found) == 0
+        assert len(found) == 0, "a search finds objects that do not have the wanted label"
 
     def test_find_all_objects(self, p11_raw_session: Any) -> None:
         """Empty template returns all visible objects."""
@@ -147,7 +151,9 @@ class TestObjectSearch:
         )
         try:
             found = find_objects(rs.raw, rs.sh, None)
-            assert len(found) >= 1
+            assert len(found) >= 1, (
+                "a search for all objects finds none, although a key was just made"
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -248,7 +254,7 @@ class TestObjectSearch:
         destroy_object(rs.raw, rs.sh, key)
         tmpl = template(attr_bytes(CKA_LABEL, label.encode()))
         found = find_objects(rs.raw, rs.sh, tmpl)
-        assert len(found) == 0
+        assert len(found) == 0, "a search finds a key that was destroyed"
 
 
 class TestKeyPairSearch:
@@ -261,7 +267,9 @@ class TestKeyPairSearch:
         try:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_PUBLIC_KEY))
             found = find_objects(rs.raw, rs.sh, tmpl)
-            assert len(found) >= 1
+            assert len(found) >= 1, (
+                "a search for public keys finds none, although one was just made"
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -273,7 +281,9 @@ class TestKeyPairSearch:
         try:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_PRIVATE_KEY))
             found = find_objects(rs.raw, rs.sh, tmpl)
-            assert len(found) >= 1
+            assert len(found) >= 1, (
+                "a search for private keys finds none, although one was just made"
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)

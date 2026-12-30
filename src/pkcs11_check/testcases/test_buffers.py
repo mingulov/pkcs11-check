@@ -324,7 +324,7 @@ class TestKeyImportBufferSizes:
             )
             if value is MISSING_ATTRIBUTE:
                 return
-            assert value == bytes(16)
+            assert value == bytes(16), "the value of an imported AES-128 key comes back changed"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -348,7 +348,7 @@ class TestKeyImportBufferSizes:
             )
             if value is MISSING_ATTRIBUTE:
                 return
-            assert value == bytes(24)
+            assert value == bytes(24), "the value of an imported AES-192 key comes back changed"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -372,7 +372,7 @@ class TestKeyImportBufferSizes:
             )
             if value is MISSING_ATTRIBUTE:
                 return
-            assert value == bytes(32)
+            assert value == bytes(32), "the value of an imported AES-256 key comes back changed"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

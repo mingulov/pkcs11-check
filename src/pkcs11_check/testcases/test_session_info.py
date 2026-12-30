@@ -103,7 +103,7 @@ class TestSessionInfo:
             login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
         try:
             is_rw = bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION)
-            assert is_rw is True
+            assert is_rw is True, "C_GetSessionInfo calls a read-write session read-only"
         finally:
             close_session_quietly(rs.raw, test_sh)
 
@@ -117,7 +117,7 @@ class TestSessionInfo:
             login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
         try:
             is_rw = bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION)
-            assert is_rw is False
+            assert is_rw is False, "C_GetSessionInfo calls a read-only session read-write"
         finally:
             close_session_quietly(rs.raw, test_sh)
 
