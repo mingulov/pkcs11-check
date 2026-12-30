@@ -13,6 +13,9 @@ from pkcs11_check.raw.draft33 import DRAFT_MECHANISMS, VENDOR_DEFINED
 from pkcs11_check.report.page.run import Run, as_dict, as_list
 from pkcs11_check.report.page.text import code, joined, memory, names, plain, short
 
+#: Behind a version that only the build of the module told.
+BUILD_MARK = "(of the build)"
+
 _FLAGS = {
     part: {int(getattr(types_std, name)): name for name in _FLAG_NAMES[f"{part}_flags"]}
     for part in ("slot", "token")
@@ -183,7 +186,7 @@ def _crypto(run: Run) -> list[str]:
         return list(dict.fromkeys(texts))
     built = as_dict(run.provenance.get("crypto_backend"))
     text = joined_words(built.get(key) for key in ("name", "version"))
-    return [f"{text} (of the build)"] if text else []
+    return [f"{text} {BUILD_MARK}"] if text else []
 
 
 def joined_words(parts: Iterator[Any]) -> str:

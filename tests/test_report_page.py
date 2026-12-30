@@ -16,6 +16,7 @@ from pkcs11_check._plugin_report_attach import _MEMORY_VERDICTS, _record_red_zon
 from pkcs11_check.core.crash_codes import death_text
 from pkcs11_check.raw import red_zones
 from pkcs11_check.report.__main__ import main
+from pkcs11_check.report.page import changes
 from pkcs11_check.report.page.causes import causes
 from pkcs11_check.report.page.compose import page, short_page
 from pkcs11_check.report.page.crash import death_of, places_text
@@ -404,6 +405,53 @@ def test_a_test_that_did_not_run_before_is_only_new_when_it_fails(
     tmp_path: Path, old: Any, new: Any, totals: str
 ) -> None:
     assert totals in _page(*_pair(tmp_path, old, new))
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "way"),
+    [
+        ({"right": 2}, {"right": 2, "refused": 1}, 0),
+        ({"right": 2}, {"right": 1, "refused": 1}, -1),
+        ({"right": 2, "refused": 1}, {"right": 3}, 1),
+        ({"right": 2}, {"refused": 2}, -1),
+        ({"right": 2}, {"right": 2, "wrong": 1}, -1),
+    ],
+)
+def test_two_versions_of_this_tool_count_refusals_in_another_way(
+    old: Any, new: Any, way: int
+) -> None:
+    """A refusal that the older version did not ask for, or called an error, is not worse."""
+    assert (changes._direction(old, new, same_cases=False) or 0) == way
+
+
+@pytest.mark.parametrize(
+    ("loaded", "built", "same"),
+    [
+        ("OpenSSL 3.5.10", "openssl 3.5.10-1~deb13u1 (of the build)", True),
+        ("OpenSSL 3.5.1", "openssl 3.5.10-1~deb13u1 (of the build)", False),
+        ("OpenSSL 3.5", "openssl 3.5.10 (of the build)", False),
+        ("OpenSSL 4.1.1", "openssl 3.5.10 (of the build)", False),
+        ("OpenSSL 3.5.10", "OpenSSL 3.5.10", False),
+    ],
+)
+def test_a_library_of_the_build_can_be_the_one_that_was_loaded(
+    loaded: str, built: str, same: bool
+) -> None:
+    assert changes._is_same_library(loaded, built) is same
+    assert changes._is_same_library(built, loaded) is same
+
+
+def test_a_setting_that_the_older_version_did_not_record_is_no_change(tmp_path: Path) -> None:
+    now, before = _pair(tmp_path, OK, OK)
+    for folder, selection in (
+        (now, {"marker": "x", "watch_memory": True}),
+        (before, {"marker": "x"}),
+    ):
+        path = folder / "results.json"
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        saved.setdefault("run", {})["selection"] = selection
+        path.write_text(json.dumps(saved), encoding="utf-8")
+    assert "other tests were chosen" not in _page(now, before)
 
 
 def test_nothing_changed(tmp_path: Path) -> None:

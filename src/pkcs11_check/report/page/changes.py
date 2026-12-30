@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pkcs11_check.report.page.causes import causes
-from pkcs11_check.report.page.facts import Mechanism, Module, flag_text, size_text
+from pkcs11_check.report.page.facts import BUILD_MARK, Mechanism, Module, flag_text, size_text
 from pkcs11_check.report.page.measured import OPERATIONS
 from pkcs11_check.report.page.mechanisms import state_of
 from pkcs11_check.report.page.run import BAD, Case, Run, as_dict
@@ -87,6 +87,11 @@ def _direction(old: Mapping[str, Any], new: Mapping[str, Any], *, same_cases: bo
         return None
     if not same_cases:
         rank = _RANK[states[1]] - _RANK[states[0]]
+        if set(states) == {"partly", "right"}:
+            # One version counts a refusal that another one does not ask for, or calls an error.
+            # Then only what still works tells something about the module.
+            rank = int(new.get("right", 0)) - int(old.get("right", 0))
+            return (rank > 0) - (rank < 0)
         return (rank > 0) - (rank < 0) if rank else None
     wrong, right, refused = (
         int(new.get(key, 0)) - int(old.get(key, 0)) for key in ("wrong", "right", "refused")
@@ -154,10 +159,20 @@ def _choice_changes(now: Run, before: Run) -> list[Change]:
     ]
 
 
+def _is_same_library(one: str, other: str) -> bool:
+    """``openssl 3.5.10-1~deb13u1 (of the build)`` of an older run is OpenSSL 3.5.10."""
+    built = [text.lower() for text in (one, other) if text.endswith(BUILD_MARK)]
+    loaded = [text.lower() for text in (one, other) if not text.endswith(BUILD_MARK)]
+    if len(built) != 1 or not built[0].startswith(loaded[0]):
+        return False
+    rest = built[0][len(loaded[0]) :]
+    return not rest[:1].isdigit() and rest[:1] != "."
+
+
 def _around(now: Run, before: Run, new: Module, old: Module) -> list[str]:
     """What else differs, so that a change of the set-up does not look like one of the module."""
 
-    def chosen(run: Run) -> object:
+    def chosen(run: Run) -> dict[str, Any]:
         selection = as_dict(as_dict(run.results.get("run")).get("selection"))
         return {key: value for key, value in selection.items() if key != "slot_index"}
 
@@ -170,9 +185,11 @@ def _around(now: Run, before: Run, new: Module, old: Module) -> list[str]:
     found = [
         f"{what} {plain(was)} → {plain(is_now)}"
         for what, is_now, was in pairs
-        if is_now != was and is_now and was
+        if is_now != was and is_now and was and not _is_same_library(is_now, was)
     ]
-    if chosen(now) != chosen(before):
+    ours, theirs = chosen(now), chosen(before)
+    # An older version does not record every setting.
+    if any(ours[key] != theirs[key] for key in ours.keys() & theirs.keys()):
         found.append("other tests were chosen")
     return found
 
