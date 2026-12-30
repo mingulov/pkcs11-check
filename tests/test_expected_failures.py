@@ -270,7 +270,7 @@ def test_do_not_apply_an_exception_when_run_evidence_is_unverified(
         TEXT + CASE,
         TEXT + CASE.replace(ID, "src/pkcs11_check/" + ID),
         TEXT + 'reason = "wrong_result"',
-        TEXT.replace("not_operational", "crash"),
+        TEXT.replace("not_operational", "harness_error"),
         TEXT.replace("not_operational", "probe_incomplete"),
         TEXT.replace("not_operational", "unclassified"),
         TEXT.replace("not_operational", "harness_error"),
@@ -365,8 +365,8 @@ def test_a_field_that_never_has_a_pin_is_compared_exactly(tmp_path: Path, field:
     case = {"reason": "not_operational", "operation": "Sum", field: "not_operational"}
     row = _rows()[2]["user_properties"][0][1][0]
     row = {**row, **case}
-    assert gaps._matches(row, case, "xfailed")
-    assert not gaps._matches({**row, field: "<redacted>"}, case, "xfailed")
+    assert gaps._matches(row, case)
+    assert not gaps._matches({**row, field: "<redacted>"}, case)
 
 
 _OR = """[[case.or]]
@@ -407,7 +407,7 @@ def test_a_test_that_fails_in_one_of_two_ways_is_expected_in_both(tmp_path: Path
 @pytest.mark.parametrize(
     "text",
     [
-        _OR.replace("self_contradiction", "crash"),
+        _OR.replace("self_contradiction", "harness_error"),
         _OR.replace("[[case.or]]", "[case.or]"),
         _OR + f"nodeid = '{ID}'\n",
         _OR + 'note = "another"\n',
@@ -421,3 +421,134 @@ def test_a_test_that_fails_in_one_of_two_ways_is_expected_in_both(tmp_path: Path
 def test_another_way_to_fail_is_checked_like_the_first(tmp_path: Path, text: str) -> None:
     with pytest.raises(ValueError, match="expected failures: case 1"):
         _policy(tmp_path, TEXT + text)
+
+
+_AND = _OR.replace("case.or", "case.and")
+
+
+def _with(rows: list[dict[str, Any]], *others: tuple[str, str]) -> list[dict[str, Any]]:
+    """Add records of ``reason`` and ``kind`` to the call in ``rows``."""
+    ((_, records),) = rows[2]["user_properties"]
+    for reason, kind in others:
+        outcome, severity = classification.derive_verdict(reason, kind)
+        records.append(
+            {**records[0], "reason": reason, "kind": kind, "outcome": outcome, "severity": severity}
+        )
+    return rows
+
+
+_SECOND = ("self_contradiction", "lifecycle")
+
+
+def _decision(root: Path, rows: list[dict[str, Any]], text: str) -> str:
+    result = _review(root, rows, text=text, failed=1, xfailed=0)
+    decision: str = result["cases"][0]["decision"]
+    assert result["remaining"]["failed"] == int(decision != "expected")
+    return decision
+
+
+def test_all_findings_of_a_test_must_be_in_its_entry(tmp_path: Path) -> None:
+    both = _with(_rows("failed", reason="not_operational"), _SECOND)
+    ((_, records),) = both[2]["user_properties"]
+    assert [each["outcome"] for each in records] == ["xfail", "fail"]
+    assert _decision(tmp_path, both, TEXT + _AND) == "expected"
+    records.reverse()
+    assert _decision(tmp_path, both, TEXT + _AND) == "expected"
+    assert _decision(tmp_path, both, TEXT) == "changed"
+    assert _decision(tmp_path, both, TEXT + _OR) == "changed"
+    third = _with(copy.deepcopy(both), ("wrong_result", "crypto"))
+    assert _decision(tmp_path, third, TEXT + _AND) == "changed"
+    twice = _with(copy.deepcopy(both), _SECOND)
+    assert _decision(tmp_path, twice, TEXT + _AND) == "changed"
+    assert _decision(tmp_path, twice, TEXT + _AND + _AND) == "expected"
+    records.pop()
+    assert _decision(tmp_path, both, TEXT + _AND) == "changed"
+
+
+def test_a_permitted_refusal_beside_the_failure_is_no_finding(tmp_path: Path) -> None:
+    rows = _with(_rows("failed", reason="self_contradiction"), ("sanctioned_refusal", ""))
+    text = TEXT.replace("not_operational", "self_contradiction")
+    assert _decision(tmp_path, rows, text) == "expected"
+    ((_, records),) = rows[2]["user_properties"]
+    del records[0]
+    assert _decision(tmp_path, rows, text) == "changed"
+
+
+def test_another_way_to_fail_can_have_several_findings(tmp_path: Path) -> None:
+    way = '[[case.or]]\nreason = "wrong_result"\noperation = "Sum"\n'
+    text = TEXT + way + _OR.replace("case.or", "case.or.and")
+    rows = _with(_rows("failed", reason="wrong_result"), _SECOND)
+    assert _decision(tmp_path, rows, text) == "expected"
+    rows = _with(_rows("failed", reason="not_operational"), _SECOND)
+    assert _decision(tmp_path, rows, text) == "changed"
+
+
+def test_a_crash_that_a_probe_saw_can_be_listed(tmp_path: Path) -> None:
+    rows = _rows("failed", reason="crash")
+    assert _decision(tmp_path, rows, TEXT.replace("not_operational", "crash")) == "expected"
+    assert _decision(tmp_path, rows, TEXT) == "changed"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _AND.replace("self_contradiction", "harness_error"),
+        _AND.replace("[[case.and]]", "[case.and]"),
+        _AND + 'note = "another"\n',
+        _AND + _OR.replace("case.or", "case.and.or"),
+        _AND + _OR.replace("case.or", "case.and.and"),
+        "and = []\n",
+        "[[case.and]]\n",
+    ],
+)
+def test_a_further_finding_is_checked_like_the_first(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValueError, match="expected failures: case 1"):
+        _policy(tmp_path, TEXT + text)
+
+
+def _unit(target: str) -> dict[str, Any]:
+    """What the runner writes before it starts the process for ``target``."""
+    return {"$report_type": "IsolatedUnitReport", "target": target, "attempt": 0}
+
+
+def _process(target: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows of one process. The runner names the target again after the start."""
+    return [_unit(target), rows[0], _unit(target), *rows[1:]]
+
+
+def _run_with_a_crash(*, at_the_end: bool) -> list[dict[str, Any]]:
+    """The run of the listed test and of another test, whose process crashed in its call."""
+    listed, crashed = (
+        _process("testcases/test_sum.py", _rows()),
+        _process("testcases/test_other.py", _rows("passed", RAW + "other")[:2]),
+    )
+    return [*listed, *crashed] if at_the_end else [*crashed, *listed]
+
+
+@pytest.mark.parametrize("at_the_end", [True, False])
+@pytest.mark.parametrize("counted", ["crashed", "timeout"])
+def test_the_crash_of_another_test_does_not_stop_the_review(
+    tmp_path: Path, at_the_end: bool, counted: str
+) -> None:
+    rows = _run_with_a_crash(at_the_end=at_the_end)
+    result = _review(tmp_path, rows, xfailed=1, total=2, **{counted: 1})
+    assert (result["status"], result["cases"][0]["decision"]) == ("reviewed", "expected")
+
+
+@pytest.mark.parametrize("at_the_end", [True, False])
+def test_an_open_session_that_no_crash_explains_stops_the_review(
+    tmp_path: Path, at_the_end: bool
+) -> None:
+    rows = _run_with_a_crash(at_the_end=at_the_end)
+    assert _review(tmp_path, rows, xfailed=1, passed=1, total=2)["status"] == "unverified"
+    one_more = [*_process("testcases/test_third.py", [{"$report_type": "SessionStart"}]), *rows]
+    counts = {"xfailed": 1, "crashed": 1, "total": 2}
+    assert _review(tmp_path, one_more, **counts)["status"] == "unverified"
+    without_the_runner = [row for row in rows if row["$report_type"] != "IsolatedUnitReport"]
+    assert _review(tmp_path, without_the_runner, **counts)["status"] == "unverified"
+
+
+def test_a_listed_test_whose_process_crashed_is_not_expected(tmp_path: Path) -> None:
+    rows = _process("testcases/test_sum.py", _rows()[:3])
+    result = _review(tmp_path, rows, xfailed=0, crashed=1, total=1)
+    assert (result["status"], result["cases"][0]["decision"]) == ("reviewed", "ambiguous")

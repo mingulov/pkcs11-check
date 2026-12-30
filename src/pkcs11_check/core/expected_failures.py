@@ -26,8 +26,9 @@ from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 from pkcs11_check.core.shard_plan import _strict_parse_json
 from pkcs11_check.core.vector_partition import vector_id
 
-# Explicit opt-in vocabulary: adding a new reason must not make crashes,
-# unclassified failures or incomplete observations into reviewable gaps.
+# Explicit opt-in vocabulary: adding a new reason must not make unclassified failures or
+# incomplete observations into reviewable gaps. "crash" is the crash of a probe process, which
+# the test saw. A test process that crashed leaves no complete record, so nothing matches it.
 _REASONS = frozenset(
     {
         "not_operational",
@@ -37,6 +38,7 @@ _REASONS = frozenset(
         "self_contradiction",
         "wrong_result",
         "accepted_invalid",
+        "crash",
     }
 )
 _TEXT = ("kind", "mechanism", "operation", "actual_ckr", "source", "vector_id")
@@ -75,12 +77,30 @@ def _signature(row: dict[str, Any], label: str) -> None:
 
 def _ways(case: dict[str, Any]) -> list[dict[str, Any]]:
     """The failures of an entry. A test of a race can fail in another way from run to run."""
-    return [{key: case[key] for key in _FIELDS if key in case}, *case.get("or", [])]
+    first = {key: case[key] for key in (*_FIELDS, "and") if key in case}
+    return [first, *case.get("or", [])]
+
+
+def _tables(row: dict[str, Any], name: str, allowed: tuple[str, ...], label: str) -> list[Any]:
+    """The ``[[...]]`` tables ``name`` of ``row``, each the description of one finding."""
+    if name not in row:
+        return []
+    tables = row[name]
+    if (
+        not isinstance(tables, list)
+        or not tables
+        or not all(isinstance(each, dict) and set(each) <= set(allowed) for each in tables)
+    ):
+        where = f"[[case.{name}]]"
+        raise ValueError(f"{label}: expected {where} tables with the fields of a failure")
+    for each in tables:
+        _signature(each, f"{label}, {name}")
+    return tables
 
 
 def _entry(row: Any, number: int) -> str:
     label = f"expected failures: case {number}"
-    if not isinstance(row, dict) or set(row) - {"nodeid", "note", "or", *_FIELDS}:
+    if not isinstance(row, dict) or set(row) - {"nodeid", "note", "or", "and", *_FIELDS}:
         raise ValueError(f"{label}: expected a case table with known keys")
     if not _text(row.get("nodeid")) or not _text(row.get("note")):
         raise ValueError(f"{label}: provide a full nodeid and a nonempty note")
@@ -89,19 +109,12 @@ def _entry(row: Any, number: int) -> str:
     if not head.endswith(".py") or not name.strip() or node.strip() != node:
         raise ValueError(f"{label}: expected a full .py::test nodeid")
     _signature(row, label)
-    if "or" in row:
-        others = row["or"]
-        if (
-            not isinstance(others, list)
-            or not others
-            or not all(isinstance(other, dict) and set(other) <= set(_FIELDS) for other in others)
-        ):
-            raise ValueError(f"{label}: expected [[case.or]] tables with the fields of a failure")
-        for other in others:
-            _signature(other, f"{label}, or")
-        ways = _ways(row)
-        if any(way in ways[:at] for at, way in enumerate(ways)):
-            raise ValueError(f"{label}: the same failure is there twice")
+    _tables(row, "and", _FIELDS, label)
+    for other in _tables(row, "or", (*_FIELDS, "and"), label):
+        _tables(other, "and", _FIELDS, f"{label}, or")
+    ways = _ways(row)
+    if any(way in ways[:at] for at, way in enumerate(ways)):
+        raise ValueError(f"{label}: the same failure is there twice")
     return node
 
 
@@ -186,7 +199,34 @@ def _same(recorded: Any, expected: Any) -> bool:
     return bool(recorded == expected)
 
 
-def _matches(row: Any, case: dict[str, Any], observed: str) -> bool:
+def _findings(classes: list[Any]) -> list[Any]:
+    """The records that are findings. A permitted refusal is none (`sanctioned_refusal`)."""
+    return [row for row in classes if not isinstance(row, dict) or row.get("outcome") != "pass"]
+
+
+def _is_the_way(findings: list[Any], way: dict[str, Any], observed: str) -> bool:
+    """Whether a test with ``findings`` failed in this ``way``: with all of them and no other."""
+    wanted = [way, *way.get("and", [])]
+    verdicts = {derive_verdict(each["reason"], each.get("kind"))[0] for each in wanted}
+    if len(findings) != len(wanted) or observed != ("failed" if "fail" in verdicts else "xfailed"):
+        return False
+    for row in findings:
+        fits = next((at for at, each in enumerate(wanted) if _matches(row, each)), None)
+        if fits is None:
+            return False
+        del wanted[fits]
+    return True
+
+
+def _in_words(row: Any) -> str:
+    """The reason and what else tells one finding from another, for the text about a change."""
+    if not isinstance(row, dict):
+        return "a damaged record"
+    parts = (row.get(key) for key in ("reason", "kind", "operation", "mechanism", "actual_ckr"))
+    return " ".join(part for part in parts if isinstance(part, str) and part)
+
+
+def _matches(row: Any, case: dict[str, Any]) -> bool:
     verdict, severity = derive_verdict(case["reason"], case.get("kind"))
     return (
         isinstance(row, dict)
@@ -194,7 +234,6 @@ def _matches(row: Any, case: dict[str, Any], observed: str) -> bool:
         and row["schema"] == 1
         and row.get("outcome") == verdict
         and row.get("severity") == severity
-        and observed == ("failed" if verdict == "fail" else "xfailed")
         and all(
             _same(row.get(key), case.get(key))
             if key in FREE_TEXTS
@@ -213,6 +252,7 @@ class _Case:
     ambiguous: bool = False
     observed: str | None = None
     decision: str = "not_observed"
+    found: tuple[str, ...] = ()
 
     def observe(self, epoch: int, row: dict[str, Any], case: dict[str, Any]) -> None:
         scope = (epoch, row["nodeid"])
@@ -249,10 +289,11 @@ class _Case:
             self.decision = "skipped"
         elif mapped == "passed" and not classes:
             self.decision = "now_passing" if _positive_evidence(row) else "ambiguous"
-        elif len(classes) == 1 and any(_matches(classes[0], way, mapped) for way in _ways(case)):
+        elif any(_is_the_way(_findings(classes), way, mapped) for way in _ways(case)):
             self.decision = "expected"
         else:
             self.decision = "changed"
+            self.found = tuple(map(_in_words, _findings(classes)))
 
     def result(self) -> str:
         if self.ambiguous or self.step not in (0, 3):
@@ -292,6 +333,8 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
     sessions = SessionCompletionTracker()
     epoch = 0
     launch = True
+    by_the_runner = False
+    previous: Any = None
     with report.open("rb") as stream:
         for line in stream:
             digest.update(line)
@@ -305,8 +348,12 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
             if not isinstance(row, dict):
                 sessions.invalidate()
                 continue
-            sessions.observe(row)
             kind = row.get("$report_type")
+            if kind == "SessionStart" and previous == "IsolatedUnitReport" and launch:
+                sessions.process_is_over()  # the runner starts the next one only then
+            previous = kind
+            by_the_runner |= kind == "IsolatedUnitReport"
+            sessions.observe(row)
             if lifecycle_failed(row) or (
                 kind == "SessionFinish" and row.get("exitstatus") not in (0, 1)
             ):
@@ -338,12 +385,20 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
         for c in seen.values()
         if c.observed is not None and c.result() in ("expected", "now_passing")
     )
-    valid = sessions.complete and _summary_allows(summary, needed)
+    if by_the_runner:
+        sessions.process_is_over()
+    valid = (
+        sessions.complete
+        and _summary_allows(summary, needed)
+        # A process that crashed leaves an open session. The run must have counted each.
+        and sessions.cut_off <= summary.get("crashed", 0) + summary.get("timeout", 0)
+    )
     cases = [
         {
             **case,
             "observed": seen[node].observed,
             "decision": seen[node].result() if valid else "unverified",
+            **({"found": list(seen[node].found)} if valid and seen[node].found else {}),
         }
         for node, case in policy.cases.items()
     ]

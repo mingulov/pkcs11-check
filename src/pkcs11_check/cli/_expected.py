@@ -39,7 +39,10 @@ class Review:
                 "now_passing": "now passing; review for removal",
                 "not_observed": "not observed; check selection and ID",
             }.get(decision, decision)
-            typer.echo(f"Expected failures: {label}: {ascii(case['nodeid'])}", err=True)
+            text = f"Expected failures: {label}: {ascii(case['nodeid'])}"
+            if found := case.get("found"):
+                text += f" (found: {ascii('; '.join(found))})"
+            typer.echo(text, err=True)
         left = self.block["remaining"]
         typer.echo(
             f"Expected failures: {decisions['expected']} matched; "
