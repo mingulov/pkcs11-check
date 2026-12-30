@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pkcs11_check.raw.draft33 import (
     CKK_COMP_KEM,
@@ -13,33 +13,19 @@ from pkcs11_check.raw.draft33 import (
     CKM_FRODOKEM,
     CKM_FRODOKEM_KEY_PAIR_GEN,
 )
-from pkcs11_check.raw.types_std import CKK, CKM
+from pkcs11_check.raw.types_std import CKA_DECAPSULATE, CKA_ENCAPSULATE
 from pkcs11_check.testcases._composite_keys import COMPOSITE_KEMS, CompositeKem
+from pkcs11_check.testcases._draft_keys import DraftSet, HostKey
 from pkcs11_check.testcases._frodokem import PARAMETER_SETS, FrodoKem
 
 
 @dataclass(frozen=True)
-class HostKey:
-    """A key pair of the software, as the values of the attributes."""
+class DraftKem(DraftSet):
+    """One parameter set of a KEM."""
 
-    public: bytes
-    private: bytes
-    #: CKA_SEED, for a key type that has it.
-    seed: bytes | None = None
-
-
-@dataclass(frozen=True)
-class DraftKem:
-    """One parameter set with what a module needs for it."""
-
-    number: int
-    name: str
-    key_type: CKK
-    key_pair_mechanism: CKM
-    mechanism: CKM
-    #: Where the rules of the algorithm are.
-    source: str
-    software: FrodoKem | CompositeKem
+    software: FrodoKem | CompositeKem = field(compare=False)
+    public_use = CKA_ENCAPSULATE
+    private_use = CKA_DECAPSULATE
 
     @property
     def secret_size(self) -> int:

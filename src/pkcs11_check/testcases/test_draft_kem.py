@@ -14,148 +14,50 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.recipes import (
-    create_object,
     decapsulate_key,
     destroy_quietly,
     encapsulate_key,
-    import_pqc_public_key,
-    read_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
-    CKA_CLASS,
-    CKA_DECAPSULATE,
-    CKA_ENCAPSULATE,
-    CKA_KEY_TYPE,
-    CKA_PARAMETER_SET,
     CKA_SEED,
-    CKA_TOKEN,
     CKA_VALUE,
     CKF_DECAPSULATE,
     CKF_ENCAPSULATE,
-    CKF_GENERATE_KEY_PAIR,
-    CKM,
-    CKO_PRIVATE_KEY,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_CURVE_NOT_SUPPORTED,
-    CKR_KEY_SIZE_RANGE,
     CKR_OK,
-    CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._draft import draft_mechanism_or_skip, require_refused
 from pkcs11_check.testcases._draft_kems import (
     COMPOSITE_KEM_SETS,
     DRAFT_KEMS,
     FRODO_KEMS,
     DraftKem,
-    HostKey,
+)
+from pkcs11_check.testcases._draft_keys import (
+    check_named_set,
+    check_size,
+    host_key,
+    import_public,
+    imported,
+    new_pair,
+    public_value,
+    require_some_set,
 )
 from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._hidden_secret import new_secret
-from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._known_answers import derived_key_attrs
-from pkcs11_check.testcases._pqc_import_policy import skip_if_import_refused
 from pkcs11_check.testcases._shared_secret import compare_secret, shown_secret
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
-    KEYPAIR_RUNTIME_REJECT_RVS,
     xfail_if_known_ckr,
 )
 
 pytestmark = [pytest.mark.pqc, pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
-#: "Tokens may support a subset of the defined parameter sets." The first code says that a set is
-#: not there; a token of the draft may also say that it does not know the value.
-_NOT_THIS_SET = (
-    CKR_PARAMETER_SET_NOT_SUPPORTED,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_KEY_SIZE_RANGE,
-    CKR_CURVE_NOT_SUPPORTED,
-    CKR_TEMPLATE_INCONSISTENT,
-)
 _each_kem = pytest.mark.parametrize("kem", DRAFT_KEMS, ids=lambda kem: kem.name)
-
-
-def _generate(rs: Any, kem: DraftKem) -> tuple[int, int]:
-    mechanism = draft_mechanism_or_skip(rs, kem.key_pair_mechanism, use=CKF_GENERATE_KEY_PAIR)
-    return gen_keypair(
-        *(rs.raw, rs.sh, mechanism),
-        pub_base=[attr_ulong(CKA_PARAMETER_SET, kem.number)],
-        priv_base=[],
-        public_attrs={CKA_TOKEN: False, CKA_ENCAPSULATE: True},
-        private_attrs={CKA_TOKEN: False, CKA_DECAPSULATE: True},
-        pub_skip={CKA_PARAMETER_SET},
-    )
-
-
-@contextmanager
-def _new_pair(rs: Any, kem: DraftKem) -> Iterator[tuple[int, int]]:
-    """A key pair of the module, or a skip if it does not have this set."""
-    try:
-        pair = _generate(rs, kem)
-    except CkrAssertionError as exc:
-        if exc.rv in _NOT_THIS_SET:
-            pytest.skip(f"the token does not make keys of {kem.name} ({ckr_name(exc.rv)})")
-        xfail_if_known_ckr(
-            exc, KEYPAIR_RUNTIME_REJECT_RVS, f"{kem.key_pair_mechanism}: no key pair of {kem.name}"
-        )
-        raise
-    try:
-        yield pair
-    finally:
-        for handle in pair:
-            destroy_quietly(rs.raw, rs.sh, handle)
-
-
-@contextmanager
-def _imported(rs: Any, kem: DraftKem, key: HostKey, *private: Any) -> Iterator[int]:
-    """The public key in the module, or the private one from the attributes in ``private``."""
-    values = {CKA_VALUE: key.private, CKA_SEED: key.seed}
-    try:
-        if private:
-            attrs = {
-                CKA_CLASS: CKO_PRIVATE_KEY,
-                CKA_KEY_TYPE: kem.key_type,
-                CKA_TOKEN: False,
-                CKA_DECAPSULATE: True,
-                CKA_PARAMETER_SET: kem.number,
-                **{name: values[name] for name in private},
-            }
-            handle = create_object(rs.raw, rs.sh, attrs)
-        else:
-            handle = _import_public(rs, kem, key.public)
-    except CkrAssertionError as exc:
-        only = str(private[0]) if len(private) == 1 and key.seed else None
-        skip_if_import_refused(exc.rv, parameter_set=kem.name, only=only)
-        if exc.rv in _NOT_THIS_SET:
-            # A set that the token does not have, or a key in another form?
-            with _new_pair(rs, kem):
-                pass
-        what = "private" if private else "public"
-        xfail_if_known_ckr(
-            *(exc, KEYPAIR_RUNTIME_REJECT_RVS),
-            f"{kem.mechanism}: a {what} key of {kem.name} as in {kem.source} is refused",
-        )
-        raise
-    try:
-        yield handle
-    finally:
-        destroy_quietly(rs.raw, rs.sh, handle)
-
-
-def _import_public(rs: Any, kem: DraftKem, value: bytes) -> int:
-    return import_pqc_public_key(
-        *(rs.raw, rs.sh),
-        key_type=kem.key_type,
-        value=value,
-        parameter_set=kem.number,
-        attrs={CKA_ENCAPSULATE: True},
-    )
 
 
 @contextmanager
@@ -171,7 +73,7 @@ def _sealed(rs: Any, kem: DraftKem, public: int) -> Iterator[tuple[int, bytes]]:
         _not_operational(exc, f"{mechanism}: no secret for a key of {kem.name}")
         raise
     try:
-        _check_size(kem, "ciphertext", len(ciphertext), kem.ciphertext_size, mechanism)
+        check_size(kem, "ciphertext", len(ciphertext), kem.ciphertext_size, mechanism)
         yield key, ciphertext
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
@@ -180,22 +82,6 @@ def _sealed(rs: Any, kem: DraftKem, public: int) -> Iterator[tuple[int, bytes]]:
 def _not_operational(exc: CkrAssertionError, text: str) -> None:
     codes = (*CIPHER_OP_RUNTIME_REJECT_RVS, CKR_TEMPLATE_INCONSISTENT)
     xfail_if_known_ckr(exc, codes, text, holds_valid_key=True)
-
-
-def _check_size(kem: DraftKem, what: str, size: int, wanted: int, mechanism: CKM) -> None:
-    if size == wanted:
-        return
-    label = f"{mechanism}: {what} of {kem.name}"
-    C.fail_as(
-        "wrong_result",
-        kind="crypto",
-        label=label,
-        mechanism=str(mechanism),
-        source=kem.source,
-        expected=wanted,
-        actual=size,
-        summary=f"{label} has {size} bytes, not {wanted} as in {kem.source}",
-    )
 
 
 def _ask_to_open(rs: Any, kem: DraftKem, private: int, ciphertext: bytes) -> int:
@@ -273,67 +159,7 @@ def _check_refused(rs: Any, kem: DraftKem, private: int, ciphertext: bytes, what
     "kems", (FRODO_KEMS, COMPOSITE_KEM_SETS), ids=lambda kems: str(kems[0].mechanism)[4:]
 )
 def test_some_parameter_set_works(p11_module_session: Any, kems: tuple[DraftKem, ...]) -> None:
-    """A token may leave out sets, but not all of them: the other tests skip a missing set."""
-    rs = p11_module_session
-    refused: dict[str, str] = {}
-    for kem in kems:
-        try:
-            pair = _generate(rs, kem)
-        except CkrAssertionError as exc:
-            refused[kem.name] = ckr_name(exc.rv)
-            last = exc.rv
-            continue
-        for handle in pair:
-            destroy_quietly(rs.raw, rs.sh, handle)
-        return
-    mechanism = str(kems[0].key_pair_mechanism)
-    answers = ", ".join(sorted(set(refused.values())))
-    C.xfail_as(
-        "not_operational",
-        label=f"{mechanism}: no parameter set works",
-        operation="C_GenerateKeyPair",
-        mechanism=mechanism,
-        expected=CKR_OK,
-        actual=last,
-        summary=f"{mechanism} is offered, but none of its {len(kems)} parameter sets works "
-        f"({answers})",
-    )
-
-
-def _check_named_set(rs: Any, kem: DraftKem, handle: int, what: str) -> None:
-    """A key tells the type and the set that it was made for."""
-    wanted = {CKA_KEY_TYPE: int(kem.key_type), CKA_PARAMETER_SET: kem.number}
-    given = read_attributes(rs.raw, rs.sh, handle, list(wanted))
-    label = f"{kem.key_pair_mechanism}: {what} key of {kem.name}"
-    for name, number in wanted.items():
-        value = attr_or_record(given, name, label=label, reason="not_operational")
-        if value is not MISSING_ATTRIBUTE and value != number:
-            C.fail_as(
-                "wrong_result",
-                kind="metadata",
-                label=label,
-                operation="C_GetAttributeValue",
-                mechanism=str(kem.key_pair_mechanism),
-                expected=number,
-                actual=value,
-                summary=f"{label} has {name} {value}, not {number}",
-            )
-
-
-def _public_value(rs: Any, kem: DraftKem, public: int) -> bytes:
-    """CKA_VALUE of the public key. The draft says that the mechanism gives it to the key."""
-    value = read_attributes(rs.raw, rs.sh, public, [CKA_VALUE]).get(CKA_VALUE)
-    mechanism = str(kem.key_pair_mechanism)
-    if not isinstance(value, bytes):
-        C.xfail_as(
-            "not_operational",
-            label=f"{mechanism}: CKA_VALUE of a public key",
-            operation="C_GetAttributeValue",
-            mechanism=mechanism,
-            summary=f"{mechanism}: a public key of {kem.name} does not tell its CKA_VALUE",
-        )
-    _check_size(kem, "public key", len(value), kem.public_size, kem.key_pair_mechanism)
-    return value
+    require_some_set(p11_module_session, kems)
 
 
 @_each_kem
@@ -341,9 +167,9 @@ def _public_value(rs: Any, kem: DraftKem, public: int) -> bytes:
 def test_key_pair(p11_module_session: Any, kem: DraftKem) -> None:
     """The new keys tell their set, and the private one opens what the public one closed."""
     rs = p11_module_session
-    with _new_pair(rs, kem) as (public, private):
-        _check_named_set(rs, kem, public, "public")
-        _check_named_set(rs, kem, private, "private")
+    with new_pair(rs, kem) as (public, private):
+        check_named_set(rs, kem, public, "public")
+        check_named_set(rs, kem, private, "private")
         with _sealed(rs, kem, public) as (key, ciphertext):
             opened = _open(rs, kem, private, ciphertext, "a ciphertext of its own")
             try:
@@ -370,9 +196,9 @@ def test_ciphertext_of_the_module(p11_module_session: Any, kem: DraftKem) -> Non
     """The software opens it with a private key that the module never had."""
     rs = p11_module_session
     draft_mechanism_or_skip(rs, kem.mechanism, use=CKF_ENCAPSULATE)
-    host = kem.new_key()
+    host = host_key(kem)
     label = f"{kem.mechanism}: a ciphertext for another implementation, {kem.name}"
-    with _imported(rs, kem, host) as public, _sealed(rs, kem, public) as (key, ciphertext):
+    with imported(rs, kem, host) as public, _sealed(rs, kem, public) as (key, ciphertext):
         try:
             secret = kem.open(host.private, ciphertext)
         except ValueError as exc:
@@ -395,8 +221,8 @@ def test_ciphertext_of_another_implementation(p11_module_session: Any, kem: Draf
     """The module opens what the software closed with a public key of the module."""
     rs = p11_module_session
     draft_mechanism_or_skip(rs, kem.mechanism, use=CKF_DECAPSULATE)
-    with _new_pair(rs, kem) as (public, private):
-        ciphertext, secret = kem.seal(_public_value(rs, kem, public))
+    with new_pair(rs, kem) as (public, private):
+        ciphertext, secret = kem.seal(public_value(rs, kem, public))
         _check_opened(rs, kem, private, ciphertext, secret, "a ciphertext of the software")
 
 
@@ -418,8 +244,8 @@ def test_private_key_of_another_implementation(
     """A FrodoKEM key can come as the seed, as the value or as both; a token may ask for both."""
     rs = p11_module_session
     draft_mechanism_or_skip(rs, kem.mechanism, use=CKF_DECAPSULATE)
-    host = kem.new_key()
-    with _imported(rs, kem, host, *form) as private:
+    host = host_key(kem)
+    with imported(rs, kem, host, *form) as private:
         _check_opened(rs, kem, private, *kem.seal(host.public), "a private key of the software")
 
 
@@ -434,13 +260,13 @@ def test_changed_ciphertext(p11_module_session: Any, kem: DraftKem, place: int) 
     """
     rs = p11_module_session
     draft_mechanism_or_skip(rs, kem.mechanism, use=CKF_DECAPSULATE)
-    host = kem.new_key()
+    host = host_key(kem)
     form = (CKA_SEED, CKA_VALUE) if host.seed else (CKA_VALUE,)
     ciphertext, secret = kem.seal(host.public)
     changed = bytearray(ciphertext)
     changed[place] ^= 1
     what = f"a ciphertext with a wrong {'last' if place else 'first'} byte"
-    with _imported(rs, kem, host, *form) as private:
+    with imported(rs, kem, host, *form) as private:
         _check_opened(rs, kem, private, ciphertext, secret, "a ciphertext of the software")
         try:
             other = kem.open(host.private, bytes(changed))
@@ -456,8 +282,8 @@ def test_ciphertext_with_a_wrong_length(p11_module_session: Any, kem: DraftKem) 
     """Too short, too long and only the first half."""
     rs = p11_module_session
     draft_mechanism_or_skip(rs, kem.mechanism, use=CKF_DECAPSULATE)
-    with _new_pair(rs, kem) as (public, private):
-        ciphertext, secret = kem.seal(_public_value(rs, kem, public))
+    with new_pair(rs, kem) as (public, private):
+        ciphertext, secret = kem.seal(public_value(rs, kem, public))
         _check_opened(rs, kem, private, ciphertext, secret, "a ciphertext of the software")
         for wrong in (ciphertext[:-1], ciphertext + b"\0", ciphertext[: len(ciphertext) // 2]):
             what = f"{len(wrong)} bytes in place of {len(ciphertext)}"
@@ -470,14 +296,14 @@ def test_public_key_with_a_wrong_length(p11_module_session: Any, kem: DraftKem) 
     """The module refuses the key, or the use of it."""
     rs = p11_module_session
     mechanism = draft_mechanism_or_skip(rs, kem.mechanism, use=CKF_ENCAPSULATE)
-    host = kem.new_key()
-    with _imported(rs, kem, host) as public, _sealed(rs, kem, public):
+    host = host_key(kem)
+    with imported(rs, kem, host) as public, _sealed(rs, kem, public):
         pass
     for wrong in (host.public[:-1], host.public + b"\0"):
         what = f"a public key with {len(wrong)} bytes in place of {len(host.public)}, {kem.name}"
         operation, handles = "C_CreateObject", []
         try:
-            handles.append(_import_public(rs, kem, wrong))
+            handles.append(import_public(rs, kem, wrong))
             operation = "C_EncapsulateKey"
             attrs = derived_key_attrs(kem.secret_size)
             made = new_secret(

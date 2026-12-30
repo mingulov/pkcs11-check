@@ -300,6 +300,11 @@ class CompositeSignature:
         return _ML_DSA_SIZES[self.level][0] + int(self.keys.public_size)
 
     @property
+    def first_signature_size(self) -> int:
+        """Where the classical part of a signature begins."""
+        return _ML_DSA_SIZES[self.level][1]
+
+    @property
     def label(self) -> bytes:
         return f"COMPSIG-MLDSA{self.level}-{self.name}-{self.hash_name}".encode()
 
