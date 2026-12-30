@@ -58,6 +58,10 @@ class Cause:
         return (dead, _RANKS.get(self.severity, len(_RANKS)), -len(self.tests))
 
 
+#: A return code by its name, or by its number if it has none.
+_CODE = re.compile(r"CKR_\w+|0x[0-9A-Fa-f]{1,16}")
+
+
 def finding_of(case: Case) -> dict[str, Any]:
     """The record that decided the outcome of a test, or an empty one."""
     wanted = "xfail" if case.outcome == "xfailed" else "fail"
@@ -84,6 +88,8 @@ def facts_of(case: Case) -> Facts:
     call = as_dict(finding.get("call"))
     function = call.get("function") or finding.get("operation")
     answer = call.get("answer") or finding.get("actual_ckr")
+    if answer is not None and not _CODE.fullmatch(str(answer)):
+        answer = None  # a length, a state or the wrong data
     mechanism = call.get("mechanism") or finding.get("mechanism")
     if answer is None and (refused := _REFUSED.search(text)):
         answer = refused[1]

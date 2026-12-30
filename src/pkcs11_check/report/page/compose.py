@@ -131,8 +131,8 @@ def _problem_lines(found: list[Cause], measured: list[str]) -> list[str]:
     rest = found[_OPEN:_MOST]
     lines = [line for cause in rest for line in _cause_lines(cause, repeat=False)]
     if len(found) > _MOST:
-        lines.append(f"- … and {len(found) - _MOST} more causes")
-    out += folded(f"{len(found) - _OPEN} more causes", lines)
+        lines.append(f"- … and {count(len(found) - _MOST, 'more cause')}")
+    out += folded(count(len(found) - _OPEN, 'more cause'), lines)
     return out + folded("The tests of each cause", _tests_of(found))
 
 
