@@ -483,7 +483,10 @@ Call-phase `TestReport` records may carry serialized `pkcs11_classification` ent
 `reason`/`outcome`/`severity` fields are the source evidence used by the per-provider report;
 reserved runtime-gate `unclassified` entries are fail-closed provider evidence, rendered and
 included in provider fail/severity totals, while also contributing to a separately labeled
-migration-backlog count. Only `harness_error` entries are excluded from provider totals. Consumers
+migration-backlog count. An entry of 0.5.1 or later also has `call`: the `function`, its `answer` and the `mechanism` of
+the module call that the finding is about, or `null` if that is not certain. Without one certain
+mechanism, `mechanisms` names the last ones that the test had used.
+Only `harness_error` entries are excluded from provider totals. Consumers
 that do not understand `HarnessError` may ignore it safely, but must not reinterpret it as a
 provider or collection result.
 
@@ -596,7 +599,9 @@ salvage/diagnostic arms, and counters guarantees are specified in
 
 A direct `results.json` may carry `run`: UTC `started_at` and `finished_at`,
 monotonic `wall_seconds`, latest `mode` (`fresh` or `resume`), and when
-available `isolation` and `selection`. With prior recorded segments,
+available `isolation` and `selection`. `selection.memory_watch` is there only if not all of the
+memory of a call was watched: `writes` (this system cannot see reads) or `off` (the setting).
+With prior recorded segments,
 `started_at` is the first start, `finished_at` the latest finish and
 `wall_seconds` sums the rounded durations in `segments`, **not** gaps
 between invocations. These are invocation facts, not unit timings, queue

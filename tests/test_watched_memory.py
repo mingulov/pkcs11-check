@@ -849,11 +849,11 @@ def test_the_run_says_if_it_cannot_look(monkeypatch: pytest.MonkeyPatch) -> None
     said: list[str] = []
     monkeypatch.setattr(test_cmd, "_said_at_the_end", said)
     monkeypatch.setattr(forbidden_pages, "why_not", lambda: "")
-    test_cmd._say_if_reads_are_not_seen(True)
+    assert test_cmd._say_if_reads_are_not_seen(True) == {}
     monkeypatch.setattr(forbidden_pages, "why_not", lambda: "not tried on plan9")
-    test_cmd._say_if_reads_are_not_seen(False)
+    assert test_cmd._say_if_reads_are_not_seen(False) == {"memory_watch": "off"}
     assert not said
-    test_cmd._say_if_reads_are_not_seen(True)
+    assert test_cmd._say_if_reads_are_not_seen(True) == {"memory_watch": "writes"}
     assert len(said) == 1 and "not tried on plan9" in said[0]
     assert "Reads and writes next to data and later uses of it were not looked for" in said[0]
 

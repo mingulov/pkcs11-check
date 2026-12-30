@@ -574,3 +574,9 @@ labeled count; with more than one
 provider it also writes `_index.md` (counts table + top themes) and `_universal.md` (cross-provider
 correlation). See [../src/pkcs11_check/report/README.md](../src/pkcs11_check/report/README.md) and
 [commands.md](commands.md) for invocation.
+
+`pkcs11_check.report.page` makes the page of one run (`pkcs11-check-report page`). `run.py` reads the
+folder, `measured.py` the profile, `facts.py` the module and token, `causes.py` puts the tests that
+did not pass into causes, `changes.py` compares two runs, `mechanisms.py` makes the tables and
+`compose.py` the page. Every test that did not pass is in exactly one cause, and the numbers are
+those of `results.json`. The GitHub Action only shows this page.

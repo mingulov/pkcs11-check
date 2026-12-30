@@ -1,0 +1,133 @@
+"""Put the tests that did not pass into causes: many tests can fail for one reason."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Any
+
+from pkcs11_check.core.process_log import said_not_returned
+from pkcs11_check.raw import types_std
+from pkcs11_check.report.page.run import BAD, Case, as_dict, text_of
+from pkcs11_check.report.sanitize import sanitize_line, text_pattern
+
+_FUNCTION = re.compile(r"\bC_[A-Z][A-Za-z]+\b")
+_ANSWER = re.compile(r"\bCKR_[A-Z0-9_]+\b")
+_MECHANISM = re.compile(r"\bCKM_[A-Z0-9_]+\b")
+# A refusal in the words of the call check: "…: Unexpected CK_RV CKR_X; expected one of: …".
+_REFUSED = re.compile(r"Unexpected CK_RV (CKR_[A-Z0-9_]+|0x[0-9A-Fa-f]+)")
+# "AES_CTS:sign: advertised but not operational", "AES_CBC advertises CKF_WRAP".
+_FIRST_WORD = re.compile(r"[A-Z][A-Z0-9_]+(?=[: ])")
+# Words before the message that say nothing about the module.
+_ERROR_CLASS = re.compile(r"^(?:[\w.]*\.)?(?:\w*Error|Failed|Exception): (?=\S)")
+_RANKS = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+
+
+@dataclass(frozen=True)
+class Facts:
+    """What one test says about its call of the module. Each part can be unknown."""
+
+    function: str | None
+    answer: str | None
+    mechanism: str | None
+    text: str
+
+
+@dataclass
+class Cause:
+    """Tests that did not pass for the same reason."""
+
+    function: str | None
+    answer: str | None
+    reason: str
+    severity: str
+    text: str
+    outcome: str
+    tests: list[Case] = field(default_factory=list)
+    mechanisms: dict[str, None] = field(default_factory=dict)
+
+    @property
+    def rank(self) -> tuple[int, int, int]:
+        """The place in the list: a crash first, then the severity, then the most tests."""
+        dead = self.outcome not in ("crashed", "timeout")
+        return (dead, _RANKS.get(self.severity, len(_RANKS)), -len(self.tests))
+
+
+def finding_of(case: Case) -> dict[str, Any]:
+    """The record that decided the outcome of a test, or an empty one."""
+    wanted = "xfail" if case.outcome == "xfailed" else "fail"
+    return next((one for one in case.findings if one.get("outcome") == wanted), {})
+
+
+def facts_of(case: Case) -> Facts:
+    """The call behind a test that did not pass.
+
+    The record of the call is exact. Reports of older versions do not have it: there the fields
+    of the finding are used, and then its text.
+    """
+    finding = finding_of(case)
+    text = _ERROR_CLASS.sub("", text_of(case))
+    if case.outcome in ("crashed", "timeout"):
+        said = said_not_returned(case.text)
+        names = _FUNCTION.search(said)
+        return Facts(names[0] if names else None, None, None, sanitize_line(text))
+    call = as_dict(finding.get("call"))
+    function = call.get("function") or finding.get("operation")
+    answer = call.get("answer") or finding.get("actual_ckr")
+    mechanism = call.get("mechanism") or finding.get("mechanism")
+    if answer is None and (refused := _REFUSED.search(text)):
+        answer = refused[1]
+    if function is None and (named := _FUNCTION.search(text)):
+        function = named[0]
+    if answer is None and case.outcome == "error" and (told := _ANSWER.search(text)):
+        answer = told[0]
+    if mechanism is None and len(names_in := set(_MECHANISM.findall(text))) == 1:
+        mechanism = names_in.pop()
+    if mechanism is None and (first := _FIRST_WORD.match(text)):
+        mechanism = first[0] if hasattr(types_std, f"CKM_{first[0]}") else None
+    if mechanism is not None and not str(mechanism).startswith(("CKM_", "0x")):
+        mechanism = f"CKM_{mechanism}"
+    return Facts(function, answer, mechanism, text)
+
+
+def _pattern(facts: Facts) -> str:
+    """The text without what changes from test to test: numbers and the mechanism."""
+    text = _MECHANISM.sub("CKM", facts.text)
+    if facts.mechanism:
+        text = re.sub(rf"\b{re.escape(facts.mechanism.removeprefix('CKM_'))}\b", "CKM", text)
+    return text_pattern(text)
+
+
+def causes(cases: Iterable[Case], outcomes: Iterable[str] = BAD) -> list[Cause]:
+    """The causes of the tests with one of ``outcomes``, the most serious one first.
+
+    Each test is in exactly one cause. A refusal is one cause for each function and code. All
+    else is one for each text, because "accepted" or "wrong" alone does not say what is wrong.
+    """
+    wanted = frozenset(outcomes)
+    found: dict[tuple[object, ...], Cause] = {}
+    for case in cases:
+        if case.outcome not in wanted:
+            continue
+        finding, facts = finding_of(case), facts_of(case)
+        reason = str(finding.get("reason") or case.outcome)
+        refused = facts.answer not in (None, "CKR_OK") and facts.function is not None
+        if case.outcome in ("crashed", "timeout"):
+            key: tuple[object, ...] = (case.outcome, facts.function or _pattern(facts))
+        elif refused:
+            key = (reason, facts.function, facts.answer)
+        else:
+            key = (reason, facts.function, _pattern(facts))
+        cause = found.get(key)
+        if cause is None:
+            severity = str(finding.get("severity") or "")
+            cause = found[key] = Cause(
+                facts.function, facts.answer, reason, severity, facts.text, case.outcome
+            )
+        elif _RANKS.get(str(finding.get("severity")), 9) < _RANKS.get(cause.severity, 9):
+            cause.severity = str(finding["severity"])
+        cause.tests.append(case)
+        if facts.mechanism:
+            cause.mechanisms[facts.mechanism] = None
+    return sorted(found.values(), key=lambda one: one.rank)
