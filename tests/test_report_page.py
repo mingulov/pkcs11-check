@@ -162,6 +162,14 @@ def test_only_a_return_code_is_an_answer(tmp_path: Path, actual: str, is_answer:
     assert (f"answered `{actual}`" in text) is is_answer
 
 
+def test_a_cause_has_no_empty_line_before_its_command(tmp_path: Path) -> None:
+    """In a comment GitHub makes a line break out of a new line, beside the one of ``<br>``."""
+    found = finding("fail", "the key is wrong", operation="C_UnwrapKey")
+    text = _page(run_folder(tmp_path / "run", {"test_a": ("failed", found)}))
+    assert "the key is wrong<br>`pkcs11-check test " in text
+    assert not re.search(r"\n\s*<br>", text)
+
+
 def test_another_answer_or_function_is_another_cause(tmp_path: Path) -> None:
     calls = [("C_Sign", "CKR_A"), ("C_Sign", "CKR_B"), ("C_Verify", "CKR_A"), ("C_Sign", "CKR_A")]
     tests = {f"test_{n}": ("failed", refused(*call)) for n, call in enumerate(calls)}

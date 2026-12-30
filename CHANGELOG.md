@@ -3,6 +3,21 @@
 Each entry covers the changes since the previous release on PyPI. Dates are
 publication dates. Follow the links for compatibility notes and technical details.
 
+## [0.5.1] - 2026-12-30
+
+See a whole run on one page, and test the draft of PKCS #11 3.3.
+
+- **Report page:** `pkcs11-check-report page` shows the problems by cause, the module and its mechanisms. With `--before` it shows what changed since an older run.
+- **PKCS #11 3.3 draft:** tests for KMAC, SHAKE, FrodoKEM, composite ML-KEM and ML-DSA, and more. They find by themselves what a module has.
+- **More modules:** keys are now asked for in the form that a module makes.
+- **Faster profile:** `profile --login once` helps where a login is slow.
+- **Fewer false alarms,** and more real faults found: wrong searches, broken return codes, missing IVs.
+- **Better evidence:** each finding has the exact call that failed.
+
+**Upgrading:** some verdicts changed, so look at your list of known failures.
+
+[Release notes](docs/releases/0.5.1.md)
+
 ## [0.5.0] - 2026-12-29
 
 See what your PKCS#11 module really does, and catch its memory errors.
