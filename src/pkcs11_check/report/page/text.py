@@ -13,8 +13,10 @@ _LONGEST = 300
 # Folders in front of a file name: they are of the machine where the tests ran, and can have the
 # name of a person. What stays is the name of the file. The order counts.
 _FOLDERS = (
-    # The folder of a person at the end, where its name would stay like the one of a file.
-    (re.compile(r"[\\/](?:home|Users)[\\/]+[^\\/:'\"<>|\s]+(?![^\\/:'\"<>|]*[\\/])", re.I), "/…"),
+    # The folder of a person at the end, where its name would stay like the one of a file. What
+    # may follow is what the rules below take away, so that nothing stays between them.
+    (re.compile(r"/+(?:home|Users)/+[^\\/:'\"<>|\s]+(?![^/:'\"<>|]*/)", re.I), "/…"),
+    (re.compile(r"[\\/]+(?:home|Users)\\+[^\\/:'\"<>|\s]+(?![^\\/:'\"<>|]*[\\/])", re.I), "/…"),
     # Windows: with a drive or with a server.
     (
         re.compile(r"(?:\b[A-Za-z]:|\\\\[^\\/:*?\"<>|\s]+)[\\/]+(?:[^\\/:*?\"'<>|]+[\\/]+)*"),
@@ -30,6 +32,8 @@ _FOLDERS = (
         "",
     ),
     (re.compile(r"(?<![\w/.-])(?:file://)?/(?:[\w.+@~-]+/){2,}(?=[\w.+-])"), ""),
+    # What is still there in a mixed form.
+    (re.compile(r"[\\/]+(?:home|Users)[\\/]+[^\\/:'\"<>|\s]+", re.I), "/…"),
 )
 #: What a shell takes as it is between two single quotes, and Markdown between two backticks.
 _QUOTED = re.compile(r"[ -&(-_a-{}~]{1,250}")
