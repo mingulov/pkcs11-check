@@ -1,4 +1,4 @@
-"""KMAC and SHAKE of the PKCS #11 3.3 draft: how they are found, and what the tests say."""
+"""KMAC, SHAKE and IKEv2 of the PKCS #11 3.3 draft: how they are found, and what the tests say."""
 
 from __future__ import annotations
 
@@ -22,7 +22,12 @@ from pkcs11_check.raw.draft33 import (
 from pkcs11_check.raw.extensions import clear_extensions, register_extension
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.types_std import CKF_DERIVE, CKF_HW, CKF_SIGN, CKF_VERIFY, CKM
-from pkcs11_check.testcases import test_extended_mechanisms, test_kmac, test_xof_digest
+from pkcs11_check.testcases import (
+    test_extended_mechanisms,
+    test_ike2_draft,
+    test_kmac,
+    test_xof_digest,
+)
 from pkcs11_check.testcases._draft import draft_mechanism_or_skip
 from pkcs11_check.testcases._keccak import kmac, sponge
 from pkcs11_check.testcases._kmac_examples import EXAMPLES, KEY
@@ -166,6 +171,29 @@ def test_the_older_tests_with_a_good_module() -> None:
         _no_finding(shake.test_multipart_matches_hashlib, DraftToken(), *case.values)
 
 
+_SEVERAL = test_ike2_draft.TestSeveralKeys()
+_RESUMED = test_ike2_draft.TestResumedSession()
+_ROWS = [row for row in test_ike2_draft.acvp_selection("ike") if row["kind"] == "v2"]
+
+
+def test_ike2_with_a_good_module() -> None:
+    for row in _ROWS:
+        _no_finding(_SEVERAL.test_one_key, DraftToken(), row)
+    for name in test_ike2_draft.HASHES:
+        _no_finding(_RESUMED.test_first_key, DraftToken(), name)
+        for count in (1, 2, 3):
+            for length in (None, 16):
+                _no_finding(_SEVERAL.test_first_key, DraftToken(), count, name, length)
+    for length in (16, 33, 255 * 32):
+        _no_finding(_SEVERAL.test_many_bytes, DraftToken(), 3, length)
+    for length, more in ((33, False), (255 * 32 + 1, True)):
+        _no_finding(_SEVERAL.test_too_many_bytes, DraftToken(), length, more)
+    for case in ("no-key", "no-length"):
+        _no_finding(_SEVERAL.test_missing_part, DraftToken(), case)
+    _no_finding(_SEVERAL.test_one_of_the_keys_does_not_exist, DraftToken())
+    _no_finding(_RESUMED.test_a_length_is_not_allowed, DraftToken())
+
+
 # -- a module that does not ----------------------------------------------------
 _FIRST = _SHAKES[0]
 
@@ -178,6 +206,11 @@ _FIRST = _SHAKES[0]
         ("wrong_key_value", "test_value_of_a_key_as_input", _FIRST, _FAIL, "known answer"),
         ("cut_mac", _MAC.test_changed_mac, (128, "cut"), _FAIL, "accepted a KMAC"),
         ("starts_again", _EXAMPLE.test_output_in_parts, (_LONG, True), _FAIL, "known answer"),
+        ("last_key_first", _SEVERAL.test_first_key, (2, "SHA2-256", None), _FAIL, "known answer"),
+        (
+            *("leaves_out_a_key", _SEVERAL.test_one_of_the_keys_does_not_exist, ()),
+            *(_FAIL, "one of the shared keys does not exist"),
+        ),
         # An operation that the module says it has ended, and that goes on.
         (
             *("keeps_operation", "test_start_without_a_mechanism_ends_the_operation", _FIRST),
@@ -194,6 +227,9 @@ _FIRST = _SHAKES[0]
             *("no_rights", _MAC.test_key_without_the_right_to_sign, (128,)),
             *(_XFAIL, "without CKA_SIGN in both places is accepted"),
         ),
+        ("needs_no_key", _SEVERAL.test_missing_part, ("no-key",), _XFAIL, "is accepted"),
+        ("size_other_code", _SEVERAL.test_too_many_bytes, (33, False), _XFAIL, "33 bytes"),
+        ("takes_a_length", _RESUMED.test_a_length_is_not_allowed, (), _XFAIL, "is accepted"),
         ("too_much", test_kmac.test_more_output_than_agreed, (128,), _XFAIL, "is accepted"),
     ],
 )

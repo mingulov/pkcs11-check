@@ -14,6 +14,7 @@ from functools import cache
 from typing import Any, NamedTuple
 
 from . import types_std as ck
+from .draft33 import CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS
 from .nonce_units import NONCE_BYTES
 
 _POINTERS = (ctypes._Pointer, ctypes.c_void_p, ctypes.c_char_p)
@@ -77,6 +78,7 @@ _LENGTHS: dict[Any, dict[str, dict[str, int]]] = {
     ck.CK_ECMQV_DERIVE_PARAMS: _SECOND_KEY,
     ck.CK_X9_42_DH2_DERIVE_PARAMS: _SECOND_KEY,
     ck.CK_X9_42_MQV_DERIVE_PARAMS: _SECOND_KEY,
+    CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS: {"phSK": {"ulNumKeys": _items(ck.CK_OBJECT_HANDLE)}},
     ck.CK_KEA_DERIVE_PARAMS: {
         "RandomA": {"ulRandomLen": _BYTES},
         "RandomB": {"ulRandomLen": _BYTES},

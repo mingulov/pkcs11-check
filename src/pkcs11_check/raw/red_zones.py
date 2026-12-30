@@ -54,6 +54,7 @@ from zlib import crc32
 from pkcs11_check.core import process_log
 
 from . import forbidden_pages, metadata_std, operations, types_std
+from .draft33 import DRAFT_MECHANISMS
 from .forbidden_pages import Hit, Lent, Region
 from .nonce_units import sends_bytes
 from .pointer_fields import POINTER, ULONG, PointerField, pointer_fields
@@ -734,10 +735,10 @@ def _names(prefix: str) -> set[int]:
     return {int(getattr(types_std, name)) for name in dir(types_std) if name.startswith(prefix)}
 
 
-#: Of these the standard says what each output and parameter is.
+#: Of these the standard, or the draft of its next version, says what each output and parameter is.
 _PLAIN_MECHANISMS = frozenset(
     number
-    for number in _names("CKM_") - _ONE_TIME_PASSWORDS - _IV_FROM_TOKEN
+    for number in (_names("CKM_") | DRAFT_MECHANISMS.keys()) - _ONE_TIME_PASSWORDS - _IV_FROM_TOKEN
     if not number & CKM_VENDOR_DEFINED
 )
 #: And of these that the value has no pointers.

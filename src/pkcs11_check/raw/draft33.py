@@ -7,7 +7,13 @@ mechanism; a module that announces another use means another mechanism.
 
 from __future__ import annotations
 
+import ctypes
+
 from pkcs11_check.raw.types_std import (
+    CK_BBOOL,
+    CK_MECHANISM_TYPE,
+    CK_OBJECT_HANDLE,
+    CK_ULONG,
     CKF_DECAPSULATE,
     CKF_DECRYPT,
     CKF_DERIVE,
@@ -24,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKF_WRAP,
     CKK,
     CKM,
+    _CKStructure,
 )
 
 #: The state of 18 November 2026 in the OASIS repository of the standard.
@@ -35,6 +42,36 @@ CKM_KMAC128 = CKM(0x1E, "CKM_KMAC128")
 CKM_KMAC256 = CKM(0x22, "CKM_KMAC256")
 CKM_SHAKE_128 = CKM(0x2F, "CKM_SHAKE_128")
 CKM_SHAKE_256 = CKM(0x35, "CKM_SHAKE_256")
+CKM_IKE2_PRF_MULTI_KEY_DERIVE = CKM(0x54, "CKM_IKE2_PRF_MULTI_KEY_DERIVE")
+CKM_IKE2_PRF_RESUME_DERIVE = CKM(0x55, "CKM_IKE2_PRF_RESUME_DERIVE")
+
+
+class CK_IKE2_PRF_RESUME_DERIVE_PARAMS(_CKStructure):  # noqa: N801
+    """The parameter of `CKM_IKE2_PRF_RESUME_DERIVE`."""
+
+    _fields_ = [
+        ("prfMechanism", CK_MECHANISM_TYPE),
+        ("pNi", ctypes.c_void_p),
+        ("ulNiLen", CK_ULONG),
+        ("pNr", ctypes.c_void_p),
+        ("ulNrLen", CK_ULONG),
+    ]
+
+
+class CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS(_CKStructure):  # noqa: N801
+    """The parameter of `CKM_IKE2_PRF_MULTI_KEY_DERIVE`."""
+
+    _fields_ = [
+        ("prfMechanism", CK_MECHANISM_TYPE),
+        ("bPrfPlus", CK_BBOOL),
+        ("pNi", ctypes.c_void_p),
+        ("ulNiLen", CK_ULONG),
+        ("pNr", ctypes.c_void_p),
+        ("ulNrLen", CK_ULONG),
+        ("phSK", ctypes.POINTER(CK_OBJECT_HANDLE)),
+        ("ulNumKeys", CK_ULONG),
+    ]
+
 
 _MAC = CKF_SIGN | CKF_VERIFY
 _PAIR = CKF_GENERATE_KEY_PAIR
@@ -47,8 +84,8 @@ USES: dict[CKM, int] = {
     CKM_KMAC256: _MAC | CKF_DIGEST,
     CKM_SHAKE_128: CKF_DIGEST,
     CKM_SHAKE_256: CKF_DIGEST,
-    CKM(0x54, "CKM_IKE2_PRF_MULTI_KEY_DERIVE"): CKF_DERIVE,
-    CKM(0x55, "CKM_IKE2_PRF_RESUME_DERIVE"): CKF_DERIVE,
+    CKM_IKE2_PRF_MULTI_KEY_DERIVE: CKF_DERIVE,
+    CKM_IKE2_PRF_RESUME_DERIVE: CKF_DERIVE,
     CKM(0x403B, "CKM_ML_DSA_EXTERNAL_MU_GEN"): CKF_DIGEST,
     CKM(0x403C, "CKM_ML_DSA_EXTERNAL_MU"): _MAC,
     CKM(0x403D, "CKM_COMP_SIG_KEY_PAIR_GEN"): _PAIR,
