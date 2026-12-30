@@ -56,6 +56,8 @@ note = "A search by a CKA_ID that is too long for the module leaves it out and r
 reason = "wrong_result"
 kind = "metadata"
 operation = "C_FindObjects"
+actual_ckr = "1 object(s) with another CKA_ID"
+expected_ckr = ["only objects with the searched CKA_ID"]
 
 [[case]]
 nodeid = 'testcases/test_object_search_patterns.py::TestSearchByUnusualValues::test_what_follows_a_zero_byte_counts[label]'
@@ -63,6 +65,8 @@ note = "A search by CKA_LABEL ignores what follows a zero byte"
 reason = "wrong_result"
 kind = "metadata"
 operation = "C_FindObjects"
+actual_ckr = "1 object(s) with another CKA_LABEL"
+expected_ckr = ["only objects with the searched CKA_LABEL"]
 
 [[case]]
 nodeid = 'testcases/x509/test_search.py::TestCertificateSearchExtended::test_search_by_attributes_extracted[pathological::nc-dos-1]'
