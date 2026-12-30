@@ -304,7 +304,15 @@ _NEW_HANDLE_ARGS: dict[str, tuple[int, ...]] = {
 
 
 #: Where the calls that can be asked for a length only get their output buffer.
-_OUTPUT_ARGS = {"C_WrapKey": 4, "C_WrapKeyAuthenticated": 6, "C_EncapsulateKey": 5}
+_OUTPUT_ARGS = {
+    "C_DecryptAtomic": 7,
+    "C_EncapsulateKey": 5,
+    "C_EncryptAtomic": 7,
+    "C_SignAtomic": 5,
+    "C_SignRecoverAtomic": 5,
+    "C_WrapKey": 4,
+    "C_WrapKeyAuthenticated": 6,
+}
 
 
 def _follow(name: str, args: tuple[Any, ...]) -> None:

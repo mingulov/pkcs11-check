@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import ctypes
+import functools
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -25,9 +26,11 @@ from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core import preflight
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
+from pkcs11_check.raw import api as raw_api
 from pkcs11_check.raw import known_state, pack, without_login
 from pkcs11_check.raw import rv as raw_rv
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.api import OPTIONAL_ATOMIC_EXPORTS
 from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.recipes import create_object
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, last_call
@@ -574,7 +577,8 @@ class _Every(Token):
     def __init__(self) -> None:
         super().__init__()
         self.answer = OK
-        names = ("C_DigestInit", "C_GenerateRandom", "C_SeedRandom", "C_WrapKey", *_CALLS)
+        names = ("C_DigestInit", "C_GenerateRandom", "C_SeedRandom", "C_WrapKey")
+        names += (*_CALLS, *_IN_ONE_CALL)
         self.raw._funcs |= dict.fromkeys(names, lambda *_args: self.answer)
         self.raw._funcs |= dict.fromkeys(("C_InitToken", "C_InitPIN", "C_SetPIN"), lambda *_: OK)
 
@@ -749,7 +753,42 @@ def _encapsulate(output: Any) -> tuple[Any, ...]:
     return "C_EncapsulateKey", *args
 
 
-@pytest.mark.parametrize("call", [_wrap, _encapsulate])
+def _in_one_call(function: str, output: Any) -> tuple[Any, ...]:
+    """A call of the draft of PKCS#11 3.3 that is start and operation."""
+    mechanism, data = ctypes.byref(ck.CK_MECHANISM(0x1234, None, 0)), (ck.CK_BYTE * 8)()
+    associated = (None, 0) if "crypt" in function else ()
+    room = ctypes.byref(ck.CK_ULONG(8))
+    key = () if function == "C_DigestAtomic" else (KEY,)
+    return function, mechanism, *key, *associated, data, 8, output, room
+
+
+_IN_ONE_CALL = {
+    name: functools.partial(_in_one_call, name)
+    for name in OPTIONAL_ATOMIC_EXPORTS
+    if name not in ("C_FindObjectsAtomic", "C_VerifyAtomic")
+}
+
+
+def test_every_function_that_starts_something_is_compared() -> None:
+    """What the mechanism and the key are is known from the call itself, not from a start."""
+    starts = without_login.MAY_NEED_A_LOGIN & raw_api._MECHANISM_ARG_FUNCS
+    of_a_template = without_login._TEMPLATE_ARGS.keys()
+    assert starts - of_a_template <= without_login._WITHOUT_TEMPLATE
+
+
+@pytest.mark.parametrize("function", _IN_ONE_CALL)
+def test_a_call_that_does_it_all_is_compared(
+    monkeypatch: pytest.MonkeyPatch, function: str
+) -> None:
+    token, call = _Every(), _IN_ONE_CALL[function]((ck.CK_BYTE * 8)())
+    ask = functools.partial(_one_test, token)
+    assert _both_orders(
+        monkeypatch, lambda answer: ask(answer, *call), lambda answer: ask(answer, *call)
+    ) == {True}
+    assert not without_login._state.started
+
+
+@pytest.mark.parametrize("call", [_wrap, _encapsulate, *_IN_ONE_CALL.values()])
 def test_the_answer_to_a_question_for_a_length_proves_nothing(
     monkeypatch: pytest.MonkeyPatch, call: Callable[[Any], tuple[Any, ...]]
 ) -> None:

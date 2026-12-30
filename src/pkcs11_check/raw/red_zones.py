@@ -612,6 +612,7 @@ _MAKES_IV = frozenset(
     {"C_EncryptInit", "C_WrapKey", "C_WrapKeyAuthenticated", "C_MessageEncryptInit"}
     | {"C_EncryptMessage", "C_EncryptMessageBegin", "C_EncryptMessageNext"}
     | {"C_SignInit"}  # AES-GMAC
+    | {"C_EncryptAtomic", "C_SignAtomic"}  # of the draft of PKCS#11 3.3
 )
 
 
