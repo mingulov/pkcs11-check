@@ -194,7 +194,7 @@ PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bit
 
 ## Draft of PKCS #11 3.3
 
-The next version of the standard is not published yet, but some modules have parts of it. These parts are found and tested like all others, without an option: today KMAC and SHAKE with an output of any length.
+The next version of the standard is not published yet, but some modules have parts of it. These parts are found and tested like all others, without an option: today KMAC, SHAKE with an output of any length, and two more key derivations for IKEv2. For the keys of SSH the draft has no number yet, so [you name it](configuration.md#vendor-range-mechanisms-kmac-ssh).
 
 - A wrong result, a crash or an undefined code is a failure.
 - Any other difference from the draft is an expected failure (xfail), because the draft can still change.

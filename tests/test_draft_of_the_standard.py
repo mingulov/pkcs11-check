@@ -1,4 +1,4 @@
-"""KMAC, SHAKE and IKEv2 of the PKCS #11 3.3 draft: how they are found, and what the tests say."""
+"""Mechanisms of the PKCS #11 3.3 draft: how they are found, and what the tests say."""
 
 from __future__ import annotations
 
@@ -26,12 +26,14 @@ from pkcs11_check.testcases import (
     test_extended_mechanisms,
     test_ike2_draft,
     test_kmac,
+    test_ssh_kdf,
     test_xof_digest,
 )
 from pkcs11_check.testcases._draft import draft_mechanism_or_skip
 from pkcs11_check.testcases._keccak import kmac, sponge
 from pkcs11_check.testcases._kmac_examples import EXAMPLES, KEY
-from tests._draft_token import DraftToken
+from pkcs11_check.testcases._ssh_kdf import HASHES, PURPOSES, mpint, ssh_kdf
+from tests._draft_token import SSH_KDF, DraftToken
 
 _XFAIL = pytest.xfail.Exception
 _FAIL = pytest.fail.Exception
@@ -127,6 +129,13 @@ _EXAMPLE = test_kmac.TestExamplesOfNist()
 _LONG = EXAMPLES[4]
 
 
+_SSH_INPUTS = ("k", "h", "sessionId")
+
+
+def _parameters(test: Any) -> list[Any]:
+    return list(test.pytestmark[0].args[1])
+
+
 def _no_finding(run: Callable[..., None], *args: Any) -> None:
     run(*args)
     assert classification.get_records() == []
@@ -192,6 +201,72 @@ def test_ike2_with_a_good_module() -> None:
         _no_finding(_SEVERAL.test_missing_part, DraftToken(), case)
     _no_finding(_SEVERAL.test_one_of_the_keys_does_not_exist, DraftToken())
     _no_finding(_RESUMED.test_a_length_is_not_allowed, DraftToken())
+
+
+_SSH_ROWS = test_ssh_kdf.acvp_selection("ssh_kdf")
+_LENGTHS = (1, 32, 33, 257)
+_SSH_SECRETS = [
+    param.values[0] for param in _parameters(test_ssh_kdf.test_shared_secret_as_a_number)
+]
+
+
+@pytest.mark.parametrize("row", _SSH_ROWS, ids=lambda row: row["id"])
+def test_ssh_gives_the_answers_of_nist(row: dict[str, Any]) -> None:
+    secret, exchange_hash, session = (bytes.fromhex(row[f"{n}_hex"]) for n in _SSH_INPUTS)
+    assert mpint(secret[4:]) == secret
+    for letter, name in PURPOSES.items():
+        wanted = bytes.fromhex(row[f"{name}_hex"])
+        parts = HASHES[row["hash"]][1], secret[4:], exchange_hash, letter, session, len(wanted)
+        assert ssh_kdf(*parts) == wanted
+
+
+@pytest.mark.parametrize("older", (False, True), ids=("draft", "older"))
+def test_ssh_with_a_good_module(older: bool) -> None:
+    name = "SSHKDF_DERIVE" if older else "SSH_KDF"
+    register_extension(namespace="cli", mechanisms={SSH_KDF: f"CKM_{name}"})
+    token = DraftToken("older_form") if older else DraftToken()
+    for letter in PURPOSES:
+        for row in _SSH_ROWS:
+            _no_finding(test_ssh_kdf.test_known_answer, token, row, letter)
+        if not older:
+            _no_finding(test_ssh_kdf.test_rights_of_the_new_key, token, letter)
+    for secret in _SSH_SECRETS:
+        _no_finding(test_ssh_kdf.test_shared_secret_as_a_number, token, secret)
+    for length in _LENGTHS:
+        _no_finding(test_ssh_kdf.test_length_of_the_key, token, length)
+    _no_finding(test_ssh_kdf.test_later_exchange_of_keys, token)
+    _no_finding(test_ssh_kdf.test_history_of_the_new_key, token)
+    for case in ("purpose-0", "purpose-7", "no-hash"):
+        _no_finding(test_ssh_kdf.test_wrong_parameter, token, case)
+
+
+def test_ssh_without_a_number_is_a_skip() -> None:
+    with pytest.raises(_SKIP, match="SSH_KDF: no code point known"):
+        test_ssh_kdf.test_later_exchange_of_keys(DraftToken())
+
+
+@pytest.mark.parametrize(
+    ("bug", "test", "args", "outcome", "text"),
+    [
+        (
+            *("keeps_zeros", test_ssh_kdf.test_shared_secret_as_a_number, (_SSH_SECRETS[0],)),
+            *(_FAIL, "known answer"),
+        ),
+        ("sets_no_rights", test_ssh_kdf.test_rights_of_the_new_key, ("C",), _XFAIL, "CKA_ENCRYPT"),
+        ("wrong_history", test_ssh_kdf.test_history_of_the_new_key, (), _XFAIL, "CKA_ALWAYS"),
+        (
+            *("takes_any_parameter", test_ssh_kdf.test_wrong_parameter, ("purpose-7",)),
+            *(_XFAIL, "purpose-7 is accepted"),
+        ),
+    ],
+)
+def test_a_difference_in_ssh_is_found(
+    bug: str, test: Callable[..., None], args: tuple[Any, ...], outcome: Any, text: str
+) -> None:
+    register_extension(namespace="cli", mechanisms={SSH_KDF: "CKM_SSH_KDF"})
+    with pytest.raises(outcome, match=text):
+        test(DraftToken(bug), *args)
+    assert classification.get_records()[-1].mechanism == "CKM_SSH_KDF"
 
 
 # -- a module that does not ----------------------------------------------------

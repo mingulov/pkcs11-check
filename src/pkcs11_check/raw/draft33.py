@@ -73,6 +73,19 @@ class CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS(_CKStructure):  # noqa: N801
     ]
 
 
+class CK_SSH_KDF_PARAMS(_CKStructure):  # noqa: N801
+    """The parameter of `CKM_SSH_KDF`, which has no number yet (pull request 125 of OASIS)."""
+
+    _fields_ = [
+        ("prfHashMechanism", CK_MECHANISM_TYPE),
+        ("derivedKeyType", CK_ULONG),
+        ("pExchangeHash", ctypes.c_void_p),
+        ("ulExchangeHashLen", CK_ULONG),
+        ("pSessionId", ctypes.c_void_p),
+        ("ulSessionIdLen", CK_ULONG),
+    ]
+
+
 _MAC = CKF_SIGN | CKF_VERIFY
 _PAIR = CKF_GENERATE_KEY_PAIR
 _KEM = CKF_ENCAPSULATE | CKF_DECAPSULATE

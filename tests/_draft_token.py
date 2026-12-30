@@ -11,6 +11,7 @@ from typing import Any
 from pkcs11_check.raw.draft33 import (
     CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS,
     CK_IKE2_PRF_RESUME_DERIVE_PARAMS,
+    CK_SSH_KDF_PARAMS,
     CKM_IKE2_PRF_MULTI_KEY_DERIVE,
     CKM_IKE2_PRF_RESUME_DERIVE,
     CKM_KMAC128,
@@ -20,6 +21,11 @@ from pkcs11_check.raw.draft33 import (
 )
 from pkcs11_check.raw.types_std import (
     CK_KMAC_PARAMS,
+    CKA_ALWAYS_SENSITIVE,
+    CKA_DECRYPT,
+    CKA_ENCRYPT,
+    CKA_EXTRACTABLE,
+    CKA_NEVER_EXTRACTABLE,
     CKA_SIGN,
     CKA_VALUE,
     CKA_VALUE_LEN,
@@ -49,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._keccak import kmac
+from pkcs11_check.testcases._ssh_kdf import HASHES, _OlderParams, mpint, ssh_kdf
 from tests._fake_token import FakeToken, decode_template
 
 _KMAC = {int(CKM_KMAC128): 128, int(CKM_KMAC256): 256}
@@ -60,6 +67,9 @@ _HASH_OF = {
     int(CKM_SHA384_HMAC): "sha384",
     int(CKM_SHA512_HMAC): "sha512",
 }
+#: The number that the tests give for the SSH derivation, which has none in the draft.
+SSH_KDF = 0x80005353
+_SSH_HASH_OF = {int(number): name for number, name in HASHES.values()}
 _FUNCTIONS = ("Init", "", "Update", "Extract", "Final", "KeyValue")
 
 
@@ -221,6 +231,8 @@ class DraftToken(FakeToken):
     def C_DeriveKey(  # noqa: N802
         self, _sh: int, mech: Any, base: int, tmpl: Any, count: int, out: Any
     ) -> int:
+        if int(mech._obj.mechanism) == SSH_KDF:
+            return self._ssh(mech, base, dict(decode_template(tmpl, count)), out)
         several = int(mech._obj.mechanism) == _IKE2[0]
         kind = CK_IKE2_PRF_MULTI_KEY_DERIVE_PARAMS if several else CK_IKE2_PRF_RESUME_DERIVE_PARAMS
         params = ctypes.cast(mech._obj.pParameter, ctypes.POINTER(kind)).contents
@@ -258,3 +270,42 @@ class DraftToken(FakeToken):
             last = hmac.digest(key, last + data + bytes([number]) if more else data, name)
             value += last
         return self._store({**template, int(CKA_VALUE): value[:length]}, out)
+
+    # -- SSH ---------------------------------------------------------------
+    def has_mechanism(self, name: str) -> bool:
+        """The numbers that the user has given."""
+        return name.removeprefix("CKM_") not in self.absent
+
+    def _ssh(self, mech: Any, base: int, template: dict[int, Any], out: Any) -> int:
+        older = "older_form" in self.bugs
+        kind = _OlderParams if older else CK_SSH_KDF_PARAMS
+        params = ctypes.cast(mech._obj.pParameter, ctypes.POINTER(kind)).contents
+        purpose = params.derivedKeyType + (0 if older else 0x40)
+        name = _SSH_HASH_OF.get(params.prfHashMechanism)
+        if name is None or not 0x41 <= purpose <= 0x46:
+            if "takes_any_parameter" not in self.bugs:
+                return int(CKR_MECHANISM_PARAM_INVALID)
+            name, purpose = name or "sha256", 0x43
+        secret = self.objects[base][int(CKA_VALUE)]
+        if older:
+            size = int.from_bytes(secret[:4], "big")
+            assert size == len(secret) - 4 and mpint(secret[4:]) == secret
+            secret = secret[4:]
+        if "keeps_zeros" in self.bugs and secret.startswith(b"\0"):
+            secret = b"\1" + secret
+        value = ssh_kdf(
+            name,
+            secret,
+            ctypes.string_at(params.pExchangeHash, params.ulExchangeHashLen),
+            chr(purpose),
+            ctypes.string_at(params.pSessionId, params.ulSessionIdLen),
+            int.from_bytes(template[int(CKA_VALUE_LEN)], sys.byteorder),
+        )
+        rights: dict[int, Any] = {}
+        if "sets_no_rights" not in self.bugs:
+            flags = {0x41: (CKA_EXTRACTABLE,), 0x43: (CKA_ENCRYPT, CKA_DECRYPT)}
+            flags[0x45] = (CKA_SIGN, CKA_VERIFY)
+            rights = {int(flag): b"\1" for flag in flags[purpose - (purpose - 0x41) % 2]}
+        history = b"\1" if "wrong_history" in self.bugs else b"\0"
+        rights |= {int(CKA_ALWAYS_SENSITIVE): history, int(CKA_NEVER_EXTRACTABLE): b"\0"}
+        return self._store({**rights, **template, int(CKA_VALUE): value}, out)
