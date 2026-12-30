@@ -1035,6 +1035,4 @@ class TestGenerateKeyPairCountOverflow:
                 test_id="TestGenerateKeyPairCountOverflow.test_generate_key_pair_count_overflow",
             )
             return
-        _judge_answer(
-            result, "C_GenerateKeyPair", _TEMPLATE_RVS, context=context, true_list=True
-        )
+        _judge_answer(result, "C_GenerateKeyPair", _TEMPLATE_RVS, context=context, true_list=True)

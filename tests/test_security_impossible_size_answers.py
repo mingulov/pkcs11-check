@@ -161,21 +161,33 @@ def test_accepted_size_fails(name: str, monkeypatch: pytest.MonkeyPatch) -> None
     assert found.severity == ("MEDIUM" if ignored else "CRITICAL")
 
 
-@pytest.mark.parametrize(
-    ("op", "wanted"), [("C_GetAttributeValue", "pass"), ("C_CopyObject", "fail")]
-)
-def test_only_an_answer_in_the_template_needs_its_memory(
-    op: str, wanted: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """C_GetAttributeValue has to write into each attribute. A copy has no reason for that."""
+#: The templates that really have 2**32 attributes. A module may read and copy each of them.
+_TRUE_LISTS = ["create", "generate", "find", "set_no_object", "unwrap", "get", "set", "copy"]
+_TRUE_LISTS += ["derive", "encapsulate", "decapsulate", "key_pair"]
+
+
+@pytest.mark.parametrize("name", _CASES)
+def test_only_a_true_list_may_take_all_memory(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     ended = (
-        f"_P11CHECK_PROBE_PROGRESS:{op} had been running for 4 s\n_P11CHECK_PROBE_PHASE:"
+        "_P11CHECK_PROBE_PROGRESS:C_X had been running for 4 s\n_P11CHECK_PROBE_PHASE:"
         f"large request\n_P11CHECK_PROBE_LIMIT:it was ended after 4 s of 60 s, {MEMORY_NOTE} "
         f"2539 MiB of memory\n{SUBPROCESS_TIMEOUT_MARKER}:4s\n"
     )
+    _answer(monkeypatch, "")
     result = ProbeResult(SUBPROCESS_TIMEOUT_RC, "", ended)
     monkeypatch.setattr(subject, "run_probe", lambda *_a, **_k: result)
-    assert outcome(_object(op)) == wanted
+    assert outcome(_CASES[name][0]) == ("pass" if name in _TRUE_LISTS else "fail")
+
+
+@pytest.mark.parametrize("name", _TRUE_LISTS)
+def test_a_hang_with_a_true_list_is_still_reported(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ended = f"_P11CHECK_PROBE_PHASE:call\n{SUBPROCESS_TIMEOUT_MARKER}:60s\n"
+    _answer(monkeypatch, "")
+    result = ProbeResult(SUBPROCESS_TIMEOUT_RC, "", ended)
+    monkeypatch.setattr(subject, "run_probe", lambda *_a, **_k: result)
+    assert outcome(_CASES[name][0]) == "fail"
 
 
 @pytest.mark.parametrize(("told", "wanted"), [(0, "pass"), (2**64 - 1, "fail")])
