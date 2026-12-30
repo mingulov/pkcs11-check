@@ -27,6 +27,7 @@ from pkcs11_check.testcases._probes._emit import (
     PROBE_PROGRESS_MARKER,
     overrun_from,
 )
+from pkcs11_check.testcases._probes._progress import NEW_MEMORY_NOTE
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER
 
 # The two process-level dispositions ``assert_subprocess_completed`` can record for a
@@ -230,6 +231,11 @@ def _report_killed_from_outside(
 def took_the_memory(stderr: str) -> bool:
     """Whether the runner ended the probe because its process had taken too much memory."""
     return MEMORY_NOTE in (_last_note(stderr, PROBE_LIMIT_MARKER) or "")
+
+
+def was_using_new_memory(stderr: str) -> bool:
+    """Whether the call of the ended probe still went on to memory that it had not read before."""
+    return NEW_MEMORY_NOTE in probe_progress(stderr)
 
 
 def _probe_limit_note(stderr: str) -> str:

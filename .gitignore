@@ -13,6 +13,8 @@ build/
 results/
 artifacts/
 artifacts*/
+# What `profile` writes without --run-dir
+/pkcs11-profile-*/
 .pkcs11-check-isolation-state.json
 .pkcs11-check-isolation-state.json.*
 .pkcs11-check-isolation-policy.json

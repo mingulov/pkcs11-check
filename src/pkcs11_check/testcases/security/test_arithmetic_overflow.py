@@ -74,6 +74,7 @@ from pkcs11_check.testcases._subprocess_preamble import (
 from pkcs11_check.testcases._subprocess_result import (
     assert_subprocess_completed,
     took_the_memory,
+    was_using_new_memory,
 )
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -233,12 +234,16 @@ def _judge_answer(
     """Judge how ``function`` answered an impossible size that it could look at safely.
 
     ``true_list``: a template that really has all its attributes. A module may read and copy each
-    of them, so the end of the probe for its use of memory says nothing against the module.
+    of them, so the end of the probe for its use of memory says nothing against the module, and
+    neither does the end of its time while it still went on through the list.
     """
-    if true_list and took_the_memory(result.stderr):
+    ended = "for its use of memory" if took_the_memory(result.stderr) else ""
+    if not ended and was_using_new_memory(result.stderr):
+        ended = "at the end of its time"
+    if true_list and ended:
         note(
             f"{context}: the module worked on the list, which really has that many attributes, "
-            "until the probe was ended for its use of memory",
+            f"until the probe was ended {ended}",
             ComplianceLevel.EXTENDED,
             test_id="true template list",
         )

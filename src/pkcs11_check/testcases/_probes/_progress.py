@@ -82,6 +82,10 @@ def take_sample(pid: int) -> Sample | None:
         return None
 
 
+#: What the text about a call says if the call went on to memory that it had not read before.
+NEW_MEMORY_NOTE = "so it was using new memory"
+
+
 @dataclass(frozen=True)
 class Progress:
     """What the process did in the last part of its time."""
@@ -104,7 +108,7 @@ class Progress:
         if self.is_advancing:
             return (
                 f"{used} and went on to {self.page_faults} new memory pages (its memory changed by "
-                f"{self.memory_bytes / _MIB:+.0f} MiB), so it was using new memory"
+                f"{self.memory_bytes / _MIB:+.0f} MiB), {NEW_MEMORY_NOTE}"
             )
         if self.cpu_seconds >= self.seconds / 4:
             return (

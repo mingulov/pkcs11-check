@@ -15,6 +15,7 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.core.time_factor import MEMORY_NOTE
 from pkcs11_check.raw import types_std as t
 from pkcs11_check.testcases._probes import arithmetic_overflow as probe
+from pkcs11_check.testcases._probes._progress import Progress
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._subprocess_preamble import (
     SUBPROCESS_TIMEOUT_MARKER,
@@ -179,15 +180,22 @@ def test_only_a_true_list_may_take_all_memory(name: str, monkeypatch: pytest.Mon
     assert outcome(_CASES[name][0]) == ("pass" if name in _TRUE_LISTS else "fail")
 
 
-@pytest.mark.parametrize("name", _TRUE_LISTS)
-def test_a_hang_with_a_true_list_is_still_reported(
-    name: str, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("name", _CASES)
+@pytest.mark.parametrize(
+    ("pages", "goes_on"), [(12_000_000, True), (3, False), (None, False)], ids=str
+)
+def test_only_a_module_that_still_reads_a_true_list_may_take_its_time(
+    name: str, pages: int | None, goes_on: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ended = f"_P11CHECK_PROBE_PHASE:call\n{SUBPROCESS_TIMEOUT_MARKER}:60s\n"
+    """2**32 attributes take longer than the time of a probe. A call that hangs reads none."""
+    ended = f"_P11CHECK_PROBE_PHASE:large request\n{SUBPROCESS_TIMEOUT_MARKER}:60s\n"
+    if pages is not None:
+        doing = Progress(seconds=7.0, cpu_seconds=7.0, memory_bytes=0, page_faults=pages)
+        ended = f"_P11CHECK_PROBE_PROGRESS:C_X had been running for 60 s; {doing}\n{ended}"
     _answer(monkeypatch, "")
     result = ProbeResult(SUBPROCESS_TIMEOUT_RC, "", ended)
     monkeypatch.setattr(subject, "run_probe", lambda *_a, **_k: result)
-    assert outcome(_CASES[name][0]) == "fail"
+    assert outcome(_CASES[name][0]) == ("pass" if goes_on and name in _TRUE_LISTS else "fail")
 
 
 @pytest.mark.parametrize(("told", "wanted"), [(0, "pass"), (2**64 - 1, "fail")])
