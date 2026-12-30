@@ -277,6 +277,7 @@ def test_a_right_code_does_not_hide_the_change(check: Any, right: int) -> None:
 @pytest.mark.parametrize(("check", "right"), _RIGHT_CODE_SITES, ids=lambda each: str(each)[-60:-20])
 def test_a_right_code_and_nothing_to_read_pass(check: Any, right: int) -> None:
     """Only a proof turns a right refusal into a failure."""
+    silent = int(ck.CKR_FUNCTION_NOT_SUPPORTED)
 
     class Blind(Module):
         refused = False
@@ -286,10 +287,10 @@ def test_a_right_code_and_nothing_to_read_pass(check: Any, right: int) -> None:
             return super()._answer(forbidden, call)
 
         def C_GetAttributeValue(self, *args: Any) -> int:
-            return ERROR if self.refused else super().C_GetAttributeValue(*args)
+            return silent if self.refused else super().C_GetAttributeValue(*args)
 
         def C_FindObjectsInit(self, *args: Any) -> int:
-            return ERROR if self.refused else super().C_FindObjectsInit(*args)
+            return silent if self.refused else super().C_FindObjectsInit(*args)
 
     assert outcome(lambda: check(_session(Blind(right)))) == "pass"
 

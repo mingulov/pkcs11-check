@@ -22,7 +22,7 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
-from pkcs11_check.raw.same_object import read_or_none, truth
+from pkcs11_check.raw.same_object import truth
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -67,6 +67,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases._invalid_key_size import judge_accepted_aes_size
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._usable_sizes import AES, EC, gen_aes_key, normal_size
 from pkcs11_check.testcases.ckr._ckr_spec import CKR_KEYGEN, assert_ckr
 from pkcs11_check.testcases.ckr._malformed_attrs import (

@@ -22,7 +22,6 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_ENCRYPT,
@@ -40,6 +39,7 @@ from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._own_objects import is_free_or_ours, new_label
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._well_formed import DATA_OBJECT
 from pkcs11_check.testcases._wrong_refusal import (
     fail_if_done,

@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_READ_ONLY,
     CKU_USER,
 )
+from pkcs11_check.testcases._side_question import note_fault
 
 NO_FURTHER_SESSION = "the token allows no further session"
 READ_WRITE = int(CKF_SERIAL_SESSION | CKF_RW_SESSION)
@@ -56,8 +57,11 @@ def check_session_count_refusal(
     """
     read = getattr(raw, "C_GetTokenInfo", None)
     info = CK_TOKEN_INFO()
-    if read is None or read(slot_id, byref(info)) != CKR_OK:
+    if read is None:
         return  # nothing contradicts the refusal
+    if (rv := int(read(slot_id, byref(info)))) != CKR_OK:
+        note_fault(rv, "C_GetTokenInfo", "how many sessions it allows")
+        return
     if write_protection.is_known(slot_id):
         flags = READ_ONLY  # what was really asked for
     flags = int(flags)

@@ -29,7 +29,6 @@ from pkcs11_check.raw.recipes import (
     set_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_ID,
@@ -53,6 +52,7 @@ from pkcs11_check.testcases._exact_search import (
 )
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._wrong_refusal import fail_if_done, label_before, shows_change
 from pkcs11_check.testcases.conftest import (
     assert_correct,

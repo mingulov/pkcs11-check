@@ -15,6 +15,7 @@ from pkcs11_check.raw.pack import attr_bool, template
 from pkcs11_check.raw.recipes import find_objects_exhaustive, told_attribute
 from pkcs11_check.raw.rv import CkrAssertionError, refusal_name
 from pkcs11_check.raw.types_std import CKA_CLASS, CKA_TOKEN
+from pkcs11_check.testcases._side_question import note_fault
 from pkcs11_check.testcases.conftest import destroy_returned_handles, reject_or_classify
 
 
@@ -28,14 +29,16 @@ def _count_session_objects(rs: Any) -> int | None:
     """The number of session objects, or None if the module does not find them."""
     try:
         return len(find_objects_exhaustive(rs.raw, rs.sh, template(attr_bool(CKA_TOKEN, False))))
-    except CkrAssertionError:
+    except CkrAssertionError as exc:
+        note_fault(exc.rv, exc.operation or "C_FindObjects", "for the keys that are left")
         return None
 
 
 def _is_object(rs: Any, handle: int) -> bool:
     try:
         return told_attribute(rs.raw, rs.sh, handle, CKA_CLASS) is not None
-    except CkrAssertionError:
+    except CkrAssertionError as exc:
+        note_fault(exc.rv, "C_GetAttributeValue", "for a key that may be left")
         return False
 
 

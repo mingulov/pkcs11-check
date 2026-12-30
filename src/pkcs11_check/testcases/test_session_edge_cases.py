@@ -32,7 +32,7 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
-from pkcs11_check.raw.same_object import read_or_none, with_known_handles
+from pkcs11_check.raw.same_object import with_known_handles
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_OBJECT_HANDLE,
@@ -60,6 +60,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal, open_in_place
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._well_formed import require_rsa_pair
 from pkcs11_check.testcases._wrap_call import wrap_key_rv

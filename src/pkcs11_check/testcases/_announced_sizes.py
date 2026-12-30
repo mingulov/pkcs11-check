@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._capability import cached_info
 from pkcs11_check.testcases._import_negotiation import refuses_import
 from pkcs11_check.testcases._key_size_limits import uses_key_sizes
+from pkcs11_check.testcases._side_question import note_fault
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY, get_config
 
 #: The calls that have the size in a template, or the curve that stands for it.
@@ -84,7 +85,8 @@ def never_offered(rs: Any, asked: SizeAsked, named: str | None = None) -> str | 
             if not 0 < high >= low or _has(low, high, asked.bits, _type_of(mechanism)):
                 return None
             ranges.append(f"{ckm_name(mechanism)}: {low} to {high}")
-    except (AttributeError, CkrAssertionError, NotImplementedError):
+    except (AttributeError, CkrAssertionError, NotImplementedError) as exc:
+        note_fault(getattr(exc, "rv", None), "C_GetMechanismInfo", "which key sizes it offers")
         return None  # the token does not tell its sizes
     if not ranges:
         return None

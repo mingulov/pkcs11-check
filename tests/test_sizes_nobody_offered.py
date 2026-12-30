@@ -221,12 +221,22 @@ def test_sizes_without_a_meaning_excuse_nothing(
 
 
 @_ALL
+@pytest.mark.parametrize(
+    ("code", "outcome"),
+    [(ck.CKR_MECHANISM_INVALID, "xfail"), (ck.CKR_DEVICE_ERROR, "failed"), (0x1234, "failed")],
+)
 def test_unknown_sizes_excuse_nothing(
-    request_: Any, refuses: str, sizes: dict[int, tuple[int, int]], named: str
+    request_: Any,
+    refuses: str,
+    sizes: dict[int, tuple[int, int]],
+    named: str,
+    code: int,
+    outcome: str,
 ) -> None:
+    """A fault of the module in the answer about the sizes is a finding of its own."""
     module = _module(refuses, sizes)
-    module.info_code = int(ck.CKR_DEVICE_ERROR)
-    assert _run(request_, _Session(module))[0] == "xfail"
+    module.info_code = int(code)
+    assert _run(request_, _Session(module))[0] == outcome
 
 
 @_ALL

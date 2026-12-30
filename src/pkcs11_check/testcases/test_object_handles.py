@@ -42,7 +42,6 @@ from pkcs11_check.raw.recipes import (
     to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_ECMQV_DERIVE_PARAMS,
     CK_MECHANISM,
@@ -103,6 +102,7 @@ from pkcs11_check.testcases._own_objects import (
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._provisioning import USUAL_OBJECTS, KeyKind, Refusal, profile_for
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import (
     classify_refusal,

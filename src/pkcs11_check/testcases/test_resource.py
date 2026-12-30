@@ -20,7 +20,6 @@ from pkcs11_check.raw.recipes import (
     sign_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_LABEL,
@@ -48,6 +47,7 @@ from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._memory_growth import rounds_without_leak
 from pkcs11_check.testcases._own_objects import is_free_or_ours, new_label
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases.conftest import (
     assert_no_module_fault,
     classify_negative_rv,

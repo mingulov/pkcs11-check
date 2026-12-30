@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKF_VERIFY_RECOVER,
     CKF_WRAP,
 )
+from pkcs11_check.testcases._side_question import note_fault
 
 #: The flag of C_GetMechanismInfo by which a token offers a mechanism for each function. The
 #: standard names none for C_DigestXofInit, so nothing is known about that one.
@@ -66,11 +67,13 @@ FLAG_OF_FUNCTION: dict[str, int] = {
 def flag_is_set(rs: Any, mechanism: int, flag: int) -> bool | None:
     """Whether the token of ``rs`` sets ``flag`` for ``mechanism``; None if it does not say.
 
-    Without C_GetMechanismInfo, or with an error from it, nothing is known.
+    Without C_GetMechanismInfo, or with an error from it, nothing is known. A fault of the
+    module is recorded.
     """
     try:
         return bool(rs.has_mechanism_flag(int(mechanism), int(flag)))
-    except (AttributeError, CkrAssertionError, NotImplementedError):
+    except (AttributeError, CkrAssertionError, NotImplementedError) as exc:
+        note_fault(getattr(exc, "rv", None), "C_GetMechanismInfo", "for the flags of a mechanism")
         return None
 
 

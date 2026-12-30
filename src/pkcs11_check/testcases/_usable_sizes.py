@@ -73,6 +73,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _parameter_sets
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_forms import make_in_a_form
+from pkcs11_check.testcases._side_question import note_fault
 
 AES = "AES key"
 RSA = "RSA key pair"
@@ -470,7 +471,8 @@ def normal_size(rs: Any, kind: str, usual: Any = None) -> Any:
     try:
         info = recipes.get_mechanism_info(rs.raw, rs.slot_id, keygen)
     # audit-ok: only chooses a size; the key generation is judged
-    except (AttributeError, CkrAssertionError, NotImplementedError):
+    except (AttributeError, CkrAssertionError, NotImplementedError) as exc:
+        note_fault(getattr(exc, "rv", None), "C_GetMechanismInfo", "which key sizes it offers")
         return usual
     sizes = dict.fromkeys((usual, *SIZES[kind], *((1024,) if kind == RSA else ())))
     for unit in (1, 8):

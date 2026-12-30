@@ -35,7 +35,6 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CKA_ALLOWED_MECHANISMS,
     CKA_ALWAYS_AUTHENTICATE,
@@ -97,6 +96,7 @@ from pkcs11_check.testcases._further_session import open_in_place
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import PAIR, SECRET, Own, OwnObjects, new_label
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases._well_formed import judge_valid_request

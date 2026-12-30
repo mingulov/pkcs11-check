@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.raw.without_login import random_never_worked
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._side_question import note_fault
 from pkcs11_check.testcases.conftest import (
     assert_no_module_fault,
     classify_negative_rv,
@@ -63,7 +64,10 @@ NEEDS_NO_LOGIN = "the token needs no login (CKF_LOGIN_REQUIRED not set)"
 def _token_flags(rs: Any) -> int | None:
     read = getattr(rs.raw, "C_GetTokenInfo", None)
     info = CK_TOKEN_INFO()
-    if read is None or read(rs.slot_id, byref(info)) != CKR_OK:
+    if read is None:
+        return None
+    if (rv := int(read(rs.slot_id, byref(info)))) != CKR_OK:
+        note_fault(rv, "C_GetTokenInfo", "whether the token needs a login")
         return None
     return int(info.flags)
 
@@ -104,7 +108,12 @@ def judge_logout(rs: Any, sh: int, rv: int) -> None:
         expect_rv(rv, CKR_OK, operation="C_Logout")
     read = getattr(rs.raw, "C_GetSessionInfo", None)
     info = CK_SESSION_INFO()
-    if read is None or read(sh, byref(info)) != CKR_OK or int(info.state) in PUBLIC_STATES:
+    if read is None:
+        return
+    if (told := int(read(sh, byref(info)))) != CKR_OK:
+        note_fault(told, "C_GetSessionInfo", "for the state after a logout")
+        return
+    if int(info.state) in PUBLIC_STATES:
         return
     if not login_required(rs):
         return  # such a token may read as logged in at any time

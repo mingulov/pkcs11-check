@@ -40,7 +40,6 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_ALWAYS_AUTHENTICATE,
@@ -84,6 +83,7 @@ from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import AES_KEY, judge_valid_request
 from pkcs11_check.testcases._wrong_refusal import (

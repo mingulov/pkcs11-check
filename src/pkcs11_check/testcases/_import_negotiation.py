@@ -68,6 +68,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
+from pkcs11_check.testcases._side_question import note_fault
 
 
 class RefusalCodes(tuple[int, ...]):
@@ -329,7 +330,10 @@ def _may_be_in_use(rs: Any, attrs: Mapping[Any, Any], *, ask_again: bool = True)
 
     try:
         return any(exists(name) for name in (CKA_CLASS, CKA_LABEL, CKA_ID) if name in attrs)
-    except CkrAssertionError:
+    except CkrAssertionError as exc:
+        note_fault(
+            exc.rv, exc.operation or "C_FindObjects", "for an object in the way of a new one"
+        )
         return True
 
 
@@ -367,7 +371,8 @@ def _accepts_ordinary_key(
 ) -> bool | None:
     """Whether an ordinary key of ``size`` bytes is accepted in one of ``forms``.
 
-    None if an answer was no clean refusal: nothing may be concluded from it.
+    None if an answer was no clean refusal: nothing may be concluded from it for the object
+    that was refused. A fault of the module is recorded.
     """
     from pkcs11_check.raw.recipes import create_object, destroy_quietly
 
@@ -377,6 +382,7 @@ def _accepts_ordinary_key(
             handle = create_object(rs.raw, rs.sh, attrs)
         except CkrAssertionError as exc:
             if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
+                note_fault(exc.rv, "C_CreateObject", "whether it takes an ordinary key")
                 return None
         else:
             destroy_quietly(rs.raw, rs.sh, handle)

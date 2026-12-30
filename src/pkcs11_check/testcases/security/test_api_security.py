@@ -51,7 +51,6 @@ from pkcs11_check.raw.recipes import (
     wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, gives_no_reason
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA,
@@ -147,6 +146,7 @@ from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_ke
 from pkcs11_check.testcases._login_state import fail_if_private_without_login, logged_out
 from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key
 from pkcs11_check.testcases._usable_sizes import rsa_len, sized_like
 from pkcs11_check.testcases._wrap_choice import (
