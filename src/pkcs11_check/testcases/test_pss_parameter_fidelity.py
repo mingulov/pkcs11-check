@@ -56,7 +56,7 @@ from pkcs11_check.testcases._param_fidelity import (
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases.conftest import is_known_error
 
-pytestmark = pytest.mark.crossverify
+pytestmark = [pytest.mark.crossverify, pytest.mark.key_is_a_means]
 
 _PSS_PARAM_REFUSED = (
     CKR_MECHANISM_PARAM_INVALID,

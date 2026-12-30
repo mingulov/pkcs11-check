@@ -36,7 +36,6 @@ from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
     destroy_quietly,
-    gen_secret_key,
     get_mechanism_info,
     read_attributes,
     sign_single,
@@ -115,6 +114,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -125,7 +125,7 @@ from pkcs11_check.testcases.conftest import (
 )
 from pkcs11_check.testcases.mechanism_helpers import mech_otp
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 # RFC 4226 recommends 160 bits for HOTP; a SecurID seed has 128.
 _OTP_KEY_BYTES = {int(CKK_HOTP): 20, int(CKK_SECURID): 16, int(CKK_ACTI): 20}

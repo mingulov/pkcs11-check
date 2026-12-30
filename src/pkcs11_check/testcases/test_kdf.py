@@ -84,7 +84,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 _DERIVE_ERROR_RVS = {
     CKR_ARGUMENTS_BAD,

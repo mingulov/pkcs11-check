@@ -400,6 +400,7 @@ def _verify_mac(
     return "C_VerifyFinal", raw.C_VerifyFinal(session, tag_buf, len(tag))
 
 
+@pytest.mark.key_is_a_means
 class TestVerifyInitErrors:
     """Per-parameter error conditions for C_VerifyInit (Sec.5.11.1)."""
 

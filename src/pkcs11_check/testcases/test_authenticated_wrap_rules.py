@@ -90,7 +90,7 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_mechanism_flag,
 )
 
-pytestmark = [pytest.mark.v32, pytest.mark.keymgmt, pytest.mark.wrap]
+pytestmark = [pytest.mark.v32, pytest.mark.keymgmt, pytest.mark.wrap, pytest.mark.key_is_a_means]
 
 _WRAP = "C_WrapKeyAuthenticated"
 _UNWRAP = "C_UnwrapKeyAuthenticated"

@@ -40,7 +40,6 @@ from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
     destroy_quietly,
-    gen_secret_key,
     pack_attrs,
     read_attributes,
     sign_single,
@@ -80,6 +79,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_forms import gen_secret_key
+from pkcs11_check.testcases._key_material_ivs import IVS_OF_BOTH_SIDES, record_missing_ivs
 from pkcs11_check.testcases._left_keys import judge_refused_key_material
 from pkcs11_check.testcases._tls_recorders import (
     _ClassificationFailureError as _ClassificationFailureError,
@@ -93,7 +94,7 @@ from pkcs11_check.testcases.conftest import (
     is_known_refusal,
 )
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 # SSL 3.0 client/server random values (28 bytes each per spec)
 _CLIENT_RANDOM = bytes(range(28))
@@ -976,7 +977,8 @@ class TestSSL3KeyAndMacDerive:
                 _SERVER_RANDOM,
                 key_size_bits=128,
             )
-            try:
+
+            def derive() -> None:
                 _derive_key_material_to_params(
                     rs,
                     master_secret,
@@ -989,6 +991,19 @@ class TestSSL3KeyAndMacDerive:
                     },
                     mech,
                 )
+
+            def destroy() -> None:
+                out = mech.key_mat_out
+                destroy_returned_handles(
+                    rs,
+                    out.hClientMacSecret,
+                    out.hServerMacSecret,
+                    out.hClientKey,
+                    out.hServerKey,
+                )
+
+            try:
+                derive()
                 out = mech.key_mat_out
                 for handle, label in (
                     (out.hClientKey, "client key"),
@@ -1002,37 +1017,15 @@ class TestSSL3KeyAndMacDerive:
                                 mechanism="CKM_SSL3_KEY_AND_MAC_DERIVE",
                             )
                         )
-                iv_client = mech.buffer_bytes("iv_client")
-                if not iv_client:
-                    hard_results.append(
-                        _record_parameter_mismatch(
-                            label="CKM_SSL3_KEY_AND_MAC_DERIVE:client IV output",
-                            parameter="pIVClient",
-                            expected="non-empty bytes",
-                            actual=iv_client,
-                            mechanism="CKM_SSL3_KEY_AND_MAC_DERIVE",
-                        )
-                    )
-                iv_server = mech.buffer_bytes("iv_server")
-                if not iv_server:
-                    hard_results.append(
-                        _record_parameter_mismatch(
-                            label="CKM_SSL3_KEY_AND_MAC_DERIVE:server IV output",
-                            parameter="pIVServer",
-                            expected="non-empty bytes",
-                            actual=iv_server,
-                            mechanism="CKM_SSL3_KEY_AND_MAC_DERIVE",
-                        )
-                    )
             finally:
-                out = mech.key_mat_out
-                destroy_returned_handles(
-                    rs,
-                    out.hClientMacSecret,
-                    out.hServerMacSecret,
-                    out.hClientKey,
-                    out.hServerKey,
-                )
+                destroy()
+            hard_results += record_missing_ivs(
+                mech,
+                "CKM_SSL3_KEY_AND_MAC_DERIVE",
+                IVS_OF_BOTH_SIDES,
+                derive,
+                destroy,
+            )
             _raise_strongest(hard_results)
         except AssertionError as exc:
             if is_known_refusal(exc, _DERIVE_ERROR_RVS):

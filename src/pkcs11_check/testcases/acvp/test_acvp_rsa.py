@@ -23,12 +23,7 @@ from cryptography.hazmat.primitives import hashes
 
 from pkcs11_check.classification import classify, fail_as, set_mechanism, xfail_as
 from pkcs11_check.raw.pack_mechanisms import mech_pss
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_rsa_keypair,
-    sign_single,
-    verify_single,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, sign_single, verify_single
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_SIGN,
@@ -46,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import (
     rsa_pkcs15_local,
     rsa_pss_local,
@@ -84,7 +80,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = [pytest.mark.kat, pytest.mark.acvp]
+pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.key_is_a_means]
 
 if not ACVP_AVAILABLE:
     pytest.skip(
@@ -216,6 +212,7 @@ class TestRsaPkcs15:
                     rs.raw,
                     rs.sh,
                     bits=key_bits,
+                    exact=True,
                     public_attrs={CKA_VERIFY: True},
                     private_attrs={CKA_SIGN: True},
                 )
@@ -281,6 +278,7 @@ class TestRsaPss:
                     rs.raw,
                     rs.sh,
                     bits=key_bits,
+                    exact=True,
                     public_attrs={CKA_VERIFY: True},
                     private_attrs={CKA_SIGN: True},
                 )

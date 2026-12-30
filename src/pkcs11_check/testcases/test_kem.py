@@ -40,7 +40,6 @@ from pkcs11_check.raw.recipes import (
     describe_request,
     destroy_quietly,
     encapsulate_key,
-    gen_keypair,
     import_pqc_public_key,
     pack_attrs,
     read_attributes,
@@ -108,6 +107,7 @@ from pkcs11_check.testcases._ec_export import read_conventional_ec_point_or_xfai
 from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._hidden_secret import HiddenSecret, hides_values, look_at, new_secret
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._key_pairs import discard_with
 from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._negotiation import negotiate_request
@@ -130,7 +130,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = [pytest.mark.pqc, pytest.mark.keymgmt]
+pytestmark = [pytest.mark.pqc, pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 # ML-KEM parameter set sizes (ciphertext, shared-secret bytes)
 _ML_KEM_CIPHERTEXT_SIZES = {

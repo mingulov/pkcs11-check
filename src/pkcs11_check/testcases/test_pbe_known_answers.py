@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from pkcs11_check.raw.pack_mechanisms import mech_pbe, mech_pbkdf2
-from pkcs11_check.raw.recipes import destroy_quietly, gen_secret_key
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -47,10 +47,11 @@ from pkcs11_check.raw.types_std import (
     CKP_PKCS5_PBKD2_HMAC_SHA512_256,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._known_answers import check_key_value, without_an_answer
 from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify
 
-pytestmark = pytest.mark.kat
+pytestmark = [pytest.mark.kat, pytest.mark.key_is_a_means]
 
 #: Longer than one hash and shorter than one block, as a real password is.
 PASSWORD = b"correct horse battery staple"

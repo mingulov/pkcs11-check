@@ -409,13 +409,14 @@ class TestKeyImport:
             C.raise_for_record(first_mismatch)
 
 
+@pytest.mark.key_is_a_means
 class TestKeyExport:
     def test_rsa_modulus_export(self, p11_raw_session: Any) -> None:
         """Export RSA modulus and exponent."""
         rs = p11_raw_session
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])
             modulus = attr_or_record(
@@ -473,7 +474,7 @@ class TestKeyExport:
         rs = p11_raw_session
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC key generation not supported")
-        pub, priv = gen_nist_keypair_or_xfail(rs)
+        pub, priv = gen_nist_keypair_or_xfail(rs, needs=KeyUse.ANY)
         try:
             read_ec_public_key_or_xfail(
                 rs,
@@ -600,6 +601,7 @@ class TestKeyCopy:
             destroy_quietly(rs.raw, rs.sh, copy)
 
 
+@pytest.mark.key_is_a_means
 class TestKeyWrapUnwrap:
     def test_wrap_unwrap_roundtrip(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Wrap and unwrap a key, verify material is preserved."""
@@ -675,6 +677,7 @@ class TestKeyWrapUnwrap:
                 destroy_quietly(rs.raw, rs.sh, unwrapped)
 
 
+@pytest.mark.key_is_a_means
 class TestKeyDerive:
     def test_ecdh_derive_produces_key(self, p11_raw_session: Any) -> None:
         """ECDH key derivation produces a usable shared secret."""

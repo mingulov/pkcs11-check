@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import (
     gen_nist_keypair_or_xfail,
@@ -319,6 +320,7 @@ def _destroy_pair(rs: Any, pub: int, priv: int) -> None:
         raise first_error
 
 
+@pytest.mark.key_is_a_means
 class TestRSAKeypairConsistency:
     """Verify RSA keypair attribute consistency."""
 
@@ -328,7 +330,7 @@ class TestRSAKeypairConsistency:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
 
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             public, private, records = _read_pair(
                 rs,
@@ -363,7 +365,7 @@ class TestRSAKeypairConsistency:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
 
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             public, private, records = _read_pair(
                 rs,
@@ -398,7 +400,7 @@ class TestRSAKeypairConsistency:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
 
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             modulus, read_result = _read_leg(
                 rs,
@@ -429,6 +431,7 @@ class TestRSAKeypairConsistency:
             _destroy_pair(rs, pub, priv)
 
 
+@pytest.mark.key_is_a_means
 class TestECKeypairConsistency:
     """Verify EC keypair attribute consistency."""
 
@@ -438,7 +441,7 @@ class TestECKeypairConsistency:
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC key generation not supported")
 
-        pub, priv = gen_nist_keypair_or_xfail(rs)
+        pub, priv = gen_nist_keypair_or_xfail(rs, needs=KeyUse.ANY)
         try:
             public, private, records = _read_pair(
                 rs,
@@ -473,7 +476,7 @@ class TestECKeypairConsistency:
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC key generation not supported")
 
-        pub, priv = gen_nist_keypair_or_xfail(rs)
+        pub, priv = gen_nist_keypair_or_xfail(rs, needs=KeyUse.ANY)
         try:
             point, read_result = _read_leg(
                 rs,
@@ -505,7 +508,7 @@ class TestECKeypairConsistency:
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC key generation not supported")
 
-        pub, priv = gen_nist_keypair_or_xfail(rs)
+        pub, priv = gen_nist_keypair_or_xfail(rs, needs=KeyUse.ANY)
         try:
             public, public_read = _read_leg(
                 rs,
@@ -741,6 +744,7 @@ def _import_known_rsa_public_or_xfail(
         )
 
 
+@pytest.mark.key_is_a_means
 class TestRSAModulusBits:
     """QC7b: CKA_MODULUS_BITS on generated/imported RSA public keys."""
 
@@ -751,7 +755,7 @@ class TestRSAModulusBits:
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("RSA key generation not supported")
         require_keygen_key_size(rs, "RSA_PKCS_KEY_PAIR_GEN", bits, label=f"RSA-{bits} modulus bits")
-        pub, priv = gen_rsa_keypair_or_xfail(rs, bits, KeyUse.SIGN, exact=True)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, bits, KeyUse.ANY, exact=True)
         try:
             records = _check_modulus_bits(
                 rs,
@@ -823,7 +827,7 @@ class TestRSAModulusBits:
         n, n_bytes, e_bytes = _known_rsa_public()
         true_bits = n.bit_length()
         supplied_bits = true_bits if supplied == "correct" else 1024
-        label_text = f"qc7-forbidden-modulus-bits-{supplied}"
+        label_text = new_object_label()
         attrs: dict[Any, Any] = {
             CKA_CLASS: CKO_PUBLIC_KEY,
             CKA_KEY_TYPE: CKK_RSA,

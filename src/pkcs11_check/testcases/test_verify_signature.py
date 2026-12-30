@@ -48,7 +48,7 @@ from pkcs11_check.testcases.conftest import (
     skip_without_function,
 )
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 
 def _sig_buf(sig: bytes) -> tuple[Any, int]:

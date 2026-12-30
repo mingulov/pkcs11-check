@@ -33,7 +33,6 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     encrypt_single,
-    gen_keypair,
     read_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -81,6 +80,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     is_known_error,
@@ -88,7 +88,7 @@ from pkcs11_check.testcases.conftest import (
     reject_or_classify,
 )
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 # CKR values that indicate the mechanism is advertised but not yet operational.
 # We xfail rather than hard-fail so the suite stays green while still

@@ -65,7 +65,7 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_mechanism_flag,
 )
 
-pytestmark = pytest.mark.boundary
+pytestmark = [pytest.mark.boundary, pytest.mark.key_is_a_means]
 
 _CIPHER_CALLS = ("C_Encrypt", "C_Decrypt")
 

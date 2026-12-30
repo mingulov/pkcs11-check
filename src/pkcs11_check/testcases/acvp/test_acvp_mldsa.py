@@ -24,7 +24,6 @@ from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.pack_mechanisms import mech_sign_context
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_keypair,
     import_pqc_private_key,
     import_pqc_public_key,
     sign_single,
@@ -52,6 +51,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,
     ml_dsa_public_key_length,
@@ -80,7 +80,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.pqc]
+pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.pqc, pytest.mark.key_is_a_means]
 
 if not ACVP_AVAILABLE:
     pytest.skip(

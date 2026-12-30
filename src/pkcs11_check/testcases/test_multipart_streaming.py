@@ -75,7 +75,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = [pytest.mark.multipart, pytest.mark.multipart_control]
+pytestmark = [pytest.mark.multipart, pytest.mark.multipart_control, pytest.mark.key_is_a_means]
 
 _STREAMING_RUNTIME_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,

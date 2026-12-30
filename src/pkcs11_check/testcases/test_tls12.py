@@ -93,6 +93,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._asked_attributes import fail_if_other
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_material_ivs import IVS_OF_BOTH_SIDES, record_missing_ivs
 from pkcs11_check.testcases._left_keys import judge_refused_key_material
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -682,19 +683,33 @@ class TestTLS10PreMasterKeyGen:
                 _SERVER_RANDOM,
                 key_size_bits=128,
             )
-            _derive_key_material_to_params(
-                rs,
-                master_secret,
-                attrs={
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                    CKA_SENSITIVE: False,
-                    CKA_EXTRACTABLE: True,
-                    CKA_DERIVE: True,
-                    CKA_TOKEN: False,
-                },
-                mech=mech,
-            )
+
+            def derive() -> None:
+                _derive_key_material_to_params(
+                    rs,
+                    master_secret,
+                    attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
+                        CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                        CKA_SENSITIVE: False,
+                        CKA_EXTRACTABLE: True,
+                        CKA_DERIVE: True,
+                        CKA_TOKEN: False,
+                    },
+                    mech=mech,
+                )
+
+            def destroy() -> None:
+                out = mech.key_mat_out
+                destroy_returned_handles(
+                    rs,
+                    out.hClientMacSecret,
+                    out.hServerMacSecret,
+                    out.hClientKey,
+                    out.hServerKey,
+                )
+
+            derive()
             try:
                 out = mech.key_mat_out
                 for handle, label in (
@@ -708,37 +723,15 @@ class TestTLS10PreMasterKeyGen:
                         mechanism="CKM_TLS_KEY_AND_MAC_DERIVE",
                         records=hard_results,
                     )
-                iv_client = mech.buffer_bytes("iv_client")
-                if not iv_client:
-                    hard_results.append(
-                        _record_parameter_mismatch(
-                            label="CKM_TLS_KEY_AND_MAC_DERIVE:client IV output",
-                            parameter="pIVClient",
-                            expected="non-empty bytes",
-                            actual=iv_client,
-                            mechanism="CKM_TLS_KEY_AND_MAC_DERIVE",
-                        )
-                    )
-                iv_server = mech.buffer_bytes("iv_server")
-                if not iv_server:
-                    hard_results.append(
-                        _record_parameter_mismatch(
-                            label="CKM_TLS_KEY_AND_MAC_DERIVE:server IV output",
-                            parameter="pIVServer",
-                            expected="non-empty bytes",
-                            actual=iv_server,
-                            mechanism="CKM_TLS_KEY_AND_MAC_DERIVE",
-                        )
-                    )
             finally:
-                out = mech.key_mat_out
-                destroy_returned_handles(
-                    rs,
-                    out.hClientMacSecret,
-                    out.hServerMacSecret,
-                    out.hClientKey,
-                    out.hServerKey,
-                )
+                destroy()
+            hard_results += record_missing_ivs(
+                mech,
+                "CKM_TLS_KEY_AND_MAC_DERIVE",
+                IVS_OF_BOTH_SIDES,
+                derive,
+                destroy,
+            )
             _raise_strongest(hard_results)
         except AssertionError as exc:
             if is_known_refusal(exc, _TLS_ERROR_RVS):
@@ -1066,19 +1059,33 @@ class TestTLS12KeyAndMacDerive:
                 hash_mech=CKM_SHA256,
                 key_size_bits=128,
             )
-            _derive_key_material_to_params(
-                rs,
-                master_secret,
-                attrs={
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                    CKA_SENSITIVE: False,
-                    CKA_EXTRACTABLE: True,
-                    CKA_DERIVE: True,
-                    CKA_TOKEN: False,
-                },
-                mech=mech,
-            )
+
+            def derive() -> None:
+                _derive_key_material_to_params(
+                    rs,
+                    master_secret,
+                    attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
+                        CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                        CKA_SENSITIVE: False,
+                        CKA_EXTRACTABLE: True,
+                        CKA_DERIVE: True,
+                        CKA_TOKEN: False,
+                    },
+                    mech=mech,
+                )
+
+            def destroy() -> None:
+                out = mech.key_mat_out
+                destroy_returned_handles(
+                    rs,
+                    out.hClientMacSecret,
+                    out.hServerMacSecret,
+                    out.hClientKey,
+                    out.hServerKey,
+                )
+
+            derive()
             try:
                 out = mech.key_mat_out
                 for handle, label in (
@@ -1092,37 +1099,15 @@ class TestTLS12KeyAndMacDerive:
                         mechanism="CKM_TLS12_KEY_AND_MAC_DERIVE",
                         records=hard_results,
                     )
-                iv_client = mech.buffer_bytes("iv_client")
-                if not iv_client:
-                    hard_results.append(
-                        _record_parameter_mismatch(
-                            label="CKM_TLS12_KEY_AND_MAC_DERIVE:client IV output",
-                            parameter="pIVClient",
-                            expected="non-empty bytes",
-                            actual=iv_client,
-                            mechanism="CKM_TLS12_KEY_AND_MAC_DERIVE",
-                        )
-                    )
-                iv_server = mech.buffer_bytes("iv_server")
-                if not iv_server:
-                    hard_results.append(
-                        _record_parameter_mismatch(
-                            label="CKM_TLS12_KEY_AND_MAC_DERIVE:server IV output",
-                            parameter="pIVServer",
-                            expected="non-empty bytes",
-                            actual=iv_server,
-                            mechanism="CKM_TLS12_KEY_AND_MAC_DERIVE",
-                        )
-                    )
             finally:
-                out = mech.key_mat_out
-                destroy_returned_handles(
-                    rs,
-                    out.hClientMacSecret,
-                    out.hServerMacSecret,
-                    out.hClientKey,
-                    out.hServerKey,
-                )
+                destroy()
+            hard_results += record_missing_ivs(
+                mech,
+                "CKM_TLS12_KEY_AND_MAC_DERIVE",
+                IVS_OF_BOTH_SIDES,
+                derive,
+                destroy,
+            )
             _raise_strongest(hard_results)
         except AssertionError as exc:
             if is_known_refusal(exc, _TLS_ERROR_RVS):

@@ -182,15 +182,15 @@ def test_only_a_true_list_may_take_all_memory(name: str, monkeypatch: pytest.Mon
 
 @pytest.mark.parametrize("name", _CASES)
 @pytest.mark.parametrize(
-    ("pages", "goes_on"), [(12_000_000, True), (3, False), (None, False)], ids=str
+    ("reached", "goes_on"), [(50 << 30, True), (4 << 20, False), (None, False)], ids=str
 )
 def test_only_a_module_that_still_reads_a_true_list_may_take_its_time(
-    name: str, pages: int | None, goes_on: bool, monkeypatch: pytest.MonkeyPatch
+    name: str, reached: int | None, goes_on: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """2**32 attributes take longer than the time of a probe. A call that hangs reads none."""
     ended = f"_P11CHECK_PROBE_PHASE:large request\n{SUBPROCESS_TIMEOUT_MARKER}:60s\n"
-    if pages is not None:
-        doing = Progress(seconds=7.0, cpu_seconds=7.0, memory_bytes=0, page_faults=pages)
+    if reached is not None:
+        doing = Progress(seconds=7.0, cpu_seconds=7.0, memory_bytes=0, reached_bytes=reached)
         ended = f"_P11CHECK_PROBE_PROGRESS:C_X had been running for 60 s; {doing}\n{ended}"
     _answer(monkeypatch, "")
     result = ProbeResult(SUBPROCESS_TIMEOUT_RC, "", ended)

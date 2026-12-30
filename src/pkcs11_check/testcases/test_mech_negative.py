@@ -41,9 +41,6 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     encrypt_single,
-    gen_aes_key,
-    gen_keypair,
-    gen_secret_key,
     pack_attrs,
     read_attributes,
     sign_single,
@@ -127,12 +124,13 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._import_negotiation import refusal_codes
+from pkcs11_check.testcases._key_forms import gen_keypair, gen_secret_key
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_type_contracts import (
     DERIVES_FROM_ANY_SECRET_KEY,
     wrong_secret_key_type,
 )
-from pkcs11_check.testcases._usable_sizes import aes_len
+from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases.conftest import (
@@ -163,7 +161,7 @@ from pkcs11_check.testcases.mechanism_helpers import (
     make_mech_param_or_skip,
 )
 
-pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.negative]
+pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.negative, pytest.mark.key_is_a_means]
 
 _P256_OID: bytes = encode_named_curve_parameters("secp256r1")
 _SECRET_KEY_RECIPE_STYLES = frozenset({"symmetric", "fixed_length", "generic"})

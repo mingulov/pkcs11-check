@@ -244,34 +244,52 @@ def _is_the_way(findings: list[Any], way: dict[str, Any], observed: str) -> bool
     return True
 
 
-def _in_words(row: Any) -> str:
-    """The reason and what else tells one finding from another, for the text about a change."""
+_IN_WORDS = ("reason", "kind", "operation", "mechanism", "actual_ckr")
+
+
+def _in_words(row: Any, ways: list[dict[str, Any]]) -> str:
+    """What was found, and the fields of the nearest listed finding that are different.
+
+    A field that is not in the first words comes with its value, so that it can be listed.
+    """
     if not isinstance(row, dict):
         return "a damaged record"
-    parts = (row.get(key) for key in ("reason", "kind", "operation", "mechanism", "actual_ckr"))
-    return " ".join(part for part in parts if isinstance(part, str) and part)
+    parts = (row.get(key) for key in _IN_WORDS)
+    words = " ".join(part for part in parts if isinstance(part, str) and part)
+    listed = [each for way in ways for each in (way, *way.get("and", []))]
+    fields = min((_differences(row, each) for each in listed), key=len)
+    told = [key if key in _IN_WORDS else f"{key} = {row.get(key)}" for key in fields]
+    return f"{words}, not as listed: {', '.join(told)}" if told else words
+
+
+def _differences(row: dict[str, Any], case: dict[str, Any]) -> list[str]:
+    """The fields of the finding ``row`` that are not as the entry ``case`` says."""
+    if row.get("source") is None and row.get("vector_id") is None:  # no known answer
+        row, case = (
+            {**each, **{key: _by_length(each.get(key)) for key in ("actual_ckr", "expected_ckr")}}
+            for each in (row, case)
+        )
+    return [
+        key
+        for key in _FIELDS
+        if not (
+            _same(row.get(key), case.get(key))
+            if key in FREE_TEXTS
+            else row.get(key) == case.get(key)
+        )
+    ]
 
 
 def _matches(row: Any, case: dict[str, Any]) -> bool:
     if not isinstance(row, dict):
         return False
     verdict, severity = derive_verdict(case["reason"], case.get("kind"))
-    if row.get("source") is None and row.get("vector_id") is None:  # no known answer
-        row, case = (
-            {**each, **{key: _by_length(each.get(key)) for key in ("actual_ckr", "expected_ckr")}}
-            for each in (row, case)
-        )
     return (
         type(row.get("schema")) is int
         and row["schema"] == 1
         and row.get("outcome") == verdict
         and row.get("severity") == severity
-        and all(
-            _same(row.get(key), case.get(key))
-            if key in FREE_TEXTS
-            else row.get(key) == case.get(key)
-            for key in _FIELDS
-        )
+        and not _differences(row, case)
     )
 
 
@@ -325,7 +343,8 @@ class _Case:
             self.decision = "expected"
         else:
             self.decision = "changed"
-            self.found = tuple(map(_in_words, _findings(classes)))
+            ways = _ways(case)
+            self.found = tuple(_in_words(row, ways) for row in _findings(classes))
 
     def result(self) -> str:
         if self.ambiguous or self.step not in (0, 3):

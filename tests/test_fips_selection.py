@@ -116,8 +116,8 @@ def test_a_name_pattern_does_not_see_the_marker_of_a_vector(
     assert _listed(None, file, match="not legacy") == _listed(None, file) > marked
 
 
-@pytest.mark.parametrize("marker", ["fips", "fips186_4_legacy"])
-def test_other_test_files_can_use_both_markers(tmp_path: Path, marker: str) -> None:
+@pytest.mark.parametrize("marker", ["fips", "fips186_4_legacy", "key_is_a_means"])
+def test_other_test_files_can_use_these_markers(tmp_path: Path, marker: str) -> None:
     (tmp_path / "test_own.py").write_text(
         "import pytest\n\n"
         f"@pytest.mark.{marker}\ndef test_marked():\n    pass\n\n"

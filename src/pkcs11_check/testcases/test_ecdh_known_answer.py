@@ -19,12 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_ecdh
-from pkcs11_check.raw.recipes import (
-    derive_key,
-    destroy_quietly,
-    gen_ec_keypair,
-    read_attributes,
-)
+from pkcs11_check.raw.recipes import derive_key, destroy_quietly, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -48,6 +43,7 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
+from pkcs11_check.testcases._key_pairs import gen_ec_keypair
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     EC_CURVE_UNSUPPORTED_RVS,
@@ -57,7 +53,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.crossverify
+pytestmark = [pytest.mark.crossverify, pytest.mark.key_is_a_means]
 
 # Private key attrs: enable derive usage
 _PRIV_DERIVE: dict[int, Any] = {CKA_DERIVE: True}

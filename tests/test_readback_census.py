@@ -170,28 +170,28 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # A fault in a side question, a session key in a read-only session and the default dates of a key
 # add three sites. No unsafe state.
 _PINNED = CensusDigest(
-    total=3472,
-    candidate_total=2811,
-    file_total=422,
+    total=3463,
+    candidate_total=2802,
+    file_total=423,
     statuses=(
         ("explicit_mechanism_grouping", 866),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 661),
         ("safe_mechanism_free_readback", 344),
-        ("unresolved", 1545),
+        ("unresolved", 1536),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6550),
+        ("explicit_mechanism_grouping", 6547),
         ("explicit_mechanism_readback", 387),
         ("non_readback", 2631),
         ("safe_mechanism_free_readback", 4274),
-        ("unresolved", 5679),
+        ("unresolved", 5670),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="c86d74fc3faabee7e4a08f0322352ff65d6d8011b9e6c24f9e59b8dce1b113a3",
-    candidate_digest="007678c65d1c7e0f0353bf57b6e5e5555fb9347b9d426409a4a0ba938cf0b4fa",
+    digest="7d2c3a0d41f6c3a65f211ab5e20ae0cb8541dc2f69d24347d1d65c2bf2594605",
+    candidate_digest="c6be9df831fec68ec19dd3adf84b2073f05026c28d0fe395f8e73b2f49383166",
     direct_emitter_census=(
         ("assert_correct", 388),
         ("classify", 619),

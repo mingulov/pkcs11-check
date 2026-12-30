@@ -47,7 +47,7 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_capability,
 )
 
-pytestmark = [pytest.mark.security]
+pytestmark = [pytest.mark.security, pytest.mark.key_is_a_means]
 
 # Spec-correct rejection codes for a ciphertext shorter than the tag.
 # CKR_OK is intentionally absent: accepting a too-short ciphertext is always wrong.

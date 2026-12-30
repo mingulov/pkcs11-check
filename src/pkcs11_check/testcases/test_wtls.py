@@ -39,7 +39,6 @@ from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
     destroy_quietly,
-    gen_secret_key,
     pack_attrs,
     read_attributes,
 )
@@ -74,6 +73,8 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_forms import gen_secret_key
+from pkcs11_check.testcases._key_material_ivs import record_missing_ivs
 from pkcs11_check.testcases._left_keys import judge_refused_key_material
 from pkcs11_check.testcases._tls_recorders import (
     _record_relation_mismatch as _record_relation_mismatch,
@@ -86,7 +87,7 @@ from pkcs11_check.testcases.conftest import (
     reject_or_classify,
 )
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 # Common CKR values for WTLS operations
 _WTLS_ERROR_RVS = {
@@ -301,27 +302,6 @@ def _record_handle_mismatch(
         actual=CKR_OK,
         summary=f"{label}: {operation} returned CKR_OK with handle {actual!r}",
         detail={"handle": {"actual": actual, "expected": "non-zero"}},
-    )
-
-
-def _record_parameter_mismatch(
-    *, label: str, parameter: str, expected: Any, actual: Any, mechanism: str
-) -> C.Classification:
-    """Record provider-written mechanism output without inventing CKR data."""
-    return C.record_as(
-        "wrong_result",
-        kind="crypto",
-        label=label,
-        operation="C_DeriveKey",
-        mechanism=mechanism,
-        summary=f"{label}: provider returned {actual!r}; expected {expected!r}",
-        detail={
-            "parameter": {
-                "name": parameter,
-                "expected": repr(expected),
-                "actual": repr(actual),
-            }
-        },
     )
 
 
@@ -1022,7 +1002,8 @@ class TestWTLSKeyAndMacDerive:
                 server_random=_SERVER_RANDOM,
                 iv_size_bits=64,
             )
-            try:
+
+            def derive() -> None:
                 _derive_key_material_to_params(
                     rs,
                     master,
@@ -1035,6 +1016,13 @@ class TestWTLSKeyAndMacDerive:
                     },
                     mech,
                 )
+
+            def destroy() -> None:
+                out = mech.key_mat_out
+                destroy_returned_handles(rs, out.hMacSecret, out.hKey)
+
+            try:
+                derive()
                 try:
                     out = mech.key_mat_out
                     for handle, label in (
@@ -1048,20 +1036,11 @@ class TestWTLSKeyAndMacDerive:
                             mechanism="CKM_WTLS_SERVER_KEY_AND_MAC_DERIVE",
                             records=hard_results,
                         )
-                    iv = mech.buffer_bytes("iv")
-                    if not iv:
-                        hard_results.append(
-                            _record_parameter_mismatch(
-                                label="CKM_WTLS_SERVER_KEY_AND_MAC_DERIVE:IV output",
-                                parameter="pIV",
-                                expected="non-empty bytes",
-                                actual=iv,
-                                mechanism="CKM_WTLS_SERVER_KEY_AND_MAC_DERIVE",
-                            )
-                        )
                 finally:
-                    out = mech.key_mat_out
-                    destroy_returned_handles(rs, out.hMacSecret, out.hKey)
+                    destroy()
+                hard_results += record_missing_ivs(
+                    mech, "CKM_WTLS_SERVER_KEY_AND_MAC_DERIVE", {"iv": "pIV"}, derive, destroy
+                )
                 _raise_strongest(hard_results)
             except AssertionError as exc:
                 if is_known_refusal(exc, _WTLS_ERROR_RVS):
@@ -1127,7 +1106,8 @@ class TestWTLSKeyAndMacDerive:
                 server_random=_SERVER_RANDOM,
                 iv_size_bits=64,
             )
-            try:
+
+            def derive() -> None:
                 _derive_key_material_to_params(
                     rs,
                     master,
@@ -1140,6 +1120,13 @@ class TestWTLSKeyAndMacDerive:
                     },
                     mech,
                 )
+
+            def destroy() -> None:
+                out = mech.key_mat_out
+                destroy_returned_handles(rs, out.hMacSecret, out.hKey)
+
+            try:
+                derive()
                 try:
                     out = mech.key_mat_out
                     for handle, label in (
@@ -1153,20 +1140,11 @@ class TestWTLSKeyAndMacDerive:
                             mechanism="CKM_WTLS_CLIENT_KEY_AND_MAC_DERIVE",
                             records=hard_results,
                         )
-                    iv = mech.buffer_bytes("iv")
-                    if not iv:
-                        hard_results.append(
-                            _record_parameter_mismatch(
-                                label="CKM_WTLS_CLIENT_KEY_AND_MAC_DERIVE:IV output",
-                                parameter="pIV",
-                                expected="non-empty bytes",
-                                actual=iv,
-                                mechanism="CKM_WTLS_CLIENT_KEY_AND_MAC_DERIVE",
-                            )
-                        )
                 finally:
-                    out = mech.key_mat_out
-                    destroy_returned_handles(rs, out.hMacSecret, out.hKey)
+                    destroy()
+                hard_results += record_missing_ivs(
+                    mech, "CKM_WTLS_CLIENT_KEY_AND_MAC_DERIVE", {"iv": "pIV"}, derive, destroy
+                )
                 _raise_strongest(hard_results)
             except AssertionError as exc:
                 if is_known_refusal(exc, _WTLS_ERROR_RVS):

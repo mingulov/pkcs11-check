@@ -4,12 +4,14 @@ Many tests ask for a key pair with several uses (sign and decrypt, sign and deri
 use only one of them. A correct module may allow one use per key and refuse such a
 template. The test then says which use it needs: the usual template is sent first, so a
 module that takes it sees the same calls as ever, and only after a clean refusal the same
-template with nothing but the needed use.
+template with nothing but the needed use. ``KeyUse.ANY`` is for a test that needs some pair and
+does not use it, and then any single use will do. If that is refused too, the pair gets a
+label, and with the mark ``key_is_a_means`` it may be on the token (see ``_key_forms``).
 
 A test that needs an RSA pair of no certain size gets one that the token has (see
 ``_usable_sizes``).
 
-Tests of key generation, of templates or of key policy keep their exact template and do
+Tests of key generation, of templates or of key policy keep their exact uses and do
 not use this. Nor does a test that only checks whether a probe process will get its key
 pair: it must ask for exactly what the probe asks for.
 """
@@ -51,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._import_negotiation import refusal_codes
+from pkcs11_check.testcases._key_forms import pair_in_a_form
 from pkcs11_check.testcases._usable_sizes import (
     EC,
     ML_DSA,
@@ -66,13 +69,19 @@ from pkcs11_check.testcases._usable_sizes import (
 
 
 class KeyUse(Enum):
-    """One use of a key pair, with the attributes that allow it on either key."""
+    """One use of a key pair, with the attributes that allow it: public key, private key."""
 
-    SIGN = (CKA_SIGN, CKA_VERIFY)
-    DECRYPT = (CKA_ENCRYPT, CKA_DECRYPT)
-    RECOVER = (CKA_SIGN_RECOVER, CKA_VERIFY_RECOVER)
-    WRAP = (CKA_WRAP, CKA_UNWRAP)
-    DERIVE = (CKA_DERIVE,)
+    SIGN = ((CKA_VERIFY,), (CKA_SIGN,))
+    DECRYPT = ((CKA_ENCRYPT,), (CKA_DECRYPT,))
+    RECOVER = ((CKA_VERIFY_RECOVER,), (CKA_SIGN_RECOVER,))
+    WRAP = ((CKA_WRAP,), (CKA_UNWRAP,))
+    DERIVE = ((), (CKA_DERIVE,))
+    ANY = ((), ())
+    """The test does not use the pair: whatever single use the module allows."""
+
+    @property
+    def attributes(self) -> frozenset[int]:
+        return frozenset(int(attr) for half in self.value for attr in half)
 
 
 type KeyPair = tuple[int, int]
@@ -91,9 +100,9 @@ USES_REFUSED_RVS: tuple[int, ...] = refusal_codes(
 # Mechanism, uses of the usual template, needed use.
 type _Kind = tuple[int, frozenset[KeyUse], KeyUse]
 
-# Kinds that work only with the needed use, with the code that refused the usual template and
-# with the requests that no earlier file may have had accepted if that refusal is excused.
-_ONE_USE_ONLY: dict[_Kind, tuple[int, tuple[Request, ...]]] = {}
+# Kinds that work only with one use: which one, the code that refused the usual template and
+# the requests that no earlier file may have had accepted if that refusal is excused.
+_ONE_USE_ONLY: dict[_Kind, tuple[KeyUse, int, tuple[Request, ...]]] = {}
 # Kinds whose usual template the module accepted. A later refusal is never generalised.
 _ALL_USES_ACCEPTED: set[_Kind] = set()
 
@@ -106,20 +115,40 @@ def reset_key_pair_cache() -> None:
 
 def _uses(*templates: Attrs) -> frozenset[KeyUse]:
     asked = {int(attr) for each in templates for attr, value in each.items() if value is True}
-    return frozenset(use for use in KeyUse if asked & {int(attr) for attr in use.value})
+    return frozenset(use for use in KeyUse if asked & use.attributes)
 
 
-def _only(needs: KeyUse, attrs: Attrs) -> dict[Any, Any]:
-    """``attrs`` without the uses that are not needed. What is set to False stays."""
-    spare = {int(attr) for use in KeyUse if use is not needs for attr in use.value}
+def _only(use: KeyUse, attrs: Attrs) -> dict[Any, Any]:
+    """``attrs`` without the uses besides ``use``. What is set to False stays."""
+    spare = frozenset[int]().union(*(each.attributes for each in KeyUse if each is not use))
     return {k: v for k, v in attrs.items() if not (int(k) in spare and v is True)}
 
 
-def _note_one_use(mechanism: int, needs: KeyUse, rv: int) -> None:
+def _single_uses(needs: KeyUse, mechanism: int) -> tuple[KeyUse, ...]:
+    """The uses to ask for one by one."""
+    if needs is not KeyUse.ANY:
+        return (needs,)
+    if mechanism == CKM_EC_KEY_PAIR_GEN:
+        return (KeyUse.SIGN, KeyUse.DERIVE)
+    return (KeyUse.SIGN, KeyUse.DECRYPT, KeyUse.WRAP)
+
+
+def _for_one_use(
+    needs: KeyUse, use: KeyUse, public: Attrs, private: Attrs
+) -> tuple[dict[Any, Any], dict[Any, Any]]:
+    """Both templates with nothing but ``use``, which only a test for ANY may not have named."""
+    of_public, of_private = use.value if needs is KeyUse.ANY else ((), ())
+    return (
+        {**_only(use, public), **dict.fromkeys(of_public, True)},
+        {**_only(use, private), **dict.fromkeys(of_private, True)},
+    )
+
+
+def _note_one_use(mechanism: int, use: KeyUse, rv: int) -> None:
     from pkcs11_check.compliance import ComplianceLevel, get_notes, note
 
     text = (
-        f"The key pair has only the use this test needs ({needs.name.lower()}): "
+        f"The key pair has only the use this test needs ({use.name.lower()}): "
         f"C_GenerateKeyPair({ckm_name(mechanism)}) refused the template with more uses "
         f"with {refusal_name(rv)}"
     )
@@ -162,25 +191,25 @@ def generate_for_use(
     refuses both forms, its refusal of the usual template is raised, as without this helper.
     """
     uses = _uses(public, private)
-    if needs not in uses:
+    if needs is not KeyUse.ANY and needs not in uses:
         raise ValueError(f"the template does not ask for {needs.name}")
 
     if uses == {needs}:
         return usual()
     kind = (int(mechanism), uses, needs)
 
-    def send_one_use(refused_with: int) -> KeyPair | None:
+    def send_one_use(use: KeyUse, refused_with: int) -> KeyPair | None:
         try:
-            pair = generate(_only(needs, public), _only(needs, private))
+            pair = generate(*_for_one_use(needs, use, public, private))
         except CkrAssertionError as exc:
             _judge_refusal(exc, mechanism)
             return None
-        _note_one_use(mechanism, needs, refused_with)
+        _note_one_use(mechanism, use, refused_with)
         return pair
 
     learned = _ONE_USE_ONLY.get(kind)
-    if learned is not None and (pair := send_one_use(learned[0])) is not None:
-        note_request(ASSUMED_NEW, *learned[1])
+    if learned is not None and (pair := send_one_use(*learned[:2])) is not None:
+        note_request(ASSUMED_NEW, *learned[2])
         return pair
     try:
         pair = usual()
@@ -192,10 +221,11 @@ def generate_for_use(
         _ALL_USES_ACCEPTED.add(kind)
         return pair
     # Outside of the handler: a further error must not look like a consequence of this one.
-    if learned is None and (one_use := send_one_use(refusal.rv)) is not None:
-        if kind not in _ALL_USES_ACCEPTED:
-            _ONE_USE_ONLY[kind] = refusal.rv, refusal.unless_before
-        return one_use
+    for use in _single_uses(needs, int(mechanism)) if learned is None else ():
+        if (one_use := send_one_use(use, refusal.rv)) is not None:
+            if kind not in _ALL_USES_ACCEPTED:
+                _ONE_USE_ONLY[kind] = use, refusal.rv, refusal.unless_before
+            return one_use
     raise refusal
 
 
@@ -213,7 +243,7 @@ def gen_rsa_keypair(
 ) -> KeyPair:
     """``recipes.gen_rsa_keypair``, and the uses besides ``needs`` may be given up.
 
-    Without ``needs`` it is exactly this template. Only the size is another one if the token
+    Without ``needs`` it has exactly these uses. Only the size is another one if the token
     does not have ``bits``, unless the test is about this size and says so with ``exact``.
     """
     if not exact and bits in SIZES[RSA]:
@@ -236,41 +266,34 @@ def gen_rsa_keypair(
         discard = discard_with(raw, session)
         return with_usable_size(RSA, bits, generate_size, asked=asked, discard=discard)[1]
 
-    def usual() -> KeyPair:
+    public_uses, private_uses = recipes.rsa_usage_attrs(usage)
+
+    def send(usage: RSAUsage, public: Attrs | None, private: Attrs | None) -> KeyPair:
         return recipes.gen_rsa_keypair(
             raw,
             session,
             bits,
             usage=usage,
-            public_attrs=public_attrs,
-            private_attrs=private_attrs,
-            mechanism=mechanism,
-        )
-
-    if needs is None:
-        return sized(RSA, bits, usual())
-    public_uses, private_uses = recipes.rsa_usage_attrs(usage)
-
-    def generate(public: Attrs, private: Attrs) -> KeyPair:
-        return recipes.gen_rsa_keypair(
-            raw,
-            session,
-            bits,
-            usage=RSAUsage(0),
             public_attrs=public,
             private_attrs=private,
             mechanism=mechanism,
         )
 
-    pair = generate_for_use(
-        int(mechanism),
-        needs,
-        {**public_uses, **(public_attrs or {})},
-        {**private_uses, **(private_attrs or {})},
-        generate,
-        usual,
+    def make(public: Attrs | None, private: Attrs | None) -> KeyPair:
+        if needs is None:
+            return send(usage, public, private)
+        return generate_for_use(
+            int(mechanism),
+            needs,
+            {**public_uses, **(public or {})},
+            {**private_uses, **(private or {})},
+            lambda one_public, one_private: send(RSAUsage(0), one_public, one_private),
+            lambda: send(usage, public, private),
+        )
+
+    return sized(
+        RSA, bits, pair_in_a_form(mechanism, needs is not None, public_attrs, private_attrs, make)
     )
-    return sized(RSA, bits, pair)
 
 
 _PQC_KINDS = {
@@ -294,16 +317,19 @@ def gen_pqc_keypair(
     """
 
     def generate(each: int) -> KeyPair:
-        return recipes.gen_keypair(
-            raw,
-            session,
-            mechanism,
-            pub_base=[attr_ulong(CKA_PARAMETER_SET, each)],
-            priv_base=[],
-            public_attrs=public_attrs,
-            private_attrs=private_attrs,
-            pub_skip={CKA_PARAMETER_SET},
-        )
+        def make(public: Attrs | None, private: Attrs | None) -> KeyPair:
+            return recipes.gen_keypair(
+                raw,
+                session,
+                mechanism,
+                pub_base=[attr_ulong(CKA_PARAMETER_SET, each)],
+                priv_base=[],
+                public_attrs=public,
+                private_attrs=private,
+                pub_skip={CKA_PARAMETER_SET},
+            )
+
+        return pair_in_a_form(mechanism, False, public_attrs, private_attrs, make)
 
     kind = _PQC_KINDS[int(mechanism)]
     asked = recipes.describe_request(public_attrs, private_attrs)
@@ -379,32 +405,27 @@ def gen_ec_keypair(
 ) -> KeyPair:
     """``recipes.gen_ec_keypair``, and the uses besides ``needs`` may be given up.
 
-    Without ``needs`` it is the recipe itself: exactly this template.
+    Without ``needs`` it has exactly these uses.
     """
 
-    def usual() -> KeyPair:
+    def send(public: Attrs | None, private: Attrs | None) -> KeyPair:
         return recipes.gen_ec_keypair(
-            raw, session, curve_oid, public_attrs=public_attrs, private_attrs=private_attrs
+            raw, session, curve_oid, public_attrs=public, private_attrs=private
         )
 
-    if needs is None:
-        return usual()
-
-    def generate(public: Attrs, private: Attrs) -> KeyPair:
-        # The recipe asks for signing unless it is told not to.
-        return recipes.gen_ec_keypair(
-            raw,
-            session,
-            curve_oid,
-            public_attrs={CKA_VERIFY: False, **public},
-            private_attrs={CKA_SIGN: False, **private},
+    def make(public: Attrs | None, private: Attrs | None) -> KeyPair:
+        if needs is None:
+            return send(public, private)
+        return generate_for_use(
+            int(CKM_EC_KEY_PAIR_GEN),
+            needs,
+            {CKA_VERIFY: True, **(public or {})},
+            {CKA_SIGN: True, **(private or {})},
+            # The recipe asks for signing unless it is told not to.
+            lambda one_public, one_private: send(
+                {CKA_VERIFY: False, **one_public}, {CKA_SIGN: False, **one_private}
+            ),
+            lambda: send(public, private),
         )
 
-    return generate_for_use(
-        int(CKM_EC_KEY_PAIR_GEN),
-        needs,
-        {CKA_VERIFY: True, **(public_attrs or {})},
-        {CKA_SIGN: True, **(private_attrs or {})},
-        generate,
-        usual,
-    )
+    return pair_in_a_form(CKM_EC_KEY_PAIR_GEN, needs is not None, public_attrs, private_attrs, make)

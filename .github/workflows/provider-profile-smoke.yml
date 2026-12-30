@@ -70,6 +70,43 @@ jobs:
             exit 1
           fi
           .venv/bin/python scripts/check_profile_smoke.py softhsm "$work/profile.json"
+      # pkcs11-check-action shows the page that pkcs11-check makes. So it has to work with this code.
+      - name: Build a wheel with a version of its own, and a token
+        id: wheel
+        run: |
+          init=src/pkcs11_check/__init__.py
+          version="$(sed -n 's/^__version__ = "\([^"+]*\).*"$/\1/p' "$init")+this"
+          sed -i "s/^__version__ = .*/__version__ = \"$version\"/" "$init"
+          uv build --wheel --out-dir "$RUNNER_TEMP/wheels"
+          mkdir "$RUNNER_TEMP/tokens"
+          printf 'directories.tokendir = %s\nobjectstore.backend = file\n' "$RUNNER_TEMP/tokens" \
+            > "$RUNNER_TEMP/softhsm2.conf"
+          SOFTHSM2_CONF="$RUNNER_TEMP/softhsm2.conf" softhsm2-util --init-token --slot 0 \
+            --label action --so-pin 87654321 --pin 1234
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: The report in pkcs11-check-action
+        id: action
+        uses: mingulov/pkcs11-check-action@78368ff8575053ef3322bbbeff3bd4dc742d95f9 # main after v1.2.0
+        env:
+          PIP_FIND_LINKS: ${{ runner.temp }}/wheels
+          SOFTHSM2_CONF: ${{ runner.temp }}/softhsm2.conf
+        with:
+          module: /usr/lib/softhsm/libsofthsm2.so
+          pkcs11-check-version: ${{ steps.wheel.outputs.version }}
+          profile: quick
+          fail-on-findings: false
+          upload-artifacts: false
+      - name: The page of this code is there
+        env:
+          WANTED: ${{ steps.wheel.outputs.version }}
+          USED: ${{ steps.action.outputs.tool-version }}
+          RESULT: ${{ steps.action.outputs.result }}
+          REPORT: ${{ steps.action.outputs.report-dir }}
+        run: |
+          echo "version $USED, result $RESULT"
+          test "$USED" = "$WANTED"
+          case "$RESULT" in pass | findings) ;; *) exit 1 ;; esac
+          grep '^### Mechanisms' "$REPORT/page.md"
 
   profile-nss:
     runs-on: ubuntu-26.04

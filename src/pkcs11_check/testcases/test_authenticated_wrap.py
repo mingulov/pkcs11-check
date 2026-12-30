@@ -23,7 +23,6 @@ from pkcs11_check.raw.pack import (
 )
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_keypair,
     input_random_bytes,
     read_attributes,
     unwrap_key_authenticated,
@@ -72,6 +71,7 @@ from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._client_iv import message_params, with_any_iv
 from pkcs11_check.testcases._genuine_data import valid_key_inside
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._negotiation import TEMPLATE_SHAPE_REJECTS
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases.conftest import (
@@ -89,7 +89,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 # The wrapped bytes say neither the class nor the type of the key: the caller names both, as
 # the example of PKCS#11 v3.2 section 5.18.7 does.

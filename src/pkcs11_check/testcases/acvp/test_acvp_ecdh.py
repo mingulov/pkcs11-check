@@ -76,7 +76,7 @@ from pkcs11_check.testcases.conftest import (
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
-pytestmark = [pytest.mark.kat, pytest.mark.acvp]
+pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.key_is_a_means]
 
 # Curve mapping: curve name -> (pkcs11 curve name, coordinate byte length, wycheproof file)
 _CURVE_MAP: dict[str, tuple[str, int, str]] = {
@@ -542,7 +542,7 @@ class TestEcdhKeyAgreement:
             "secp521r1": ec.SECP521R1(),
         }[ec_curve_name]
 
-        from pkcs11_check.raw.recipes import gen_ec_keypair
+        from pkcs11_check.testcases._key_pairs import gen_ec_keypair
 
         handles: list[int] = []
         try:

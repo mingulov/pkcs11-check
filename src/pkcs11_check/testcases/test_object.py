@@ -20,7 +20,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     find_object_witnesses,
     find_objects,
-    gen_keypair,
     import_secret_key,
     read_attributes,
     sign_single,
@@ -76,6 +75,7 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
 )
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases._object_labels import new_object_label
@@ -102,13 +102,15 @@ pytestmark = pytest.mark.keymgmt
 
 
 class TestSessionObjects:
+    @pytest.mark.key_is_a_means
     def test_create_secret_key_with_label(self, p11_raw_session: Any) -> None:
         """Create a named AES key and verify its label."""
         rs = p11_raw_session
+        label = new_object_label()
         key = gen_aes_key_or_xfail(
             rs,
             bits=128,
-            attrs={CKA_LABEL: "test-key-object"},
+            attrs={CKA_LABEL: label},
             purpose="object label setup",
         )
         try:
@@ -121,33 +123,36 @@ class TestSessionObjects:
                 inherit_mechanism=False,
             )
             if label_value is not MISSING_ATTRIBUTE:
-                assert label_value == "test-key-object", "the label of a new key is another one"
+                assert label_value == label, "the label of a new key is another one"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @pytest.mark.key_is_a_means
     def test_find_objects_by_label(self, p11_raw_session: Any) -> None:
         """Find objects matching a label template."""
         rs = p11_raw_session
+        label = new_object_label()
         key = gen_aes_key_or_xfail(
             rs,
             bits=128,
-            attrs={CKA_LABEL: "findme-obj"},
+            attrs={CKA_LABEL: label},
             purpose="object label search setup",
         )
         try:
-            tmpl = template(attr_bytes(CKA_LABEL, b"findme-obj"))
+            tmpl = template(attr_bytes(CKA_LABEL, label.encode()))
             found = find_objects(rs.raw, rs.sh, tmpl)
             assert len(found) >= 1, "a search by label does not find the key that has it"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @pytest.mark.key_is_a_means
     def test_key_attributes_readable(self, p11_raw_session: Any) -> None:
         """Key attributes (type, class) are readable."""
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(
             rs,
             bits=128,
-            attrs={CKA_LABEL: "attr-test"},
+            attrs={CKA_LABEL: new_object_label()},
             purpose="object attribute readback setup",
         )
         try:
@@ -190,13 +195,15 @@ class TestSessionObjects:
         found = find_objects(rs.raw, rs.sh, tmpl)
         assert len(found) == 0
 
+    @pytest.mark.key_is_a_means
     def test_multiple_keys_same_type(self, p11_raw_session: Any) -> None:
         """Multiple keys of same type coexist."""
         rs = p11_raw_session
+        names = (new_object_label(), new_object_label())
         k1 = gen_aes_key_or_xfail(
             rs,
             bits=128,
-            attrs={CKA_LABEL: "multi-1"},
+            attrs={CKA_LABEL: names[0]},
             purpose="multi-object setup",
         )
         k2 = 0
@@ -204,7 +211,7 @@ class TestSessionObjects:
             k2 = gen_aes_key_or_xfail(
                 rs,
                 bits=128,
-                attrs={CKA_LABEL: "multi-2"},
+                attrs={CKA_LABEL: names[1]},
                 purpose="multi-object setup",
             )
             tmpl = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY))
@@ -226,24 +233,25 @@ class TestSessionObjects:
                     labels.add(label_value)
             # The aggregate membership oracle below depends on EVERY found handle's label
             # having been readable; a single omission means we cannot tell whether the
-            # missing label belonged to "multi-1"/"multi-2", so it must disable only this
+            # missing label belonged to one of the two keys, so it must disable only this
             # dependent oracle, not surface as a hard AssertionError (contract rule 4).
             if not label_omitted:
                 # Not the labels found: they may be those of the user.
-                missing = [name for name in ("multi-1", "multi-2") if name not in labels]
+                missing = [name for name in names if name not in labels]
                 assert missing == [], "objects missing from the search"
         finally:
             destroy_quietly(rs.raw, rs.sh, k1)
             if k2:
                 destroy_quietly(rs.raw, rs.sh, k2)
 
+    @pytest.mark.key_is_a_means
     def test_find_by_object_class(self, p11_raw_session: Any) -> None:
         """A bounded class search yields a nonempty sample of matching types."""
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(
             rs,
             bits=128,
-            attrs={CKA_LABEL: "class-search"},
+            attrs={CKA_LABEL: new_object_label()},
             purpose="object class search setup",
         )
         try:
@@ -281,11 +289,12 @@ class TestSessionObjects:
         assert len(found) == 0, "a search finds objects that do not have the wanted label"
 
 
+@pytest.mark.key_is_a_means
 class TestKeyPairAttributes:
     def test_rsa_keypair_attributes(self, p11_raw_session: Any) -> None:
         """RSA key pair has correct object classes."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             pub_attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_CLASS, CKA_KEY_TYPE])
             priv_attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_CLASS, CKA_KEY_TYPE])
@@ -336,7 +345,7 @@ class TestKeyPairAttributes:
     def test_rsa_modulus_readable(self, p11_raw_session: Any) -> None:
         """RSA public key modulus is readable and correct size."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS])
             modulus = attr_or_record(
@@ -364,7 +373,7 @@ class TestKeyPairAttributes:
         pub, priv = gen_rsa_keypair_or_xfail(
             rs,
             2048,
-            KeyUse.SIGN,
+            KeyUse.ANY,
             public_attrs={CKA_PUBLIC_EXPONENT: requested.to_bytes(3, "big")},
         )
         try:
@@ -392,7 +401,7 @@ class TestKeyPairAttributes:
     def test_ec_keypair_attributes(self, p11_raw_session: Any) -> None:
         """EC key pair has correct key type and params."""
         rs = p11_raw_session
-        pub, priv = gen_nist_keypair_or_xfail(rs)
+        pub, priv = gen_nist_keypair_or_xfail(rs, needs=KeyUse.ANY)
         try:
             pub_attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_KEY_TYPE])
             priv_attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_KEY_TYPE])
@@ -421,7 +430,7 @@ class TestKeyPairAttributes:
     def test_ec_point_readable(self, p11_raw_session: Any) -> None:
         """EC public key point is readable."""
         rs = p11_raw_session
-        pub, priv = gen_nist_keypair_or_xfail(rs)
+        pub, priv = gen_nist_keypair_or_xfail(rs, needs=KeyUse.ANY)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_EC_POINT])
             point = attr_or_record(
@@ -438,6 +447,7 @@ class TestKeyPairAttributes:
             destroy_quietly(rs.raw, rs.sh, priv)
 
 
+@pytest.mark.key_is_a_means
 class TestKeyImportExport:
     def test_import_aes_key_bytes(self, p11_raw_session: Any) -> None:
         """Import raw AES key material."""
@@ -461,7 +471,7 @@ class TestKeyImportExport:
     def test_import_rsa_public_key(self, p11_raw_session: Any) -> None:
         """Import an RSA public key from modulus + exponent."""
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         try:
             attrs = read_attributes(rs.raw, rs.sh, pub, [CKA_MODULUS, CKA_PUBLIC_EXPONENT])
             modulus = attr_or_record(
@@ -1397,6 +1407,7 @@ def _import_unsealed_private_or_xfail(rs: Any, family: str) -> tuple[int, bytes,
     return handle, raw, der
 
 
+@pytest.mark.key_is_a_means
 class TestAttributeValueEncodings:
     """QC7a: raw CKA_VALUE encodings and the absent-VALUE inverse oracle."""
 
@@ -1405,9 +1416,9 @@ class TestAttributeValueEncodings:
         """A public key whose table has no CKA_VALUE refuses it, or shows only public data."""
         rs = p11_raw_session
         if family == "rsa":
-            pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+            pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         elif family == "ec":
-            pub, priv = gen_nist_keypair_or_xfail(rs)
+            pub, priv = gen_nist_keypair_or_xfail(rs, needs=KeyUse.ANY)
         elif family == "edwards":
             pub, priv = gen_edwards_keypair_or_xfail(rs, encode_named_curve_parameters("ed25519"))
         else:

@@ -23,7 +23,6 @@ from pkcs11_check.raw.recipes import (
     decapsulate_key,
     destroy_quietly,
     encapsulate_key,
-    gen_keypair,
     import_pqc_private_key,
     import_pqc_public_key,
     read_attributes,
@@ -62,6 +61,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._capability_claims import _enclosing_test_qualname
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
 from pkcs11_check.testcases.acvp._mlkem_helpers import (
@@ -74,7 +74,7 @@ from pkcs11_check.testcases.acvp._mlkem_helpers import (
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
 from pkcs11_check.testcases.conftest import assert_correct, is_known_error, xfail_if_known_ckr
 
-pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.pqc]
+pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.pqc, pytest.mark.key_is_a_means]
 
 if not ACVP_AVAILABLE:
     pytest.skip(

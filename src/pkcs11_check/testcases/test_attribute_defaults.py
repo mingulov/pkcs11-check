@@ -278,7 +278,7 @@ class TestKeyPairDefaults:
         These tests read other attributes, so a pair with one use will do.
         """
         rs = p11_raw_session
-        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN)
+        pub, priv = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.ANY)
         yield rs, pub, priv
         destroy_quietly(rs.raw, rs.sh, pub)
         destroy_quietly(rs.raw, rs.sh, priv)

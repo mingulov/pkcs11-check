@@ -98,7 +98,7 @@ from pkcs11_check.testcases.conftest import (
 # CKR_FUNCTION_NOT_SUPPORTED, CKR_ARGUMENTS_BAD, CKR_KEY_TYPE_INCONSISTENT) ->
 # xfail.
 
-pytestmark = pytest.mark.security
+pytestmark = [pytest.mark.security, pytest.mark.key_is_a_means]
 
 
 def _record_bool_readback(

@@ -93,7 +93,12 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_mechanism_flag,
 )
 
-pytestmark = [pytest.mark.keymgmt, pytest.mark.wrap, pytest.mark.crossverify]
+pytestmark = [
+    pytest.mark.keymgmt,
+    pytest.mark.wrap,
+    pytest.mark.crossverify,
+    pytest.mark.key_is_a_means,
+]
 
 _BLOCK = 16
 _TAG = 16

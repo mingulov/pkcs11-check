@@ -753,6 +753,7 @@ def _signing_key(rs: Any) -> Iterator[tuple[int, int, bool]]:
             destroy_quietly(rs.raw, rs.sh, handle)
 
 
+@pytest.mark.key_is_a_means
 class TestLengthOutputsWritten:
     def test_digest_lengths(self, p11_raw_session: Any) -> None:
         """C_Digest sets the output length for a size query and a real call."""

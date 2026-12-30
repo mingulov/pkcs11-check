@@ -41,7 +41,7 @@ from pkcs11_check.testcases.conftest import (
     hmac_sign_or_xfail,
 )
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 
 class TestGenericSecretKeyGen:

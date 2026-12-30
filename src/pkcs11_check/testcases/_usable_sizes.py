@@ -319,7 +319,8 @@ def gen_aes_key(
 ) -> int:
     """``recipes.gen_aes_key`` for a key of ``bits`` bits, or of a size that the token has.
 
-    It has a label if the module makes no key without one, see ``_key_forms``.
+    It has a label if the module makes no key without one, and more if the test has the mark
+    ``key_is_a_means``: see ``_key_forms``.
     """
     given = attrs or {}
 

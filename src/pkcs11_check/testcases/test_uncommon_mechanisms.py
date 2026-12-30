@@ -15,7 +15,6 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     digest_single,
-    gen_keypair,
     sign_single,
     to_ubyte_buf,
 )
@@ -44,6 +43,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
 from pkcs11_check.testcases._ec_export import read_conventional_ec_point_or_xfail
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._local_verify import (
     ecdsa_local_prehashed,
     read_value_if_given,
@@ -56,7 +56,7 @@ from pkcs11_check.testcases.conftest import (
 )
 from pkcs11_check.testcases.test_aes_kdf import _read_derived_value
 
-pytestmark = [pytest.mark.full, pytest.mark.compliance]
+pytestmark = [pytest.mark.full, pytest.mark.compliance, pytest.mark.key_is_a_means]
 
 _P256 = bytes.fromhex("06082a8648ce3d030107")
 _MESSAGE = b"message"

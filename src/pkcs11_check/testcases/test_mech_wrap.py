@@ -43,7 +43,6 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    gen_secret_key,
     read_attributes,
     wrap_key,
 )
@@ -107,6 +106,7 @@ from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._genuine_data import valid_key_inside
 from pkcs11_check.testcases._gost_keys import gost_key
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import read_value_if_given
 from pkcs11_check.testcases._mechanism_requirements import skip_unless_mechanism_flag
@@ -143,7 +143,7 @@ _WRONG_IV_BLOB_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
 )
 
-pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.wrap]
+pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.wrap, pytest.mark.key_is_a_means]
 
 # Setup-stage keygen duty only -- op-stage wrap/unwrap routes through claim_refusal_passes.
 _WRAP_RUNTIME_REJECT_RVS = (

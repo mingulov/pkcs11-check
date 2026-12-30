@@ -81,6 +81,7 @@ from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._many_objects import many_objects
 from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS, judge_named_length
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._rsa_rejection import (
     V15Attempt,
     assess_v15_samples,
@@ -103,7 +104,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.security
+pytestmark = [pytest.mark.security, pytest.mark.key_is_a_means]
 
 # ---------------------------------------------------------------------------
 # Acceptable CKR sets per error category
@@ -898,7 +899,7 @@ class TestKeyLifecycle:
             return _gen_aes_key_or_xfail(
                 rs,
                 bits=128,
-                attrs={CKA_LABEL: f"bulk-{index}".encode()},
+                attrs={CKA_LABEL: new_object_label()},
                 purpose="bulk-key-generation check",
             )
 

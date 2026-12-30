@@ -449,9 +449,10 @@ made for FIPS 186-2 and FIPS 186-4, in `acvp/test_acvp_rsa.py` and
 (`pkcs11-check fetch-data acvp`) the selection is empty. Old vectors are test data and no
 statement about an approval either.
 
-`--match` and `--category` do not see these two markers on the tests of the suite, so saved
-name patterns select the same tests as before they existed. Use `--marker` for them. Your own
-test files can use both markers; there `--match` sees them like any other marker.
+`--match` and `--category` do not see these two markers on the tests of the suite, nor
+`key_is_a_means`, so saved name patterns select the same tests as before they existed. Use
+`--marker` for them. Your own test files can use these markers; there `--match` sees them like
+any other marker.
 
 ### Fast vs full: long-running test cases (`slow`)
 
@@ -771,7 +772,7 @@ nothing from the case above it, and only these ways count as expected.
 If a test has several findings, add one `[[case.and]]` table for each further one, also below
 a `[[case.or]]` as `[[case.or.and]]`. The test must have all of them and no other. A permitted
 refusal (`sanctioned_refusal`) is no finding. If an entry is `changed`, the last lines of the run
-name what was found instead.
+name what was found instead, and which fields are not as listed.
 `crash` is the crash of a probe process that the test saw. If the test process itself crashed,
 no entry matches.
 Path prefixes before the suite's `testcases/` root are layout-dependent;

@@ -61,7 +61,7 @@ from pkcs11_check.testcases.conftest import (
     unwrap_key_for_mechanism_roundtrip,
 )
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 # Return codes that indicate the module refused to wrap a non-extractable key
 # (any of these is conformant and results in a pass verdict).

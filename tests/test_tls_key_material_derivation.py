@@ -72,6 +72,9 @@ class _FakeKeyMatMechanism:
     def byref(self) -> object:
         return object()
 
+    def buffer_storage(self, _name: str) -> tuple[list[int], int]:
+        return [0] * 16, 16
+
     def buffer_bytes(self, name: str) -> bytes:
         if name in {"iv_client", "iv_server"}:
             return b"\x01" * 16
@@ -201,7 +204,7 @@ def test_tls12_key_and_mac_derive_uses_null_phkey(
 
     test_tls12.TestTLS12KeyAndMacDerive().test_key_and_mac_derive(_session(raw))
 
-    assert raw.ph_keys == [None]
+    assert raw.ph_keys == [None] * 3
 
 
 def test_tls12_key_safe_derive_uses_null_phkey(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,7 +244,7 @@ def test_tls_key_and_mac_derive_uses_null_phkey(
         _tls_key_material_session(raw)
     )
 
-    assert raw.ph_keys == [None]
+    assert raw.ph_keys == [None] * 3
 
 
 def test_tls_key_material_rejects_template_protection_conflict(

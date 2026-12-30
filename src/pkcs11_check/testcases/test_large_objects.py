@@ -40,7 +40,7 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_generate_random_supported,
 )
 
-pytestmark = pytest.mark.security
+pytestmark = [pytest.mark.security, pytest.mark.key_is_a_means]
 
 
 def _unique_label(prefix: str = "large") -> str:

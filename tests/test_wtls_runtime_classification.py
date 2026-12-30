@@ -318,6 +318,9 @@ class _FakeWTLSKeyMatMechanism:
     def byref(self) -> object:
         return object()
 
+    def buffer_storage(self, _name: str) -> tuple[list[int], int]:
+        return [0] * 8, 8
+
     def buffer_bytes(self, name: str) -> bytes:
         if name == "iv":
             return b"\x01" * 8
@@ -366,7 +369,7 @@ def test_wtls_server_key_and_mac_derive_uses_null_phkey(
         )
     )
 
-    assert raw.ph_keys == [None]
+    assert raw.ph_keys == [None] * 3
 
 
 def test_wtls_client_key_and_mac_derive_uses_null_phkey(
@@ -392,7 +395,7 @@ def test_wtls_client_key_and_mac_derive_uses_null_phkey(
         )
     )
 
-    assert raw.ph_keys == [None]
+    assert raw.ph_keys == [None] * 3
 
 
 def test_wtls_server_client_differ_uses_param_key_handles(

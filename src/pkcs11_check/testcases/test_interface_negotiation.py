@@ -19,7 +19,7 @@ from pkcs11_check.raw.types_std import CKA_TOKEN, CKR_CRYPTOKI_ALREADY_INITIALIZ
 from pkcs11_check.testcases._interface_version import check_interface_version
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
 
-pytestmark = pytest.mark.smoke
+pytestmark = [pytest.mark.smoke, pytest.mark.key_is_a_means]
 
 
 def _load_only_raw(p11_config: Any) -> RawPKCS11:

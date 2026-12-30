@@ -180,11 +180,13 @@ def test_only_spare_uses_are_dropped(module: _Module) -> None:
     assert private == {int(CKA_UNWRAP): True, int(CKA_TOKEN): False}
 
 
-def test_a_template_with_one_use_has_no_fallback(module: _Module) -> None:
+def test_a_template_with_one_use_keeps_it(module: _Module) -> None:
+    """What follows is the same template with a label, see ``_key_forms``."""
     module.answer = lambda _uses: int(CKR_TEMPLATE_INCONSISTENT)
     with pytest.raises(CkrAssertionError):
         gen_ec_keypair(None, 1, _OID, needs=KeyUse.SIGN)
-    assert len(module.sent) == 1
+    assert module.uses == [{"sign"}, {"sign"}]
+    assert [CKA_LABEL in public for public, _private in module.sent] == [False, True]
 
 
 def test_without_a_stated_use_the_template_is_exact(module: _Module) -> None:
@@ -199,7 +201,7 @@ def test_a_module_that_refuses_both_keeps_its_verdict(module: _Module) -> None:
     module.answer = lambda _uses: int(CKR_TEMPLATE_INCONSISTENT)
     with pytest.raises(pytest.xfail.Exception, match="CKR_TEMPLATE_INCONSISTENT"):
         gen_rsa_keypair_or_xfail(module, 2048, KeyUse.SIGN, exact=True)
-    assert module.uses == [_BOTH, {"sign"}]
+    assert module.uses == [_BOTH, {"sign"}] * 2  # without and with a label
     assert compliance.get_notes() == []
 
 

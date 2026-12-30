@@ -17,11 +17,7 @@ from pkcs11_check.raw.pack import (
     mech_bytes,
     mech_pbkdf2,
 )
-from pkcs11_check.raw.recipes import (
-    decrypt_single,
-    destroy_quietly,
-    gen_secret_key,
-)
+from pkcs11_check.raw.recipes import decrypt_single, destroy_quietly
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -55,11 +51,12 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
-pytestmark = pytest.mark.wycheproof
+pytestmark = [pytest.mark.wycheproof, pytest.mark.key_is_a_means]
 REQUIRED_MECHANISMS = ["PKCS5_PBKD2"]
 
 _PBES2_RUNTIME_REJECT_CKRS = (

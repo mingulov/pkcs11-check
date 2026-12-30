@@ -70,7 +70,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 # Distinct-digest sample size for the repeated-r invariant below.
 _DISTINCT_MESSAGE_SAMPLES = 20

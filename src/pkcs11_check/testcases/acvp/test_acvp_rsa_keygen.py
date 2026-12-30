@@ -40,7 +40,6 @@ from cryptography.hazmat.primitives import hashes
 from pkcs11_check.classification import classify, fail_as, get_records, raise_for_record, xfail_as
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_rsa_keypair,
     get_mechanism_info,
     read_attributes,
     sign_single,
@@ -67,6 +66,7 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_for,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import rsa_pkcs15_local
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
@@ -74,7 +74,7 @@ from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
 from pkcs11_check.testcases.acvp.rsa.base_loader import load_keygen_vectors, with_legacy_mark
 from pkcs11_check.testcases.conftest import is_known_error, require_keygen_key_size
 
-pytestmark = [pytest.mark.kat, pytest.mark.acvp]
+pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.key_is_a_means]
 
 if not ACVP_AVAILABLE:
     pytest.skip(
@@ -220,6 +220,7 @@ class TestRsaKeyGen:
                 rs.raw,
                 rs.sh,
                 bits=modulo,
+                exact=True,
                 public_attrs={CKA_VERIFY: True},
                 private_attrs={CKA_SIGN: True},
             )
@@ -282,6 +283,7 @@ class TestRsaKeyGen:
                 rs.raw,
                 rs.sh,
                 bits=modulo,
+                exact=True,
                 public_attrs={CKA_VERIFY: True},
                 private_attrs={CKA_SIGN: True},
             )
@@ -515,6 +517,7 @@ class TestRsaKeyGenBySize:
                 rs.raw,
                 rs.sh,
                 bits=bits,
+                exact=True,
                 public_attrs={CKA_VERIFY: True},
                 private_attrs={CKA_SIGN: True},
             )

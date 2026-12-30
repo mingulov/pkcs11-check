@@ -17,12 +17,7 @@ from pkcs11_check.raw.ec import (
     encode_named_curve_parameters,
 )
 from pkcs11_check.raw.pack import attr_bytes, mech_eddsa, mech_simple
-from pkcs11_check.raw.recipes import (
-    gen_keypair,
-    read_attributes,
-    sign_single,
-    verify_single,
-)
+from pkcs11_check.raw.recipes import read_attributes, sign_single, verify_single
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_EC_PARAMS,
@@ -47,6 +42,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._ec_export import RawECPointFamily, read_raw_ec_point_or_xfail
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
@@ -128,7 +124,7 @@ def _accepts_wrong(rs: Any, pub: int, data: bytes, sig: bytes, mech_param: Any =
         return _verify_eddsa_params(rs, pub, data, sig, mech_param or mech_simple(CKM_EDDSA))
 
 
-pytestmark = pytest.mark.crossverify
+pytestmark = [pytest.mark.crossverify, pytest.mark.key_is_a_means]
 
 ED25519_OID = encode_named_curve_parameters("ed25519")
 

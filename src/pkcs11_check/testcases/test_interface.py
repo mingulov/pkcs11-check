@@ -23,7 +23,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._interface_version import check_interface_version
 from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
 
-pytestmark = pytest.mark.smoke
+pytestmark = [pytest.mark.smoke, pytest.mark.key_is_a_means]
 
 
 class TestLibraryInfo:

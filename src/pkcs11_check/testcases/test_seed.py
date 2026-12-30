@@ -22,7 +22,6 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    gen_secret_key,
     input_random_bytes,
     sign_single,
     verify_single,
@@ -42,9 +41,10 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases.conftest import assert_correct, is_known_error
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 # 16-byte SEED block - ECB/CBC data must be block-aligned
 _TWO_BLOCKS = b"sixteen bytes!!\x01" * 2  # exactly 32 bytes

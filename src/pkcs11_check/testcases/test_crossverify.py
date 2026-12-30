@@ -18,7 +18,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     encrypt_single,
-    gen_ec_keypair,
     import_secret_key,
     sign_single,
 )
@@ -61,7 +60,7 @@ from pkcs11_check.testcases._generated_key import (
     secret_key_for_mechanism,
 )
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
-from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._key_pairs import KeyUse, gen_ec_keypair
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
@@ -71,7 +70,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_offered_size_refused,
 )
 
-pytestmark = pytest.mark.crossverify
+pytestmark = [pytest.mark.crossverify, pytest.mark.key_is_a_means]
 
 _CIPHER_KEY = {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
 _MAC_KEY = {CKA_SIGN: True, CKA_TOKEN: False, CKA_SENSITIVE: False}

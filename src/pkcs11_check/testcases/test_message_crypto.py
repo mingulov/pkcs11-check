@@ -59,6 +59,8 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
+pytestmark = pytest.mark.key_is_a_means
+
 # The tests check the mechanism flags first, so a clean refusal, also a stub that answers
 # CKR_FUNCTION_NOT_SUPPORTED, contradicts the flag: xfail, not skip. Any other error stays
 # a failure.

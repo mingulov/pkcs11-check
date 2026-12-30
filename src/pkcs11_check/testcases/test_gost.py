@@ -68,7 +68,7 @@ from pkcs11_check.testcases._gost_keys import (
 )
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 # 16 bytes - 2 x 8-byte GOST 28147-89 blocks
 _TWO_BLOCKS = b"12345678abcdefgh"

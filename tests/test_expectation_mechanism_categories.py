@@ -20,8 +20,6 @@ def test_category_without_witness(monkeypatch: pytest.MonkeyPatch, axis: str) ->
     monkeypatch.setattr(test_mechanism, "get_mechanism_list", lambda *_a: listed)
     method = getattr(test_mechanism.TestMechanismCategories(), f"test_has_{axis}_mechanisms")
     rs = SimpleNamespace(raw=object(), slot_id=1)
-    # A token that lists nothing at all is still wrong.
-    with pytest.raises(AssertionError):
-        method(rs)
+    assert_skips(method, rs, match=f"no {axis} witness")
     listed.append(0x80000001)
     assert_skips(method, rs, match=f"no {axis} witness")

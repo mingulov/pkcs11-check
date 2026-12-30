@@ -18,6 +18,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_GEN,
     CKM_VENDOR_DEFINED,
 )
+from pkcs11_check.testcases._slot_mechanisms import note_no_mechanism
 
 pytestmark = pytest.mark.smoke
 
@@ -26,7 +27,7 @@ class TestVendorMechanisms:
     """Detect vendor-defined mechanisms."""
 
     def test_report_all_mechanisms(self, p11_raw_session: Any) -> None:
-        """Inventory: count the mechanisms. At least one must be listed."""
+        """Inventory: count the mechanisms. A token that only stores objects has none."""
         rs = p11_raw_session
         mechs = get_mechanism_list(rs.raw, rs.slot_id)
         standard = sum(m < CKM_VENDOR_DEFINED for m in mechs)
@@ -35,7 +36,8 @@ class TestVendorMechanisms:
             compliance.ComplianceLevel.EXTENDED,
             reference="pkcs11-check:inventory/vendor-count-v2",
         )
-        assert len(mechs) > 0, "the token lists no mechanism"
+        if not mechs:
+            note_no_mechanism(rs.slot_id)
 
     def test_aes_mechanism_present(self, p11_raw_session: Any) -> None:
         """Inventory: look for AES key generation, ECB or CBC. No token has to offer them."""
