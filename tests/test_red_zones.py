@@ -768,11 +768,12 @@ def test_a_lie_about_a_buffer_reaches_the_module(out: Any, length: Any, why: str
 
 def test_what_a_pointer_points_to_is_not_our_memory() -> None:
     """Its base is the pointer, which is ours, and it may be a page without access."""
-    memory = Buffer()
+    both = (Buffer * 2)()  # The input is in front: behind such an output it is left out too.
+    data, memory = both
     pointer = ctypes.cast(ctypes.addressof(memory), ctypes.POINTER(Buffer))
     seen = []
     raw = _digest_that(lambda _data, out, _length: seen.append(_address(out)))
-    _digest(raw, pointer.contents, 32)
+    _digest(raw, pointer.contents, 32, data)
     assert seen == [ctypes.addressof(memory)] and bytes(memory) == bytes(range(1, 33))
     assert red_zones.left_out() == {("C_Digest", "unknown memory"): 1}
 

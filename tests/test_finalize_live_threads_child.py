@@ -957,10 +957,25 @@ def test_a_missing_logout_is_a_refusal_too(
         raise AttributeError("C_Logout not available in this module")
 
     monkeypatch.setattr(child_probe, "logout", missing)
-    assert _run_worker(monkeypatch, "generate_random", None, refusals="any") == []
+    monkeypatch.setattr(child_probe, "login_user", lambda *_a: None)
+    assert _run_worker(monkeypatch, "generate_random", None, pin=b"1", refusals="any") == []
     assert "STIMULUS_SKIPPED:logout:missing:refused" in capsys.readouterr().out
-    assert _run_worker(monkeypatch, "generate_random", None) == [
+    assert _run_worker(monkeypatch, "generate_random", None, pin=b"1") == [
         "worker0:logout:AttributeError:internal"
+    ]
+
+
+def test_without_a_pin_a_thread_does_not_log_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody is logged in then, and a strange answer would end the test before the unload."""
+
+    def strange(*_args: Any) -> None:
+        raise CkrAssertionError("refused", 0x7B)
+
+    monkeypatch.setattr(child_probe, "logout", strange)
+    monkeypatch.setattr(child_probe, "login_user", lambda *_a: None)
+    assert _run_worker(monkeypatch, "generate_random", None) == []
+    assert _run_worker(monkeypatch, "generate_random", None, pin=b"1") == [
+        "worker0:logout:0x0000007b"
     ]
 
 
@@ -969,7 +984,8 @@ def test_a_mistake_of_our_own_is_no_missing_function(monkeypatch: pytest.MonkeyP
         raise AttributeError("'NoneType' object has no attribute 'x'")
 
     monkeypatch.setattr(child_probe, "logout", broken)
-    errors = _run_worker(monkeypatch, "generate_random", None, refusals="any")
+    monkeypatch.setattr(child_probe, "login_user", lambda *_a: None)
+    errors = _run_worker(monkeypatch, "generate_random", None, pin=b"1", refusals="any")
     assert errors == ["worker0:logout:AttributeError:internal"]
 
 

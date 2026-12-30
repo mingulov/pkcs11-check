@@ -388,9 +388,10 @@ def _worker(
                 return
         # Logout is token-wide: no worker logs out until ALL crypto is done.
         crypto_barrier.wait()
-        op = "logout"
-        with refusals.may_end(op):
-            logout(raw, sh)
+        if pin is not None:
+            op = "logout"
+            with refusals.may_end(op):
+                logout(raw, sh)
         op = "close"
         crv = int(raw.C_CloseSession(sh))
         if crv != int(CKR_OK):
