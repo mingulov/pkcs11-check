@@ -272,7 +272,8 @@ Helpers for a means:
 | Random input | `input_random_bytes(raw, session, length, context=rs)` (`raw/recipes.py`) |
 | An imported secret key | `import_secret_key_negotiated` (`testcases/_import_negotiation.py`) |
 | Any key, if the import is refused or missing | `secret_key_or_generate`, `generated_instead` (`testcases/_generated_key.py`) |
-| A generated key | the `_or_xfail` helpers above |
+| A generated key | the `_or_xfail` helpers above; `needs=KeyUse.SIGN` for a pair that only signs, `KeyUse.ANY` for a pair that the test does not use |
+| A key wherever the module keeps it | the mark `key_is_a_means` on the test, class or file |
 | A label for an object on the token | `new_object_label()` (`testcases/_object_labels.py`), or `new_label()` as bytes; never a fixed text, see `tests/test_token_object_labels.py` |
 | A search for a cleanup or a side check | `find_objects_if_offered` (`raw/recipes.py`) |
 | A skip for `CKR_FUNCTION_NOT_SUPPORTED` that came as a plain code or is remembered | `missing_call` when it comes, then `skip_missing` (`testcases/_unjudged_refusal.py`) |
@@ -461,6 +462,12 @@ module may be a remote one and every request costs a round trip. The number of r
 imports is printed at the end of the run and stored in `provisioning.json`. So is each other
 form of a template that a module took after it refused the usual one (`_key_forms.py`,
 `_import_negotiation.py`). A new test that only needs a key gets it from a helper that uses these.
+
+With the mark `key_is_a_means` a generated key may also be an object of the token, for a module
+that has no session objects. Do not set it on a test that closes a session, logs out, asks what a
+session may do, or compares the attributes of the key with the template. A file with the mark
+takes its key makers from `_key_forms.py`, `_key_pairs.py`, `_usable_sizes.py` or `conftest.py`,
+not from `raw/recipes.py`; `tests/test_keys_as_a_means.py` checks both.
 
 The `provision_*` functions (`testcases/_provisioning.py`) try no other key first: the import
 that the test needs shows what the module takes. A refusal counts for the class and type of the

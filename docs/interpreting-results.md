@@ -194,7 +194,9 @@ PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bit
 
 ## Keys that a module makes only with a label or on the token
 
-The tests ask for a session key without a name. Some modules refuse that, but take the same template with `CKA_LABEL`, or with `CKA_TOKEN=TRUE` as well. The tests of single mechanisms then use such a key, and a note says so. Other tests with a generated AES key try the label only, as they may be about session objects. A key on the token is destroyed after the test. If a run is aborted, `pkcs11-check cleanup` finds it.
+The tests ask for a session key without a name. Some modules refuse that, but take the same template with `CKA_LABEL`, or with `CKA_TOKEN=TRUE` as well. The tests that need a key only as a means then use such a key, and a note says so. Tests about sessions, logins, templates or access rights try the label at most. A key on the token is destroyed after the test. If a run is aborted, `pkcs11-check cleanup` finds it.
+
+Some modules allow one use for each key pair and refuse a pair that signs and decrypts. A test that only signs then asks for a pair that only signs. A test that reads attributes or searches for a pair takes one with any use. A note names the use.
 
 Both attributes have a default in the standard: no label, and a session object. So a module that insists on them deviates. `test_template_forms.py` says so once for each way to a key, with the template that the module takes:
 
