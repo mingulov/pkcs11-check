@@ -113,6 +113,18 @@ def _ask[Made](
     return first
 
 
+def _is_not_about_the_form(first: CkrAssertionError) -> bool:
+    """The usual template was refused for another reason, or worked before.
+
+    `accepted_before` would also note that no other file of the run had this template accepted.
+    It does not know the parameter of the mechanism, which may be the reason for the refusal, so
+    only the whole request is noted, by `contradicts`.
+    """
+    if first.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
+        return True
+    return first.seen_accepted or first.contradicts
+
+
 def make_in_a_form[Made](
     make: Callable[[Attrs], Made],
     usual: Attrs,
@@ -128,8 +140,8 @@ def make_in_a_form[Made](
         try:
             return int(CKR_OK), make(more)
         except CkrAssertionError as exc:
-            if not refusals and exc.accepted_before:
-                raise  # this very template worked, so its form is not the reason
+            if not refusals and _is_not_about_the_form(exc):
+                raise
             refusals.append(exc)
             return exc.rv, None
 
