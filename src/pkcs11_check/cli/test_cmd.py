@@ -122,8 +122,8 @@ from pkcs11_check.core.call_counters import (
     CounterPersistenceError,
 )
 from pkcs11_check.core.characterization.profile_auth import (
-    PROFILE_USER_PYTEST_OPTION,
     native_profile_user,
+    native_profile_user_args,
 )
 from pkcs11_check.core.characterization.profile_selection import native_profile_pytest_root_args
 from pkcs11_check.core.child_progress import (
@@ -7792,8 +7792,7 @@ def test_command(
             profile_disposable_receipt=profile_disposable_receipt,
         )
         pytest_args.extend(native_profile_pytest_root_args())
-        if profile_user:
-            pytest_args.append(PROFILE_USER_PYTEST_OPTION)
+        pytest_args.extend(native_profile_user_args())
         if thread_safe:
             pytest_args.append("--p11-thread-safe")
         pytest_args.extend(_opt_arg("--p11-manifest", str(manifest_path)))

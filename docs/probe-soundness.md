@@ -167,7 +167,8 @@ A copy must never change what the module gets or what the test sees. So only pla
 copied: numbers, lists of numbers, structures and buffers without pointers, and the values of
 attributes. If anything about a call is not known for certain, the module gets the arguments of the
 test as they are, and nothing about this call is checked. `red_zones.left_out()` counts these calls
-and says why:
+and says why, and [`call_checks.observe()`](../src/pkcs11_check/raw/README.md#memory-checks-of-one-call)
+tells it for each call:
 
 - The output can have pointers in it: `C_GetFunctionList`, `C_GetInterface`, `C_GetInterfaceList`,
   `C_AsyncComplete`, and an attribute that is a template or belongs to a vendor.

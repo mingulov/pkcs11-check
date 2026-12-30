@@ -3,6 +3,7 @@
 # The Python double deliberately presents the native ABI spellings.
 # ruff: noqa: N802
 
+import ctypes
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -253,7 +254,8 @@ def test_the_session_of_a_case_follows_the_same_rule(monkeypatch, disposable):
     )
     monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
     request = SimpleNamespace(
-        node=SimpleNamespace(user_properties=[]), config=SimpleNamespace(stash=pytest.Stash())
+        node=SimpleNamespace(user_properties=[]),
+        config=SimpleNamespace(stash=pytest.Stash(), getoption=lambda *_a, **_k: False),
     )
     session = _profile_session.profile_ro_session(
         None,
@@ -285,7 +287,7 @@ def test_no_later_case_of_a_process_repeats_a_login_that_failed(monkeypatch):
         lambda *_a, **_k: opened.append(11) or (raw, 11, 44, False),
     )
     monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
-    config = SimpleNamespace(stash=pytest.Stash())
+    config = SimpleNamespace(stash=pytest.Stash(), getoption=lambda *_a, **_k: False)
     for text in ("login returned CKR_PIN_INCORRECT", "not tried again"):
         request = SimpleNamespace(node=SimpleNamespace(user_properties=[]), config=config)
         session = _profile_session.profile_ro_session(
@@ -362,7 +364,7 @@ def _cases(monkeypatch, *, disposable=True):
     for place in (_profile_session, fixtures):
         monkeypatch.setattr(place, "_open_raw_session", open_session)
     monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
-    config = SimpleNamespace(stash=pytest.Stash())
+    config = SimpleNamespace(stash=pytest.Stash(), getoption=lambda *_a, **_k: False)
 
     def case(*, breaks=False):
         request = SimpleNamespace(node=SimpleNamespace(user_properties=[]), config=config)
@@ -416,7 +418,7 @@ def test_a_refused_session_is_no_failed_login(monkeypatch, tmp_path, disposable)
 
     monkeypatch.setattr(_profile_session, "_open_raw_session", open_session)
     monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
-    config = SimpleNamespace(stash=pytest.Stash())
+    config = SimpleNamespace(stash=pytest.Stash(), getoption=lambda *_a, **_k: False)
     nodes = [SimpleNamespace(user_properties=[]) for _ in range(2)]
 
     def session(node):
@@ -468,7 +470,8 @@ def test_an_error_of_the_module_after_the_login_still_stops(monkeypatch):
 
     raw.C_Login = login
     request = SimpleNamespace(
-        node=SimpleNamespace(user_properties=[]), config=SimpleNamespace(stash=pytest.Stash())
+        node=SimpleNamespace(user_properties=[]),
+        config=SimpleNamespace(stash=pytest.Stash(), getoption=lambda *_a, **_k: False),
     )
     with (
         pytest.raises(ProfileAuthenticationError, match="could not be verified"),
@@ -483,3 +486,135 @@ def test_an_error_of_the_module_after_the_login_still_stops(monkeypatch):
     ):
         pass
     assert request.node.user_properties == [(profile_auth.PROFILE_USER_SETUP_FAILURE, True)]
+
+
+class _Token:
+    """A token whose login belongs to the application, as the standard says."""
+
+    def __init__(self, *, always_user=False, most_sessions=9):
+        self.always_user, self.most_sessions = always_user, most_sessions
+        self.open, self.user, self.next, self.calls = [], False, 10, []
+        self.call_log = {}
+        self.reset_call_log = self.reset_used_mechanisms = lambda: None
+
+    def available_function_names(self):
+        return {"C_OpenSession", "C_GetSessionInfo", "C_Login", "C_Logout", "C_CloseSession"}
+
+    def C_OpenSession(self, _slot, _flags, _app, _notify, session):
+        if len(self.open) >= self.most_sessions:
+            return ck.CKR_SESSION_COUNT
+        self.next += 1
+        self.open.append(self.next)
+        session._obj.value = self.next
+        self.calls.append("open")
+        return ck.CKR_OK
+
+    def C_GetSessionInfo(self, sh, info):
+        if sh not in self.open:
+            return ck.CKR_SESSION_HANDLE_INVALID
+        info._obj.slotID, info._obj.flags = 44, ck.CKF_SERIAL_SESSION
+        user = self.user or self.always_user
+        info._obj.state = ck.CKS_RO_USER_FUNCTIONS if user else ck.CKS_RO_PUBLIC_SESSION
+        return ck.CKR_OK
+
+    def C_Login(self, sh, _user, _pin, _length):
+        assert sh in self.open and not self.user
+        self.user = True
+        self.calls.append("login")
+        return ck.CKR_OK
+
+    def C_Logout(self, sh):
+        assert sh in self.open
+        self.user = False
+        self.calls.append("logout")
+        return ck.CKR_OK
+
+    def C_CloseSession(self, sh):
+        self.open.remove(sh)
+        self.user = self.user and bool(self.open)
+        self.calls.append("close")
+        return ck.CKR_OK
+
+
+def _run_with_one_login(monkeypatch, token, cases, *, one_login=True):
+    """Run the cases of one process. Each is a function that gets the token."""
+    module, ends = SimpleNamespace(reinit_count=0), []
+
+    def open_session(*_args, **_kwargs):
+        handle = ck.CK_SESSION_HANDLE()
+        rv = token.C_OpenSession(44, 0, None, None, ctypes.byref(handle))
+        if rv != ck.CKR_OK:
+            raise CkrAssertionError("C_OpenSession", rv=rv)
+        return token, handle.value, 44, False
+
+    monkeypatch.setattr(_profile_session, "_open_raw_session", open_session)
+    monkeypatch.setattr(_profile_session, "_open_or_reinit", open_session)
+    monkeypatch.setattr(_profile_session, "_record_fixture_cleanup", lambda *_a, **_k: None)
+    config = SimpleNamespace(stash=pytest.Stash(), getoption=lambda *_a, **_k: one_login)
+    session = SimpleNamespace(addfinalizer=ends.append)
+    for case in cases:
+        request = SimpleNamespace(
+            node=SimpleNamespace(user_properties=[]), config=config, session=session
+        )
+        with _profile_session.profile_ro_session(
+            module,
+            P11TestConfig(module=Path("nonexistent-inert"), pin="fixture"),
+            authenticated=True,
+            disposable=True,
+            fixture_name="fixture",
+            request=request,
+        ) as rs:
+            assert token.user, "no case may run without a login"
+            case(token, module, rs)
+    for end in ends:
+        end()
+    assert not token.open and not token.user
+    return token.calls.count("login")
+
+
+def _nothing(_token, _module, _rs):
+    pass
+
+
+def _logs_out(token, _module, rs):
+    token.C_Logout(rs.sh)
+    token.calls.append("the case ends")
+
+
+def _starts_again(token, module, _rs):
+    """C_Finalize and C_Initialize: no session is left, and the handles begin again."""
+    token.open, token.user, token.next = [], False, 10
+    module.reinit_count += 1
+    token.open.append(11)
+    token.next = 11
+
+
+@pytest.mark.parametrize(
+    ("cases", "token", "one_login", "logins"),
+    [
+        ([_nothing] * 5, {}, True, 1),
+        ([_nothing] * 5, {}, False, 5),
+        ([_nothing, _nothing, _logs_out, _nothing, _nothing], {}, True, 2),
+        ([_nothing] * 3, {"always_user": True}, True, 3),
+        ([_nothing] * 3, {"most_sessions": 1}, True, 3),
+    ],
+    ids=["once", "each", "after a logout", "a module that always says USER", "one session"],
+)
+def test_the_cases_share_a_login_only_while_the_module_confirms_it(
+    monkeypatch, cases, token, one_login, logins
+):
+    assert _run_with_one_login(monkeypatch, _Token(**token), cases, one_login=one_login) == logins
+
+
+def test_a_kept_session_from_before_a_new_start_is_never_closed(monkeypatch):
+    """Its handle can belong to another session then."""
+    token = _Token()
+    kept = profile_auth.KeptLogin()
+    handle = ck.CK_SESSION_HANDLE()
+    token.C_OpenSession(44, 0, None, None, ctypes.byref(handle))
+    kept.before_login(token, handle.value, 44)
+    token.C_Login(handle.value, ck.CKU_USER, b"", 0)
+    assert kept.keep(token, handle.value, 44, 0)
+    before = list(token.calls)
+    assert not kept.is_logged_in(token, handle.value, 44, 1)
+    assert token.calls == before and not kept.end()

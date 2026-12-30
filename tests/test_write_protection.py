@@ -28,8 +28,9 @@ from pkcs11_check.core.doctor_probe import LoginProbe, probe_login
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.raw import known_state, write_protection
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.api import _NEW_HANDLE_ARGS, RawPKCS11
+from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import open_session
+from pkcs11_check.raw.key_arguments import NEW_HANDLE_ARGS
 from pkcs11_check.raw.pack import (
     attr_bool,
     mech_bytes,
@@ -542,7 +543,7 @@ def test_a_test_of_a_reader_still_passes() -> None:
 
 def _make(token: Token, sh: int, function: str) -> list[int]:
     """Make objects with ``function``, which gives them the next numbers."""
-    places = _NEW_HANDLE_ARGS[function]
+    places = NEW_HANDLE_ARGS[function]
     args: list[Any] = [sh, *[None] * max(places)]
     made = [ck.CK_OBJECT_HANDLE() for _ in places]
     for place, out in zip(places, made, strict=True):
@@ -564,7 +565,7 @@ def _no_template(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("_no_template")
 @pytest.mark.parametrize("refused", [False, True])
-@pytest.mark.parametrize("function", sorted(_NEW_HANDLE_ARGS))
+@pytest.mark.parametrize("function", sorted(NEW_HANDLE_ARGS))
 def test_a_new_object_may_get_the_number_of_an_old_one(function: str, refused: bool) -> None:
     token = Token()
     sh = open_session(token.raw, SLOT, READ_WRITE)

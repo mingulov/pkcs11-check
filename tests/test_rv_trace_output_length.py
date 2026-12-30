@@ -19,6 +19,7 @@ from pkcs11_check.raw.api import (
     _RvTraceJournal,
     read_crash_journal,
 )
+from pkcs11_check.raw.list_trace import LISTS
 from pkcs11_check.raw.metadata_std import FUNCTION_SIGNATURES
 from pkcs11_check.raw.types_std import (
     CK_BYTE,
@@ -70,6 +71,8 @@ def _record(name: str, args: list[Any], rv: int = CKR_OK) -> dict[str, Any]:
     assert getattr(raw, name)(*args) == rv
     assert calls == [name], "reading the length must not call the module again"
     (entry,) = raw.rv_trace
+    assert ("list" in entry) == (name in LISTS)
+    entry.pop("list", None)  # see test_rv_trace_lists.py
     assert set(entry) <= _BASE_KEYS | {"in_len", "out_len", "out_form", "out_cap"}
     assert all(isinstance(value, int | str | None) for value in entry.values())
     return entry

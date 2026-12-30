@@ -13,12 +13,15 @@ We open the second session RW without re-logging.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import ctypes
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from ctypes import byref
 from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     open_session,
@@ -30,9 +33,14 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     find_objects,
     find_objects_if_offered,
+    output_bytes,
     read_attributes,
+    to_ubyte_buf,
 )
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
+    CK_INVALID_HANDLE,
+    CK_ULONG,
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -40,9 +48,11 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE,
     CKO_DATA,
+    CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
@@ -70,6 +80,49 @@ def _removed_on_failure(rs: Any, made: int) -> Iterator[None]:
     except BaseException:
         destroy_quietly(rs.raw, rs.sh, made)
         raise
+
+
+def _in_two_parts(
+    rs: Any,
+    session: int,
+    cipher: BlockCipher,
+    key: int,
+    between: Callable[[], object] = lambda: None,
+) -> tuple[int, bytes]:
+    """Encrypt two blocks, one with each call. The first code that is not CKR_OK ends it."""
+    mechanism = cipher.packed()
+    rv = int(rs.raw.C_EncryptInit(session, mechanism.byref(), key))
+    out = b""
+    for step in range(3):
+        if rv != CKR_OK:
+            return rv, out
+        if step == 1:
+            between()
+        buffer, size = (ctypes.c_ubyte * 48)(), CK_ULONG(48)
+        if step < 2:
+            function = "C_EncryptUpdate"
+            block = to_ubyte_buf(bytes([step + 1]) * 16)
+            rv = int(rs.raw.C_EncryptUpdate(session, block, 16, buffer, byref(size)))
+        else:
+            function = "C_EncryptFinal"
+            rv = int(rs.raw.C_EncryptFinal(session, buffer, byref(size)))
+        if rv == CKR_OK:
+            out += output_bytes(function, buffer, size.value)
+    return rv, out
+
+
+def _mistakes(rs: Any, cipher: BlockCipher, key: int) -> Iterator[str]:
+    """Two requests with a mistake in the session of the test. Gives the refused ones."""
+    mechanism = cipher.packed()
+    rv = int(rs.raw.C_EncryptInit(rs.sh, mechanism.byref(), CK_INVALID_HANDLE))
+    if rv != CKR_OK:
+        yield f"C_EncryptInit without a key ({ckr_name(rv)})"
+    if int(rs.raw.C_DecryptInit(rs.sh, mechanism.byref(), key)) != CKR_OK:
+        return
+    buffer, size = (ctypes.c_ubyte * 48)(), CK_ULONG(48)
+    rv = int(rs.raw.C_Decrypt(rs.sh, to_ubyte_buf(bytes(15)), 15, buffer, byref(size)))
+    if rv != CKR_OK:
+        yield f"C_Decrypt of 15 bytes ({ckr_name(rv)})"
 
 
 class TestConcurrentSessions:
@@ -182,6 +235,59 @@ class TestConcurrentSessions:
 
         # Cleanup
         destroy_quietly(rs.raw, rs.sh, key)
+
+
+class TestRefusedRequestElsewhere:
+    """An ordinary mistake in one session is no matter of another session."""
+
+    def test_an_operation_goes_on_after_a_refused_request(self, p11_raw_session: Any) -> None:
+        """Session B encrypts in two parts. Between them, session A gets refusals."""
+        rs = p11_raw_session
+        cipher = block_cipher_or_skip(rs)
+        key = gen_aes_key_or_xfail(rs, 256, attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True})
+        with _removed_on_failure(rs, key):
+            other = _open_second_session(rs)
+        try:
+            rv, expected = _in_two_parts(rs, other, cipher, key)
+            if rv != CKR_OK:
+                classify_rv_validity_or_none(
+                    rv,
+                    label=f"{cipher.name} in two parts",
+                    operation="C_EncryptUpdate",
+                    kind="lifecycle",
+                )
+                pytest.skip(f"{cipher.name} in two parts does not work here: {ckr_name(rv)}")
+            refused: list[str] = []
+            rv, result = _in_two_parts(
+                rs, other, cipher, key, lambda: refused.extend(_mistakes(rs, cipher, key))
+            )
+            if not refused:
+                pytest.skip("no request was refused")
+            told = f"{', '.join(refused)} in one session"
+            if rv != CKR_OK:
+                fail_as(
+                    "self_contradiction",
+                    kind="lifecycle",
+                    label="refused request and the operation of another session",
+                    operation="C_EncryptUpdate",
+                    mechanism=f"CKM_{cipher.name}",
+                    expected=(CKR_OK,),
+                    actual=rv,
+                    summary=f"{told} ended the encryption of another session: {ckr_name(rv)}",
+                )
+            if result != expected:
+                fail_as(
+                    "wrong_result",
+                    kind="crypto",
+                    label="refused request and the operation of another session",
+                    operation="C_EncryptUpdate",
+                    mechanism=f"CKM_{cipher.name}",
+                    summary=f"after {told}, the encryption of another session gave another result "
+                    f"than before: {result.hex()}, expected {expected.hex()}",
+                )
+        finally:
+            close_session_quietly(rs.raw, other)
+            destroy_quietly(rs.raw, rs.sh, key)
 
 
 class TestConcurrentObjectCreation:

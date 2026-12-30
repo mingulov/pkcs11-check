@@ -326,7 +326,8 @@ One line for each process that called the module, for debugging and for comparis
 program that watches the module from outside. It covers every process that this program
 starts: test processes, probes and the processes that a probe starts, the checks before the
 tests, and the checks of a worker's token. Only JSON output has it. No verdict uses it, and it
-has no PIN, label, serial number, handle or data. All fields can grow.
+has no PIN, label, serial number, handle or data. Of a key it has only what the caller asked for
+in its template, such as the size. All fields can grow.
 
 Each process keeps its numbers in a file that is part of its memory, so the line is also there
 after a crash or a kill.
@@ -349,11 +350,27 @@ after a crash or a kill.
 | `logins` | how often each `function`, `user_type` and return value `rv` occurred |
 | `slots` | calls for each slot ID, directly or through a session |
 | `functions` | for each function: `calls`, `returned`, `total_us`, `longest_us`, `length_queries` (calls without a buffer), `buffer_too_small`, and `histogram_us` |
+| `keys` | one entry for each kind of key, see below |
+| `output_lengths` | for each `function` and `mechanism`: `lengths`, how often an output had this number of bytes. Only calls that worked and had a buffer count |
+| `not_listed` | how many notes about keys and lengths found no room; normally 0 |
 
 `histogram_us` counts calls by time: the key `"8"` is for 4 to less than 8 microseconds. The times
 are those of the module and of the call from Python. The numbers of sessions, slots and logins
 are for calls that the program made; a session handle that the module gives twice counts as
 one open session.
+
+An entry of `keys` says which keys the process made and what it did with them:
+
+| Field | Meaning |
+|---|---|
+| `made_by`, `mechanism` | the function that made these keys, and its mechanism or `null` |
+| `class`, `key_type` | `secret`, `public` or `private`, and `CKA_KEY_TYPE`; from the template, or from the mechanism if that makes only one type; or `null` |
+| `bytes`, `bits`, `parameter_set`, `curve` | the size as in the template, for example `"bits": 2048`; missing if the template does not say it |
+| `made` | how many |
+| `used` | for each function: `keys`, how many of them it used, `calls`, how many calls worked, and `most_for_one_key` |
+
+`C_WrapKey` uses two keys, so it counts for both. Keys that the process did not make, such as keys
+on the token, are in one entry with `made_by: null`.
 
 A call into the module takes 2 to 3 microseconds longer because of this. If the file of a
 process cannot be made, the run goes on without its line, with a warning. After a kill of the

@@ -143,8 +143,20 @@ def test_two_changes_before_a_poll_are_not_called_confirmed() -> None:
         readers.put(A, None)
         readers.put(A, CARD)
 
-    report = _watch(_Readers(script=[out_and_in]))
+    report = _watch(_Readers(script=[lambda _: None, out_and_in]))
     assert report.outcome is Outcome.UNCLEAR and _kinds(report) == [(A, What.SAME)]
+
+
+@pytest.mark.parametrize("moves", [False, True])
+def test_events_that_wait_at_the_start_are_no_moves(moves: bool) -> None:
+    """OpenSC has one as soon as it has found the reader. C_Initialize clears all flags."""
+    quiet: list[Callable[[_Readers], None]] = [lambda _: None] * 3
+    script = [*quiet, lambda r: r.put(A, None), lambda r: r.put(A, CARD)] if moves else []
+    report = _watch(_Readers(script=script, flags={A: None, B: None}))
+    assert _kinds(report)[:2] == [(A, What.AT_START), (B, What.AT_START)]
+    assert [each.seconds for each in report.events[:2]] == [0, 0]
+    assert report.outcome is (Outcome.CONFIRMED if moves else Outcome.NO_EVENT)
+    assert report.came_back is moves
 
 
 def test_a_different_card_is_not_the_one_that_left() -> None:

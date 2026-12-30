@@ -1,7 +1,8 @@
 """One line for each process that called the module: ``processes.jsonl``.
 
 It is for debugging, and for programs that watch the module from outside. No verdict uses it.
-It has no PIN, label, serial number, handle or data.
+It has no PIN, label, serial number, handle or data. Of a key it has only the kind, and only as
+far as the caller chose it.
 
 A process may crash or be killed at any time, so it cannot write its line itself. Instead it
 keeps a small file of fixed size in its memory (``_Page``) and changes it with each call. The
@@ -32,9 +33,12 @@ import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pkcs11_check.core._counters_durability import COUNTERS_UNIT_ENV, PROBE_UNIT_ENV
+
+if TYPE_CHECKING:  # `raw` calls the module through this file
+    from pkcs11_check.raw.key_arguments import KindOfKey
 
 #: Names the folder of the run in which each process keeps its file.
 FOLDER_ENV = "PKCS11_CHECK_PROCESSES_DIR"
@@ -44,6 +48,8 @@ _MAGIC = 0x31474F4C31315031
 _RV_BUFFER_TOO_SMALL = 0x150
 _NOT_GIVEN = 2**64 - 1
 _LONGEST_NAME = 600  # in JSON a letter can take 12 bytes
+#: How many keys are remembered. A key that was made before so many others counts as unknown.
+_MOST_HANDLES = 20_000
 
 _WITH_SLOT = frozenset(
     {
@@ -107,6 +113,9 @@ _OUTPUT = {
     "C_WrapKeyAuthenticated": 6,
 }
 
+#: What they give back is a number of entries.
+_LISTS = frozenset({"C_GetInterfaceList", "C_GetMechanismList", "C_GetSlotList"})
+
 _U64 = ctypes.c_uint64
 _Name = ctypes.c_char * 48
 
@@ -132,6 +141,32 @@ class _Login(ctypes.Structure):
     _fields_ = [("function", _Name), ("user_type", _U64), ("rv", _U64), ("count", _U64)]
 
 
+class _Kind(ctypes.Structure):
+    """Keys of one kind, see `raw.key_arguments.KindOfKey`."""
+
+    _fields_ = [
+        ("made_by", _Name),
+        ("mechanism", _U64),
+        ("key_class", ctypes.c_char * 8),
+        ("key_type", _U64),
+        ("unit", ctypes.c_char * 16),
+        ("size", _U64),
+        ("curve", ctypes.c_char * 32),
+        ("made", _U64),
+    ]
+
+
+class _Use(ctypes.Structure):
+    """What the keys of one kind did in one function."""
+
+    _fields_ = [("kind", _U64), ("function", _Name)]
+    _fields_ += [(name, _U64) for name in ("keys", "calls", "most_for_one_key")]
+
+
+class _Length(ctypes.Structure):
+    _fields_ = [("function", _Name), ("mechanism", _U64), ("length", _U64), ("count", _U64)]
+
+
 class _Page(ctypes.Structure):
     """The file of a process. ``about`` is JSON and written once, all else changes."""
 
@@ -147,6 +182,10 @@ class _Page(ctypes.Structure):
         ("slots", _Slot * 32),
         ("logins", _Login * 64),
         ("functions", _Function * 160),
+        ("kinds", _Kind * 192),
+        ("uses", _Use * 512),
+        ("lengths", _Length * 1024),
+        ("not_listed", _U64),
     ]
 
 
@@ -215,6 +254,12 @@ class _Record:
         self._logins: dict[tuple[str, int, int], Any] = {}
         self._modules: list[str] = []
         self._sessions: dict[int, int | None] = {}  # handle -> slot
+        self._kinds: dict[object, Any] = {}
+        self._uses: dict[tuple[object, str], Any] = {}
+        self._lengths: dict[tuple[str, int, int], Any] = {}
+        #: For each key: its kind, and how often each function used it.
+        self._keys: dict[int, tuple[KindOfKey, dict[str, int]]] = {}
+        self._started: dict[tuple[int | None, str], int] = {}  # session, C_...Init -> mechanism
 
     def add_module(self, path: str) -> None:
         with self._lock:
@@ -291,12 +336,85 @@ class _Record:
                 self._count_login(name, args, rv)
             elif rv == 0:
                 self._follow_sessions(name, args, first)
+                has_output = place + 1 < len(args) and args[place + 1] is not None
+                if not has_output or args[place]:
+                    self._follow_keys(name, args, first)
+                    if has_output:
+                        self._count_length(name, args[place + 1], first)
 
     def _count_login(self, name: str, args: Any, rv: int) -> None:
         user = _number(args[1]) if name != "C_Logout" and len(args) > 1 else None
         fields = {"user_type": _NOT_GIVEN if user is None else user, "rv": rv & _NOT_GIVEN}
         key = (name, *fields.values())
         row = self._row(self._logins, key, self._page.logins, function=name.encode(), **fields)
+        if row is not None:
+            row.count += 1
+
+    def _mechanism(self) -> int:
+        """The mechanism that the call named which just returned."""
+        thread = getattr(self._own, "row", None)
+        return _NOT_GIVEN if thread is None else int(thread.mechanism)
+
+    def _listed(self, rows: dict[Any, Any], key: Any, table: Any, **fields: Any) -> Any | None:
+        row = self._row(rows, key, table, **fields)
+        if row is None:
+            self._page.not_listed += 1
+        return row
+
+    def _kind(self, kind: KindOfKey) -> Any | None:
+        if (known := self._kinds.get(kind)) is not None:
+            return known
+        fields = {
+            name: _NOT_GIVEN if value is None else value.encode() if type(value) is str else value
+            for name, value in kind._asdict().items()
+        }
+        return self._listed(self._kinds, kind, self._page.kinds, **fields)
+
+    def _follow_keys(self, name: str, args: Any, session: int | None) -> None:
+        from pkcs11_check.raw import key_arguments
+
+        mechanism = self._mechanism()
+        named = None if mechanism == _NOT_GIVEN else mechanism
+        if name.endswith("Init"):
+            self._started[session, name] = mechanism
+        for handle in key_arguments.used_keys(name, args):
+            kind, uses = self._keys.setdefault(handle, (key_arguments.KindOfKey(), {}))
+            uses[name] = uses.get(name, 0) + 1
+            if (of := self._kind(kind)) is None:
+                continue
+            place = ctypes.addressof(of) - ctypes.addressof(self._page.kinds)
+            fields = {"kind": place // ctypes.sizeof(_Kind), "function": name.encode()}
+            row = self._listed(self._uses, (kind, name), self._page.uses, **fields)
+            if row is not None:
+                row.calls += 1
+                row.keys += uses[name] == 1
+                row.most_for_one_key = max(row.most_for_one_key, uses[name])
+        for handle, kind in key_arguments.new_keys(name, args, named):
+            self._keys.pop(handle, None)
+            self._keys[handle] = kind, {}
+            if (row := self._kind(kind)) is not None:
+                row.made += 1
+        while len(self._keys) > _MOST_HANDLES:
+            del self._keys[next(iter(self._keys))]
+        if name == "C_DestroyObject" and len(args) > 1:
+            self._keys.pop(_number(args[1]) or 0, None)
+        elif name == "C_Finalize":
+            self._keys.clear()
+
+    def _count_length(self, name: str, argument: Any, session: int | None) -> None:
+        from pkcs11_check.raw import operations
+
+        length = _pointed(argument)
+        if length is None or name in _LISTS:
+            return
+        mechanism = self._mechanism()
+        if mechanism == _NOT_GIVEN and (does := operations.DOES.get(name)) is not None:
+            # Of two operations at a time, the cipher makes the output.
+            start = min(does.starts, key=lambda each: "crypt" not in each)
+            mechanism = self._started.get((session, start), _NOT_GIVEN)
+        fields = {"function": name.encode(), "mechanism": mechanism, "length": length}
+        key = (name, mechanism, length)
+        row = self._listed(self._lengths, key, self._page.lengths, **fields)
         if row is not None:
             row.count += 1
 
@@ -440,7 +558,7 @@ def _running(page: Any) -> list[dict[str, Any]]:
     return [
         {
             "function": row.function.decode(),
-            "mechanism": None if row.mechanism == _NOT_GIVEN else f"0x{row.mechanism:08x}",
+            "mechanism": _hex(row.mechanism),
             "since_monotonic_ns": row.since,
         }
         for row in page.threads[: page.threads_seen]
@@ -550,6 +668,51 @@ def _function_row(row: Any) -> dict[str, Any]:
     }
 
 
+def _hex(number: int) -> str | None:
+    return None if number == _NOT_GIVEN else f"0x{number:08x}"
+
+
+def _key_rows(page: Any) -> list[dict[str, Any]]:
+    rows = []
+    for number, kind in enumerate(page.kinds):
+        used = {
+            use.function.decode(): {
+                name: getattr(use, name) for name in ("keys", "calls", "most_for_one_key")
+            }
+            for use in page.uses
+            if use.calls and use.kind == number
+        }
+        if not used and not kind.made:
+            continue
+        size = {kind.unit.decode(): kind.size} if kind.unit else {}
+        curve = {"curve": kind.curve.decode()} if kind.curve else {}
+        rows.append(
+            {
+                "made_by": kind.made_by.decode() or None,
+                "mechanism": _hex(kind.mechanism),
+                "class": kind.key_class.decode() or None,
+                "key_type": _hex(kind.key_type),
+                **size,
+                **curve,
+                "made": kind.made,
+                "used": used,
+            }
+        )
+    return rows
+
+
+def _length_rows(page: Any) -> list[dict[str, Any]]:
+    found: dict[tuple[str, str | None], dict[str, int]] = {}
+    for row in page.lengths:
+        if row.count:
+            lengths = found.setdefault((row.function.decode(), _hex(row.mechanism)), {})
+            lengths[str(row.length)] = row.count
+    return [
+        {"function": function, "mechanism": mechanism, "lengths": lengths}
+        for (function, mechanism), lengths in found.items()
+    ]
+
+
 def _line(page: Any) -> dict[str, Any]:
     functions = {row.name.decode(): _function_row(row) for row in page.functions if row.name}
     threads = page.threads[: page.threads_seen]
@@ -587,6 +750,9 @@ def _line(page: Any) -> dict[str, Any]:
         "logins": logins,
         "slots": {str(row.number): row.calls for row in page.slots if row.calls},
         "functions": functions,
+        "keys": _key_rows(page),
+        "output_lengths": _length_rows(page),
+        "not_listed": page.not_listed,
     }
 
 

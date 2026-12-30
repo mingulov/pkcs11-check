@@ -509,14 +509,14 @@ def test_a_reused_handle_tells_nothing_about_the_new_key(ending: str) -> None:
 
 
 def test_the_places_of_new_handles_are_those_of_the_standard() -> None:
-    from pkcs11_check.raw import api, metadata_std
+    from pkcs11_check.raw import key_arguments, metadata_std
 
     found = {
         name: tuple(i for i, each in enumerate(args) if each == "CK_OBJECT_HANDLE_PTR")
         for name, args in metadata_std.FUNCTION_SIGNATURES.items()
         if "CK_OBJECT_HANDLE_PTR" in args and not name.startswith("C_FindObjects")
     }
-    assert found == api._NEW_HANDLE_ARGS
+    assert found == key_arguments.NEW_HANDLE_ARGS
 
 
 def test_threads_write_whole_lines(tmp_path: Path) -> None:

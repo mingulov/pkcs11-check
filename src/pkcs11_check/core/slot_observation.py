@@ -52,6 +52,7 @@ class What(StrEnum):
     LEFT = "the token left this slot"
     ARRIVED = "the token is in this slot"
     SAME = "the token is in this slot as before; it may have left and come back"
+    AT_START = "this event was there before the watch began, and nothing has changed"
     ANOTHER = "another token is in the slot where the token was"
     OTHER_SLOT = "a slot without the token"
     UNKNOWN_SLOT = "the module returned a slot that it does not list"
@@ -195,6 +196,8 @@ def observe(
     #: Slots with an event that the slots do not explain yet, and when it was.
     waiting: dict[int, float] = {}
     begun, refused, left, readable = clock(), "", False, True
+    #: Events that the module has at once, before anybody can move a token. Each slot has one flag.
+    at_start = len(slots)
 
     def refresh() -> None:
         nonlocal slots, readable
@@ -207,7 +210,10 @@ def observe(
         nonlocal left
         now = {each.slot_id: each for each in slots}
         for number, when in list(waiting.items()):
-            what = _what(target, explained.get(number), now.get(number))
+            was = explained.get(number)
+            what = _what(target, was, now.get(number))
+            if at_start and was is not None and was == now.get(number):
+                what = What.AT_START
             if what is What.UNREADABLE and not at_the_end:
                 continue
             here = now.get(number)
@@ -237,6 +243,9 @@ def observe(
                 if is_ambiguous():
                     break
                 explain()
+        at_start = at_start - 1 if report.events and report.events[-1].what is What.AT_START else 0
+        if at_start > 0:
+            continue
         came_back = left and any(event.what is What.ARRIVED for event in report.events)
         if (came_back and _position(slots, target) is not None) or clock() - begun >= seconds:
             break
@@ -255,13 +264,13 @@ def observe(
 
 
 def _conclude(report: Report, explained: dict[int, Slot], refused: str, *, missing: bool) -> None:
-    kinds = {event.what for event in report.events}
+    kinds = {event.what for event in report.events} - {What.AT_START}
     now = {each.slot_id: each for each in report.after}
     unexplained = [n for n in explained | now if explained.get(n) != now.get(n)]
     report.came_back = What.LEFT in kinds and report.position_after is not None
     if What.LEFT in kinds or What.ARRIVED in kinds:
         report.outcome = Outcome.CONFIRMED
-    elif missing and not report.events:
+    elif missing and not kinds:
         report.outcome = Outcome.UNSUPPORTED
     elif refused:
         report.outcome = Outcome.REFUSED

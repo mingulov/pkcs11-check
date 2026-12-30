@@ -19,9 +19,18 @@ from pkcs11_check.core.call_counters import current_bucket, record_call, record_
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from . import known_state, metadata_std, operations, red_zones, types_std, without_login
+from . import (
+    known_state,
+    list_trace,
+    metadata_std,
+    operations,
+    red_zones,
+    types_std,
+    without_login,
+)
 from ._platform import close_library, is_library_loaded
 from ._platform import windows_dll_directory as _windows_dll_directory
+from .key_arguments import KEY_ARGS, NEW_HANDLE_ARGS, handles_in_parameter
 from .pack import has_data, may_name_an_object
 from .rv import (
     ABOUT_OBJECTS,
@@ -244,40 +253,6 @@ OPTIONAL_ATOMIC_EXPORTS = (
 )
 
 
-#: Where the handles of the used keys are among the arguments.
-_KEY_ARGS: dict[str, tuple[int, ...]] = {
-    "C_CopyObject": (1,),
-    "C_WrapKey": (2, 3),
-    "C_WrapKeyAuthenticated": (2, 3),
-    **dict.fromkeys(
-        (
-            "C_DecapsulateKey",
-            "C_DecryptInit",
-            "C_DeriveKey",
-            "C_EncapsulateKey",
-            "C_EncryptInit",
-            "C_MessageDecryptInit",
-            "C_MessageEncryptInit",
-            "C_MessageSignInit",
-            "C_MessageVerifyInit",
-            "C_SignInit",
-            "C_SignRecoverInit",
-            "C_UnwrapKey",
-            "C_UnwrapKeyAuthenticated",
-            "C_VerifyInit",
-            "C_VerifyRecoverInit",
-            "C_VerifySignatureInit",
-            "C_DecryptAtomic",
-            "C_EncryptAtomic",
-            "C_SignAtomic",
-            "C_SignRecoverAtomic",
-            "C_VerifyAtomic",
-        ),
-        (2,),
-    ),
-}
-
-
 #: What a call answers that does not know one of its keys.
 _UNKNOWN_HANDLE = frozenset(
     {
@@ -287,20 +262,6 @@ _UNKNOWN_HANDLE = frozenset(
         int(CKR_WRAPPING_KEY_HANDLE_INVALID),
     }
 )
-
-
-#: Where the calls that make an object return its handle.
-_NEW_HANDLE_ARGS: dict[str, tuple[int, ...]] = {
-    "C_CopyObject": (4,),
-    "C_CreateObject": (3,),
-    "C_DecapsulateKey": (7,),
-    "C_DeriveKey": (5,),
-    "C_EncapsulateKey": (7,),
-    "C_GenerateKey": (4,),
-    "C_GenerateKeyPair": (6, 7),
-    "C_UnwrapKey": (7,),
-    "C_UnwrapKeyAuthenticated": (9,),
-}
 
 
 #: Where the calls that can be asked for a length only get their output buffer.
@@ -317,12 +278,12 @@ _OUTPUT_ARGS = {
 
 def _follow(name: str, args: tuple[Any, ...]) -> None:
     """After a success: note what the call changed about keys and sessions."""
-    if name in _NEW_HANDLE_ARGS:
-        for i in _NEW_HANDLE_ARGS[name]:
+    if name in NEW_HANDLE_ARGS:
+        for i in NEW_HANDLE_ARGS[name]:
             if i < len(args) and (made := getattr(args[i], "_obj", None)) is not None:
                 known_state.new_handle(_handle(args[0]), _handle(made))
         if name == "C_DeriveKey" and len(args) > 1:
-            for handle in _handles_in_parameter(args[1]):
+            for handle in handles_in_parameter(args[1]):
                 known_state.new_handle(_handle(args[0]), handle)
     elif name == "C_DestroyObject":
         known_state.handle_gone(_handle(args[1]))
@@ -344,24 +305,6 @@ def _follow(name: str, args: tuple[Any, ...]) -> None:
         known_state.logged_in(_handle(args[0]), None)
 
 
-def _handles_in_parameter(mechanism: Any) -> list[int]:
-    """The keys that a derivation returned inside its mechanism parameter.
-
-    Only memory that was packed here is read: a test may pass any other address.
-    """
-    owned = getattr(getattr(mechanism, "_obj", None), "_owned", ())
-    made: list[int] = []
-    for part in owned:
-        if isinstance(part, (CK_SSL3_KEY_MAT_OUT, CK_WTLS_KEY_MAT_OUT)):
-            names = [field[0] for field in part._fields_]
-            made += [getattr(part, name) for name in names if name.startswith("h")]
-        elif isinstance(part, ctypes.Array) and part._type_ is CK_DERIVED_KEY:
-            places = {each.phKey for each in part}
-            handles = [each for each in owned if isinstance(each, CK_OBJECT_HANDLE)]
-            made += [each.value for each in handles if ctypes.addressof(each) in places]
-    return [handle for handle in made if handle]
-
-
 def _asks_for_a_length(name: str, args: tuple[Any, ...]) -> bool:
     """Whether the call only asks how long its output is: an answer proves no more."""
     place = _OUTPUT_ARGS.get(name)
@@ -370,7 +313,7 @@ def _asks_for_a_length(name: str, args: tuple[Any, ...]) -> bool:
 
 def _must_have_the_keys(name: str, args: tuple[Any, ...]) -> bool:
     """Whether every key of the call was made here and has to exist still."""
-    places = _KEY_ARGS.get(name, ())
+    places = KEY_ARGS.get(name, ())
     if not places or places[-1] >= len(args):
         return False
     if name in _MECHANISM_ARG_FUNCS and may_name_an_object(getattr(args[1], "_obj", None)):
@@ -437,9 +380,9 @@ def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
     """What this call asks for, from arguments that are safe to read."""
     if name in ABOUT_OBJECTS and name != "C_CreateObject":
         return Asked(name, mechanism, about=_about(name, args))
-    if name not in _KEY_ARGS and name not in _MECHANISM_ARG_FUNCS and name != "C_CreateObject":
+    if name not in KEY_ARGS and name not in _MECHANISM_ARG_FUNCS and name != "C_CreateObject":
         return Asked(name, mechanism)
-    handles = [_handle(args[i]) if i < len(args) else -1 for i in _KEY_ARGS.get(name, ())]
+    handles = [_handle(args[i]) if i < len(args) else -1 for i in KEY_ARGS.get(name, ())]
     keys = tuple(known_state.key_for(name, handle, place) for place, handle in enumerate(handles))
     state = known_state.session_state(_handle(args[0])) if args else None
     whole_keys = tuple(known_state.whole_key(handle) for handle in handles)
@@ -461,7 +404,7 @@ def _asked(name: str, args: tuple[Any, ...], mechanism: int | None) -> Asked:
 
 def _maker_of_the_key(name: str, args: tuple[Any, ...]) -> str | None:
     """The function that made the first key that this call uses, if that is known."""
-    places = _KEY_ARGS.get(name, ())
+    places = KEY_ARGS.get(name, ())
     if not places or places[0] >= len(args):
         return None
     return known_state.made_by(_handle(args[places[0]]))
@@ -815,6 +758,7 @@ class RawPKCS11:
         # When None, _call records nothing and output is byte-identical.
         self._rv_trace: deque[dict[str, Any]] | None = None
         self._rv_trace_total: int = 0
+        self._list_labels = list_trace.Labels()
         # Crash-survivable journal (off unless PKCS11_CHECK_RV_TRACE_JOURNAL set).
         if _RV_TRACE_JOURNAL_PATH:
             self._journal = _RvTraceJournal(_journal_path(_RV_TRACE_JOURNAL_PATH))
@@ -1170,6 +1114,7 @@ class RawPKCS11:
         """
         self._rv_trace = deque(maxlen=maxlen)
         self._rv_trace_total = 0
+        self._list_labels = list_trace.Labels()
 
     def disable_rv_trace(self) -> None:
         """Stop tracing and forget the entries, as if it had never been enabled."""
@@ -1184,6 +1129,7 @@ class RawPKCS11:
         if self._rv_trace is not None:
             self._rv_trace.clear()
         self._rv_trace_total = 0
+        self._list_labels = list_trace.Labels()
 
     @property
     def rv_trace_enabled(self) -> bool:
@@ -1266,6 +1212,7 @@ class RawPKCS11:
             self._mechanism_counts[mech_id] += 1
         in_len = _read_in_len(name, args) if tracing else None
         offer = _read_offer(name, args) if tracing else None
+        asked_list = list_trace.before(name, args) if self._rv_trace is not None else None
         journal_i = (
             self._journal.before(name, mech_id, mech_params, in_len, offer)
             if self._journal is not None
@@ -1341,6 +1288,8 @@ class RawPKCS11:
             entry.update(offer or {})
             if out_len is not None:
                 entry["out_len"] = out_len
+            if asked_list is not None:
+                entry["list"] = list_trace.after(asked_list, name, args, result, self._list_labels)
             self._rv_trace.append(entry)
             self._rv_trace_total += 1
         if asked is None:
