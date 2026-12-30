@@ -308,6 +308,12 @@ def test_the_test_after_a_logout_uses_that(for_everybody: bool) -> None:
     flags = NEEDS_LOGIN | int(ck.CKF_RNG)
     token = _Random(OK, NOT_LOGGED_IN, NOT_LOGGED_IN if for_everybody else OK, flags=flags)
 
+    def public(_sh: int, info: Any) -> int:
+        info._obj.state = int(ck.CKS_RO_PUBLIC_SESSION)
+        return OK
+
+    token.raw.C_GetSessionInfo = public
+
     def body(token: Token, sh: int) -> None:
         token.raw.C_Login(sh, ck.CKU_USER, None, 0)
         rs = SimpleNamespace(raw=token.raw, slot_id=SLOT, sh=sh)
