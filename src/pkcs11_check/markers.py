@@ -45,6 +45,10 @@ MARKER_DEFINITIONS: list[MarkerDef] = [
     ),
     MarkerDef("interop", "Interoperability or malformed-input corpus test"),
     MarkerDef("kat", "Known-answer test vector"),
+    MarkerDef(
+        "key_is_a_means",
+        "The keys are only a means: a module without session objects may make them on the token",
+    ),
     MarkerDef("keymgmt", "Key management test"),
     MarkerDef("lab", "Lab profile including expensive or invasive tests"),
     MarkerDef(

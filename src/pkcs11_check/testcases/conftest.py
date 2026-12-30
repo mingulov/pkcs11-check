@@ -127,6 +127,7 @@ from pkcs11_check.testcases._import_negotiation import (
 from pkcs11_check.testcases._import_negotiation import (
     reset_import_negotiation_cache as reset_import_negotiation_cache,
 )
+from pkcs11_check.testcases._key_forms import set_key_is_a_means
 from pkcs11_check.testcases._key_strength import KeyStrength
 
 # Re-exported, so that `from ...conftest import skip_unless_mechanism` still works; new
@@ -163,8 +164,9 @@ def _test_time_limit(item: pytest.Item) -> float | None:
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
-    """Let the probes of this test end before the test does."""
+    """Let the probes of this test end before the test does, and read what its keys are for."""
     set_test_timeout(_test_time_limit(item), str(item.path))
+    set_key_is_a_means(item.get_closest_marker("key_is_a_means") is not None)
 
 
 def set_vector_context_from_node(node: Any) -> None:
@@ -803,7 +805,7 @@ def gen_aes_key_or_xfail(
             with remembered_request(session, int(mech), size, templates=(asked_for,)):
                 return gen_aes_key(rs.raw, session, size, attrs=asked_for, **kwargs)
 
-        # With a label if need be, but always as the session object that the test asks for.
+        # With a label if need be, but on the token only if the test has the mark for it.
         return make_in_a_form(make, attrs or {}, mechanism=int(mech))
 
     asked = describe_request(attrs)
