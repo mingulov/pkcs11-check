@@ -12162,6 +12162,16 @@ def test_progressive_timeout_retry_exhausted_escalates_remaining(
         f"{target}::test_failed4": "failed",
         f"{target}::test_xfailed4": "xfailed",
     }
+    # The file itself is no further test that reached the limit: each hanging one is named.
+    outcomes = [
+        (test["nodeid"].rpartition("::")[2], test["outcome"])
+        for unit in report["units"]
+        for test in unit.get("tests", [])
+        if test["outcome"] == "timeout"
+    ]
+    assert sorted(outcomes) == [(f"test_slow{number}", "timeout") for number in range(1, 5)]
+    assert report["summary"]["timeout"] == 4
+    assert report["summary"]["total"] == 11
 
 
 def test_timeout_does_not_promote_to_policy(

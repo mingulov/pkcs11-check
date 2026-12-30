@@ -4746,7 +4746,7 @@ def _run_isolated_pytest_units_impl(
                         to_crash_count = crashes_of_other_units()
                         to_crash_count.add(killed=False)
                         to_deaths_alone = crashes_of_other_units()
-                        to_past_limit = False
+                        to_all_named = False
                         all_confirmation_completion_verified = True
 
                         try:
@@ -4970,7 +4970,7 @@ def _run_isolated_pytest_units_impl(
                                     )
                                 if to_crash_count.reached(max_crashes_per_file):
                                     if run_rest_alone(unit, to_deselect, to_deaths_alone):
-                                        escalate = to_past_limit = True
+                                        escalate = to_all_named = True
                                         break
                                     stop_at_crash_limit(
                                         to_crash_count,
@@ -4993,7 +4993,7 @@ def _run_isolated_pytest_units_impl(
                                     escalate = True
                                     break
                                 if retry_count >= _MAX_TIMEOUT_RETRIES:
-                                    escalate = True
+                                    escalate = to_all_named = True
                                     break
 
                                 # -- retry file with deselect --
@@ -5239,8 +5239,8 @@ def _run_isolated_pytest_units_impl(
                                 FileRunResult(
                                     target=unit,
                                     status="escalated",
-                                    # Past the limit every death is named already.
-                                    returncode=1 if to_past_limit else _TIMEOUT_RETURN_CODE,
+                                    # The code of a timeout would count the file itself too.
+                                    returncode=1 if to_all_named else _TIMEOUT_RETURN_CODE,
                                     duration_s=duration_s,
                                     completion_verified=all_confirmation_completion_verified,
                                 ),
