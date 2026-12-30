@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from ctypes import byref
@@ -78,6 +77,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._draft import require_ok, require_refused
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -489,7 +489,7 @@ def test_search(p11_raw_session: Any, room: int) -> None:
     too small: the draft names that code, and does not say which of the two it means.
     """
     rs = p11_raw_session
-    label = f"pkcs11-check {secrets.token_hex(8)}".encode()
+    label = new_object_label().encode()
     wanted = template(attr_bytes(CKA_LABEL, label))
     keys: list[int] = []
     try:
