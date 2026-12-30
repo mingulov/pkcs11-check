@@ -39,9 +39,12 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
+    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
     CKR_MECHANISM_INVALID,
     CKR_OK,
+    CKR_PIN_INCORRECT,
     CKR_RANDOM_NO_RNG,
     CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_NOT_LOGGED_IN,
@@ -166,6 +169,7 @@ def test_worker_flags_destroy_without_provider_rv(capsys: pytest.CaptureFixture[
         errors_lock,
         child_probe.Pace(),
         child_probe.LeftOut(),
+        child_probe.Refusals(),
     )
     assert errors == ["worker0:destroy:destroy_no_provider_rv"]
     assert "WORKER_FAILED:0:destroy:destroy_no_provider_rv" in capsys.readouterr().out
@@ -375,6 +379,7 @@ def test_worker_access_violation_reports_crash_not_failure(
         threading.Lock(),
         child_probe.Pace(),
         child_probe.LeftOut(),
+        child_probe.Refusals(),
     )
     assert errors == ["worker0:random:0xc0000005:crash"]
     out = capsys.readouterr().out
@@ -400,6 +405,7 @@ def test_worker_ordinary_exception_stays_worker_failed(
         threading.Lock(),
         child_probe.Pace(),
         child_probe.LeftOut(),
+        child_probe.Refusals(),
     )
     assert errors == ["worker0:random:RuntimeError:internal"]
     out = capsys.readouterr().out
@@ -704,6 +710,7 @@ def _run_worker(
     pace: child_probe.Pace | None = None,
     left_out: child_probe.LeftOut | None = None,
     pin: bytes | None = None,
+    refusals: Any = (),
 ) -> list[str]:
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
         if code is None:
@@ -728,6 +735,7 @@ def _run_worker(
         threading.Lock(),
         pace or child_probe.Pace(),
         left_out or child_probe.LeftOut(),
+        child_probe.Refusals(refusals),
     )
     return errors
 
@@ -905,3 +913,70 @@ def test_without_a_pin_a_thread_leaves_out_what_wants_a_login(
     monkeypatch.setattr(child_probe, "login_user", lambda *_args: None)
     _run_worker(monkeypatch, "generate_random", int(code), pin=pin)
     assert capsys.readouterr().out.splitlines() == lines
+
+
+_FAILED = int(CKR_FUNCTION_FAILED)
+
+
+@pytest.mark.parametrize("refusals", ["any", ["rsa_keygen:0x00000006", "aes_keygen:0x00000006"]])
+@_KEY_CALLS
+def test_a_refusal_that_is_no_matter_of_threads_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    call: str,
+    name: str,
+    refusals: Any,
+) -> None:
+    """The thread goes on with its other work, and the parent hears of it."""
+    assert _run_worker(monkeypatch, call, _FAILED, refusals=refusals) == []
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [f"STIMULUS_SKIPPED:{name}_keygen:0x00000006:refused", "WORKER_DONE:0"]
+
+
+@pytest.mark.parametrize(
+    ("refusals", "code"),
+    [
+        ((), _FAILED),
+        (["aes_keygen:0x00000005"], _FAILED),
+        ("any", int(CKR_DEVICE_ERROR)),
+        ("any", int(CKR_GENERAL_ERROR)),
+        ("any", 0x7777),
+    ],
+)
+def test_an_unexpected_refusal_and_a_broken_code_stay_failures(
+    monkeypatch: pytest.MonkeyPatch, refusals: Any, code: int
+) -> None:
+    errors = _run_worker(monkeypatch, "gen_aes_key", code, refusals=refusals)
+    assert errors == [f"worker0:aes_keygen:0x{code:08x}"]
+
+
+def test_a_missing_logout_is_a_refusal_too(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def missing(*_args: Any) -> None:
+        raise AttributeError("C_Logout not available in this module")
+
+    monkeypatch.setattr(child_probe, "logout", missing)
+    assert _run_worker(monkeypatch, "generate_random", None, refusals="any") == []
+    assert "STIMULUS_SKIPPED:logout:missing:refused" in capsys.readouterr().out
+    assert _run_worker(monkeypatch, "generate_random", None) == [
+        "worker0:logout:AttributeError:internal"
+    ]
+
+
+def test_a_mistake_of_our_own_is_no_missing_function(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: Any) -> None:
+        raise AttributeError("'NoneType' object has no attribute 'x'")
+
+    monkeypatch.setattr(child_probe, "logout", broken)
+    errors = _run_worker(monkeypatch, "generate_random", None, refusals="any")
+    assert errors == ["worker0:logout:AttributeError:internal"]
+
+
+def test_a_wrong_pin_is_never_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(*_args: Any) -> None:
+        raise CkrAssertionError("refused", int(CKR_PIN_INCORRECT))
+
+    monkeypatch.setattr(child_probe, "login_user", refused)
+    errors = _run_worker(monkeypatch, "generate_random", None, pin=b"1", refusals="any")
+    assert errors == ["worker0:login:login_pin_incorrect"]

@@ -23,6 +23,7 @@ import pytest
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw import without_login
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases import test_finalize_live_threads as live
 from pkcs11_check.testcases.test_finalize_live_threads import (
     ChildRecords,
     OutcomeDecision,
@@ -618,3 +619,76 @@ def test_steps_that_want_a_login(
     if "FAILED" not in steps:
         function = "C_GenerateRandom" if "random" in steps else "C_DigestInit"
         assert asked == [(function, 0x101)]
+
+
+class _Child:
+    """Answers for the runs of the child, in their order. Keeps what each was asked."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.asked: list[dict[str, Any]] = []
+
+    def __call__(self, _name: str, params: dict[str, Any], **_more: Any) -> Any:
+        self.asked.append(params)
+        return SimpleNamespace(returncode=0, stdout=self.answers.pop(0), stderr="", observation={})
+
+
+_REFUSED = "aes_keygen:0x00000006"
+_BROKEN_LEG = (
+    "TOKEN_KIND:configured\nWORKERS:4\nJOIN_FIRST:0\n"
+    f"WORKER_FAILED:0:{_REFUSED}\nWORKER_FAILED:1:logout:BrokenBarrierError\n"
+    f"BARRIER_BROKEN:worker0:{_REFUSED}\n"
+)
+
+
+def _good_leg(workers: int, *, join_first: bool, skipped: str = "") -> str:
+    done = "".join(f"WORKER_DONE:{number}\n" for number in range(workers))
+    return (
+        f"TOKEN_KIND:configured\nWORKERS:{workers}\nJOIN_FIRST:{int(join_first)}\n{skipped}{done}"
+        "FINALIZE_ENTER\nFINALIZE_RV=0x00000000\nOK\n"
+    )
+
+
+def _run_n4(monkeypatch: pytest.MonkeyPatch, child: _Child) -> None:
+    monkeypatch.setattr(live, "run_probe", child)
+    config = SimpleNamespace(module="m", slot=0, pin=None, interface="auto")
+    live._run_finalize_case(config, workers=4, join_first=False, context="n4")
+
+
+def test_a_step_that_one_thread_is_refused_too_does_not_end_the_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skipped = f"STIMULUS_SKIPPED:{_REFUSED}:refused\n"
+    child = _Child(
+        _BROKEN_LEG,
+        _good_leg(1, join_first=True, skipped=skipped),
+        _good_leg(4, join_first=False, skipped=skipped * 4),
+    )
+    _run_n4(monkeypatch, child)
+    assert [(one["workers"], one.get("refusals")) for one in child.asked] == [
+        (4, None),
+        (1, "any"),
+        (4, [_REFUSED]),
+    ]
+
+
+def test_a_step_that_only_several_threads_are_refused_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    child = _Child(_BROKEN_LEG, _good_leg(1, join_first=True))
+    with pytest.raises(pytest.fail.Exception, match="worker failure"):
+        _run_n4(monkeypatch, child)
+
+
+def test_the_unload_legs_have_one_thread_and_go_on_after_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    child = _Child(
+        _good_leg(1, join_first=False, skipped=f"STIMULUS_SKIPPED:{_REFUSED}:refused\n").replace(
+            "OK\n", "UNLOAD_ENTER\nUNLOADED:1\nOK\n"
+        )
+    )
+    monkeypatch.setattr(live, "run_probe", child)
+    config = SimpleNamespace(module="m", slot=0, pin=None, interface="auto")
+    live.TestUnloadAfterFinalize().test_unload_with_an_idle_thread(config)
+    assert child.asked[0]["refusals"] == "any"
