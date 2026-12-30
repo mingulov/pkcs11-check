@@ -17,7 +17,7 @@ _VENDOR = int(CKM_VENDOR_DEFINED) + 0x123
     [
         (_VENDOR, 1, 0, False),
         (_VENDOR, 0, 0, False),
-        (_VENDOR, 256, 128, True),
+        (_VENDOR, 256, 128, False),
         (int(CKM_AES_CBC), 1, 0, True),
         (int(CKM_AES_CBC), 16, 32, False),
     ],
