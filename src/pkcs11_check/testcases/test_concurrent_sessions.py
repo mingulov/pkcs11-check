@@ -52,6 +52,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
+from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
@@ -249,6 +250,12 @@ class TestRefusedRequestElsewhere:
         try:
             rv, expected = _in_two_parts(rs, other, cipher, key)
             if rv != CKR_OK:
+                classify_rv_validity_or_none(
+                    rv,
+                    label=f"{cipher.name} in two parts",
+                    operation="C_EncryptUpdate",
+                    kind="lifecycle",
+                )
                 pytest.skip(f"{cipher.name} in two parts does not work here: {ckr_name(rv)}")
             refused: list[str] = []
             rv, result = _in_two_parts(

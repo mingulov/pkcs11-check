@@ -110,3 +110,10 @@ def test_nothing_is_said_without_a_control(monkeypatch: pytest.MonkeyPatch, what
     setattr(token, what, what == "accepts_everything")
     with pytest.raises(pytest.skip.Exception):
         _run(monkeypatch, token)
+
+
+def test_an_undefined_code_of_the_control_is_no_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = _Token()
+    monkeypatch.setattr(token, "C_EncryptUpdate", lambda *_args: 0x7777)
+    with pytest.raises(pytest.fail.Exception, match="0x00007777"):
+        _run(monkeypatch, token)
