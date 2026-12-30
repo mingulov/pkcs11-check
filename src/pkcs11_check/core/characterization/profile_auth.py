@@ -33,10 +33,13 @@ if TYPE_CHECKING:
     from pkcs11_check.raw.api import RawPKCS11
 
 PROFILE_USER_PYTEST_OPTION = "--p11-profile-user-auth"
+#: One login for all cases of a process, instead of one for each case.
+PROFILE_ONE_LOGIN_PYTEST_OPTION = "--p11-profile-one-login"
 PROFILE_USER_SETUP_FAILURE = "pkcs11_profile_user_setup_failed"
 #: The module refused a call before C_Login, so the case used no try of the PIN.
 PROFILE_NO_SESSION = "pkcs11_profile_no_session"
 _PROFILE_USER: ContextVar[bool] = ContextVar("pkcs11_profile_user", default=False)
+_ONE_LOGIN: ContextVar[bool] = ContextVar("pkcs11_profile_one_login", default=False)
 _OWNED_USER: ContextVar[bool] = ContextVar("pkcs11_profile_owned_user", default=False)
 
 
@@ -49,21 +52,31 @@ class ProfileSessionError(ValueError):
 
 
 @contextmanager
-def profile_user_credentials(pin: str | None) -> Iterator[None]:
+def profile_user_credentials(pin: str | None, *, one_login: bool = False) -> Iterator[None]:
     """The CLI delegates a normal USER PIN via existing environment transport."""
     with public_profile_credentials():
         if pin:
             os.environ["P11TEST_PIN"] = pin
         token = _PROFILE_USER.set(bool(pin))
+        once = _ONE_LOGIN.set(bool(pin) and one_login)
         try:
             yield
         finally:
+            _ONE_LOGIN.reset(once)
             _PROFILE_USER.reset(token)
 
 
 def native_profile_user() -> bool:
     """Only the in-process profile entry point arms the stricter login probe."""
     return _PROFILE_USER.get()
+
+
+def native_profile_user_args() -> list[str]:
+    """What the profile entry point tells its pytest workers about the login."""
+    if not _PROFILE_USER.get():
+        return []
+    once = [PROFILE_ONE_LOGIN_PYTEST_OPTION] if _ONE_LOGIN.get() else []
+    return [PROFILE_USER_PYTEST_OPTION, *once]
 
 
 def profile_user_fixture_enabled(config: pytest.Config) -> bool:
@@ -159,6 +172,73 @@ def require_profile_ro_state(
         raise ProfileAuthenticationError(
             f"Profile did not get the selected {kind} RO serial session."
         )
+
+
+def session_state(raw: RawPKCS11, sh: int, slot_id: int) -> int | None:
+    """The state of a session, or None unless the module answers for this session and slot."""
+    if "C_GetSessionInfo" not in raw.available_function_names():
+        return None
+    try:
+        observed = read_session_samples(raw, sh, required=("slot_id", "state", "flags")).fields
+    except CkrAssertionError:
+        return None
+    flags, state = observed["flags"], observed["state"]
+    if flags is None or state is None or observed["slot_id"] != slot_id or flags & CKF_RW_SESSION:
+        return None
+    return state
+
+
+class KeptLogin:
+    """A session that stays open between the cases of a process and holds their one login.
+
+    PKCS#11 v3.2 section 5.6.8: a login is for all sessions of the application with the token,
+    and it lasts until C_Logout or until the last of them is closed. Each case still has a
+    session of its own. It goes without C_Login only if the module says that this session is a
+    USER session, and only for a module that also said "public" before the first login: one
+    that always says "USER" proves nothing. In every other case the login is repeated.
+    """
+
+    def __init__(self) -> None:
+        self._tells_the_state = False
+        self._held: tuple[RawPKCS11, int, int] | None = None
+
+    def before_login(self, raw: RawPKCS11, sh: int, slot_id: int) -> None:
+        self._tells_the_state = session_state(raw, sh, slot_id) == CKS_RO_PUBLIC_SESSION
+
+    def is_logged_in(self, raw: RawPKCS11, sh: int, slot_id: int, start: int) -> bool:
+        """``start`` counts the C_Initialize calls: after a new one no old session exists."""
+        if self._held is not None and self._held[2] != start:
+            self._held = None  # its handle can now belong to another session
+        if self._held is None:
+            return False
+        if session_state(raw, sh, slot_id) == CKS_RO_USER_FUNCTIONS:
+            return True
+        self.end()
+        return False
+
+    def keep(self, raw: RawPKCS11, sh: int, slot_id: int, start: int) -> bool:
+        """At the end of a case. False: nothing holds the login, and the case has to end it."""
+        if self._held is not None and self._held[2] == start:
+            return True
+        if not self._tells_the_state or session_state(raw, sh, slot_id) != CKS_RO_USER_FUNCTIONS:
+            return False
+        try:
+            holder = bootstrap.open_session(raw, slot_id, CKF_SERIAL_SESSION)
+        except CkrAssertionError:
+            return False
+        self._held = (raw, holder, start)
+        return True
+
+    def end(self) -> bool:
+        """Log out and close. False if there was nothing to end."""
+        if self._held is None:
+            return False
+        raw, sh, _ = self._held
+        self._held = None
+        if "C_Logout" in raw.available_function_names():
+            logout_quietly(raw, sh)
+        close_session_quietly(raw, sh)
+        return True
 
 
 def attempt_profile_user_login(

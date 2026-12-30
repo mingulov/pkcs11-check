@@ -536,13 +536,22 @@ def pytest_addoption(parser: Any) -> None:
         default=None,
         help="Native handoff from explicit disposable profile selection",
     )
-    from pkcs11_check.core.characterization.profile_auth import PROFILE_USER_PYTEST_OPTION
+    from pkcs11_check.core.characterization.profile_auth import (
+        PROFILE_ONE_LOGIN_PYTEST_OPTION,
+        PROFILE_USER_PYTEST_OPTION,
+    )
 
     group.addoption(
         PROFILE_USER_PYTEST_OPTION,
         action="store_true",
         default=False,
         help="Profile-native handoff for a USER-authenticated read-only session.",
+    )
+    group.addoption(
+        PROFILE_ONE_LOGIN_PYTEST_OPTION,
+        action="store_true",
+        default=False,
+        help="Profile-native handoff: the cases of a process share one login.",
     )
     group.addoption(
         "--p11-module",

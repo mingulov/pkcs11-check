@@ -395,6 +395,13 @@ def profile_command(
             "one process for everything, which a crash ends (none)."
         ),
     ] = "auto",
+    login: Annotated[
+        Literal["each", "once"],
+        typer.Option(
+            help="A login for each case (each), or one that the cases of a process share while "
+            "the module confirms it (once); faster where a login is slow."
+        ),
+    ] = "each",
     timeout: Annotated[int, typer.Option(min=1, help="Native per-test timeout in seconds.")] = 180,
     budget: Annotated[
         int | None,
@@ -414,6 +421,11 @@ def profile_command(
         raise typer.BadParameter("--budget does not work with --isolation none.")
     if isolation == "none" and run_dir is None and not list_only:
         raise typer.BadParameter("--isolation none needs a --run-dir.")
+    if login == "once" and (isolation == "test" or budget is not None):
+        raise typer.BadParameter(
+            "--login once needs several cases in one process; --isolation test and --budget "
+            "give each case its own."
+        )
     if list_only and all_slots:
         raise typer.BadParameter("--all-slots applies to inventory in a run, not to --list.")
     if list_only and budget is not None:
@@ -533,6 +545,7 @@ def profile_command(
             "read_only_selected": public_count,
             "session_object_selected": object_count,
             "credential_scope": "user" if user_pin else "public",
+            **({"login": "once"} if login == "once" and user_pin else {}),
             **({"slot_inventory_scope": "all"} if all_slots else {}),
             **({"worker_budget_seconds": budget} if budget is not None else {}),
             "roster_sha256": hashlib.sha256(roster).hexdigest(),
@@ -546,7 +559,7 @@ def profile_command(
         try:
             with (
                 profile_deadline(deadline),
-                profile_user_credentials(user_pin),
+                profile_user_credentials(user_pin, one_login=login == "once"),
                 profile_pytest_root(root, Path.cwd()),
                 profile_slot_scope(all_slots),
                 profile_roster_scope(out / ROSTER_FILE),

@@ -10,7 +10,9 @@ import pytest
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.profile_auth import (
     PROFILE_NO_SESSION,
+    PROFILE_ONE_LOGIN_PYTEST_OPTION,
     PROFILE_USER_SETUP_FAILURE,
+    KeptLogin,
     ProfileAuthenticationError,
     ProfileSessionError,
     attempt_profile_user_login,
@@ -25,14 +27,27 @@ from pkcs11_check.fixtures import (
     _open_raw_session,
     _record_fixture_cleanup,
 )
+from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.recipes import consume_session_reopen_request
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
-from pkcs11_check.raw.types_std import CKR_OK
+from pkcs11_check.raw.types_std import CKR_OK, CKR_SESSION_COUNT
 
 #: A case of this process could not verify its login. No later one may use up another try.
 _LOGIN_FAILED: pytest.StashKey[bool] = pytest.StashKey()
 #: A case of this process had a session, so the module worked at that time.
 _HAD_A_SESSION: pytest.StashKey[bool] = pytest.StashKey()
+#: The login that the cases of this process share, only with ``--login once``.
+_KEPT_LOGIN: pytest.StashKey[KeptLogin] = pytest.StashKey()
+
+
+def _kept_login(request: pytest.FixtureRequest) -> KeptLogin | None:
+    if not request.config.getoption(PROFILE_ONE_LOGIN_PYTEST_OPTION, default=False):
+        return None
+    if _KEPT_LOGIN not in request.config.stash:
+        kept = request.config.stash[_KEPT_LOGIN] = KeptLogin()
+        # Added after the fixture of the module, so it runs before that one ends the module.
+        request.session.addfinalizer(kept.end)
+    return request.config.stash[_KEPT_LOGIN]
 
 
 @contextmanager
@@ -52,6 +67,7 @@ def profile_ro_session(
     until the next C_Initialize. No PIN is used up by that: it comes before the login.
     """
     opened = None
+    kept = None
     owns_login = False
     yielded = False
     try:
@@ -60,17 +76,30 @@ def profile_ro_session(
                 "The login of an earlier case could not be verified, so it was not tried again."
             )
         stash = request.config.stash
-        if disposable and stash.get(_HAD_A_SESSION, False):
-            opened = _open_or_reinit(
-                module, cfg, public_only=True, recover_ambiguous_bootstrap_general_error=True
-            )
-        else:
-            opened = _open_raw_session(module, cfg, public_only=True)
+
+        def open_one() -> tuple[RawPKCS11, int, int, bool]:
+            if disposable and stash.get(_HAD_A_SESSION, False):
+                return _open_or_reinit(
+                    module, cfg, public_only=True, recover_ambiguous_bootstrap_general_error=True
+                )
+            return _open_raw_session(module, cfg, public_only=True)
+
+        kept = _kept_login(request) if authenticated else None
+        try:
+            opened = open_one()
+        except CkrAssertionError as exc:
+            if kept is None or exc.rv != CKR_SESSION_COUNT or not kept.end():
+                raise
+            opened = open_one()  # the token allows only one session
         stash[_HAD_A_SESSION] = True
         raw, sh, slot_id, logged_in = opened
         if logged_in:
             raise ProfileAuthenticationError("Profile cannot borrow an authenticated session.")
-        if authenticated:
+        if kept is not None and kept.is_logged_in(raw, sh, slot_id, module.reinit_count):
+            owns_login = True
+        elif authenticated:
+            if kept is not None:
+                kept.before_login(raw, sh, slot_id)
             rv = attempt_profile_user_login(
                 raw,
                 sh,
@@ -112,6 +141,8 @@ def profile_ro_session(
             _record_fixture_cleanup(action, rv, fixture_name=fixture_name)
 
         if opened is not None:
+            if owns_login and kept is not None:
+                owns_login = not kept.keep(opened[0], opened[1], opened[2], module.reinit_count)
             cleanup_profile_session(
                 opened[0], opened[1], owns_login=owns_login, record=cleanup_record
             )
