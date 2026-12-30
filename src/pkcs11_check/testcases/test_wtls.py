@@ -305,27 +305,6 @@ def _record_handle_mismatch(
     )
 
 
-def _record_parameter_mismatch(
-    *, label: str, parameter: str, expected: Any, actual: Any, mechanism: str
-) -> C.Classification:
-    """Record provider-written mechanism output without inventing CKR data."""
-    return C.record_as(
-        "wrong_result",
-        kind="crypto",
-        label=label,
-        operation="C_DeriveKey",
-        mechanism=mechanism,
-        summary=f"{label}: provider returned {actual!r}; expected {expected!r}",
-        detail={
-            "parameter": {
-                "name": parameter,
-                "expected": repr(expected),
-                "actual": repr(actual),
-            }
-        },
-    )
-
-
 def _guard_producer_handle(
     handle: Any,
     *,
