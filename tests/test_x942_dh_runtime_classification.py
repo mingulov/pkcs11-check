@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 from collections.abc import Callable, Generator
 from types import SimpleNamespace
 from typing import Any, cast
@@ -47,6 +48,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_x942_dh
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+from pkcs11_check.testcases.data import ACVP_DIR
 
 
 @pytest.fixture(autouse=True)
@@ -963,7 +965,9 @@ def test_x942_concatenate_kdf_other_info_uses_typed_params(
 
     def _encrypt(_raw: Any, _sh: int, _key: int, _mechanism: int, plaintext: bytes) -> bytes:
         encrypted.append(plaintext)
-        return b"ciphertext"
+        key = test_x942_dh._sha1_concatenation(_shared_secret(), test_x942_dh._OTHER_INFO, 16)
+        cipher = Cipher(algorithms.AES(key), modes.ECB())  # nosec B305
+        return cipher.encryptor().update(plaintext)
 
     rs = _session_with_mechanisms("X9_42_DH_DERIVE")
     monkeypatch.setattr(test_x942_dh, "_import_x942_private_key", lambda *_args: 55)
@@ -978,19 +982,53 @@ def test_x942_concatenate_kdf_other_info_uses_typed_params(
     assert derive_calls == [{"value_len": 16}]
 
 
-@pytest.mark.parametrize("kdf", ["concatenate", "asn1"])
-@pytest.mark.parametrize("piece", ["front", "end", "derived"])
-def test_a_key_derivation_function_that_is_left_out(
-    monkeypatch: pytest.MonkeyPatch, kdf: str, piece: str
-) -> None:
-    """The key encrypts and decrypts all the same, and it is the bare shared secret."""
+def _shared_secret() -> bytes:
     secret = pow(
         int.from_bytes(test_x942_dh._X942_RFC5114_BOB_PUBLIC, "big"),
         int.from_bytes(test_x942_dh._X942_RFC5114_ALICE_PRIVATE, "big"),
         int.from_bytes(test_x942_dh.X942_PRIME_2048, "big"),
     ).to_bytes(256, "big")
     assert secret[-32:] == test_x942_dh._X942_RFC5114_EXPECTED_SECRET_32
-    key = {"front": secret[:16], "end": secret[-16:], "derived": bytes(16)}[piece]
+    return secret
+
+
+def test_the_expected_value_of_the_derivation_is_the_one_of_nist() -> None:
+    """Every SHA-1 concatenation case of NIST ACVP, with and without other data."""
+    folder = ACVP_DIR / "kdf-components-ansix9.42-1.0"
+    if not (folder / "prompt.json").is_file():
+        pytest.skip("the ACVP data is not here")
+    asked, answers = (
+        json.loads((folder / name).read_text(encoding="utf-8"))["testGroups"]
+        for name in ("prompt.json", "expectedResults.json")
+    )
+    keys = {(g["tgId"], t["tcId"]): t["derivedKey"] for g in answers for t in g["tests"]}
+    seen = set()
+    for group in asked:
+        if (group["kdfType"], group["hashAlg"]) != ("concatenation", "SHA-1"):
+            continue
+        for case in group["tests"]:
+            other = bytes.fromhex(case.get("otherInfo") or "")
+            made = test_x942_dh._sha1_concatenation(
+                bytes.fromhex(case["zz"]), other, case["keyLen"] // 8
+            )
+            assert made == bytes.fromhex(keys[group["tgId"], case["tcId"]])
+            seen.add(bool(other))
+    assert seen == {True, False}
+
+
+@pytest.mark.parametrize("kdf", ["concatenate", "asn1"])
+@pytest.mark.parametrize("piece", ["front", "end", "derived", "right"])
+def test_a_key_derivation_function_that_is_left_out(
+    monkeypatch: pytest.MonkeyPatch, kdf: str, piece: str
+) -> None:
+    """The key encrypts and decrypts all the same, and it is the bare shared secret."""
+    secret = _shared_secret()
+    key = {
+        "front": secret[:16],
+        "end": secret[-16:],
+        "derived": bytes(16),
+        "right": test_x942_dh._sha1_concatenation(secret, test_x942_dh._OTHER_INFO, 16),
+    }[piece]
     cipher = Cipher(algorithms.AES(key), modes.ECB())  # nosec B305
 
     monkeypatch.setattr(test_x942_dh, "_import_x942_private_key", lambda *_args: 55)
@@ -1005,8 +1043,12 @@ def test_a_key_derivation_function_that_is_left_out(
 
     test = getattr(test_x942_dh.TestX942DHDerive(), f"test_x942_dh_derive_{kdf}_other_info")
     rs = _session_with_mechanisms("X9_42_DH_DERIVE")
-    if piece == "derived":
+    if piece == "right" or (piece, kdf) == ("derived", "asn1"):
         test(rs)
+        return
+    if piece == "derived":
+        with pytest.raises(pytest.fail.Exception, match="not the key of ANSI X9.42"):
+            test(rs)
         return
     with pytest.raises(pytest.fail.Exception, match="without the key derivation function"):
         test(rs)

@@ -14,6 +14,7 @@ Uses the raw PKCS#11 API via pkcs11_check.raw.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import uuid
 from collections.abc import Callable, Mapping
 from ctypes import byref
@@ -161,6 +162,7 @@ _X942_RFC5114_BOB_PUBLIC = bytes.fromhex(
     "62706104787b90f47ad488ed9cbef8f85f5f89b9cc3de3807f8961949995a3da"
     "2be8da7faef97f8ec3d0c9b3a16339d2d163cd0e8b0538014de641c331ec7fec"
 )
+_OTHER_INFO = b"pkcs11-check x9.42 other info"
 _X942_RFC5114_EXPECTED_SECRET_32 = bytes.fromhex(
     "c6fa812e46a88a454f65b958478c601ee84d81834a20478897f4a5c2674a40c3"
 )
@@ -682,19 +684,53 @@ def _import_x942_private_key(
     )
 
 
-def _fail_if_kdf_left_out(kdf: str, plaintext: bytes, ciphertext: bytes) -> None:
-    """Fail if a key of 16 bytes is a piece of the shared secret, as with CKD_NULL.
-
-    ANSI X9.42 has the exact values, and it is not public. This is what can be said without it.
-    """
+def _x942_shared_secret() -> bytes:
+    """The shared secret of the RFC 5114 keys, as long as the prime."""
     prime, public, private = (
         int.from_bytes(value, "big")
         for value in (X942_PRIME_2048, _X942_RFC5114_BOB_PUBLIC, _X942_RFC5114_ALICE_PRIVATE)
     )
-    secret = pow(public, private, prime).to_bytes(len(X942_PRIME_2048), "big")
+    return pow(public, private, prime).to_bytes(len(X942_PRIME_2048), "big")
+
+
+def _sha1_concatenation(secret: bytes, other_info: bytes, length: int) -> bytes:
+    """The key of CKD_SHA1_KDF_CONCATENATE: SHA-1 over secret, counter from 1 and other data.
+
+    ANSI X9.42 is not public. NIST publishes values for it (ACVP, kdf-components ansix9.42), and
+    this gives all of them.
+    """
+    blocks = (
+        hashlib.sha1(secret + count.to_bytes(4, "big") + other_info, usedforsecurity=False)
+        for count in range(1, length // 20 + 2)
+    )
+    return b"".join(block.digest() for block in blocks)[:length]
+
+
+def _aes_ecb(key: bytes, plaintext: bytes) -> bytes:
+    block = Cipher(algorithms.AES(key), modes.ECB()).encryptor()  # nosec B305
+    return block.update(plaintext)
+
+
+def _fail_if_not_the_concatenation(plaintext: bytes, ciphertext: bytes) -> None:
+    """Fail if the derived key encrypts in another way than the key of ANSI X9.42."""
+    expected = _aes_ecb(_sha1_concatenation(_x942_shared_secret(), _OTHER_INFO, 16), plaintext)
+    if ciphertext != expected:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label="CKM_X9_42_DH_DERIVE: CKD_SHA1_KDF_CONCATENATE",
+            operation="C_DeriveKey",
+            mechanism="CKM_X9_42_DH_DERIVE",
+            summary="C_DeriveKey accepted CKD_SHA1_KDF_CONCATENATE and gave a key that is not the "
+            f"key of ANSI X9.42: it encrypts to {ciphertext.hex()}, expected {expected.hex()}",
+        )
+
+
+def _fail_if_kdf_left_out(kdf: str, plaintext: bytes, ciphertext: bytes) -> None:
+    """Fail if a key of 16 bytes is a piece of the shared secret, as with CKD_NULL."""
+    secret = _x942_shared_secret()
     for key in (secret[:16], secret[-16:]):
-        block = Cipher(algorithms.AES(key), modes.ECB()).encryptor()  # nosec B305
-        if block.update(plaintext) == ciphertext:
+        if _aes_ecb(key, plaintext) == ciphertext:
             fail_as(
                 "wrong_result",
                 kind="crypto",
@@ -2104,7 +2140,7 @@ class TestX942DHDerive:
                     mech_param=_build_x942_derive_mech(
                         _X942_RFC5114_BOB_PUBLIC,
                         CKD_SHA1_KDF_CONCATENATE,
-                        other_info=b"pkcs11-check x9.42 other info",
+                        other_info=_OTHER_INFO,
                     ),
                 ),
                 "CKM_X9_42_DH_DERIVE CKD_SHA1_KDF_CONCATENATE with OtherInfo",
@@ -2112,6 +2148,7 @@ class TestX942DHDerive:
             plaintext = b"x9.42 concat kdf"
             ciphertext = encrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, plaintext)
             _fail_if_kdf_left_out("CKD_SHA1_KDF_CONCATENATE", plaintext, ciphertext)
+            _fail_if_not_the_concatenation(plaintext, ciphertext)
             assert_correct(
                 actual=decrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, ciphertext),
                 expected=plaintext,
