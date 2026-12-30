@@ -149,6 +149,35 @@ def test_other_finding_on_the_same_id_is_not_an_exception(
 
 
 @pytest.mark.parametrize(
+    ("changes", "text"),
+    [
+        ({"expected_ckr": ["OK"]}, "not_operational Sum, not as listed: expected_ckr = ['OK']"),
+        (
+            {"actual_ckr": "2", "source": "fixture:b"},
+            "not_operational Sum 2, not as listed: actual_ckr, source = fixture:b",
+        ),
+        ({"operation": "Other"}, "not_operational Other, not as listed: operation"),
+        ({"severity": "CRITICAL"}, "not_operational Sum"),
+    ],
+)
+def test_a_changed_finding_names_each_field_that_is_different(
+    tmp_path: Path, changes: dict[str, object], text: str
+) -> None:
+    rows = _rows()
+    rows[2]["user_properties"][0][1][0].update(changes)
+    [case] = _review(tmp_path, rows)["cases"]
+    assert (case["decision"], case["found"]) == ("changed", [text])
+
+
+def test_the_nearest_of_several_listed_findings_is_compared(tmp_path: Path) -> None:
+    text = TEXT + '[[case.or]]\nreason = "wrong_result"\nkind = "crypto"\noperation = "Other"\n'
+    rows = _rows("failed", reason="wrong_result")
+    rows[2]["user_properties"][0][1][0].update({"kind": "crypto"})
+    [case] = _review(tmp_path, rows, text=text, failed=1)["cases"]
+    assert case["found"] == ["wrong_result crypto Sum, not as listed: operation"]
+
+
+@pytest.mark.parametrize(
     "edit", ["fixture", "cleanup", "replay", "retry", "splice", "new_head", "gap"]
 )
 def test_never_stitch_phases_or_hide_fixture_failures(tmp_path: Path, edit: str) -> None:
