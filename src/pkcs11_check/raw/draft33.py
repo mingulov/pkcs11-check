@@ -14,6 +14,8 @@ from pkcs11_check.raw.types_std import (
     CK_MECHANISM_TYPE,
     CK_OBJECT_HANDLE,
     CK_ULONG,
+    CKA,
+    CKF_ARRAY_ATTRIBUTE,
     CKF_DECAPSULATE,
     CKF_DECRYPT,
     CKF_DERIVE,
@@ -35,6 +37,14 @@ from pkcs11_check.raw.types_std import (
 
 #: The state of 18 November 2026 in the OASIS repository of the standard.
 SOURCE = "https://github.com/oasis-tcs/pkcs11/tree/b5ecd251d63ec4bb6a73d9677c4099bcd03c18e6"
+
+#: Of a mechanism object: the same flags as in `CK_MECHANISM_INFO`, and an array of numbers.
+CKA_FLAGS = CKA(0x638, "CKA_FLAGS")
+CKA_SUPPORTED_PARAMETER_SETS = CKA(0x639, "CKA_SUPPORTED_PARAMETER_SETS")
+
+#: In the published headers these two miss the mark of an attribute with templates.
+CKA_ENCAPSULATE_TEMPLATE_33 = CKA(CKF_ARRAY_ATTRIBUTE | 0x62A, "CKA_ENCAPSULATE_TEMPLATE")
+CKA_DECAPSULATE_TEMPLATE_33 = CKA(CKF_ARRAY_ATTRIBUTE | 0x62B, "CKA_DECAPSULATE_TEMPLATE")
 
 CKK_COMP_KEM = CKK(0x4C, "CKK_COMP_KEM")
 CKK_COMP_SIG = CKK(0x4D, "CKK_COMP_SIG")

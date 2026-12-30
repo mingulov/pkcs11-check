@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
+from pkcs11_check.raw.draft33 import CKA_DECAPSULATE_TEMPLATE_33, CKA_ENCAPSULATE_TEMPLATE_33
 from pkcs11_check.raw.pack import attr_auto
 from pkcs11_check.raw.rv import is_refusal, refusal_name
 from pkcs11_check.raw.same_object import truth
@@ -47,7 +48,11 @@ ATTRIBUTES = {
     "CKA_DERIVE_TEMPLATE": CKA_DERIVE_TEMPLATE,
     "CKA_ENCAPSULATE_TEMPLATE": CKA_ENCAPSULATE_TEMPLATE,
     "CKA_DECAPSULATE_TEMPLATE": CKA_DECAPSULATE_TEMPLATE,
+    # The draft of 3.3 gives these two new numbers, with the mark of an array.
+    "CKA_ENCAPSULATE_TEMPLATE of the draft": CKA_ENCAPSULATE_TEMPLATE_33,
+    "CKA_DECAPSULATE_TEMPLATE of the draft": CKA_DECAPSULATE_TEMPLATE_33,
 }
+_OF_THE_DRAFT = {name for name in ATTRIBUTES if name.endswith(" of the draft")}
 _WANTED = {int(kind): bytes(attr_auto(kind, value).storage) for kind, value in INNER.items()}
 _LENGTHS = {kind: len(value) for kind, value in _WANTED.items()}
 _NAME = int(CKA_ID)
@@ -183,6 +188,8 @@ def judge(attribute: str, output: str) -> None:
     steps = [json.loads(line[5:]) for line in output.splitlines() if line.startswith("STEP:")]
     if not steps:
         C.fail_as("probe_incomplete", label=attribute, summary=f"{attribute}: no result")
+    if attribute in _OF_THE_DRAFT and steps[0]["rv"] == CKR_ATTRIBUTE_TYPE_INVALID:
+        pytest.skip(f"{attribute}: the module does not know the number")
     judged = _Judge(attribute)
     for step in steps:
         judged.judge(step)

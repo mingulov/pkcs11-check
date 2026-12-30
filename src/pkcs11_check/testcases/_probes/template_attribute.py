@@ -20,6 +20,7 @@ import json
 from ctypes import byref
 from typing import Any
 
+from pkcs11_check.raw.draft33 import CKA_DECAPSULATE_TEMPLATE_33, CKA_ENCAPSULATE_TEMPLATE_33
 from pkcs11_check.raw.pack import (
     attr_bool,
     attr_template,
@@ -66,6 +67,8 @@ SECRET_KEY_USE = {
 KEM_USE = {
     int(CKA_ENCAPSULATE_TEMPLATE): CKA_ENCAPSULATE,
     int(CKA_DECAPSULATE_TEMPLATE): CKA_DECAPSULATE,
+    int(CKA_ENCAPSULATE_TEMPLATE_33): CKA_ENCAPSULATE,
+    int(CKA_DECAPSULATE_TEMPLATE_33): CKA_DECAPSULATE,
 }
 UNKNOWN = int(CK_UNAVAILABLE_INFORMATION)
 _ENTRY = ctypes.sizeof(CK_ATTRIBUTE)
@@ -90,7 +93,7 @@ def _make_key(ctx: ProbeContext, attribute: int) -> list[int]:
         rv = raw.C_GenerateKey(sh, mechanism.byref(), key.ptr, key.count, byref(first))
     else:
         mechanism = mech_simple(CKM_ML_KEM_KEY_PAIR_GEN)
-        on_public = attribute == CKA_ENCAPSULATE_TEMPLATE
+        on_public = KEM_USE[attribute] == CKA_ENCAPSULATE
         public = template(
             attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768),
             session_object,
