@@ -44,15 +44,19 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
-from pkcs11_check.testcases._further_session import check_session_count_refusal
+from pkcs11_check.testcases._further_session import (
+    check_session_count_refusal,
+    key_of_read_only_session,
+)
 from pkcs11_check.testcases._own_objects import new_label
-from pkcs11_check.testcases._usable_sizes import aes_len
+from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._wrong_refusal import fail_if_done, made_with_label
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
     get_pin_bytes,
     is_known_error,
+    skip_unless_mechanism,
 )
 
 pytestmark = pytest.mark.access
@@ -99,7 +103,7 @@ class TestSessionInfo:
             login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
         try:
             is_rw = bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION)
-            assert is_rw is True
+            assert is_rw is True, "C_GetSessionInfo calls a read-write session read-only"
         finally:
             close_session_quietly(rs.raw, test_sh)
 
@@ -113,7 +117,7 @@ class TestSessionInfo:
             login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
         try:
             is_rw = bool(get_session_info(rs.raw, test_sh)["flags"] & CKF_RW_SESSION)
-            assert is_rw is False
+            assert is_rw is False, "C_GetSessionInfo calls a read-only session read-write"
         finally:
             close_session_quietly(rs.raw, test_sh)
 
@@ -135,8 +139,9 @@ class TestSessionInfo:
     def test_ro_session_cannot_generate_token_objects(
         self, p11_raw_session: Any, p11_config: Any
     ) -> None:
-        """R/O session cannot create TOKEN=True objects."""
+        """R/O session cannot create TOKEN=True objects, but it can create the others."""
         rs = p11_raw_session
+        skip_unless_mechanism(rs, "AES_KEY_GEN")
         flags = CKF_SERIAL_SESSION
         test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
         pin_bytes = get_pin_bytes(p11_config)
@@ -148,16 +153,11 @@ class TestSessionInfo:
             login_user(rs.raw, test_sh, CKU_USER, pin_bytes)
             logged_in = True
         try:
-            # Session (non-token) object must succeed on RO session
-            session_key_h = gen_aes_key_or_xfail(rs, 128, sh=test_sh)
-            assert session_key_h != 0
-            rs.raw.C_DestroyObject(test_sh, session_key_h)
-
             # TOKEN=True object must be rejected on RO session
             tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
-                attr_ulong(CKA_VALUE_LEN, aes_len(session_key_h)),
+                attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES, 128) // 8),
                 attr_bool(CKA_TOKEN, True),
                 attr_bytes(CKA_LABEL, own := new_label()),
             )
@@ -186,5 +186,10 @@ class TestSessionInfo:
                 expected,
                 label="C_GenerateKey with CKA_TOKEN=True on a read-only session",
             )
+
+            # A session object must be possible there, or the refusal was about every key.
+            session_key_h = key_of_read_only_session(rs, test_sh)
+            assert session_key_h != 0, "C_GenerateKey returned CKR_OK and the handle 0"
+            rs.raw.C_DestroyObject(test_sh, session_key_h)
         finally:
             close_session_quietly(rs.raw, test_sh)

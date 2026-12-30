@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import compliance
-from pkcs11_check.testcases import test_resource, test_stress
+from pkcs11_check.testcases import test_stress
 from pkcs11_check.testcases._probes import runner
 from pkcs11_check.testcases._timed_rounds import timed_rounds
 
@@ -65,12 +65,3 @@ def test_slow_random_data_is_compared_with_the_rounds_done(monkeypatch: pytest.M
     numbers, clock.now = itertools.cycle([1]), 0.0
     with pytest.raises(AssertionError, match="duplicates"):
         test_stress.TestRapidOperations().test_rapid_random_1000(session)
-
-
-def test_a_leak_names_the_rounds_done(monkeypatch: pytest.MonkeyPatch) -> None:
-    clock = _Clock(monkeypatch, 60)
-    sizes = iter([10.0, 100.0])
-    monkeypatch.setattr(test_resource, "_get_rss_mb", lambda: next(sizes))
-    monkeypatch.setattr(test_resource, "_digest_or_xfail", lambda *_a: clock.spend(1))
-    with pytest.raises(AssertionError, match="90.0MB during 31 digest cycles"):
-        test_resource.TestMemoryLeaks().test_digest_cycle_no_leak(SimpleNamespace())

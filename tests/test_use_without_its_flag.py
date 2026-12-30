@@ -147,10 +147,16 @@ def test_with_the_flag_it_is_an_expected_failure(test: Callable[[Any], None]) ->
 
 
 @_WAYS
-def test_an_unknown_flag_excuses_nothing(test: Callable[[Any], None]) -> None:
+@pytest.mark.parametrize(
+    ("code", "outcome"), [(ck.CKR_MECHANISM_INVALID, "xfail"), (ck.CKR_DEVICE_ERROR, "failed")]
+)
+def test_an_unknown_flag_excuses_nothing(
+    test: Callable[[Any], None], code: int, outcome: str
+) -> None:
+    """A fault of the module in the answer about the flags is a finding of its own."""
     module = _Module()
-    module.info_code = int(ck.CKR_DEVICE_ERROR)
-    assert _run(test, _Session(module))[0] == "xfail"
+    module.info_code = int(code)
+    assert _run(test, _Session(module))[0] == outcome
 
 
 @_WAYS

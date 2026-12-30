@@ -121,7 +121,7 @@ class TestSessionObjects:
                 inherit_mechanism=False,
             )
             if label_value is not MISSING_ATTRIBUTE:
-                assert label_value == "test-key-object"
+                assert label_value == "test-key-object", "the label of a new key is another one"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -137,7 +137,7 @@ class TestSessionObjects:
         try:
             tmpl = template(attr_bytes(CKA_LABEL, b"findme-obj"))
             found = find_objects(rs.raw, rs.sh, tmpl)
-            assert len(found) >= 1
+            assert len(found) >= 1, "a search by label does not find the key that has it"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -278,7 +278,7 @@ class TestSessionObjects:
         rs = p11_raw_session
         tmpl = template(attr_bytes(CKA_LABEL, b"nonexistent-xyz-42"))
         found = find_objects(rs.raw, rs.sh, tmpl)
-        assert len(found) == 0
+        assert len(found) == 0, "a search finds objects that do not have the wanted label"
 
 
 class TestKeyPairAttributes:
@@ -624,7 +624,7 @@ class TestKeyImportExport:
                 inherit_mechanism=False,
             )
             if value is not MISSING_ATTRIBUTE:
-                assert value == key_bytes
+                assert value == key_bytes, "the value of an imported AES key comes back changed"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

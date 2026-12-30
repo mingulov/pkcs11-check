@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import xfail_as
-from pkcs11_check.core.memory_use import resident_bytes
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
     destroy_object,
@@ -21,7 +20,6 @@ from pkcs11_check.raw.recipes import (
     sign_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_LABEL,
@@ -47,8 +45,9 @@ from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._many_objects import many_objects
+from pkcs11_check.testcases._memory_growth import rounds_without_leak
 from pkcs11_check.testcases._own_objects import is_free_or_ours, new_label
-from pkcs11_check.testcases._timed_rounds import timed_rounds
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases.conftest import (
     assert_no_module_fault,
     classify_negative_rv,
@@ -74,14 +73,6 @@ _RESOURCE_OPERATION_REJECT_RVS = (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
-
-
-def _get_rss_mb() -> float:
-    """Get current process RSS in megabytes."""
-    used = resident_bytes()
-    if used is None:
-        pytest.skip("this system does not tell how much memory a process uses")
-    return used / (1024 * 1024)
 
 
 def _aes_resource_key(rs: Any, *, attrs: dict[Any, Any] | None = None) -> int:
@@ -134,31 +125,23 @@ class TestMemoryLeaks:
     """Check for memory leaks during repeated operations."""
 
     def test_key_generation_no_leak(self, p11_raw_session: Any) -> None:
-        """Generate and destroy 1000 keys - RSS should not grow significantly."""
+        """Generate and destroy 1000 keys: the memory must not go on growing."""
         rs = p11_raw_session
-        rss_before = _get_rss_mb()
-        for done in timed_rounds(1000, "generate and destroy a key"):
+        for _ in rounds_without_leak(1000, "generate and destroy a key"):
             key = _aes_resource_key(rs)
             destroy_quietly(rs.raw, rs.sh, key)
-        rss_after = _get_rss_mb()
-        growth = rss_after - rss_before
-        assert growth < 50, f"RSS grew by {growth:.1f}MB during {done + 1} key gen/destroy cycles"
 
     @pytest.mark.slow
     def test_encrypt_cycle_no_leak(self, p11_raw_session: Any) -> None:
-        """1000 encrypt/decrypt cycles - RSS should not grow significantly."""
+        """1000 encrypt/decrypt cycles: the memory must not go on growing."""
         rs = p11_raw_session
         block_cipher_or_skip(rs)
         key = _aes_resource_key(rs)
         plaintext = b"leak test data!!"  # 16 bytes
         try:
-            rss_before = _get_rss_mb()
-            for done in timed_rounds(1000, "encrypt and decrypt"):
+            for _ in rounds_without_leak(1000, "encrypt and decrypt"):
                 ct = _encrypt_or_xfail(rs, key, plaintext)
                 _decrypt_or_xfail(rs, key, ct)
-            rss_after = _get_rss_mb()
-            growth = rss_after - rss_before
-            assert growth < 50, f"RSS grew by {growth:.1f}MB during {done + 1} encrypt cycles"
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -166,12 +149,8 @@ class TestMemoryLeaks:
         """1000 digest operations - no leak."""
         rs = p11_raw_session
         data = b"X" * 256  # a leak shows with any length, and a token may refuse more
-        rss_before = _get_rss_mb()
-        for done in timed_rounds(1000, "digest"):
+        for _ in rounds_without_leak(1000, "digest"):
             _digest_or_xfail(rs, data)
-        rss_after = _get_rss_mb()
-        growth = rss_after - rss_before
-        assert growth < 50, f"RSS grew by {growth:.1f}MB during {done + 1} digest cycles"
 
 
 def _check_destroyed_key_code(refused: CkrAssertionError, usual: str) -> None:
@@ -264,16 +243,12 @@ class TestSessionChurn:
         rs = p11_raw_session
         pin_bytes = get_pin_bytes(p11_config)
 
-        rss_before = _get_rss_mb()
-        for done in timed_rounds(100, "open and close a session"):
+        for _ in rounds_without_leak(100, "open and close a session"):
             flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
             sh = _open_extra_session_or_skip(rs.raw, rs.slot_id, flags)
             if pin_bytes is not None:
                 login_user(rs.raw, sh, CKU_USER, pin_bytes)
             close_session_quietly(rs.raw, sh)
-        rss_after = _get_rss_mb()
-        growth = rss_after - rss_before
-        assert growth < 50, f"RSS grew by {growth:.1f}MB during {done + 1} session cycles"
 
 
 class TestBulkOperations:

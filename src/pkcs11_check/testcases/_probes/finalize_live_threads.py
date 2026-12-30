@@ -74,6 +74,7 @@ from pkcs11_check.raw.types_std import (
     CKR_PIN_INCORRECT,
     CKR_RANDOM_NO_RNG,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
@@ -205,25 +206,26 @@ class Pace:
 class LeftOut:
     """The steps that a thread left out because the module says that it has no such function.
 
+    A token that is protected against every new object says so in its own way, for a key.
     A module that has it for one thread only fails. The refusal may come before the first
     success of another thread, so the steps are compared again when all threads are done.
     """
 
     def __init__(self) -> None:
-        self._steps: list[tuple[str, Asked]] = []  # list.append is safe between threads
+        self._steps: list[tuple[str, Asked, int]] = []  # list.append is safe between threads
 
     def is_missing(self, step: str, rv: int, function: str, mechanism: int | None = None) -> bool:
         """Whether ``step`` may be left out after ``function`` returned ``rv``."""
         asked = last_asked(function, mechanism, rv)
-        if rv != CKR_FUNCTION_NOT_SUPPORTED or was_accepted(asked, rv):
+        protected = rv == CKR_TOKEN_WRITE_PROTECTED and function.startswith("C_GenerateKey")
+        if not (protected or rv == CKR_FUNCTION_NOT_SUPPORTED) or was_accepted(asked, rv):
             return False
-        self._steps.append((step, asked))
+        self._steps.append((step, asked, int(rv)))
         return True
 
-    def worked_elsewhere(self) -> list[str]:
-        """The steps left out by one thread that the module accepted from another."""
-        code = int(CKR_FUNCTION_NOT_SUPPORTED)
-        return [step for step, asked in self._steps if was_accepted(asked, code)]
+    def worked_elsewhere(self) -> list[tuple[str, int]]:
+        """The steps left out by one thread that the module accepted from another, and why."""
+        return [(step, rv) for step, asked, rv in self._steps if was_accepted(asked, rv)]
 
 
 @contextmanager
@@ -666,10 +668,9 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         stuck = _join_workers(threads)
         if stuck:
             _exit_still_alive(ctx, stuck)
-        code = f"0x{int(CKR_FUNCTION_NOT_SUPPORTED):08x}"
-        for step in worked:
-            _say(f"WORKER_FAILED:{step}:{code}")
-        _say(f"BARRIER_BROKEN:worker{worked[0]}:{code}")
+        for step, refused in worked:
+            _say(f"WORKER_FAILED:{step}:0x{refused:08x}")
+        _say("BARRIER_BROKEN:worker{}:0x{:08x}".format(*worked[0]))
         return
 
     if join_first:

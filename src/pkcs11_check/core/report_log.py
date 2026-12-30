@@ -27,6 +27,7 @@ class SessionCompletionTracker:
 
     starts: int = 0
     finishes: int = 0
+    cut_off: int = 0
     _active: bool = False
     _invalid: bool = False
     _exitstatuses: list[int] | None = None
@@ -74,6 +75,15 @@ class SessionCompletionTracker:
         if self._exitstatuses is None:
             self._exitstatuses = []
         self._exitstatuses.append(exitstatus)
+
+    def process_is_over(self) -> None:
+        """Close an open session whose process ended without a finish.
+
+        Only for a place where the runner itself wrote that the process is over. ``cut_off``
+        counts these sessions: the caller compares it with the crashes that the run counted.
+        """
+        self.cut_off += self._active
+        self._active = False
 
     def invalidate(self) -> None:
         """Mark the streamed session incomplete after malformed report input."""

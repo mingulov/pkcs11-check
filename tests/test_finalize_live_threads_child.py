@@ -43,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_RANDOM_NO_RNG,
+    CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._probes import finalize_live_threads as child_probe
@@ -745,13 +746,18 @@ def test_no_room_for_a_key_is_no_failure(
     assert lines == [f"STIMULUS_SKIPPED:{name}:0x00000031", "WORKER_DONE:0"]
 
 
+@pytest.mark.parametrize("code", [CKR_FUNCTION_NOT_SUPPORTED, CKR_TOKEN_WRITE_PROTECTED])
 @_KEY_CALLS
 def test_a_module_that_generates_no_keys_does_the_rest(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], call: str, name: str
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    call: str,
+    name: str,
+    code: int,
 ) -> None:
-    assert _run_worker(monkeypatch, call, int(CKR_FUNCTION_NOT_SUPPORTED)) == []
+    assert _run_worker(monkeypatch, call, int(code)) == []
     lines = capsys.readouterr().out.splitlines()
-    assert lines == [f"STIMULUS_SKIPPED:{name}:0x00000054", "WORKER_DONE:0"]
+    assert lines == [f"STIMULUS_SKIPPED:{name}:0x{int(code):08x}", "WORKER_DONE:0"]
 
 
 @pytest.mark.parametrize(
@@ -807,13 +813,18 @@ def test_what_another_thread_could_do_is_not_missing(
     assert left_out.worked_elsewhere() == []
     if worked:
         rv.note_accepted(asked)
-    assert left_out.worked_elsewhere() == (["0:destroy"] if worked else [])
+    expected = [("0:destroy", int(CKR_FUNCTION_NOT_SUPPORTED))] if worked else []
+    assert left_out.worked_elsewhere() == expected
 
 
 def test_the_threads_are_compared_before_the_finalize(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(child_probe.LeftOut, "worked_elsewhere", lambda _self: ["0:destroy"])
+    monkeypatch.setattr(
+        child_probe.LeftOut,
+        "worked_elsewhere",
+        lambda _self: [("0:destroy", int(CKR_FUNCTION_NOT_SUPPORTED))],
+    )
     lines = _run_rng_child(monkeypatch, capsys, token_flags=0, probe_random_rv=0, probe_close_rv=0)
     assert lines[-2:] == [
         "WORKER_FAILED:0:destroy:0x00000054",

@@ -188,6 +188,7 @@ class SignatureForm:
                         facts=facts,
                         extra_rejections=rejections,
                         error_context={"call_shape": self.shape, **facts},
+                        first_part=self.shape == "multipart" and facts["completed_steps"] == 1,
                     ):
                         raise error
         if error is not None:

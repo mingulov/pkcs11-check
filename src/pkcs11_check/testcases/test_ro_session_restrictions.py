@@ -34,7 +34,6 @@ from pkcs11_check.raw.recipes import (
     wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_UTF8CHAR,
@@ -89,6 +88,7 @@ from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair as _raw_gen_rsa_keypair
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._usable_sizes import AES, RSA, normal_size
 from pkcs11_check.testcases._usable_sizes import gen_aes_key as _raw_gen_aes_key

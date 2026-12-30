@@ -82,6 +82,14 @@ def test_a_limit_or_another_permitted_form_is_not_wrong(
     assert _label(operation, mechanism, rv, **parameters) in ("rejected", "refused")
 
 
+@pytest.mark.parametrize("curve", ["Ed25519", "Ed448"])
+def test_a_pair_that_rejects_its_own_signature_is_wrong(curve: str) -> None:
+    """Module and key are the same for both calls, so there is no other permitted form."""
+    own = {"curve": curve, "check_method": "same_provider_round_trip"}
+    assert _label("C_Verify", CKM_EDDSA, CKR_SIGNATURE_INVALID, **own) == "mismatch"
+    assert _label("C_Verify", CKM_EDDSA, CKR_MECHANISM_INVALID, **own) == "rejected"
+
+
 def test_every_view_calls_it_wrong(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     def verified(ckr: int) -> dict[str, Any]:
         item = observation("match" if ckr == 0 else "not_applicable", mechanism="CKM_AES_GMAC")

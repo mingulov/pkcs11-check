@@ -70,3 +70,13 @@ def uses_key_sizes(mechanism: int, max_key_size: int) -> bool:
     if config is not None and config.key_type is None and config.expected_flags == CKF_DIGEST:
         return False
     return mechanism not in _KEY_SIZES_UNUSED
+
+
+def sizes_contradict(mechanism: int, low: int, high: int) -> bool:
+    """Whether the smallest key size is above the largest one, and that is a fault.
+
+    "For some mechanisms, the ulMinKeySize and ulMaxKeySize fields have meaningless values"
+    (PKCS#11 v3.2, CK_MECHANISM_INFO). For a vendor mechanism only the vendor knows, so
+    `test_vendor_extensions` tells such sizes without a verdict.
+    """
+    return low > high and mechanism < CKM_VENDOR_DEFINED and uses_key_sizes(mechanism, high)

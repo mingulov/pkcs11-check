@@ -254,3 +254,11 @@ def test_label_generation_failure_precedes_fixture_setup(monkeypatch: pytest.Mon
     case = levels.TestPublicSessionRestrictions()
     with pytest.raises(OSError, match="label unavailable"):
         case.test_public_can_create_non_private_data(object(), object())
+
+
+def test_the_label_of_an_imported_key_is_new_in_each_process() -> None:
+    """A key that a crashed process left must not be the "same" key of the next process."""
+    from pkcs11_check.testcases._import_negotiation import next_label
+
+    labels = {next_label().decode() for _ in range(20)}
+    assert len(labels) == 20 and all(_LABEL.fullmatch(label) for label in labels)

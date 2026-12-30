@@ -121,12 +121,15 @@ def _run_files(folder: Path, mode: str, **files: str) -> tuple[int, dict[str, st
     out = folder / "out"
     if mode == "none":
         _run_plain(out, *units)
-        code = 0
+        code, shown = 0, ""
     elif mode == "2 workers":
-        code, _ = _run(out, units, 2)
+        code, shown = _run(out, units, 2)
     else:
-        code, _ = _run(out, units, granularity=mode)
-    return code, _verdicts(_load(out / "results.json"), out / "report.jsonl")
+        code, shown = _run(out, units, granularity=mode)
+    results = _load(out / "results.json")
+    if results["summary"].get("incomplete"):  # A process that ended early gives no verdict.
+        pytest.fail(f"the run is incomplete, exit code {code}:\n{shown}\n{results['units']}")
+    return code, _verdicts(results, out / "report.jsonl")
 
 
 @pytest.mark.parametrize("mode", _MODES)

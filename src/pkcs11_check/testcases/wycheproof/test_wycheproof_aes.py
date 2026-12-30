@@ -7,7 +7,7 @@ from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import classify, set_mechanism, set_params
+from pkcs11_check.classification import classify, fail_as, set_mechanism, set_params
 from pkcs11_check.raw.pack import mech_bytes, mech_ccm
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -163,6 +163,28 @@ def _xfail_if_aes_runtime_reject(exc: AssertionError, label: str) -> NoReturn:
 # indicate an operational deviation (module cannot create the generic-secret object) ->
 # xfail, not fail. Broader than the negotiation retry-trigger set on purpose.
 _AES_KW_VALID_VECTOR_CLEAN_REJECTS = TEMPLATE_SHAPE_REJECTS + (CKR_ATTRIBUTE_VALUE_INVALID,)
+
+
+def _fail_accepted_wrapped_key(
+    label: str, what: str, vec: dict[str, Any], *, shortest: int
+) -> NoReturn:
+    """Fail after the module took the wrapped key of an invalid vector.
+
+    One with less than ``shortest`` bytes has no room for a key and its check value. To take
+    it is wrong, but it does not show that the module leaves out the check of a real one.
+    """
+    size = len(bytes.fromhex(vec["ct"]))
+    too_short = size < shortest
+    fail_as(
+        "accepted_invalid",
+        kind="metadata" if too_short else "crypto",
+        label=f"{label}: length of the wrapped key" if too_short else label,
+        summary=f"{what}: accepted a wrapped key of {size} bytes, too short for any key"
+        if too_short
+        else f"{what}: accepted a forged wrapped key",
+        source=vec.get("_source"),
+        vector_id=vec.get("_vector_id"),
+    )
 
 
 def _unwrap_aes_kw_adaptive(
@@ -415,14 +437,7 @@ def test_aes_key_wrap(p11_module_session: Any, vec_id: str, vec: dict[str, Any])
 
     if result == "invalid":
         destroy_quietly(rs.raw, rs.sh, unwrapped)
-        classify(
-            "accepted_invalid",
-            kind="crypto",
-            label="AES-KW",
-            summary=f"AES-KW unwrap {vec_id}: accepted invalid wrapped key (forged blob unwrapped)",
-            source=vec.get("_source"),
-            vector_id=vec.get("_vector_id"),
-        )
+        _fail_accepted_wrapped_key("AES-KW", f"AES-KW unwrap {vec_id}", vec, shortest=24)
 
     # Valid and acceptable vectors must recover exactly the supplied message.
     try:
@@ -531,14 +546,7 @@ def test_aes_kwp(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
         destroy_quietly(rs.raw, rs.sh, decrypt_key)
 
     if result == "invalid":
-        classify(
-            "accepted_invalid",
-            kind="crypto",
-            label="AES-KWP",
-            summary=f"AES-KWP decrypt {vec_id}: accepted invalid ciphertext",
-            source=vec.get("_source"),
-            vector_id=vec.get("_vector_id"),
-        )
+        _fail_accepted_wrapped_key("AES-KWP", f"AES-KWP decrypt {vec_id}", vec, shortest=16)
     if result in ("valid", "acceptable") and plaintext is not None:
         assert_correct(
             actual=plaintext,

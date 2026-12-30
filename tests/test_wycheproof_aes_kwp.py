@@ -132,13 +132,13 @@ def test_wycheproof_aes_kwp_invalid_expected_reject_passes(
 
 def test_wycheproof_aes_kwp_invalid_acceptance_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _KwpSession()
-    vec = {"key": "00" * 16, "msg": "112233", "ct": "aabbccdd", "result": "invalid"}
+    vec = {"key": "00" * 16, "msg": "112233", "ct": "aabbccdd" * 4, "result": "invalid"}
 
     monkeypatch.setattr(aes, "import_secret_key_negotiated", lambda *_a, **_k: 10)
     monkeypatch.setattr(aes, "decrypt_single", lambda *_a, **_k: b"wrong")
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a, **_k: None)
 
-    with pytest.raises(pytest.fail.Exception, match="accepted invalid ciphertext"):
+    with pytest.raises(pytest.fail.Exception, match="accepted a forged wrapped key"):
         aes.test_aes_kwp(session, "tc-invalid", vec)
 
 
@@ -205,3 +205,37 @@ def test_wycheproof_aes_kwp_acceptable_setup_refusal_is_visible(
 
     with pytest.raises(pytest.xfail.Exception, match="not operational"):
         aes.test_aes_kwp(session, "tc-acceptable", vec)
+
+
+@pytest.mark.parametrize(
+    ("form", "size", "severity"),
+    [
+        ("kw", 0, "HIGH"),
+        ("kw", 23, "HIGH"),
+        ("kw", 24, "CRITICAL"),
+        ("kwp", 8, "HIGH"),
+        ("kwp", 15, "HIGH"),
+        ("kwp", 16, "CRITICAL"),
+    ],
+)
+def test_a_wrapped_key_that_is_too_short_is_not_called_forged(
+    monkeypatch: pytest.MonkeyPatch, form: str, size: int, severity: str
+) -> None:
+    """It is wrong to accept it, but no check value was there that the module could check."""
+
+    class Session(_KwpSession):
+        def has_mechanism(self, name: str) -> bool:
+            return True
+
+    vec = {"key": "00" * 16, "msg": "", "ct": "aa" * size, "result": "invalid"}
+    monkeypatch.setattr(aes, "import_secret_key_negotiated", lambda *_a, **_k: 10)
+    monkeypatch.setattr(aes, "decrypt_single", lambda *_a, **_k: b"")
+    monkeypatch.setattr(aes, "_unwrap_aes_kw_adaptive", lambda *_a, **_k: 11)
+    monkeypatch.setattr(aes, "destroy_quietly", lambda *_a, **_k: None)
+    classification.clear()
+    test = aes.test_aes_key_wrap if form == "kw" else aes.test_aes_kwp
+    text = "too short for any key" if severity == "HIGH" else "forged"
+    with pytest.raises(pytest.fail.Exception, match=text):
+        test(Session(), "tc", vec)
+    (record,) = classification.get_records()
+    assert (record.reason, record.severity) == ("accepted_invalid", severity)

@@ -760,7 +760,7 @@ uv run pkcs11-check merge-shards --plan plan shard-0 shard-1 -o combined \
 Version 1 is UTF-8 TOML (at most 1 MiB). Each case needs a unique `nodeid`,
 a nonempty public `note` and exactly one of these reasons: `not_operational`,
 `nonspec_reject`, `honest_deviation`, `undeclared_capability`, `wrong_result`,
-`accepted_invalid`, `self_contradiction`. Include all non-null signature
+`accepted_invalid`, `self_contradiction`, `crash`. Include all non-null signature
 fields: `kind`, `mechanism`, `operation`, `actual_ckr`, `source`, `vector_id`
 (strings), `params` (string table), `expected_ckr` (ordered string array).
 Omitting a field matches absence or null, not any value. There are no globs.
@@ -768,10 +768,17 @@ A test of a race, such as one with several processes, can fail in another way
 from run to run. Add one `[[case.or]]` table for each further way, right after
 its case, with the reason and all signature fields of that failure. It takes
 nothing from the case above it, and only these ways count as expected.
-The entry of a test that failed with more than one classification record never matches: it
-stays `changed`.
+If a test has several findings, add one `[[case.and]]` table for each further one, also below
+a `[[case.or]]` as `[[case.or.and]]`. The test must have all of them and no other. A permitted
+refusal (`sanctioned_refusal`) is no finding. If an entry is `changed`, the last lines of the run
+name what was found instead.
+`crash` is the crash of a probe process that the test saw. If the test process itself crashed,
+no entry matches.
 Path prefixes before the suite's `testcases/` root are layout-dependent;
-parameter spelling remains exact. A field that the report shows as `<redacted>` matches
+parameter spelling remains exact. A value of 8 bytes or more in `actual_ckr` or `expected_ckr`,
+such as a wrong plaintext, is compared by its length, because a new key gives another one in each
+run. With a `source` or `vector_id` it is a known answer and is compared exactly.
+A field that the report shows as `<redacted>` matches
 each value that fits, so do not use a PIN that is also a usual key size or length, such as
 `2048`. Never include secrets. Policy entries,
 including notes, go into the JSON result.
@@ -786,7 +793,8 @@ Read `results.json.expected_failures` separately from `summary`:
   makes this warning nonzero.
 - `not_observed`: check spelling, selection, disabled cases and renames.
   `changed`, `skipped` and `ambiguous` (including retries) do not count as
-  matches. A typed refusal or an XPASS is not a plain pass.
+  matches. A typed refusal or an XPASS is not a plain pass. A test whose process
+  crashed is `ambiguous`; the entries of the other tests are still checked.
 - `unverified`: e.g. incomplete run or missing session evidence. No reduced
   counts are published. A missing or unverified requested review is not a
   successful review.

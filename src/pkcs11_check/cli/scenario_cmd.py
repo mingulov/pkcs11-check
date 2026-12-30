@@ -126,6 +126,8 @@ def scenario_command(
     if report is not None:
         if files or module is not None:
             raise _fail("--report shows a saved report; it takes no scenario and no module")
+        if output_file is not None:
+            raise _fail("--report shows a saved report, so there is nothing new for --output-file")
         try:
             saved = load(report)
         except ReportError as exc:

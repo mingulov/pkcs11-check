@@ -687,13 +687,17 @@ def _calls_correct_input_invalid(value: Mapping[str, Any]) -> bool:
 
     The profile has no other ones. A length that the module does not take is a limit and not in
     the list. Where the standard permits two forms of the input or of an Edwards key, the module
-    may know only the other one, so its answer does not show a wrong result.
+    may know only the other one, so its answer does not show a wrong result. A pair that the
+    module made itself has only its own form.
     """
     stage = str(value["context"].get("returned_stage") or value["operation"])
     return (
         any(stage.startswith(name) and value["ckr"] in c for name, c in _CALLED_INVALID.items())
         and value["mechanism"] != "CKM_AES_KEY_WRAP_PAD"
-        and not str(value["parameters"].get("curve", "")).startswith("Ed")
+        and (
+            not str(value["parameters"].get("curve", "")).startswith("Ed")
+            or value["parameters"].get("check_method") == "same_provider_round_trip"
+        )
     )
 
 

@@ -36,7 +36,6 @@ from pkcs11_check.raw.rv import (
     last_call,
     refusal_name,
 )
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_LABEL,
@@ -62,6 +61,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._asked_attributes import told_before_a_failure
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import recent_labels
+from pkcs11_check.testcases._side_question import note_fault, read_or_none
 from pkcs11_check.testcases.conftest import (
     _MODULE_FAULT_RVS,
     classify_negative_rv,
@@ -332,8 +332,14 @@ def _is_found(rs: Any, session: int, handle: int, attribute: int, value: bytes) 
     try:
         wanted = template_from_dict({attribute: value})
         return handle in find_objects(rs.raw, session, wanted, known=(handle,))
-    except (CkrAssertionError, AttributeError):  # refused, or there is no search
+    except (CkrAssertionError, AttributeError) as exc:  # refused, or there is no search
+        _note_search(exc)
         return None
+
+
+def _note_search(exc: BaseException) -> None:
+    function = getattr(exc, "operation", None) or "C_FindObjects"
+    note_fault(getattr(exc, "rv", None), function, "what the refused call left behind")
 
 
 def left_with_label(rs: Any, label: str | bytes, known: int, attribute: int) -> str | None:
@@ -411,7 +417,8 @@ def _left_beside(rs: Any, texts: list[bytes], known: tuple[int, ...], attribute:
 def _left(rs: Any, want: bytes, known: tuple[int, ...], attribute: int) -> str | None:
     try:
         found = find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: want}), known=known)
-    except (CkrAssertionError, AttributeError):  # refused, or there is no search
+    except (CkrAssertionError, AttributeError) as exc:  # refused, or there is no search
+        _note_search(exc)
         return None
     shown = {handle: read_or_none(rs.raw, rs.sh, handle, CKA_LABEL) for handle in found}
     others = [h for h, told in shown.items() if h not in known and _reads_as(told, want)]
@@ -438,7 +445,8 @@ def _search_obeys(rs: Any) -> bool:
     nobodys = new_object_label().encode()
     try:
         return not find_objects(rs.raw, rs.sh, template_from_dict({CKA_LABEL: nobodys}))
-    except (CkrAssertionError, AttributeError):  # refused, or there is no search
+    except (CkrAssertionError, AttributeError) as exc:  # refused, or there is no search
+        _note_search(exc)
         return False
 
 

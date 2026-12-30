@@ -237,8 +237,16 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           tag="v$VERSION"
-          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
-            echo "$tag already exists and verify confirmed it points here; nothing to do."
+          # Asked again: somebody may have pushed the tag since `verify` looked.
+          existing_ref=$(git ls-remote --tags origin "refs/tags/$tag")
+          if [ -n "$existing_ref" ]; then
+            peeled_ref=$(git ls-remote --tags origin "refs/tags/$tag^{}")
+            target=$(printf '%s\n' "${peeled_ref:-$existing_ref}" | cut -f1)
+            if [ "$target" != "$GITHUB_SHA" ]; then
+              echo "::error::$tag was pushed meanwhile and points at $target, not $GITHUB_SHA"
+              exit 1
+            fi
+            echo "$tag already points at this commit; nothing to do."
             exit 0
           fi
           git config user.name "github-actions[bot]"
@@ -391,23 +399,35 @@ jobs:
             # named-but-`starter` asset that a name check alone would bless.
             assets="$(gh release view "$tag" --json assets \
               --jq '.assets[] | select(.state == "uploaded") | .name')"
+            # Outside a conditional: `set -e` does not fire inside
+            # `[ ... ]`, so a failed lookup there would silently skip this.
+            is_draft="$(gh release view "$tag" --json isDraft --jq '.isDraft')"
             missing=0
             for file in dist/*; do
               name="$(basename "$file")"
               if ! printf '%s\n' "$assets" | grep -qxF "$name"; then
                 echo "missing asset: $name"
                 missing=1
+                continue
               fi
+              # A name says nothing about the content: a draft may be from another build.
+              gh release download "$tag" --pattern "$name" --dir uploaded --clobber
+              if cmp -s "$file" "uploaded/$name"; then
+                continue
+              fi
+              if [ "$is_draft" != "true" ]; then
+                echo "::error::the published release $tag has another $name than this run"
+                exit 1
+              fi
+              echo "asset of another build: $name"
+              missing=1
             done
             if [ "$missing" -eq 0 ]; then
               echo "release $tag already exists with all assets; nothing to do."
             else
-              echo "uploading missing assets to $tag..."
+              echo "uploading the assets of this run to $tag..."
               gh release upload "$tag" dist/* --clobber
             fi
-            # Outside the conditional: `set -e` does not fire inside
-            # `[ ... ]`, so a failed lookup there would silently skip this.
-            is_draft="$(gh release view "$tag" --json isDraft --jq '.isDraft')"
             if [ "$is_draft" = "true" ]; then
               echo "publishing draft $tag..."
               gh release edit "$tag" --draft=false

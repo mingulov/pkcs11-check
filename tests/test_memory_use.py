@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 
 from pkcs11_check.core import memory_use
-from pkcs11_check.testcases import test_resource as resource_module
 
 _MIB = 1024 * 1024
 _BLOCK = 64 * _MIB
@@ -80,11 +79,3 @@ def test_an_answer_that_is_no_number_is_an_error(
     monkeypatch.setattr(memory_use.subprocess, "run", run)
     with pytest.raises(ValueError, match="invalid literal"):
         memory_use._from_ps()
-
-
-def test_the_tests_need_the_number_and_say_so(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(resource_module, "resident_bytes", lambda: 3 * _MIB)
-    assert resource_module._get_rss_mb() == 3.0
-    monkeypatch.setattr(resource_module, "resident_bytes", lambda: None)
-    with pytest.raises(pytest.skip.Exception, match="how much memory"):
-        resource_module._get_rss_mb()

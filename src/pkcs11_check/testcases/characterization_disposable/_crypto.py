@@ -27,8 +27,10 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_OPERATION_NOT_INITIALIZED,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_SESSION_READ_ONLY,
+    CKR_TOKEN_WRITE_PROTECTED,
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases.characterization._inventory import read_metadata, require_advertisement
@@ -49,6 +51,7 @@ _REFUSALS = EXPLICIT_REFUSALS | {
     int(CKR_ACTION_PROHIBITED),
     int(CKR_KEY_FUNCTION_NOT_PERMITTED),
     int(CKR_SESSION_READ_ONLY),
+    int(CKR_TOKEN_WRITE_PROTECTED),
     int(CKR_USER_NOT_LOGGED_IN),
 }
 _OP_REJECTIONS = {
@@ -222,9 +225,17 @@ class CryptoObservation:
         comparison: Comparison = "not_applicable",
         extra_rejections: tuple[int, ...] = (),
         error_context: PublicFields | None = None,
+        first_part: bool = False,
     ) -> bool:
+        """Record a clean refusal; False if the answer is an error, which is recorded too.
+
+        ``first_part``: the module accepted the start and had no data yet. If it knows no
+        operation then, it does this mechanism only in one call.
+        """
         is_import = stage == "C_CreateObject"
         behavior = refusal_kind(rv, stage, extra_rejections)
+        if first_part and rv == CKR_OPERATION_NOT_INITIALIZED:
+            behavior = "refused"
         if behavior is None:
             record_error(
                 self.record_property,

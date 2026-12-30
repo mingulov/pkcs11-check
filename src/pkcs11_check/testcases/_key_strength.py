@@ -22,7 +22,7 @@ from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.known_state import key_facts
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
-from pkcs11_check.raw.same_object import read_or_none
+from pkcs11_check.raw.same_object import read_with_code
 from pkcs11_check.raw.types_std import (
     CKA_PARAMETER_SET,
     CKA_VALUE,
@@ -51,6 +51,7 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHAKE_256F,
     CKP_SLH_DSA_SHAKE_256S,
 )
+from pkcs11_check.testcases._side_question import note_fault
 
 #: Length of the public key and of a signature (FIPS 203 table 3, FIPS 204 table 2 and
 #: FIPS 205 table 2), by the mechanism that makes the key and its parameter set.
@@ -123,11 +124,13 @@ class KeyStrength:
         if wanted is None or (mechanism, attribute, wanted) in self._settled:
             return
         name, about = ATTR_NAMES[attribute], ckm_name(mechanism)
-        told = _number(read_or_none(raw, session, key, attribute))
+        code, value = read_with_code(raw, session, key, attribute)
+        told, codes = _number(value), [code]
         if told is None:
             # The length of the value says the same.
             name = f"length of the value (the module does not tell {name})"
-            value = read_or_none(raw, session, key, int(CKA_VALUE))
+            code, value = read_with_code(raw, session, key, int(CKA_VALUE))
+            codes.append(code)
             told = None if value is None else len(value)
             if attribute == CKA_PARAMETER_SET:
                 known = _LENGTHS.get((mechanism, wanted))
@@ -136,6 +139,10 @@ class KeyStrength:
                 wanted_told = wanted
         else:
             wanted_told = wanted
+        question = "for the size of a key that it made"
+        faults = [note_fault(each, "C_GetAttributeValue", question) for each in codes]
+        if told is None and any(faults):
+            return  # the next key is read again
         if told is None or wanted_told is None:
             note(
                 f"{about}: the module does not tell {ATTR_NAMES[attribute]} or the value of the "

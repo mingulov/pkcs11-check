@@ -40,7 +40,6 @@ from pkcs11_check.raw.rv import (
     is_standard_ckr,
     is_vendor_defined_ckr,
 )
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_ALWAYS_AUTHENTICATE,
@@ -84,6 +83,7 @@ from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import AES_KEY, judge_valid_request
 from pkcs11_check.testcases._wrong_refusal import (
@@ -2107,6 +2107,39 @@ class TestAlwaysAuthenticate:
             destroy_quietly(rs.raw, rs.sh, pub)
 
 
+_DATES = {CKA_START_DATE: "CKA_START_DATE", CKA_END_DATE: "CKA_END_DATE"}
+
+
+def _record_default_date(
+    value: Any, *, attr: int, label: str
+) -> classification.Classification | None:
+    """Record a date that nobody asked for: a real one, or bytes that are no date at all."""
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)):
+        text = value if isinstance(value, bytes) else value.encode()
+        if not text.strip(b"\0 0"):
+            return None
+        if len(text) == 8 and text.isdigit():
+            return classification.record_as(
+                "honest_deviation",
+                kind="metadata",
+                label=label,
+                operation="C_GetAttributeValue",
+                inherit_mechanism=False,
+                detail={"attribute": attr},
+                summary=f"{label}: the key got the date {text.decode()}, the default is empty",
+            )
+    return _record_malformed_attribute(
+        value,
+        attr=attr,
+        label=label,
+        expected="empty date",
+        producer_operation="C_GenerateKey",
+        producer_mechanism="CKM_AES_KEY_GEN",
+    )
+
+
 class TestDateAttributes:
     """CKA_START_DATE / CKA_END_DATE - informational date attributes on keys.
 
@@ -2187,7 +2220,11 @@ class TestDateAttributes:
             destroy_quietly(rs.raw, rs.sh, key)
 
     def test_empty_dates_by_default(self, p11_raw_session: Any) -> None:
-        """Generated key without explicit dates should have empty/default dates."""
+        """The dates of a key that got none are empty: their length is 0.
+
+        "Implementations of previous versions of Cryptoki may have used other methods to
+        identify an "empty" attribute" (PKCS#11 v3.2, CK_DATE), so zeros and spaces are too.
+        """
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(
             rs,
@@ -2200,29 +2237,18 @@ class TestDateAttributes:
                 rs.raw,
                 rs.sh,
                 key,
-                [CKA_START_DATE],
-                label="CKA_START_DATE default after C_GenerateKey",
-                attr=CKA_START_DATE,
+                list(_DATES),
+                label="CKA_START_DATE / CKA_END_DATE default after C_GenerateKey",
+                attr=tuple(_DATES),
             )
-            sd = _attribute_value(
-                attrs,
-                CKA_START_DATE,
-                label="CKA_START_DATE default after C_GenerateKey",
-            )
-            if sd is MISSING_ATTRIBUTE:
-                return
-
-            # Empty date: raw API returns "" or "00000000" or similar
-            if sd is not None and not isinstance(sd, (str, bytes)):
-                classification.raise_for_record(
-                    _record_malformed_attribute(
-                        sd,
-                        attr=CKA_START_DATE,
-                        label="CKA_START_DATE default after C_GenerateKey",
-                        expected="empty date string/bytes or None",
-                        producer_operation="C_GenerateKey",
-                        producer_mechanism="CKM_AES_KEY_GEN",
-                    )
-                )
+            records = []
+            for attr, name in _DATES.items():
+                label = f"{name} default after C_GenerateKey"
+                value = _attribute_value(attrs, attr, label=label, strict_delivery=True)
+                if value is MISSING_ATTRIBUTE:
+                    continue
+                if (record := _record_default_date(value, attr=attr, label=label)) is not None:
+                    records.append(record)
+            classification.raise_strongest(records)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

@@ -45,7 +45,6 @@ from pkcs11_check.raw.recipes import (
     wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
-from pkcs11_check.raw.same_object import read_or_none
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_ULONG,
@@ -106,6 +105,7 @@ from pkcs11_check.testcases._own_objects import (
     named,
     new_label,
 )
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases.conftest import (
     get_pin_bytes,
