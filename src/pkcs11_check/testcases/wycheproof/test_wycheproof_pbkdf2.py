@@ -16,11 +16,7 @@ from pkcs11_check.raw.pack import (
     PackedMechanism,
     mech_pbkdf2,
 )
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_secret_key,
-    read_attributes,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_EXTRACTABLE,
@@ -51,10 +47,11 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify, xfail_if_known_ckr
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
-pytestmark = pytest.mark.wycheproof
+pytestmark = [pytest.mark.wycheproof, pytest.mark.key_is_a_means]
 REQUIRED_MECHANISMS = ["PKCS5_PBKD2"]
 
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa: E402

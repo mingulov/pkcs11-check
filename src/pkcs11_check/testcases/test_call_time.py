@@ -20,7 +20,7 @@ from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.pack import mech_bytes
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, output_bytes, to_ubyte_buf
+from pkcs11_check.raw.recipes import destroy_quietly, output_bytes, to_ubyte_buf
 from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._probes.runner import time_for_probes, time_limit_of_the_test
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 pytestmark = pytest.mark.key_is_a_means
 

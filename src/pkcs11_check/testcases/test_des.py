@@ -30,7 +30,6 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    gen_secret_key,
     input_random_bytes,
     read_attributes,
     sign_single,
@@ -67,13 +66,14 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     assert_correct,
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 # 8-byte DES block - ECB/CBC data must be block-aligned
 _TWO_BLOCKS = b"12345678abcdefgh"  # exactly 16 bytes

@@ -6,8 +6,10 @@ key pair with a needed use, and every key of a test with the mark ``key_is_a_mea
 
 from __future__ import annotations
 
+import ast
 import threading
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,7 +18,9 @@ import pytest
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.testcases import _key_forms, _key_pairs, _usable_sizes, conftest
+from pkcs11_check.testcases import mechanism_helpers as helpers
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases.mechanism_registry import get_config
 from tests.test_key_forms import (
     LABEL,
     TOKEN,
@@ -31,6 +35,7 @@ from tests.test_unnamed_refusals import outcome
 type Make = Callable[[Any, KeyUse | None], Any]
 
 P256 = encode_named_curve_parameters("secp256r1")
+ED25519 = encode_named_curve_parameters("ed25519")
 
 _PAIRS = pytest.mark.parametrize(
     "make",
@@ -54,6 +59,14 @@ def a_means() -> Iterator[None]:
     _key_forms.set_key_is_a_means(True)
     yield
     _key_forms.set_key_is_a_means(False)
+
+
+def _made_by_its_generator(rs: Any, name: str) -> int:
+    mechanism = int(getattr(ck, f"CKM_{name}"))
+    config = get_config(mechanism)
+    assert config is not None
+    entry = helpers.MechEntry(mechanism, name, 16, 32, 0, config)
+    return helpers.gen_symmetric_key(rs, entry, config)
 
 
 def _has(template: Template, attribute: Any) -> bool:
@@ -115,10 +128,25 @@ def test_an_exact_pair_of_a_test_with_the_mark(
         lambda rs: conftest.gen_aes_key_or_xfail(rs, attrs={ck.CKA_TOKEN: False}),
         lambda rs: _usable_sizes.gen_aes_key(rs.raw, rs.sh, 128),
         lambda rs: _for_a_mechanism(rs.raw, "AES_CMAC", None)[0],
+        lambda rs: _made_by_its_generator(rs, "AES_KEY_GEN"),
+        lambda rs: _key_forms.gen_secret_key(
+            rs.raw, rs.sh, ck.CKM_DES3_KEY_GEN, {ck.CKA_TOKEN: False}
+        ),
+        lambda rs: conftest.gen_edwards_keypair_or_xfail(rs, ED25519)[0],
         lambda rs: _for_a_mechanism(rs.raw, "RSA_PKCS", None)[0],
         lambda rs: _for_a_mechanism(rs.raw, "ML_DSA", None)[0],
     ],
-    ids=["or-xfail", "session-object", "plain", "secret", "rsa", "ml-dsa"],
+    ids=[
+        "or-xfail",
+        "session-object",
+        "plain",
+        "secret",
+        "generator",
+        "recipe",
+        "edwards",
+        "rsa",
+        "ml-dsa",
+    ],
 )
 def test_every_other_key_of_a_test_with_the_mark(make: Callable[[Any], int]) -> None:
     module = _Module(_only_with(TOKEN, code=int(ck.CKR_TEMPLATE_INCONSISTENT)))
@@ -204,3 +232,45 @@ def test_the_mark_of_a_test_is_read_before_its_fixtures(
     conftest.pytest_runtest_setup(item)
     assert _key_forms.key_is_a_means() is marked
     _key_forms.set_key_is_a_means(False)
+
+
+_TESTCASES = Path(conftest.__file__).parent
+_KEY_MAKERS = {"gen_aes_key", "gen_secret_key", "gen_rsa_keypair", "gen_ec_keypair", "gen_keypair"}
+
+
+def _files_with_the_mark() -> dict[str, ast.Module]:
+    """The test files that have the mark as a whole."""
+    found = {}
+    for path in sorted(_TESTCASES.rglob("test_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for each in tree.body:
+            if isinstance(each, ast.Assign) and "key_is_a_means" in ast.unparse(each):
+                found[path.relative_to(_TESTCASES).as_posix()] = tree
+    return found
+
+
+def test_a_file_with_the_mark_does_not_depend_on_session_objects() -> None:
+    """A key on the token outlives its session and its login, so such a test must not ask."""
+    about_sessions = {"C_CloseSession", "C_CloseAllSessions", "C_OpenSession", "C_Logout"}
+    about_sessions |= {"close_session", "open_session", "logout"}
+    files = _files_with_the_mark()
+    assert len(files) > 90
+    for name, tree in files.items():
+        used = {
+            getattr(each, "attr", getattr(each, "id", None))
+            for each in ast.walk(tree)
+            if isinstance(each, ast.Attribute | ast.Name)
+        }
+        assert not used & about_sessions, name
+
+
+def test_a_file_with_the_mark_uses_the_makers_that_know_the_forms() -> None:
+    exact = {"test_benchmark.py"}  # it measures AES-256 and nothing else
+    for name, tree in _files_with_the_mark().items():
+        plain = {
+            alias.name
+            for each in ast.walk(tree)
+            if isinstance(each, ast.ImportFrom) and each.module == "pkcs11_check.raw.recipes"
+            for alias in each.names
+        }
+        assert not plain & _KEY_MAKERS or name in exact, name

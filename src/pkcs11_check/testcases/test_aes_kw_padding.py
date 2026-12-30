@@ -29,15 +29,7 @@ from pkcs11_check.raw.der import _der_decode_length, _der_encode_length
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.pack import attr_bytes, mech_ecdh, mech_simple
-from pkcs11_check.raw.recipes import (
-    derive_key,
-    destroy_quietly,
-    gen_aes_key,
-    gen_keypair,
-    sign_single,
-    unwrap_key,
-    wrap_key,
-)
+from pkcs11_check.raw.recipes import derive_key, destroy_quietly, sign_single, unwrap_key, wrap_key
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -81,11 +73,13 @@ from pkcs11_check.testcases._ec_export import (
     read_ec_public_key_or_xfail,
     split_made_ecdsa,
 )
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._known_keys import given_key, known_wrapping_key, readable_value
 from pkcs11_check.testcases._provisioning import (
     provision_rsa_private_key,
 )
+from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases._wrap_keys import check_rsa_private_key
 from pkcs11_check.testcases.conftest import (

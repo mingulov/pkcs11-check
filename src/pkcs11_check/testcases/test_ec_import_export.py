@@ -20,7 +20,6 @@ from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    gen_ec_keypair,
     import_ec_public_key,
     read_attributes,
     sign_single,
@@ -49,6 +48,7 @@ from pkcs11_check.testcases._ec_export import (
     ProviderECPointEncodingError,
     decode_provider_ec_point,
 )
+from pkcs11_check.testcases._key_pairs import gen_ec_keypair
 from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,

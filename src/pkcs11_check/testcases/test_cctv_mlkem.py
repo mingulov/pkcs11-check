@@ -44,6 +44,7 @@ pytestmark = [
     pytest.mark.kat,
     pytest.mark.cctv,
     pytest.mark.module_session_fast,
+    pytest.mark.key_is_a_means,
 ]
 
 REQUIRED_MECHANISMS = ["ML_KEM"]

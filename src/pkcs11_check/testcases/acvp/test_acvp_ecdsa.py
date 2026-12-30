@@ -18,12 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from pkcs11_check.classification import fail_as, set_mechanism, set_params, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_ec_keypair,
-    sign_single,
-    verify_single,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, sign_single, verify_single
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_SIGN,
@@ -51,6 +46,7 @@ from pkcs11_check.testcases._ec_export import (
     coord_len_for_curve,
     read_ec_public_key_or_xfail,
 )
+from pkcs11_check.testcases._key_pairs import gen_ec_keypair
 from pkcs11_check.testcases._local_verify import ecdsa_local, verify_roundtrip
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_public_key

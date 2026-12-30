@@ -26,7 +26,6 @@ from pkcs11_check.raw.pack import (
 from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
-    gen_keypair,
     read_attributes,
     sign_single,
     verify_single,
@@ -79,6 +78,7 @@ from pkcs11_check.testcases._ec_export import (
     select_ecdh_point_form,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._key_pairs import gen_nist_keypair
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr

@@ -18,9 +18,11 @@ from collections.abc import Callable, Iterator, Mapping
 from contextvars import ContextVar
 from typing import Any
 
+from pkcs11_check.raw import recipes
 from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.rv import CkrAssertionError, refusal_name
-from pkcs11_check.raw.types_std import CKA_LABEL, CKA_TOKEN, CKR_OK
+from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE, CKA_LABEL, CKA_TOKEN, CKR_OK
 from pkcs11_check.testcases._import_negotiation import (
     ABOUT_THE_SESSION,
     IMPORT_STORAGE_SHAPE_REJECTS,
@@ -29,6 +31,7 @@ from pkcs11_check.testcases._import_negotiation import (
 )
 
 type Attrs = Mapping[Any, Any]
+type KeyPair = tuple[int, int]
 
 _marked = False  # not a ContextVar: the threads that a test starts make keys too
 _asking: ContextVar[bool] = ContextVar("asking", default=False)
@@ -134,3 +137,69 @@ def make_in_a_form[Made](
     if made is None:
         raise next(each for each in refusals if each.rv == rv)
     return made
+
+
+def pair_in_a_form(
+    mechanism: int,
+    is_a_means: bool,
+    public: Attrs | None,
+    private: Attrs | None,
+    make: Callable[[Attrs | None, Attrs | None], KeyPair],
+) -> KeyPair:
+    """``make`` with both templates, or with the first form of them that the module takes.
+
+    ``is_a_means``: the test says so for this pair, and otherwise its mark counts.
+    """
+    if not (is_a_means or _marked):
+        return make(public, private)
+    given = {**(public or {}), **(private or {})}
+
+    def with_more(more: Attrs) -> KeyPair:
+        if not more:
+            return make(public, private)
+        return make({**(public or {}), **more}, {**(private or {}), **more})
+
+    usual = {name: given[name] for name in (CKA_TOKEN, CKA_LABEL) if name in given}
+    return make_in_a_form(with_more, usual, mechanism=int(mechanism), function="C_GenerateKeyPair")
+
+
+def gen_keypair(
+    raw: Any,
+    session: int,
+    mechanism: int,
+    pub_base: list[Any],
+    priv_base: list[Any],
+    public_attrs: Attrs | None,
+    private_attrs: Attrs | None,
+    pub_skip: set[Any] | frozenset[Any] | None = None,
+) -> KeyPair:
+    """``recipes.gen_keypair``, in another form if the test has the mark and it is needed."""
+
+    def make(public: Attrs | None, private: Attrs | None) -> KeyPair:
+        return recipes.gen_keypair(
+            raw, session, mechanism, pub_base, priv_base, public, private, pub_skip
+        )
+
+    return pair_in_a_form(int(mechanism), False, public_attrs, private_attrs, make)
+
+
+def gen_secret_key(
+    raw: Any,
+    session: int,
+    mechanism: int | PackedMechanism,
+    attrs: Attrs,
+    *,
+    context: str | None = None,
+    handle: CK_OBJECT_HANDLE | None = None,
+) -> int:
+    """``recipes.gen_secret_key``, in another form if the test has the mark and it is needed."""
+
+    def make(more: Attrs) -> int:
+        return recipes.gen_secret_key(
+            raw, session, mechanism, {**attrs, **more}, context=context, handle=handle
+        )
+
+    if not _marked:
+        return make({})
+    sent = mechanism.ck.mechanism if isinstance(mechanism, PackedMechanism) else mechanism
+    return make_in_a_form(make, attrs, mechanism=int(sent))

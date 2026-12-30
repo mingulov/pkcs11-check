@@ -44,13 +44,7 @@ from pkcs11_check.raw.pack import (
     mech_simple,
 )
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_hkdf, mech_string_data
-from pkcs11_check.raw.recipes import (
-    derive_key,
-    destroy_quietly,
-    gen_ec_keypair,
-    gen_secret_key,
-    read_attributes,
-)
+from pkcs11_check.raw.recipes import derive_key, destroy_quietly, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ARIA_CBC_ENCRYPT_DATA_PARAMS,
@@ -122,7 +116,8 @@ from pkcs11_check.testcases._exact_search import (
     flip_last_byte,
     separate_search_records,
 )
-from pkcs11_check.testcases._key_pairs import gen_nist_keypair
+from pkcs11_check.testcases._key_forms import gen_secret_key
+from pkcs11_check.testcases._key_pairs import gen_ec_keypair, gen_nist_keypair
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
 from pkcs11_check.testcases.conftest import (
     IMPORT_STORAGE_SHAPE_REJECTS,

@@ -22,7 +22,6 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    gen_secret_key,
     sign_single,
     verify_single,
 )
@@ -41,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SALSA20_KEY_GEN,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
@@ -48,7 +48,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 # ChaCha20 nonce: 12 bytes (96 bits) is the standard IETF nonce size.
 _CHACHA20_NONCE = b"\x00" * 12

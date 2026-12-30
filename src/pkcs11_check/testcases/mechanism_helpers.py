@@ -47,8 +47,6 @@ from pkcs11_check.raw.pack_mechanisms import (
 )
 from pkcs11_check.raw.recipes import (
     describe_request,
-    gen_keypair,
-    gen_secret_key,
     get_mechanism_info,
     pack_attrs,
     sign_multipart,
@@ -112,7 +110,13 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._gost_keys import KEY_FORMS, OTHER_TEMPLATE_RVS
-from pkcs11_check.testcases._key_forms import key_is_a_means, make_in_a_form
+from pkcs11_check.testcases._key_forms import (
+    ask_in_a_form,
+    gen_keypair,
+    gen_secret_key,
+    key_is_a_means,
+    make_in_a_form,
+)
 from pkcs11_check.testcases._key_pairs import (
     KeyUse,
     gen_pqc_keypair,
@@ -961,7 +965,16 @@ def gen_symmetric_key(
         assert private is None, f"{entry.mech_name}: setup needs a secret key"
         return handle_value
 
-    rv, handle_value = ask_for_symmetric_key(rs, entry, config, extra_attrs=extra_attrs)
+    given = extra_attrs or {}
+
+    def ask(more: Mapping[Any, Any]) -> tuple[int, int]:
+        return ask_for_symmetric_key(rs, entry, config, extra_attrs={**given, **more})
+
+    if key_is_a_means():
+        usual = {CKA_TOKEN: False, **given}
+        rv, handle_value = ask_in_a_form(ask, usual, mechanism=int(entry.mech_id))
+    else:
+        rv, handle_value = ask({})
     _xfail_if_keygen_runtime_reject(rv, entry.mech_name)
     expect_rv(rv, CKR_OK, context=entry.mech_name, operation="C_GenerateKey")
     return handle_value

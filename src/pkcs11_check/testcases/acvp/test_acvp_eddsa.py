@@ -19,12 +19,7 @@ import pytest
 
 from pkcs11_check.classification import classify, fail_as, set_mechanism, set_params, xfail_as
 from pkcs11_check.raw.pack import attr_bytes
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_keypair,
-    sign_single,
-    verify_single,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, sign_single, verify_single
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_EC_PARAMS,
@@ -54,6 +49,7 @@ from pkcs11_check.testcases._eddsa_public_key import (
     verify_eddsa_signature_with_supported_params,
 )
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_ec_private_key
 from pkcs11_check.testcases._signature_policy import (

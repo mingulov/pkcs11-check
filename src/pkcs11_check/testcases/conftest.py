@@ -1380,7 +1380,8 @@ def _plain_curve_gen_refusal(rs: Any, curve_oid: bytes) -> CkrAssertionError | N
     situations stay loud). Callers gate the returned RV on the explicit
     curve set (R4-5): an unexpected baseline RV stays loud, never a skip.
     """
-    from pkcs11_check.raw.recipes import destroy_quietly, gen_ec_keypair
+    from pkcs11_check.raw.recipes import destroy_quietly
+    from pkcs11_check.testcases._key_pairs import gen_ec_keypair
 
     try:
         pub, priv = gen_ec_keypair(rs.raw, rs.sh, curve_oid)
@@ -1400,7 +1401,8 @@ def _plain_edwards_gen_refusal(rs: Any, curve_oid: bytes) -> CkrAssertionError |
     caller-side explicit-RV gate.
     """
     from pkcs11_check.raw.pack import attr_bytes
-    from pkcs11_check.raw.recipes import destroy_quietly, gen_keypair
+    from pkcs11_check.raw.recipes import destroy_quietly
+    from pkcs11_check.testcases._key_forms import gen_keypair
 
     try:
         pub, priv = gen_keypair(
@@ -1433,7 +1435,7 @@ def gen_edwards_keypair_or_xfail(
         pytest.skip("EC_EDWARDS_KEY_PAIR_GEN not supported by module")
 
     from pkcs11_check.raw.pack import attr_bytes
-    from pkcs11_check.raw.recipes import gen_keypair
+    from pkcs11_check.testcases._key_forms import gen_keypair
     from pkcs11_check.testcases._well_formed import remembered_request
 
     pub_defaults: dict[Any, Any] = {CKA_VERIFY: True}

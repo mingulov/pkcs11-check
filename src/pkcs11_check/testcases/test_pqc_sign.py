@@ -15,13 +15,7 @@ from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.pack_mechanisms import mech_sign_context
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_keypair,
-    read_attributes,
-    sign_single,
-    verify_single,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, sign_single, verify_single
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -57,6 +51,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._key_pairs import gen_pqc_keypair
 from pkcs11_check.testcases._local_verify import (
     fail_own_ml_dsa_verify,

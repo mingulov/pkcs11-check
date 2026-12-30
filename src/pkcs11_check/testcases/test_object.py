@@ -20,7 +20,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     find_object_witnesses,
     find_objects,
-    gen_keypair,
     import_secret_key,
     read_attributes,
     sign_single,
@@ -76,6 +75,7 @@ from pkcs11_check.testcases._attribute_values import (
     refusal_rv_for,
 )
 from pkcs11_check.testcases._ec_export import SECP256R1_ORDER
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_use import use_of_imported_key
 from pkcs11_check.testcases._object_labels import new_object_label
@@ -102,6 +102,7 @@ pytestmark = pytest.mark.keymgmt
 
 
 class TestSessionObjects:
+    @pytest.mark.key_is_a_means
     def test_create_secret_key_with_label(self, p11_raw_session: Any) -> None:
         """Create a named AES key and verify its label."""
         rs = p11_raw_session
@@ -125,6 +126,7 @@ class TestSessionObjects:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @pytest.mark.key_is_a_means
     def test_find_objects_by_label(self, p11_raw_session: Any) -> None:
         """Find objects matching a label template."""
         rs = p11_raw_session
@@ -141,6 +143,7 @@ class TestSessionObjects:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @pytest.mark.key_is_a_means
     def test_key_attributes_readable(self, p11_raw_session: Any) -> None:
         """Key attributes (type, class) are readable."""
         rs = p11_raw_session
@@ -190,6 +193,7 @@ class TestSessionObjects:
         found = find_objects(rs.raw, rs.sh, tmpl)
         assert len(found) == 0
 
+    @pytest.mark.key_is_a_means
     def test_multiple_keys_same_type(self, p11_raw_session: Any) -> None:
         """Multiple keys of same type coexist."""
         rs = p11_raw_session
@@ -237,6 +241,7 @@ class TestSessionObjects:
             if k2:
                 destroy_quietly(rs.raw, rs.sh, k2)
 
+    @pytest.mark.key_is_a_means
     def test_find_by_object_class(self, p11_raw_session: Any) -> None:
         """A bounded class search yields a nonempty sample of matching types."""
         rs = p11_raw_session

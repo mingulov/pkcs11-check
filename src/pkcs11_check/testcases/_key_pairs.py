@@ -33,11 +33,9 @@ from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_DERIVE,
     CKA_ENCRYPT,
-    CKA_LABEL,
     CKA_PARAMETER_SET,
     CKA_SIGN,
     CKA_SIGN_RECOVER,
-    CKA_TOKEN,
     CKA_UNWRAP,
     CKA_VERIFY,
     CKA_VERIFY_RECOVER,
@@ -55,7 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._import_negotiation import refusal_codes
-from pkcs11_check.testcases._key_forms import key_is_a_means, make_in_a_form
+from pkcs11_check.testcases._key_forms import pair_in_a_form
 from pkcs11_check.testcases._usable_sizes import (
     EC,
     ML_DSA,
@@ -231,27 +229,6 @@ def generate_for_use(
     raise refusal
 
 
-def _in_a_form(
-    mechanism: int,
-    needs: KeyUse | None,
-    public: Attrs | None,
-    private: Attrs | None,
-    make: Callable[[Attrs | None, Attrs | None], KeyPair],
-) -> KeyPair:
-    """``make`` with both templates, or with the first form of them that the module takes."""
-    if needs is None and not key_is_a_means():
-        return make(public, private)
-    given = {**(public or {}), **(private or {})}
-
-    def with_more(more: Attrs) -> KeyPair:
-        if not more:
-            return make(public, private)
-        return make({**(public or {}), **more}, {**(private or {}), **more})
-
-    usual = {name: given[name] for name in (CKA_TOKEN, CKA_LABEL) if name in given}
-    return make_in_a_form(with_more, usual, mechanism=int(mechanism), function="C_GenerateKeyPair")
-
-
 def gen_rsa_keypair(
     raw: Any,
     session: int,
@@ -314,7 +291,9 @@ def gen_rsa_keypair(
             lambda: send(usage, public, private),
         )
 
-    return sized(RSA, bits, _in_a_form(mechanism, needs, public_attrs, private_attrs, make))
+    return sized(
+        RSA, bits, pair_in_a_form(mechanism, needs is not None, public_attrs, private_attrs, make)
+    )
 
 
 _PQC_KINDS = {
@@ -350,7 +329,7 @@ def gen_pqc_keypair(
                 pub_skip={CKA_PARAMETER_SET},
             )
 
-        return _in_a_form(mechanism, None, public_attrs, private_attrs, make)
+        return pair_in_a_form(mechanism, False, public_attrs, private_attrs, make)
 
     kind = _PQC_KINDS[int(mechanism)]
     asked = recipes.describe_request(public_attrs, private_attrs)
@@ -449,4 +428,4 @@ def gen_ec_keypair(
             lambda: send(public, private),
         )
 
-    return _in_a_form(CKM_EC_KEY_PAIR_GEN, needs, public_attrs, private_attrs, make)
+    return pair_in_a_form(CKM_EC_KEY_PAIR_GEN, needs is not None, public_attrs, private_attrs, make)

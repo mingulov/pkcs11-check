@@ -21,7 +21,6 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    gen_secret_key,
     input_random_bytes,
 )
 from pkcs11_check.raw.types_std import (
@@ -33,13 +32,14 @@ from pkcs11_check.raw.types_std import (
     CKM_BLOWFISH_CBC_PAD,
     CKM_BLOWFISH_KEY_GEN,
 )
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     assert_correct,
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 # Blowfish block is 8 bytes - CBC data must be 8-byte aligned
 _TWO_BLOCKS = b"12345678abcdefgh"  # exactly 16 bytes (2 x 8-byte blocks)

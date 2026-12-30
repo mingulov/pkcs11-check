@@ -39,7 +39,6 @@ from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
     destroy_quietly,
-    gen_secret_key,
     pack_attrs,
     read_attributes,
 )
@@ -74,6 +73,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._left_keys import judge_refused_key_material
 from pkcs11_check.testcases._tls_recorders import (
     _record_relation_mismatch as _record_relation_mismatch,
@@ -86,7 +86,7 @@ from pkcs11_check.testcases.conftest import (
     reject_or_classify,
 )
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 # Common CKR values for WTLS operations
 _WTLS_ERROR_RVS = {

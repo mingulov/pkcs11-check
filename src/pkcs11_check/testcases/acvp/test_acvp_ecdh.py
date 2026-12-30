@@ -542,7 +542,7 @@ class TestEcdhKeyAgreement:
             "secp521r1": ec.SECP521R1(),
         }[ec_curve_name]
 
-        from pkcs11_check.raw.recipes import gen_ec_keypair
+        from pkcs11_check.testcases._key_pairs import gen_ec_keypair
 
         handles: list[int] = []
         try:

@@ -25,12 +25,7 @@ import pytest
 
 from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_ec_keypair,
-    gen_rsa_keypair,
-    get_mechanism_info,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, get_mechanism_info
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_SIGN,
@@ -39,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKR_KEY_SIZE_RANGE,
 )
+from pkcs11_check.testcases._key_pairs import gen_ec_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._well_formed import require_ec_pair, require_rsa_pair
 
 pytestmark = pytest.mark.key_is_a_means
@@ -141,6 +137,7 @@ class TestKeygenKeySizeConformance:
                     rs.raw,
                     rs.sh,
                     bits=probe_bits,
+                    exact=True,
                     public_attrs={CKA_VERIFY: True},
                     private_attrs={CKA_SIGN: True},
                 )

@@ -19,12 +19,7 @@ import pytest
 from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import PackedMechanism, _mech_struct, attr_bytes
-from pkcs11_check.raw.recipes import (
-    derive_key,
-    destroy_quietly,
-    gen_keypair,
-    read_attributes,
-)
+from pkcs11_check.raw.recipes import derive_key, destroy_quietly, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_VOID_PTR,
@@ -65,6 +60,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases.conftest import is_known_error, reject_or_classify, xfail_if_known_ckr
 
 pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]

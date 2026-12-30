@@ -22,12 +22,7 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import record_as, xfail_as
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.pack import mech_hkdf
-from pkcs11_check.raw.recipes import (
-    derive_key,
-    destroy_quietly,
-    gen_secret_key,
-    read_attributes,
-)
+from pkcs11_check.raw.recipes import derive_key, destroy_quietly, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -64,6 +59,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     IMPORT_STORAGE_SHAPE_REJECTS,
@@ -75,7 +71,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.keymgmt
+pytestmark = [pytest.mark.keymgmt, pytest.mark.key_is_a_means]
 
 # Common derive error RVs
 _DERIVE_ERROR_RVS = {

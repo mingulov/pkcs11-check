@@ -17,13 +17,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import mech_gcm, mech_pss
-from pkcs11_check.raw.recipes import (
-    decrypt_single,
-    destroy_quietly,
-    encrypt_single,
-    gen_ec_keypair,
-    sign_single,
-)
+from pkcs11_check.raw.recipes import decrypt_single, destroy_quietly, encrypt_single, sign_single
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -48,7 +42,12 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._ec_export import nist_curve, read_ec_public_key_or_xfail
 from pkcs11_check.testcases._generated_key import secret_key_for_mechanism
 from pkcs11_check.testcases._interop_runtime import xfail_if_interop_operation_reject
-from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair, gen_rsa_keypair
+from pkcs11_check.testcases._key_pairs import (
+    KeyUse,
+    gen_ec_keypair,
+    gen_nist_keypair,
+    gen_rsa_keypair,
+)
 from pkcs11_check.testcases._param_fidelity import judge_pss_signature
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._signature_policy import xfail_if_op_not_operational

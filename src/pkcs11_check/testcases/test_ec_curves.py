@@ -20,13 +20,7 @@ from pkcs11_check.classification import fail_as, record_as, xfail_as
 from pkcs11_check.raw.der import decode_ec_point
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bytes
-from pkcs11_check.raw.recipes import (
-    destroy_quietly,
-    gen_ec_keypair,
-    gen_keypair,
-    read_attributes,
-    sign_single,
-)
+from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, sign_single
 from pkcs11_check.raw.rv import (
     CkrAssertionError,
     ckr_name,
@@ -58,6 +52,8 @@ from pkcs11_check.testcases._ec_export import (
     read_ec_public_key_or_xfail,
     split_made_ecdsa,
 )
+from pkcs11_check.testcases._key_forms import gen_keypair
+from pkcs11_check.testcases._key_pairs import gen_ec_keypair
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,

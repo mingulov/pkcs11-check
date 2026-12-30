@@ -34,7 +34,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     encrypt_single,
-    gen_secret_key,
     read_attributes,
     sign_single,
     unwrap_key,
@@ -92,6 +91,7 @@ from pkcs11_check.testcases._ec_export import (
 )
 from pkcs11_check.testcases._genuine_data import require_verified, valid_key_inside
 from pkcs11_check.testcases._host_digest import require_digest
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._usable_sizes import aes_len
 from pkcs11_check.testcases.conftest import (

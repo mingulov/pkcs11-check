@@ -23,7 +23,6 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     digest_single,
-    gen_secret_key,
     import_secret_key,
     read_attributes,
     sign_single,
@@ -89,6 +88,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._host_digest import require_digest
+from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._signature_policy import require_rejected, vendor_code_xfails
 from pkcs11_check.testcases._size_limit import large_request
 from pkcs11_check.testcases.conftest import (
@@ -98,7 +98,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.full
+pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
 
 _BLAKE2_MECHS = {
     "BLAKE2B_160": (CKM_BLAKE2B_160, 20),
