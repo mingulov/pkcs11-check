@@ -82,7 +82,9 @@ The tests create objects on the second token and remove them again, all with a l
 
 ### Using several tokens at once
 
-A run normally uses one token. If you have several independent tokens of the same module, `--worker-config` lists them and `--workers N` shares the test files among up to N of them. This shortens a run when the provider, not the computer, is the slow part.
+A run normally uses one token. If you have several independent tokens of the same module, `--worker-config` lists them and `--workers N` shares the test files among up to N separate worker processes. Without `--worker-config`, `test --workers N` still uses one token and warns when N is greater than one. Workers share the files of one run, shards share a selection across jobs, and a matrix repeats the selection for each build or provider.
+
+You can load the same module in each worker and use `env` to select an independent store. Both workers may have `slot = 0` when the module sees a separate token in each store. See the [Haskoki setup example](../.github/haskoki/with-tokens.sh) for the disposable-store pattern.
 
 ```toml
 # workers.toml
@@ -844,6 +846,40 @@ uv run pkcs11-check test -m /path/to/module.so --recover-cmd "systemctl restart 
 - **`cmd`** runs `--recover-cmd` (given alone, it implies `--recover-mode cmd`). The command is an **argv list, never a shell** (`shell=False`, tokenized with `shlex`), so provider output can never inject; no provider-derived data is interpolated. It gets no PIN and no key from the environment. Only use `cmd` when nothing else restarts the daemon.
 - Recovery is **liveness-gated, not a CK_RV allowlist**: it fires only when a fresh-subprocess liveness probe confirms the provider is actually unreachable, so a normal rejection (e.g. kryoptic's `CKR_DEVICE_ERROR`/`CKR_GENERAL_ERROR`) never triggers it and no finding is masked. Default is `off` (inert; runs are byte-identical).
 - Limitations: the probe is **reachability-only** (a daemon whose RPC front-end answers but whose crypto backend died is not detected: its real per-op results are recorded verbatim). A supervisor that restarts the daemon *before* the between-unit probe makes the brief outage invisible (the few units in that window keep their real observed failures). An unrecoverable daemon (recovery attempts or the global budget exhausted) aborts that provider's run honestly with a non-zero exit.
+
+## Run a CI check and compare saved reports
+
+Build the module and prepare a disposable token first. Set `P11TEST_PIN` in the
+execution environment if the token needs a user PIN. Use a new report directory
+for every attempt.
+
+```bash
+pkcs11-check ci --module ./module.so --id linux-openssl --marker smoke \
+  --output-dir reports/pr --baseline reports/main
+pkcs11-check-report compare --output-dir reports/comparison \
+  --baseline reports/main reports/pr
+pkcs11-check-report compare --output-dir reports/peers reports/openssl reports/botan
+```
+
+`ci` runs the tests and writes `ci.json`, `summary.md`, and `page.md` alongside
+available `results.json` and `report.jsonl`. `--profile full` asks for a full
+profile of the first target after a complete test run. A worker list replaces
+the shared slot options. The `ci` command requires at least N configured targets
+for `--workers N` when N is greater than one.
+
+The offline command uses saved evidence and is independent of provider setup.
+Without `--baseline`, two or more reports are peers. `--expected` takes a JSON
+list of variant IDs, and `--jobs-result` supplies the child job result when
+comparing a workflow matrix. A separate `--since` report adds context to the
+page. A strict `--require-baseline` requires comparable evidence for all
+previously measured cases. Use a separate output directory for comparisons.
+
+`--fail-on-findings auto` gates confirmed regressions and shows ordinary failures
+for review without a comparable baseline. `true` also gates unaccepted ordinary
+failures. `false` reports findings without gating on them. Setup errors, crashes,
+timeouts and incomplete required measurements fail under every findings policy.
+A handled CI failure writes a decision and exits 1. An invalid invocation or
+unwritable destination exits 2.
 
 ## Profile a configured test module
 

@@ -273,6 +273,36 @@ console = Console(stderr=True)
 # A log keeps each name in one line, so that it can be searched and copied.
 console.soft_wrap = not console.file.isatty()
 
+_CI_RECEIPT_WRITE_ENV = "PKCS11_CHECK_CI_RECEIPT_WRITE"
+_CI_RECEIPT_EXPECT_ENV = "PKCS11_CHECK_CI_RECEIPT"
+_CI_MODE_ENV = "PKCS11_CHECK_CI_MODE"
+
+
+def _ci_target_receipt(module: Path, manifest: CapabilityManifest, target_binding: str) -> None:
+    """Write or verify the private target receipt used by a CI profile phase."""
+    payload = {
+        "module": str(module.resolve()),
+        "slot": manifest.slot_index,
+        "selected_slot_id": manifest.selected_slot_id,
+        "target_identity": manifest.target_identity,
+        "target_binding": target_binding,
+    }
+    expected_path = os.environ.get(_CI_RECEIPT_EXPECT_ENV)
+    if expected_path:
+        try:
+            expected = json.loads(Path(expected_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as exc:
+            raise ValueError("CI target receipt is unavailable or invalid") from exc
+        if not isinstance(expected, dict) or any(
+            expected.get(key) != value for key, value in payload.items()
+        ):
+            raise ValueError("CI profile target differs from the target confirmed by the test run")
+    write_path = os.environ.get(_CI_RECEIPT_WRITE_ENV)
+    if write_path:
+        destination = Path(write_path)
+        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        destination.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+
 
 def _preflight_timeout_seconds(test_timeout: int) -> int:
     """The first look asks about every mechanism, so a slow module needs a long limit here too."""
@@ -5783,7 +5813,10 @@ def test_command(
         Path | None,
         typer.Option(
             "--worker-config",
-            help="TOML list of independent tokens that share this run (see docs/commands.md)",
+            help=(
+                "TOML list of independent tokens that share this run; each worker may provide "
+                "its own environment and PIN (see docs/commands.md)"
+            ),
             rich_help_panel="Advanced",
         ),
     ] = None,
@@ -5792,7 +5825,10 @@ def test_command(
         typer.Option(
             "--workers",
             min=1,
-            help="Use up to N tokens of --worker-config at the same time",
+            help=(
+                "Use up to N independent processes from --worker-config; files are shared among "
+                "them, and without TOML the run stays one worker"
+            ),
             rich_help_panel="Advanced",
         ),
     ] = 1,
@@ -7219,7 +7255,11 @@ def test_command(
         preflight_options: dict[str, Any] = {}
         if target_uri is not None:
             preflight_options["target_uri"] = target_uri
-        if second is not None or (worker_set is not None and worker_set.parallel):
+        if (
+            second is not None
+            or (worker_set is not None and worker_set.parallel)
+            or os.environ.get(_CI_MODE_ENV) == "1"
+        ):
             preflight_options["identify"] = True
 
         def look_up(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
@@ -7274,9 +7314,9 @@ def test_command(
             # exit 2 (or 1 when durable findings already exist), never 130.
             console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
             raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
-        # From here a URI selection is its slot position, plus a binding that every
-        # process using the position is given so that it can re-confirm the token.
+        # URI and CI slot selections carry a binding for every process using the position.
         target_binding: str | None = None
+        ci_mode = os.environ.get(_CI_MODE_ENV) == "1"
         if (
             target_uri is not None
             and manifest.target_identity is not None
@@ -7288,12 +7328,40 @@ def test_command(
             target_binding = encode_binding(
                 target_uri, module, slot, manifest.selected_slot_id, manifest.target_identity
             )
+        elif (
+            ci_mode
+            and manifest.status == "ok"
+            and manifest.selected_slot_id is not None
+            and manifest.target_identity is not None
+        ):
+            target_binding = encode_binding(
+                f"pkcs11:slot-id={manifest.selected_slot_id}",
+                module,
+                manifest.slot_index,
+                manifest.selected_slot_id,
+                manifest.target_identity,
+            )
         bound: dict[str, Any] = {}
         if target_binding is not None:
             bound["target_binding"] = target_binding
-        if target_uri is not None and target_binding is None and manifest.status == "ok":
-            console.print("[red]Error:[/red] --uri did not resolve to a token; refusing to run")
+        if (
+            (target_uri is not None or ci_mode)
+            and target_binding is None
+            and manifest.status == "ok"
+        ):
+            selector = "--uri" if target_uri is not None else "The selected slot"
+            console.print(f"[red]Error:[/red] {selector} did not resolve to a confirmed token")
             raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
+        if (
+            manifest.status == "ok"
+            and target_binding is not None
+            and (os.environ.get(_CI_RECEIPT_WRITE_ENV) or os.environ.get(_CI_RECEIPT_EXPECT_ENV))
+        ):
+            try:
+                _ci_target_receipt(module, manifest, target_binding)
+            except (OSError, ValueError) as exc:
+                console.print(f"[red]Error:[/red] {escape(str(exc))}")
+                raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
         if manifest.status != "ok":
             console.print(
                 f"[red]Error:[/red] PKCS#11 preflight {manifest.status}: "

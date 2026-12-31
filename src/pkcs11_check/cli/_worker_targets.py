@@ -78,12 +78,14 @@ class PreparedTarget:
 
 
 def _bind(target: WorkerTarget, module: Path, manifest: CapabilityManifest) -> str | None:
-    if target.uri is None:
+    if target.uri is None and os.environ.get("PKCS11_CHECK_CI_MODE") != "1":
         return None
     if manifest.selected_slot_id is None or manifest.target_identity is None:
-        raise WorkerConfigError(f"worker {target.id}: uri did not resolve to a token")
+        detail = "uri did not resolve" if target.uri is not None else "target did not resolve"
+        raise WorkerConfigError(f"worker {target.id}: {detail} to a confirmed token")
+    selector = target.uri or f"pkcs11:slot-id={manifest.selected_slot_id}"
     return encode_binding(
-        target.uri, module, manifest.slot_index, manifest.selected_slot_id, manifest.target_identity
+        selector, module, manifest.slot_index, manifest.selected_slot_id, manifest.target_identity
     )
 
 
