@@ -31,13 +31,14 @@ _CHILD_SECONDS = 600
 def children(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[subprocess.Popen[Any]]]:
     """Every process started now only sleeps; it is here, and does not outlive the test.
 
-    Not so ``taskkill``, with which the runner ends the processes of a unit on Windows.
+    Not so the programs with which others find or end a process and those below it: ``taskkill``
+    on Windows, and ``ps`` where there is no ``/proc``.
     """
     started: list[subprocess.Popen[Any]] = []
 
     class Sleeper(subprocess.Popen):  # type: ignore[type-arg]
         def __init__(self, command: Any, **options: Any) -> None:
-            if command[0] == "taskkill":
+            if command[0] in ("taskkill", "ps"):
                 super().__init__(command, **options)
                 return
             code = f"import time; time.sleep({_CHILD_SECONDS})"
