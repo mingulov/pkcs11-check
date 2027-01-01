@@ -80,11 +80,12 @@ def test_the_output_is_shown_while_the_phase_runs(tmp_path: Path, child: Any) ->
     assert b"seen at once" in log.getvalue()
 
 
-def test_bytes_that_are_no_text_reach_the_log(child: Any) -> None:
+def test_bytes_that_are_no_text_reach_the_log(child: Any, capfdbinary: Any) -> None:
     child("import os; os.write(1, b'Ger\\xe4t\\n'); os.write(2, b'\\xff\\x00\\n')")
     log = io.BytesIO()
     assert Processes(log, set()).run([], os.environ) == 0
     assert log.getvalue() == b"Ger\xe4t\n\xff\x00\n"
+    assert capfdbinary.readouterr().out == log.getvalue()
 
 
 def test_a_pin_in_two_parts_is_hidden(child: Any, capfdbinary: Any) -> None:
