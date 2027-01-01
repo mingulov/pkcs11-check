@@ -17,6 +17,7 @@ from pkcs11_check.report.ci_verdict import Evidence, Side, Verdict, decide
 from pkcs11_check.report.page.compose import profile_gaps, tests_gaps
 from pkcs11_check.report.page.problems import RAN, Problem, problems_of
 from pkcs11_check.report.page.run import NO_LOG, Run, as_dict, as_list, with_skipped_files
+from pkcs11_check.report.page.text import without_folders
 
 _OUTCOMES = ("passed", "failed", "xfailed", "xpassed", "error", "crashed", "timeout")
 
@@ -60,9 +61,22 @@ def look(folder: Path, request: CiRequest) -> Seen:
         problem = f"the list of known failures cannot be used: {exc}"
     if report is None or problem:
         why = next((_words(one) for one in phases if one.status in ("failed", "interrupted")), "")
-        verdict = decide(Evidence(error=why or problem), request.fail_on_findings)
-        return Seen(facts, phases, verdict)
+        return _unusable(facts, phases, why or problem, request)
     return _judge(Report(report.run, facts), phases, request, known, unusable)
+
+
+def unreadable(exc: Exception, request: CiRequest) -> Seen:
+    """A run whose files are damaged in a way that nobody has foreseen."""
+    why = f"the report cannot be made ({type(exc).__name__}: {without_folders(exc)})"
+    facts = {"variant_id": request.variant_id, **request.facts}
+    return _unusable(facts, request.phases or (), why, request)
+
+
+def _unusable(
+    facts: Mapping[str, Any], phases: tuple[Phase, ...], why: str, request: CiRequest
+) -> Seen:
+    evidence = Evidence(error=why)
+    return Seen(facts, phases, decide(evidence, request.fail_on_findings), evidence=evidence)
 
 
 def _words(phase: Phase) -> str:
@@ -135,7 +149,7 @@ def _judge(
     compared = baseline is not None and not baseline.reason
     worse = baseline.worse if baseline and compared else None
     if worse and baseline and baseline.report:
-        run = with_skipped_files(run, baseline.report.run)
+        run = with_skipped_files(run, baseline.report.run.cases)
 
     def counts(name: str) -> bool:
         return name not in accepted and name.partition("::")[0] not in run.unconfirmed

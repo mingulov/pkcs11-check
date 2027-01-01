@@ -8,7 +8,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from pkcs11_check.report.ci_compare import NO_NAME
 from pkcs11_check.report.ci_evidence import Seen
 from pkcs11_check.report.ci_request import SummaryForm
-from pkcs11_check.report.ci_verdict import Level
+from pkcs11_check.report.ci_verdict import Level, Point
 from pkcs11_check.report.page.compose import cause_line, numbers, sections, since_section
 from pkcs11_check.report.page.facts import module_of, rows, selection_text
 from pkcs11_check.report.page.run import Run, as_dict
@@ -49,10 +49,15 @@ def page_text(seen: Seen) -> str:
 
 def summary_text(seen: Seen, form: SummaryForm) -> str:
     """The same in short. All but the result, the first findings and the next step is folded."""
-    if form == "full" and len((page := page_text(seen)).encode()) < _FULL_LIMIT:
+    if form == "full" and fits(page := page_text(seen)):
         return page
     lines = [*_heading(seen), *_reasons(seen), *_first(seen), *_next_step(seen)]
     return short(lines, _sections(seen, shown=_FIRST), _end(seen))
+
+
+def fits(page: str) -> bool:
+    """Whether GitHub takes the whole page as a summary."""
+    return len(page.encode()) < _FULL_LIMIT
 
 
 def whole(lines: list[str], parts: Iterable[Section], end: list[str]) -> str:
@@ -141,7 +146,11 @@ def _reasons(seen: Seen) -> list[str]:
     if seen.run is None:
         states = [[plain(one.name), one.status, plain(one.message)] for one in seen.phases]
         return ["No test has a result.", "", *table(["Phase", "", ""], states)] if states else []
-    return [f"- {_LEVELS[one.level]}: {plain(one.text)}" for one in seen.verdict.points]
+    return point_lines(seen.verdict.points)
+
+
+def point_lines(points: Iterable[Point]) -> list[str]:
+    return [f"- {_LEVELS[one.level]}: {plain(one.text)}" for one in points]
 
 
 def _advice(hint: str) -> str:

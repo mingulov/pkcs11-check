@@ -128,3 +128,14 @@ def run_folder(
     ]
     (folder / "report.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return folder
+
+
+def with_sessions(run: Path) -> None:
+    """Give each test its three parts, and the log a begin and an end, which a list needs."""
+    log = run / "report.jsonl"
+    rows: list[dict[str, Any]] = [{"$report_type": "SessionStart"}]
+    for row in map(json.loads, log.read_text(encoding="utf-8").splitlines()):
+        other = {**row, "outcome": "passed", "longrepr": None, "user_properties": []}
+        rows += [{**other, "when": "setup"}, row, {**other, "when": "teardown"}]
+    rows.append({"$report_type": "SessionFinish", "exitstatus": 1})
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")

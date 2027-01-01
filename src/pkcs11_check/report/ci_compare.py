@@ -105,7 +105,7 @@ def compare(now: Report, wanted: Reference, *, only_shown: bool = False) -> Olde
         return Older(_called(name, asked), asked, reason=str(exc))
     sha = str(old.facts.get("sha") or "")
     name = _called(name, asked or sha)
-    given, earlier = _conditions(now), _conditions(old)
+    given, earlier = conditions(now), conditions(old)
     must_be_same = ["build", "module file"] if only_shown else list(given)
     family = now.facts.get("backend_family")
     if family and family == old.facts.get("backend_family") and not only_shown:
@@ -148,7 +148,7 @@ def _wrong_revision(sha: str, asked: str) -> list[str]:
     return [f"the report is of the revision {sha[:12]}"]
 
 
-def _conditions(report: Report) -> dict[str, str]:
+def conditions(report: Report) -> dict[str, str]:
     """What has to be the same in both, in words. What is not known is empty."""
     run, facts = report.run, report.facts
     chosen = as_dict(facts.get("selection"))

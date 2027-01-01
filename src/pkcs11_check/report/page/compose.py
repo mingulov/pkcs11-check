@@ -8,7 +8,7 @@ from collections.abc import Iterable, Sequence
 from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.quality_audit import classify_skip_reason
 from pkcs11_check.core.run_metrics import only_a_time_limit_is_open
-from pkcs11_check.report.page.causes import Cause, causes
+from pkcs11_check.report.page.causes import Cause, causes, without_names
 from pkcs11_check.report.page.changes import Change, Changes, change_text, changes_of
 from pkcs11_check.report.page.crash import places_text
 from pkcs11_check.report.page.facts import Module, module_of, origin, rows
@@ -39,7 +39,6 @@ from pkcs11_check.report.page.text import (
     test_name,
 )
 
-_NAMES = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
 # The labels of the memory watch: `_MEMORY_VERDICTS` and the names of the places in `red_zones`.
 _MEMORY = re.compile(
     r"C_\w+:(?: read next to | later use of |output-not-written$"
@@ -101,7 +100,7 @@ def not_complete(run: Run) -> list[str]:
     return tests_gaps(run) + profile_gaps(run)
 
 
-def _call(cause: Cause) -> str:
+def call_text(cause: Cause) -> str:
     """The function and its answer, which is what a developer looks for."""
     if cause.outcome in ("crashed", "timeout"):
         what = "the process died" if cause.outcome == "crashed" else "no answer in time"
@@ -121,7 +120,7 @@ def cause_line(cause: Cause, *, mark: str = "", repeat: bool = False) -> str:
     lead = joined(
         f"**{severity}**" if severity else "",
         mark,
-        _call(cause),
+        call_text(cause),
         count(len(cause.tests), "test"),
         names(cause.mechanisms, 6),
     )
@@ -170,7 +169,7 @@ def _tests_of(found: list[Cause]) -> list[str]:
         shown = ", ".join(code(test_name(case.name)) for case in cause.tests[:_TESTS])
         more = len(cause.tests) - _TESTS
         out.append(
-            f"- {_call(cause) or said(cause.text)}: {shown}"
+            f"- {call_text(cause) or said(cause.text)}: {shown}"
             + (f" and {more} more" if more > 0 else "")
         )
     return out
@@ -290,7 +289,7 @@ def _not_tested(run: Run) -> Section:
     for case in run.cases.values():
         if case.outcome == "skipped":
             reasons = found.setdefault(classify_skip_reason(case.text), {})
-            text = said(_NAMES.sub("…", case.text))  # One reason for all mechanisms.
+            text = said(without_names(case.text))
             reasons[text] = reasons.get(text, 0) + 1
     lines = []
     for category, title in _SKIPS.items():
@@ -348,7 +347,7 @@ def _memory_line(run: Run) -> str:
 
 def short_page(run: Run, before: Run | None = None, *, name: str = "", since: str = "") -> str:
     """About ten lines without anything to open, for a README or the notes of a release."""
-    run = with_skipped_files(run, before) if before else run
+    run = with_skipped_files(run, before.cases) if before else run
     module = module_of(run)
     facts = dict(rows(module))
     found = causes(run.cases.values(), BAD)
@@ -361,7 +360,8 @@ def short_page(run: Run, before: Run | None = None, *, name: str = "", since: st
         out.append(f"- since {plain(since or 'the earlier run')}: {_totals(changes)}")
         out += [f"- worse: {change_text(line)}" for line in changes.worse[:3]]
     for cause in found[:3]:
-        out.append(f"- {joined(_call(cause), count(len(cause.tests), 'test'), said(cause.text))}")
+        tests = count(len(cause.tests), "test")
+        out.append(f"- {joined(call_text(cause), tests, said(cause.text))}")
     if len(found) > 3:
         out.append(f"- and {count(len(found) - 3, 'more cause', 'more causes')}")
     if library := joined(facts.get("Library"), facts.get("PKCS#11", "").partition(" · ")[0]):
@@ -423,7 +423,7 @@ def sections(
 
 def page(run: Run, before: Run | None = None, *, name: str = "", since: str = "") -> str:
     """The whole page as Markdown."""
-    run = with_skipped_files(run, before) if before else run
+    run = with_skipped_files(run, before.cases) if before else run
     file_name = str(module_of(run).file.get("basename") or "MODULE")
     earlier = {one.name: one.outcome for one in before.cases.values()} if before else None
     out = [f"## {plain(name or file_name)}", "", numbers(run)]

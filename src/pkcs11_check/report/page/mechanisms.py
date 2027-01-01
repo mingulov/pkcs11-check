@@ -12,7 +12,7 @@ from pkcs11_check.report.page.causes import facts_of
 from pkcs11_check.report.page.facts import Mechanism, flag_text, number_of, origin
 from pkcs11_check.report.page.measured import OPERATIONS
 from pkcs11_check.report.page.run import BAD, Run, as_dict, as_list
-from pkcs11_check.report.page.text import code, folded, joined, plain, short, table
+from pkcs11_check.report.page.text import code, folded, joined, plain, short, slim_table
 
 #: The first family that fits counts, so the special ones stand above the general ones.
 _FAMILIES = (
@@ -185,9 +185,7 @@ def _family_table(
         new = " 🆕" if before is not None and one.name not in before else ""
         tried, result = tried_text(one), tests.get(one.name, "")
         rows.append([title_of(one.name) + new, one.sizes, tried, *cells, result, others[one.name]])
-    # A column without a word in it only makes the table wide.
-    used = [at for at in range(len(head)) if at == 0 or any(row[at] for row in rows)]
-    return table([head[at] for at in used], ([row[at] for at in used] for row in rows))
+    return slim_table(head, rows)
 
 
 def mechanism_lines(

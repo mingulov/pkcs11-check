@@ -165,6 +165,19 @@ def _tried(profile: dict[str, Any]) -> dict[str, dict[str, list[str]]]:
     return out
 
 
+def _right(profile: dict[str, Any]) -> frozenset[tuple[int, str, str]]:
+    """Each measurement with the right result: the mechanism, the operation and its name."""
+    found = set()
+    for attempt in map(_dict, _list(profile.get("attempts"))):
+        for one in map(_dict, _list(attempt.get("observations"))):
+            number = _dict(one.get("context")).get("mechanism_id")
+            flag = operation_of(one.get("operation"))
+            right = _dict(one.get("oracle")).get("comparison") == "match" and one.get("ckr") == 0
+            if right and flag and type(number) is int:
+                found.add((number, flag, profile_node(str(attempt.get("node")))))
+    return frozenset(found)
+
+
 def document(profile: dict[str, Any]) -> dict[str, Any] | None:
     """The small document from the profile of one run, or None if it has no module in it."""
     inventories = _list(profile.get("inventories"))
@@ -208,6 +221,7 @@ def document(profile: dict[str, Any]) -> dict[str, Any] | None:
             if ckr_name(int(one.get("ckr", 0))) == _NO_FUNCTION
         ),
         "mechanisms": mechanisms,
+        "right": _right(profile),
     }
 
 

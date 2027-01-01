@@ -17,7 +17,7 @@ from pkcs11_check.report.ci_bundle import finish, publish
 from pkcs11_check.report.ci_page import short
 from pkcs11_check.report.ci_request import CiRequest, Phase, Reference
 from pkcs11_check.report.page.text import Section
-from tests._run_folders import finding, refused, run_folder
+from tests._run_folders import finding, refused, run_folder, with_sessions
 from tests._saved_runs import SAVED, outcome_of, saved_run
 
 DONE = (Phase("options", "passed"), Phase("test", "passed", 12.0))
@@ -342,17 +342,6 @@ expected_ckr = ["CKR_OPERATION_ACTIVE"]
 """
 
 
-def _with_sessions(run: Path) -> None:
-    """Give each test its three parts, and the log a begin and an end, which a list needs."""
-    log = run / "report.jsonl"
-    rows: list[dict[str, Any]] = [{"$report_type": "SessionStart"}]
-    for row in map(json.loads, log.read_text(encoding="utf-8").splitlines()):
-        other = {**row, "outcome": "passed", "longrepr": None, "user_properties": []}
-        rows += [{**other, "when": "setup"}, row, {**other, "when": "teardown"}]
-    rows.append({"$report_type": "SessionFinish", "exitstatus": 1})
-    log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-
-
 @pytest.mark.parametrize(
     ("answer", "decision", "kinds"),
     [
@@ -377,7 +366,7 @@ def test_a_baseline_does_not_switch_the_list_off(tmp_path: Path) -> None:
     listed.write_text(_LIST.format(answer="CKR_OK"), encoding="utf-8")
     old = _run(tmp_path / "old", a=WRONG)
     run = _run(tmp_path / "run", a=WRONG, b=WRONG)
-    _with_sessions(run)
+    with_sessions(run)
     made = _saved(tmp_path, run, baseline=Reference(old, "main"), known_failures=listed)
     assert made.decision.headline == (
         "CI FAIL · 1 new failure not in the list of known failures · 1 failure, in main too"
@@ -398,7 +387,7 @@ def test_an_accepted_failure_is_no_regression(tmp_path: Path) -> None:
     classification.clear()
     wrong = ("failed", recorded)
     old, run = _run(tmp_path / "old", a=OK, b=OK), _run(tmp_path / "run", a=wrong, b=OK)
-    _with_sessions(run)
+    with_sessions(run)
     made = _saved(tmp_path, run, baseline=Reference(old, "main"), known_failures=listed)
     assert made.decision.headline == "CI PASS · no regression against main"
     assert made.outputs["regressions"] == "0" and made.outputs["failed"] == "1"
@@ -419,7 +408,7 @@ def test_a_listed_failure_that_nobody_can_check_is_not_lost(
     nodeid = text.partition('nodeid = "')[2].partition('"')[0]
     listed.write_text(text.replace(nodeid, "testcases/test_example.py::test_a"), encoding="utf-8")
     run = _run(tmp_path / "run", a=WRONG, b=OK)
-    _with_sessions(run)
+    with_sessions(run)
     log = run / "report.jsonl"
     rows = log.read_text(encoding="utf-8").splitlines(keepends=True)
     call = next(row for row in rows if "test_a" in row and '"failed"' in row)

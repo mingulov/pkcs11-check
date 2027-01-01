@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import re
+import sys
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core._compare_cases import log_is_of_this_run
 from pkcs11_check.core.compare_results import normalize_target
+from pkcs11_check.core.counters_schema import TEST_ENTRY_PROPERTY
 from pkcs11_check.core.report_log import (
     has_outcome,
     iter_report_log_records,
@@ -20,20 +23,24 @@ from pkcs11_check.core.report_log import (
     user_property,
 )
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
-from pkcs11_check.report.page.measured import Ending, read_profile
+from pkcs11_check.report.page.measured import Ending, operation_of, read_profile
 from pkcs11_check.report.page.text import count
 from pkcs11_check.report.sanitize import finding_text
 
 #: The outcomes that a report has to explain.
 BAD = frozenset({"failed", "error", "crashed", "timeout"})
 NO_LOG = "report.jsonl is missing, so the page has only the numbers"
+_OTHER_LOG = "report.jsonl is from another run and was not used"
+_NUMBER = re.compile(r"0x[0-9a-fA-F]{1,16}")
+#: Mechanisms by number, each with the flag of an operation that the module did with it.
+Used = frozenset[tuple[int, str]]
 
 
 class NoRunError(ValueError):
     """The folder has no run in it that a page can be made from."""
 
 
-@dataclass
+@dataclass(slots=True)
 class Case:
     """One test: its outcome, and for one that did not pass also what was found."""
 
@@ -41,6 +48,8 @@ class Case:
     outcome: str
     findings: list[dict[str, Any]] = field(default_factory=list)
     text: str = ""
+    #: What the module accepted in this test, as the call counters saw it.
+    used: Used = frozenset()
 
 
 @dataclass
@@ -66,6 +75,11 @@ class Run:
         """The test files of these workers that nobody can trust."""
         files = (one for lost in self.lost_workers for one in files_of(lost))
         return frozenset(files)
+
+    @property
+    def has_names(self) -> bool:
+        """Whether each test has its name. Without a log only the failed ones have one."""
+        return not {NO_LOG, _OTHER_LOG} & set(self.problems)
 
     @property
     def summary(self) -> dict[str, int]:
@@ -133,9 +147,24 @@ def _findings(record: dict[str, Any]) -> list[dict[str, Any]]:
     return [one for one in given if as_dict(one).get("outcome") in ("fail", "xfail")]
 
 
+def _used(record: dict[str, Any]) -> Iterator[tuple[int, str]]:
+    """The mechanisms that the module accepted for an operation in the test itself."""
+    counters = as_dict(user_property(record, TEST_ENTRY_PROPERTY))
+    for module in as_dict(counters.get("by_module")).values():
+        calls = as_dict(as_dict(as_dict(module).get("buckets")).get("test")).get("by_fn")
+        for function, call in as_dict(calls).items():
+            flag = operation_of(function)
+            for number, one in as_dict(as_dict(call).get("by_mechanism")).items():
+                worked = "0" in as_dict(as_dict(one).get("by_rv"))
+                if flag and worked and _NUMBER.fullmatch(number):
+                    yield int(number, 16), flag
+
+
 def _cases(log: Path, problems: list[str]) -> dict[str, Case]:
     """The outcome of each test. The worst try of a test counts, as in the results."""
     found: dict[str, Case] = {}
+    # Many tests use the same mechanisms, and several runs have the same tests and reasons.
+    known: dict[Used, Used] = {}
     damaged = 0
 
     def broken() -> None:
@@ -146,16 +175,18 @@ def _cases(log: Path, problems: list[str]) -> dict[str, Case]:
         for record in iter_report_log_records(log, on_invalid=broken):
             if record.get("$report_type") != "TestReport" or not has_outcome(record):
                 continue
-            name = normalize_target(str(record.get("nodeid", "")))
+            name = sys.intern(normalize_target(str(record.get("nodeid", ""))))
             vote = logical_test_vote(record.get("when", "call"), map_report_record_outcome(record))
-            if vote is None:
-                continue
             case = found.get(name)
+            if vote is None:
+                if case is not None and (used := frozenset(_used(record))):
+                    case.used = known.setdefault(used, used)
+                continue
             if case is None:
-                case = found[name] = Case(name, vote)
-                case.text = "" if vote == "passed" else _text(record)
+                case = found[name] = Case(name, sys.intern(vote))
+                case.text = "" if vote == "passed" else sys.intern(_text(record))
             elif outcome_is_higher(vote, case.outcome):
-                case.outcome, case.text = vote, _text(record)
+                case.outcome, case.text = vote, sys.intern(_text(record))
             if vote != "passed":
                 case.findings += _findings(record)
     except OSError as exc:
@@ -229,7 +260,7 @@ def read_run(folder: Path) -> Run:
         if not log.is_file():
             problems.append(NO_LOG)
         elif log_is_of_this_run(results, log) is False:
-            problems.append("report.jsonl is from another run and was not used")
+            problems.append(_OTHER_LOG)
         else:
             damage = len(problems)
             cases = _cases(log, problems)
@@ -239,22 +270,28 @@ def read_run(folder: Path) -> Run:
     return Run(folder, results, cases, profile, problems, ending)
 
 
-def with_skipped_files(run: Run, before: Run) -> Run:
-    """Name the tests of a file that was skipped before it started, as in an older run.
+def with_skipped_files(run: Run, known: Iterable[str]) -> Run:
+    """Name the tests of a file that was skipped before it started, from the tests of other runs.
 
-    The run has only their number. Without names nobody sees that these passed before.
+    The run has only their number. Without names nobody sees that these passed elsewhere.
     """
+    skipped = {
+        normalize_target(str(unit.get("target"))): unit
+        for unit in map(as_dict, run.results["units"])
+        if unit.get("file_skip") is True
+    }
+    if not skipped:
+        return run
     names: dict[str, list[str]] = {}
-    for name in before.cases:
+    for name in known:
         names.setdefault(name.partition("::")[0], []).append(name)
     cases = dict(run.cases)
-    for unit in map(as_dict, run.results["units"]):
-        known = names.get(normalize_target(str(unit.get("target"))), [])
-        number = as_dict(unit.get("counts")).get("skipped", 0)
-        if unit.get("file_skip") is True and len(known) <= number:
+    for file, unit in skipped.items():
+        mine = names.get(file, [])
+        if len(mine) <= as_dict(unit.get("counts")).get("skipped", 0):
             reason = next(iter(as_dict(unit.get("skip_reasons"))), "")
             cases |= {
-                name: Case(name, "skipped", text=reason) for name in known if name not in cases
+                name: Case(name, "skipped", text=reason) for name in mine if name not in cases
             }
     return replace(run, cases=cases)
 

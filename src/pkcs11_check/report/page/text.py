@@ -53,6 +53,11 @@ def plain(text: object) -> str:
     return re.sub(r"([\\`*_\[\]<>|#~&@])", r"\\\1", one_line(text))
 
 
+def unmarked(text: str) -> str:
+    """The words of a piece of Markdown that :func:`plain` and :func:`code` made."""
+    return re.sub(r"\\(.)", r"\1", text.replace("`", ""))
+
+
 def without_folders(text: object) -> str:
     """The words of a finding as one line, without folders and without long values."""
     line = sanitize_line(str(text))[: 4 * _LONGEST]
@@ -94,6 +99,12 @@ def names(ones: Iterable[str], most: int = _MANY) -> str:
 def table(head: Sequence[str], rows: Iterable[Sequence[str]]) -> list[str]:
     out = [f"| {' | '.join(head)} |", "|---" * len(head) + "|"]
     return out + [f"| {' | '.join(row)} |" for row in rows]
+
+
+def slim_table(head: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
+    """The same without the columns that have no word in them: these only make it wide."""
+    used = [at for at in range(len(head)) if at == 0 or any(row[at] for row in rows)]
+    return table([head[at] for at in used], ([row[at] for at in used] for row in rows))
 
 
 def folded(title: str, lines: Sequence[str]) -> list[str]:
