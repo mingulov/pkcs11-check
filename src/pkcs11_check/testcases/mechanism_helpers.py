@@ -62,6 +62,7 @@ from pkcs11_check.raw.types_std import (
     CK_OTP_PARAMS,
     CK_VOID_PTR,
     CKA_DECRYPT,
+    CKA_DERIVE,
     CKA_EC_PARAMS,
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
@@ -1135,6 +1136,8 @@ def gen_keypair_for_mech(
 
         def usable(place: Mapping[Any, Any]) -> tuple[int, int]:
             verifies, signs = {CKA_VERIFY: True, **place}, {CKA_SIGN: True, **place}
+            if kt == int(CKK_EC_MONTGOMERY):  # these curves are for ECDH only
+                verifies, signs = {**place}, {CKA_DERIVE: True, **place}
 
             def generate(oid: bytes) -> tuple[int, int]:
                 return gen_keypair(
