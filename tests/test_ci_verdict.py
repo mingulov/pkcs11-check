@@ -26,6 +26,12 @@ POLICIES: tuple[FindingsPolicy, ...] = ("auto", "true", "false")
 ROWS: list[tuple[str, dict[str, Any], tuple[str, str, str], str]] = [
     ("nothing found", {}, ("pass", "pass", "pass"), "CI PASS"),
     (
+        "nothing found, and what was tested",
+        {"scope": "full suite: 10 passed", "baseline": COMPARED},
+        ("pass", "pass", "pass"),
+        "CI PASS · no regression against main@31ab40c · full suite: 10 passed",
+    ),
+    (
         "nothing worse than before",
         {"baseline": COMPARED},
         ("pass", "pass", "pass"),

@@ -202,9 +202,9 @@ def since_section(run: Run, before: Run, since: str) -> Section:
             for family, some in by_family(ones).items()
         ]
 
-    out = [_totals(changes)]
+    out: list[str] = []
     if changes.around:
-        out += ["", f"⚠️ Not only the module is different: {', '.join(changes.around)}. "]
+        out += [f"⚠️ Not only the module is different: {', '.join(changes.around)}. "]
         out[-1] += "A change can come from there."
     if changes.worse:
         out += ["", "**Worse**", "", *listed(changes.worse)]
@@ -219,7 +219,8 @@ def since_section(run: Run, before: Run, since: str) -> Section:
             f"{changes.no_longer_tested} ran only before",
         )
         out += ["", joined(*moved)]
-    return Section(f"Since {since}", out)
+    totals = _totals(changes).replace("**", "")
+    return Section(f"Since {since}: {totals}", out or ["Nothing is different."])
 
 
 def _module_section(now: Module, before: Module | None, since: str) -> Section:

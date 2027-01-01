@@ -118,6 +118,7 @@ def write_report(
         "finished": finished,
         "review": verdict.review,
         "headline": verdict.headline,
+        "fail_on_findings": verdict.policy,
         "points": [asdict(one) for one in verdict.points],
         "counts": dict(counts),
     }

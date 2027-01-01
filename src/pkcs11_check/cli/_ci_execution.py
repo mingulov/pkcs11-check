@@ -242,6 +242,7 @@ def _check_target(options: RunOptions, targets: tuple[WorkerTarget, ...]) -> Non
 
 def _check_vectors(options: RunOptions) -> None:
     from pkcs11_check.cli.fetch_cmd import known_sources
+    from pkcs11_check.testcases.data import has_files
 
     known = known_sources()
     if unknown := [name for name in options.sources if name not in known]:
@@ -251,7 +252,7 @@ def _check_vectors(options: RunOptions) -> None:
         )
     folder = options.data_dir
     if folder is not None and not options.sources:
-        if not any((folder / name).is_dir() for name in known):
+        if not any(has_files(folder / name) for name in known):
             raise _RefusedError(
                 f"there are no test vectors in {folder}",
                 "Add --fetch-data, or leave out --data-dir to run without vectors.",

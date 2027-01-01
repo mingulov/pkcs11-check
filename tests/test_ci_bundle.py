@@ -134,7 +134,7 @@ def test_a_file_that_is_skipped_now_lost_its_passed_tests_and_the_mechanism(
     line = made.summary.partition("### Findings\n\n")[2].partition("\n")[0]
     assert line.startswith("- **new**, passed before, now skipped · 4 tests · `ECDSA`<br>ECDSA not")
     assert "`pkcs11-check test --module MODULE 'test_ec_import_coherence.py::" in line
-    assert "**1 worse**" in made.page and "passed → skipped · 4 tests" in made.page
+    assert "### Since main: 1 worse" in made.page and "passed → skipped · 4 tests" in made.page
 
 
 def test_the_same_run_has_no_regression(tmp_path: Path) -> None:
@@ -142,9 +142,14 @@ def test_the_same_run_has_no_regression(tmp_path: Path) -> None:
     made = _made(
         saved_run(tmp_path / "run", "with-ecdsa"), baseline=baseline, require_baseline=True
     )
-    assert made.decision == ci_bundle.Decision("pass", "CI PASS · no regression against main", 0)
+    assert made.decision == ci_bundle.Decision(
+        "pass",
+        'CI PASS · no regression against main · -k "test_ec_import_coherence or test_slot": '
+        "10 passed, 0 failed, 0 xfailed",
+        0,
+    )
     assert made.outputs["regressions"] == "0" and made.outputs["baseline-status"] == "compared"
-    assert made.outputs["headline"] == "CI PASS - no regression against main"
+    assert made.outputs["headline"] == made.decision.headline.replace("·", "-")
     assert "### Findings" not in made.summary and "**What to do:**" not in made.summary
 
 
@@ -423,7 +428,8 @@ def test_an_accepted_failure_is_no_regression(tmp_path: Path) -> None:
     old, run = _run(tmp_path / "old", a=OK, b=OK), _run(tmp_path / "run", a=wrong, b=OK)
     with_sessions(run)
     made = _saved(tmp_path, run, baseline=Reference(old, "main"), known_failures=listed)
-    assert made.decision.headline == "CI PASS · no regression against main"
+    assert made.decision.headline.startswith("CI PASS · no regression against main · ")
+    assert made.decision.headline.endswith("xfailed, only known failures")
     assert made.outputs["regressions"] == "0" and made.outputs["failed"] == "1"
     assert made.ci["known_failures"][0]["decision"] == "expected"
     assert made.ci["findings"] == [] and "- expected (1): `test_example.py" in made.page
@@ -468,7 +474,7 @@ def test_a_damaged_list_is_an_error(tmp_path: Path) -> None:
 def test_a_measurement_with_an_unexpected_answer_does_not_block(tmp_path: Path) -> None:
     run = saved_run(tmp_path / "run", "with-ecdsa", profile=True)
     made = _made(run, profile_requested=True, facts={"profile": "full"})
-    assert made.decision.headline == "CI PASS"
+    assert made.decision.headline.startswith("CI PASS · -k ")
     assert made.kinds == ["measurement"] and made.ci["usable_as_baseline"] is True
 
 
@@ -601,7 +607,22 @@ def test_the_heading_says_what_was_tested_and_how(tmp_path: Path) -> None:
         "test 3 min",
     ):
         assert text in head
-    assert "### Since v2.7.0" in made.page
+    assert "### Since v2.7.0: " in made.page
+
+
+@pytest.mark.parametrize("policy", ["auto", "true", "false"])
+def test_the_page_says_what_blocks_and_what_it_was_compared_with(
+    tmp_path: Path, policy: Any
+) -> None:
+    run = saved_run(tmp_path / "run", "with-ecdsa")
+    alone = _made(run, fail_on_findings=policy)
+    assert f"without a baseline · `--fail-on-findings {policy}`" in alone.page
+    assert alone.ci["fail_on_findings"] == policy
+    again = _saved(
+        tmp_path, run, fail_on_findings=policy, baseline=Reference(SAVED / "with-ecdsa", "main")
+    )
+    assert "without a baseline" not in again.page
+    assert f"compared with main · `--fail-on-findings {policy}`" in again.page
 
 
 def test_the_report_of_a_report_has_its_facts(tmp_path: Path) -> None:

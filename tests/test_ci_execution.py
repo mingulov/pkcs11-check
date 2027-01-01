@@ -124,6 +124,7 @@ def _run(processes: _Processes, **changes: Any) -> dict[str, Phase]:
         ({"worker_config": Path("uri.toml"), "profile": "full"}, "not by uri of worker w"),
         ({"fetch_data": "cctv, nonsense"}, "unknown test vectors nonsense"),
         ({"data_dir": Path("typo")}, "there are no test vectors in typo"),
+        ({"data_dir": Path("empty")}, "there are no test vectors in empty"),
         ({"known_failures": Path("gone.toml")}, "cannot read gone.toml: No such file"),
         ({"known_failures": Path("uri.toml")}, "uri.toml: expected failures: provide version"),
     ],
@@ -132,6 +133,7 @@ def test_options_that_cannot_work_are_refused_before_anything_starts(
     processes: _Processes, changes: dict[str, Any], says: str
 ) -> None:
     Path("uri.toml").write_text('[[worker]]\nid = "w"\nuri = "pkcs11:token=a"\n', encoding="utf-8")
+    Path("empty/wycheproof").mkdir(parents=True)
     phases = _run(processes, **changes)
     assert not processes.calls
     assert phases["options"].status == "failed"

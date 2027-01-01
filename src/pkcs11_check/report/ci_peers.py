@@ -173,6 +173,7 @@ def _evidence(
     failures = [number for one in given if (number := one.old_failures + one.changed)]
     return BuildsEvidence(
         wanted=(Counter(expected or ()) | ids).total(),
+        unnamed=expected is None,
         complete=sum(expected is None or one.id in expected for one in good),
         gaps=tuple(_gaps([*ids.elements()], expected, jobs_result)),
         incomplete=tuple(f"{one.name}: {one.gap}" for one in builds if one.gap),

@@ -24,6 +24,8 @@ from pkcs11_check.report.ci_compare import (
 from pkcs11_check.report.ci_files import saved_notes
 from pkcs11_check.report.ci_request import CiRequest, Phase
 from pkcs11_check.report.ci_verdict import Evidence, Side, Verdict, decide
+from pkcs11_check.report.page.compose import numbers
+from pkcs11_check.report.page.facts import selection_text
 from pkcs11_check.report.page.problems import RAN, Problem, problems_of
 from pkcs11_check.report.page.run import (
     NO_LOG,
@@ -154,6 +156,12 @@ def _review(run: Run | None, path: Path | None) -> tuple[list[dict[str, Any]], s
     return list(review["cases"]), ""
 
 
+def _scope(run: Run) -> str:
+    numbers_of = numbers(run).replace(" · ", ", ")
+    known = ", only known failures" if run.number("failed") else ""
+    return f"{one_line(selection_text(run))}: {numbers_of}{known}"
+
+
 def _own_result(notes: Mapping[str, Any]) -> str:
     """The heading that a saved report got, if it had a whole decision and did not pass."""
     result = notes.get("result")
@@ -207,6 +215,7 @@ def _judge(
     # A saved report can be only the numbers. A run that has just ended has to have its log.
     saved = request.phases is None
     evidence = Evidence(
+        scope=_scope(run),
         missing=tuple(gap for gap in gaps if not saved or gap != NO_LOG),
         no_log=NO_LOG if saved and NO_LOG in gaps else "",
         own=_own_result(report.notes) if saved else "",

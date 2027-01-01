@@ -340,6 +340,18 @@ def test_an_unforeseen_damage_is_the_error_of_one_build(tmp_path: Path) -> None:
     assert [one["result"] for one in found["builds"]][::2] == ["pass", "pass"]
 
 
+def test_without_the_expected_builds_the_page_says_that_others_can_be_missing(
+    tmp_path: Path,
+) -> None:
+    folders = _real(tmp_path, "softhsm2", "nss")
+    for folder, name in zip(folders, "ab", strict=True):
+        _note(folder, name)
+    text = "only the given reports were looked at, because nobody said which builds there are"
+    found, page = _compared(tmp_path, folders)
+    assert text in page and text not in found["headline"]
+    assert text not in _compared(tmp_path, folders, expected=["a", "b"])[1]
+
+
 @pytest.mark.parametrize("policy", ["auto", "false"])
 def test_a_build_that_had_failed_fails_the_comparison(tmp_path: Path, policy: Any) -> None:
     """Its baseline is not here, so nobody else can know the regressions."""

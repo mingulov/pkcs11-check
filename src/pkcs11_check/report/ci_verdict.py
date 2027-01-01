@@ -58,6 +58,8 @@ class Side:
 class Evidence:
     """What was found in one run. Known failures of the user's list are in no number."""
 
+    #: What was tested and the numbers, for a heading that has nothing else to say.
+    scope: str = ""
     #: Why there is no usable result at all.
     error: str = ""
     #: Each part of the run that has no result.
@@ -102,6 +104,8 @@ class BuildsEvidence:
     #: How many builds there have to be, and how many of them have a complete report.
     wanted: int = 0
     complete: int = 0
+    #: Whether nobody said which builds there are.
+    unnamed: bool = False
     #: Why nobody knows all builds, and what is missing in a build that is there.
     gaps: tuple[str, ...] = ()
     incomplete: tuple[str, ...] = ()
@@ -139,6 +143,7 @@ class Verdict:
     #: Whether it is green, and somebody should look at it.
     review: bool = False
     points: tuple[Point, ...] = ()
+    policy: FindingsPolicy = "auto"
 
 
 def _found(given: Evidence, *, require_baseline: bool) -> Iterator[tuple[str, str]]:
@@ -222,7 +227,12 @@ def _points(found: Iterable[tuple[str, str]], policy: FindingsPolicy) -> list[Po
 
 
 def _verdict(
-    points: list[Point], told: list[Point], *, incomplete: bool, about: Sequence[str] = ()
+    points: list[Point],
+    told: list[Point],
+    policy: FindingsPolicy,
+    *,
+    incomplete: bool,
+    about: Sequence[str] = (),
 ) -> Verdict:
     """``told`` are the points for the heading, and ``about`` the words in front of them."""
     failed = any(one.level == "fail" for one in points)
@@ -237,22 +247,24 @@ def _verdict(
         incomplete=incomplete,
         review=review,
         points=tuple(points),
+        policy=policy,
     )
 
 
 def decide(given: Evidence, policy: FindingsPolicy, *, require_baseline: bool = False) -> Verdict:
     """The result under this ``--fail-on-findings``, with what has to be said, the worst first."""
     if given.error:
-        return Verdict("error", f"SETUP ERROR · {given.error}", incomplete=True)
+        return Verdict("error", f"SETUP ERROR · {given.error}", incomplete=True, policy=policy)
     points = _points(_found(given, require_baseline=require_baseline), policy)
     told = [one for one in points if one.level != "note"]
     about = []
     if given.missing:
         if any(one.kind != "incomplete" for one in told):  # The reasons are below the heading.
             told = [one for one in told if one.kind != "incomplete"]
-    elif not told and given.baseline:
-        about.append(f"no regression against {given.baseline.name}")
-    return _verdict(points, told, incomplete=bool(given.missing), about=about)
+    elif not told:
+        about += [f"no regression against {given.baseline.name}"] if given.baseline else []
+        about += [given.scope] if given.scope else []
+    return _verdict(points, told, policy, incomplete=bool(given.missing), about=about)
 
 
 def decide_builds(given: BuildsEvidence, policy: FindingsPolicy) -> Verdict:
@@ -265,7 +277,7 @@ def decide_builds(given: BuildsEvidence, policy: FindingsPolicy) -> Verdict:
     about = [f"{given.complete} of {given.wanted} builds complete"]
     if not incomplete and not given.failures and not given.failed:
         about.append("only known failures" if given.accepted else "no test failures")
-    return _verdict(points, told, incomplete=incomplete, about=about)
+    return _verdict(points, told, policy, incomplete=incomplete, about=about)
 
 
 def _found_in_builds(given: BuildsEvidence) -> Iterator[tuple[str, str]]:
@@ -290,3 +302,6 @@ def _found_in_builds(given: BuildsEvidence) -> Iterator[tuple[str, str]]:
         yield "different", count(given.measurements, "different measurement")
     for text in given.conditions:
         yield "other-conditions", text
+    if given.unnamed:
+        text = "only the given reports were looked at, because nobody said which builds there are"
+        yield "unknown", text

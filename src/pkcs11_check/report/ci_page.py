@@ -119,6 +119,8 @@ def _heading(seen: Seen) -> list[str]:
         f"{code(sha)}{kind}" if sha else "",
         *(f"compared with {plain(one.name)}" for one in older if not one.reason),
         plain(facts.get("build") or ""),
+        "" if seen.baseline or seen.run is None else "without a baseline",
+        "" if seen.run is None else f"`--fail-on-findings {seen.verdict.policy}`",
     ]
     if seen.run is None:
         build.append(code(facts.get("module") or ""))

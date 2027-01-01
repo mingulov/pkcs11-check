@@ -260,7 +260,7 @@ def test_an_older_report_to_look_at_never_blocks(tmp_path: Path) -> None:
     run = saved_run(tmp_path / "run", "with-ecdsa")
     (tmp_path / "out").mkdir()
     request = CiRequest(since=Reference(tmp_path / "none", "v1"), require_baseline=False)
-    assert publish(run, tmp_path / "out", request).headline == "CI PASS"
+    assert publish(run, tmp_path / "out", request).headline.startswith("CI PASS · -k ")
     page = (tmp_path / "out" / "page.md").read_text(encoding="utf-8")
     assert "note: NOT COMPARED with v1: there is no results.json" in page
 
