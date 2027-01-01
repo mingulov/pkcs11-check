@@ -208,10 +208,28 @@ def _pattern_of(secret: Secret) -> bytes:
 def _wide_pattern_of(secret: Secret) -> bytes:
     """A pattern for ``secret`` in UTF-16 with the low or the high byte first."""
     low, high = (_as_shown(data) for data in _encoded(secret.text, _WIDE))
+    if secret.any_case:
+        low, high = rb"(?i:" + low + rb")", rb"(?i:" + high + rb")"
     if letter := _not_beside(secret):
-        low = rb"(?<!" + letter + rb"\x00)" + low + rb"(?!" + letter + rb")"
-        high = rb"(?<!" + letter + rb")" + high + rb"(?!\x00" + letter + rb")"
+        color = rb"(?<=[\[;0-9]\x00m)"  # its last letter is no part of a word
+        quoted = rb"(?<=[\[;0-9]\\x00m)"
+        low = rb"(?:(?<!" + letter + rb"\x00)|(?<=[\[;0-9]\x00m\x00))" + low
+        low += rb"(?!" + letter + rb")"
+        mark = rb"(?<=\xfe\xff)"  # the first two bytes of a text
+        first = rb"(?<!" + letter + rb")"
+        before = rb"|".join([first, color, quoted, mark, _AFTER_AN_ESCAPE])
+        high = rb"(?:" + before + rb")" + high + rb"(?!\x00" + letter + rb")"
     return low + rb"|" + high
+
+
+def _can_be_wide(data: bytes, secrets: Iterable[Secret]) -> bool:
+    """Whether UTF-16 can be in ``data``, without a slow search. Each letter of Western Europe
+    has a zero byte there, but those of other alphabets have none."""
+    return (
+        b"\0" in data
+        or rb"\x00" in data
+        or any(min(secret.text, default="") > "\xff" for secret in secrets)
+    )
 
 
 @lru_cache(maxsize=16)
@@ -236,7 +254,7 @@ def _places(data: bytes, secrets: Collection[Secret]) -> list[tuple[int, int]]:
         for place in _pattern(frozenset(secrets)).finditer(data)
         if not _is_ours(data, *place.span())
     ]
-    if b"\0" in data or rb"\x00" in data:
+    if _can_be_wide(data, secrets):
         found += [hit.span() for hit in _pattern(frozenset(secrets), wide=True).finditer(data)]
     for secret in secrets:
         found += _dumps_in_lines(data, secret.data)
@@ -364,10 +382,11 @@ class HideInParts:
     def __init__(self, secrets: Collection[Secret]) -> None:
         self._secrets = secrets
         self._texts = [secret.text.encode("utf-8", "surrogateescape") for secret in secrets]
-        #: The same in other encodings.
-        self._encoded = list(
-            {data for secret in secrets for data in _encoded(secret.text, _WIDE + _CODE_PAGES)}
-        )
+        #: Each in all encodings. The digits of a key can come in small or capital letters.
+        self._begins: set[bytes] = set()
+        for secret, text in zip(secrets, self._texts, strict=True):
+            forms = {text, *_encoded(secret.text, _WIDE + _CODE_PAGES)}
+            self._begins |= {form.lower() for form in forms} if secret.any_case else forms
         #: The first bytes and the most length of a text that a log can show with escapes.
         self._escaped = [
             (text[:1], 12 * len(text))
@@ -402,9 +421,13 @@ class HideInParts:
     def _possible_begin(self, data: bytes) -> int:
         """Where something begins that can become a PIN with the next part."""
         cut = len(data)
-        for text in self._texts + self._encoded:
-            sizes = range(min(len(text) - 1, len(data)), 0, -1)
-            cut = min(cut, len(data) - next((n for n in sizes if data.endswith(text[:n])), 0))
+        last = data[-max(map(len, self._begins), default=1) :]
+        small = last.lower()
+        for text in self._begins:
+            for size in range(min(len(text) - 1, len(data)), 0, -1):
+                if last.endswith(text[:size]) or small.endswith(text[:size]):
+                    cut = min(cut, len(data) - size)
+                    break
         for first, length in self._escaped:
             window = max(0, len(data) - length)
             starts = [at for byte in (first, b"\\") if (at := data.find(byte, window)) != -1]

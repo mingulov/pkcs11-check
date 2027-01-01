@@ -374,6 +374,33 @@ def test_a_wide_number_with_the_digits_of_the_pin_stays(encoding: str) -> None:
         assert hider.feed(data) + hider.finish() == data
 
 
+def _in_parts(data: bytes, secrets: Any, size: int) -> bytes:
+    hider = HideInParts(secrets)
+    parts = [hider.feed(data[at : at + size]) for at in range(0, len(data), size)]
+    return b"".join([*parts, hider.finish()])
+
+
+@pytest.mark.parametrize("size", [3, 100])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("key", ["00ffaa11bb22cc33", "00FFAA11BB22CC33", "00ffAA11bb22CC33"])
+def test_a_wrap_key_in_other_letters_and_encodings(key: str, encoding: str, size: int) -> None:
+    secrets = secret_values({"P11TEST_WRAP_KEY_VALUE": "00ffaa11BB22cc33"})
+    shown = _in_parts(f"key {key} end".encode(encoding), secrets, size)
+    assert key.encode(encoding) not in shown and b"<redacted>" in shown
+
+
+@pytest.mark.parametrize("size", [3, 100])
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("before", ["", "\ufeff", "\x1b[31m", "\x1b[0;1m", "\n", "pin=", "\u044f "])
+@pytest.mark.parametrize("pin", ["1234", "secret", "\u043f\u0430\u0440\u043e\u043b\u044c"])
+def test_what_can_be_before_a_wide_pin(pin: str, before: str, encoding: str, size: int) -> None:
+    secrets = secret_values({"P11TEST_PIN": pin})
+    shown = _in_parts(f"{before}{pin}".encode(encoding), secrets, size)
+    assert pin.encode(encoding) not in shown and b"<redacted>" in shown
+    quoted = repr(f"{before}{pin}".encode(encoding))
+    assert "<redacted>" in hide_pins(quoted, secrets), quoted
+
+
 def test_a_pin_that_is_the_same_in_both_orders_of_bytes() -> None:
     pin = "\u0101" * 4
     assert hide_pins(f"a\0b {pin} c", secret_values({"P11TEST_PIN": pin})) == "a\0b <redacted> c"
