@@ -27,6 +27,7 @@ from typing import Any, NoReturn
 import pytest
 
 from pkcs11_check.classification import fail_as, get_records, record_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import PackedMechanism, _mech_struct, mech_simple
 from pkcs11_check.raw.recipes import (
@@ -96,6 +97,8 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_DATA_INVALID,
+    CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
@@ -674,6 +677,52 @@ class TestHOTP:
         try:
             value = _RFC4226_NUMBERS[1][-digits:]
             _check_verify(rs, key, CKM_HOTP, value, made_by="RFC 4226, appendix D", counter=1)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+    def test_hotp_sign_with_data(self, p11_raw_session: Any) -> None:
+        """A one-time password has no message: "ulDataLen shall be set to 0" (section 6.53).
+
+        A module may refuse one byte of data with a code for that. It may also ignore the byte,
+        because the standard tells this to the caller, but then the value has to be the same.
+        """
+        rs = p11_raw_session
+        skip_unless_mechanism(rs, "HOTP")
+        skip_unless_mechanism_flag(rs, CKM_HOTP, int(CKF_SIGN))
+        key, _digits = _import_hotp_key(rs, CKA_SIGN)
+        try:
+            right = _sign_otp(rs, key, CKM_HOTP, 1)
+            _start(rs, "C_SignInit", _mech_otp(rs, key, CKM_HOTP, 1), key)
+            room = 4096
+            buffer, length = (ctypes.c_ubyte * room)(), CK_ULONG(room)
+            byte = to_ubyte_buf(b"x")
+            rv = int(rs.raw.C_Sign(rs.sh, byte, 1, buffer, ctypes.byref(length)))
+            if rv != CKR_OK:
+                classify_negative_rv(
+                    rv,
+                    (CKR_DATA_LEN_RANGE, CKR_DATA_INVALID, CKR_ARGUMENTS_BAD),
+                    label="CKM_HOTP: C_Sign with 1 byte of data",
+                    kind="crypto",
+                    operation="C_Sign",
+                    mechanism="CKM_HOTP",
+                )
+                return
+            if length.value > room:
+                raise OutputLengthOverrunError(call="C_Sign", capacity=room, reported=length.value)
+            output = (ctypes.c_ubyte * length.value).from_buffer(buffer)
+            assert_correct(
+                actual=_one_time_password(output, CKM_HOTP),
+                expected=_one_time_password(right, CKM_HOTP),
+                label="CKM_HOTP: value with 1 byte of data",
+                operation="C_Sign",
+                mechanism="CKM_HOTP",
+            )
+            note(
+                "C_Sign (CKM_HOTP) ignores data that a one-time password does not have",
+                ComplianceLevel.EXTENDED,
+                reference="PKCS#11 v3.2 section 6.53",
+                test_id="C_Sign",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

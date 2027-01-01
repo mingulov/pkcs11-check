@@ -59,7 +59,9 @@ from pkcs11_check.raw.types_std import (
     CKF_SIGN_RECOVER,
     CKF_VERIFY_RECOVER,
     CKM_RSA_X_509,
+    CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
+    CKR_DATA_INVALID,
     CKR_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
@@ -608,6 +610,42 @@ class TestSignRecoverRecipes:
                 sig = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, data)
             assert isinstance(sig, bytes)
             assert len(sig) == rsa_len(priv)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, pub)
+            destroy_quietly(rs.raw, rs.sh, priv)
+
+    def test_sign_recover_without_data(self, p11_raw_session: Any) -> None:
+        """No data is zero for raw RSA, or too short: both are right, another result is not.
+
+        PKCS#11 v3.2, section 6.1.12: the input of C_SignRecover has a length "<= k", and the
+        token puts zero bytes before it. So the standard does not forbid an empty input, and its
+        signature has k zero bytes. A module that refuses it has codes for the data.
+        """
+        rs = p11_raw_session
+        pub, priv = self._gen_recover_key(rs)
+        try:
+            size = rsa_len(priv)
+            with skip_if_not_implemented(rs, "C_SignRecover", CKM_RSA_X_509, CKF_SIGN_RECOVER):
+                sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, b"\x01" * (size - 1))
+            try:
+                signature = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, b"")
+            except CkrAssertionError as exc:
+                classify_negative_rv(
+                    exc.rv,
+                    (CKR_DATA_LEN_RANGE, CKR_DATA_INVALID, CKR_ARGUMENTS_BAD),
+                    label="CKM_RSA_X_509:C_SignRecover without data",
+                    kind="crypto",
+                    operation="C_SignRecover",
+                    mechanism="CKM_RSA_X_509",
+                )
+                return
+            assert_correct(
+                actual=signature,
+                expected=bytes(size),
+                label="CKM_RSA_X_509:C_SignRecover without data",
+                operation="C_SignRecover",
+                mechanism="CKM_RSA_X_509",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
