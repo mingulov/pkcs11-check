@@ -29,6 +29,7 @@ import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import PurePath
 from typing import Any
 
 from rich.console import Console
@@ -41,6 +42,23 @@ _SPOOL_BYTES = 1 << 20
 _JOIN_POLL_S = 0.2
 #: Results that give no reason to doubt the target.
 _CLEAN = frozenset({"passed", "skipped", "empty"})
+#: The tests in these files give a module more than 4 GiB, and it may copy that several times: up
+#: to 21 GB for one call. Two such files together could take all memory of the computer.
+_LARGE = frozenset(
+    f"test_{name}.py"
+    for name in (
+        "digest_length_truncation",
+        "large_output_buffer",
+        "output_length_truncation",
+        "random_length_truncation",
+        "scalar_attr_length_extended",
+    )
+)
+
+
+def _is_large(unit: str) -> bool:
+    return PurePath(unit.split("::", 1)[0]).name in _LARGE
+
 
 #: Confirms a target: gets a function that must be given the started process, returns
 #: what is wrong or None.
@@ -75,6 +93,8 @@ class WorkerLane:
     def __init__(self, pool: WorkerPool, worker: RunWorker) -> None:
         self.worker = worker
         self.units: list[str] = []
+        #: What this worker does now. None: nothing, or it looks for its next file.
+        self.unit: str | None = None
         #: Why the target is no longer used, for ``results.json``.
         self.lost: dict[str, Any] | None = None
         self._unconfirmed: list[str] = []
@@ -104,9 +124,12 @@ class WorkerLane:
     ) -> int:
         """Position of this worker's next unit, or ``len(units)`` when it has none.
 
-        The rest of a file the worker already owns comes first, in order.
+        The rest of a file the worker already owns comes first, in order. Then the next free file.
+        One that needs much memory waits as long as there is such a file in another worker and
+        anything else to do.
         """
         self.flush()
+        self.unit = None
         if self._pool.stopping:
             return len(units)
         index = self._find(units, pending)
@@ -120,16 +143,20 @@ class WorkerLane:
     def _find(self, units: Sequence[str], pending: Sequence[str]) -> int:
         pool = self._pool
         waiting = set(pending) - pool.started
-        free: int | None = None
+        is_large_now = any(lane.unit is not None and _is_large(lane.unit) for lane in pool.lanes)
+        free = later = len(units)
         for index, unit in enumerate(units):
             if unit not in waiting:
                 continue
             owner = pool.owner_of(unit)
             if owner is self:
                 return index
-            if owner is None and free is None:
-                free = index
-        return len(units) if free is None else free
+            if owner is None and index < free:
+                if is_large_now and _is_large(unit):
+                    later = min(later, index)
+                else:
+                    free = index
+        return free if free < len(units) else later
 
     # -- the target itself --
 
@@ -162,6 +189,7 @@ class WorkerLane:
 
     def _start(self, index: int, unit: str) -> int:
         self._pool.take(self, unit)
+        self.unit = unit
         self.units.append(unit)
         self._unconfirmed.append(unit)
         self._pool.console.print(f"[dim]worker {self.worker.id}: started {unit}[/dim]")

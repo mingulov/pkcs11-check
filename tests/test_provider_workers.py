@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from pkcs11_check.core import file_runner
+from pkcs11_check.core import file_runner, provider_workers
 from pkcs11_check.core._run_units import IsolatedReportConfig
 from pkcs11_check.core.merge import merge_results_payloads
 from pkcs11_check.core.provider_workers import RunWorker, WorkerPool
@@ -525,6 +525,37 @@ def test_targets_work_at_the_same_time_and_never_share_one(tmp_path: Path) -> No
         )
     units = [str(path) for path in sorted(folder.glob("test_*.py"))]
     assert _run(tmp_path / "out", units, workers=2, test_timeout=15)[0] == 0
+
+
+def test_two_files_that_need_much_memory_do_not_run_together(tmp_path: Path) -> None:
+    folder, marks = tmp_path / "suite", tmp_path / "marks"
+    folder.mkdir()
+    marks.mkdir()
+    # The first file runs until the small ones have started. The second would fail before that.
+    names = ["digest_length_truncation", "output_length_truncation", "small", "other"]
+    small = [str(marks / name) for name in names[2:]]
+    for name in names:
+        (folder / f"test_{name}.py").write_text(
+            "import os, time\n"
+            "def test_it():\n"
+            f"    is_there = [os.path.exists(path) for path in {small}]\n"
+            f"    assert {name != names[1]} or all(is_there)\n"
+            f"    while {name == names[0]} and not all(map(os.path.exists, {small})):\n"
+            "        time.sleep(0.01)\n"
+            f"    open({str(marks / name)!r}, 'w').close()\n",
+            encoding="utf-8",
+        )
+    units = [str(folder / f"test_{name}.py") for name in names]
+    assert _run(tmp_path / "out", units, workers=2, test_timeout=15)[0] == 0
+    # Without other files nothing waits.
+    for name in names[2:]:
+        (marks / name).touch()
+    assert _run(tmp_path / "again", units[:2], workers=2, test_timeout=15)[0] == 0
+
+
+def test_the_files_that_need_much_memory_exist() -> None:
+    testcases = Path(provider_workers.__file__).parents[1] / "testcases"
+    assert {path.name for path in testcases.rglob("test_*.py")} >= provider_workers._LARGE
 
 
 def test_output_of_a_unit_is_shown_whole(tmp_path: Path) -> None:
