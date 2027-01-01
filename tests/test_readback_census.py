@@ -179,35 +179,36 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The texts for people say deviation.
 # one test judges the code for each refused curve
 # what the standard leaves open is a note now, and no deviation
+# both sides changed verdicts
 _PINNED = CensusDigest(
-    total=3559,
-    candidate_total=2887,
-    file_total=452,
+    total=3602,
+    candidate_total=2921,
+    file_total=460,
     statuses=(
         ("explicit_mechanism_grouping", 866),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 672),
+        ("non_readback", 681),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1619),
+        ("unresolved", 1653),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6940),
+        ("explicit_mechanism_grouping", 6942),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2662),
-        ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5804),
+        ("non_readback", 2683),
+        ("safe_mechanism_free_readback", 4312),
+        ("unresolved", 5908),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="88b718560a30c88cc676db690b1a1426eb431d1a2f46c08dcf58011b437d1f54",
-    candidate_digest="30d1f421314920aa7e41bea141f10e3ace78b538225d93bcc6f6a7cbf13b1e60",
+    digest="901a40c602ca5dbbd16f32a345cdf58b11b4e9f7d7e39cc6f454dcc8a3b3283f",
+    candidate_digest="165d0d2f6b4b121c4874d5cc054973c7dc7bf93da263a6a052a18f703ad98ef9",
     direct_emitter_census=(
-        ("assert_correct", 401),
-        ("classify", 621),
-        ("fail_as", 808),
-        ("record_as", 580),
-        ("xfail_as", 548),
+        ("assert_correct", 402),
+        ("classify", 623),
+        ("fail_as", 822),
+        ("record_as", 590),
+        ("xfail_as", 552),
     ),
 )
 

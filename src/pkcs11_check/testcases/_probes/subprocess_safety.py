@@ -17,7 +17,7 @@ Dispatch on ``extra["probe"]``:
   ``"session_object_isolation_child"`` -> the spawned isolation child (never forked)
   ``"reload_cycle_5x"``             -> load->init->ops->finalize x5 in one process
 
-os.fork nuance (``fork_after_initialize`` only): the forked GRANDCHILD branch terminates
+os.fork nuance (`run_in_fork`): the forked GRANDCHILD branch terminates
 with ``os._exit(<code>)`` (never return / sys.exit) so it does NOT re-run ``probe_main``'s
 atexit handlers (coverage write + C_Finalize) a second time -- each of those must fire
 once, in the parent process only.  The exact fork sequence, waitpid/status handling, and
@@ -51,6 +51,7 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Callable
 from ctypes import byref
 from typing import Any
 
@@ -184,6 +185,57 @@ def _wait_child_bounded(pid: int, timeout_s: float) -> tuple[str, int | None]:
     return ("exit", os.WEXITSTATUS(status))
 
 
+def run_in_fork(raw: Any, child: Callable[[], int]) -> tuple[str, int | None]:
+    """Run ``child`` in a forked process and tell how it ended, as `_wait_child_bounded` does.
+
+    ``child`` gives the exit code. It ends with ``os._exit``, so the handlers that `probe_main`
+    registered run in the parent only. Its calls are counted there.
+    """
+    gcov_fd, gcov_path = tempfile.mkstemp(suffix=".json", prefix="p11-fork-child-cov-")
+    os.close(gcov_fd)
+    _prev_gcov = os.environ.get(GRANDCHILD_COVERAGE_ENV)
+    os.environ[GRANDCHILD_COVERAGE_ENV] = gcov_path
+    try:
+        pid = os.fork()
+    except OSError:
+        _release_grandchild_slot(gcov_path, _prev_gcov)
+        raise
+    if pid == 0:
+        _fork_child_isolate_counters()
+        try:
+            _fork_child_reset_counters(raw)
+        except Exception as exc:  # noqa: BLE001 - marked exit, then bare: no gcov without a baseline
+            print(f"CHILD_EXC:{type(exc).__name__}:{exc}", flush=True)
+            os._exit(1)
+        try:
+            code = child()
+        except TargetNotConfirmedError as exc:  # --uri only: the parent fails the test
+            print(f"CHILD_TARGET:{exc}", flush=True)
+            code = 8
+        except Exception as exc:  # noqa: BLE001 - crash-safety: report child exception, never swallow
+            print(f"CHILD_EXC:{type(exc).__name__}:{exc}", flush=True)
+            code = 1
+        _fork_child_exit_with_coverage(raw, code)
+    if _prev_gcov is None:
+        os.environ.pop(GRANDCHILD_COVERAGE_ENV, None)
+    else:
+        os.environ[GRANDCHILD_COVERAGE_ENV] = _prev_gcov
+    try:
+        disposition, value = _wait_child_bounded(pid, _FORK_CHILD_TIMEOUT_S)
+        note_end(pid, value if disposition == "exit" else -(value or signal.SIGKILL))
+        # Fold the fork child's gcov delta; a child whose counters
+        # never arrived (crash/timeout/corrupt) counts one lost probe
+        # (fw#73), as before.
+        if not ingest_subprocess_coverage(gcov_path):
+            note_lost_probe()
+    finally:
+        try:
+            os.unlink(gcov_path)
+        except OSError:
+            pass
+    return disposition, value
+
+
 def _fork_after_initialize(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     """Fork after C_Initialize - inherited child is a bounded observation (POSIX-only).
 
@@ -197,75 +249,36 @@ def _fork_after_initialize(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
     if rv != CKR_OK:
         print(f"SETUP_XFAIL:Parent_Init:0x{rv:08x}")
         return
-    gcov_fd, gcov_path = tempfile.mkstemp(suffix=".json", prefix="p11-fork-child-cov-")
-    os.close(gcov_fd)
-    _prev_gcov = os.environ.get(GRANDCHILD_COVERAGE_ENV)
-    os.environ[GRANDCHILD_COVERAGE_ENV] = gcov_path
-    try:
-        pid = os.fork()
-    except OSError:
-        _release_grandchild_slot(gcov_path, _prev_gcov)
-        raise
-    if pid == 0:
-        # Grandchild: os._exit so probe_main's atexit handlers do NOT run a second time.
-        _fork_child_isolate_counters()
-        try:
-            _fork_child_reset_counters(raw)
-        except Exception as exc:  # noqa: BLE001 - marked exit, then bare: no gcov without a baseline
-            print(f"CHILD_EXC:{type(exc).__name__}:{exc}", flush=True)
-            os._exit(1)
-        try:
-            print("CHILD_PHASE:FinalizeInherited", flush=True)
-            raw.C_Finalize(None)
-            print("CHILD_PHASE:Init", flush=True)
-            rv = raw.C_Initialize(None)
-            if rv != CKR_OK:
-                print(f"CHILD_FATAL:Init:0x{rv:08x}", flush=True)
-                _fork_child_exit_with_coverage(raw, 2)
-            try:
-                print("CHILD_PHASE:Slot", flush=True)
-                get_slot_ids(raw)
-            except CkrAssertionError as exc:
-                print(f"CHILD_FATAL:Slot:0x{exc.rv:08x}", flush=True)
-                _fork_child_exit_with_coverage(raw, 7)
-            print("CHILD_PHASE:Finalize", flush=True)
-            raw.C_Finalize(None)
-            _fork_child_exit_with_coverage(raw, 0)
-        except TargetNotConfirmedError as exc:  # --uri only: the parent fails the test
-            print(f"CHILD_TARGET:{exc}", flush=True)
-            _fork_child_exit_with_coverage(raw, 8)
-        except Exception as exc:  # noqa: BLE001 - crash-safety: report child exception, never swallow
-            print(f"CHILD_EXC:{type(exc).__name__}:{exc}", flush=True)
-            _fork_child_exit_with_coverage(raw, 1)
-    else:
-        if _prev_gcov is None:
-            os.environ.pop(GRANDCHILD_COVERAGE_ENV, None)
-        else:
-            os.environ[GRANDCHILD_COVERAGE_ENV] = _prev_gcov
-        try:
-            disposition, value = _wait_child_bounded(pid, _FORK_CHILD_TIMEOUT_S)
-            killed = -(value or signal.SIGKILL)
-            note_end(pid, value if disposition == "exit" else killed)
-            # Fold the fork child's gcov delta; a child whose counters
-            # never arrived (crash/timeout/corrupt) counts one lost probe
-            # (fw#73), as before.
-            if not ingest_subprocess_coverage(gcov_path):
-                note_lost_probe()
-            if disposition == "timeout":
-                print("CHILD_TIMEOUT", flush=True)
-            elif value is None:
-                # Unreachable: the wait helper pairs every non-timeout disposition with a value.
-                raise AssertionError(f"missing {disposition} value")
-            elif disposition == "signal":
-                print(f"CHILD_SIGNAL:{value}", flush=True)
-            else:
-                print(f"CHILD_EXIT:{value}", flush=True)
-        finally:
-            try:
-                os.unlink(gcov_path)
-            except OSError:
-                pass
+
+    def child() -> int:
+        print("CHILD_PHASE:FinalizeInherited", flush=True)
         raw.C_Finalize(None)
+        print("CHILD_PHASE:Init", flush=True)
+        rv = raw.C_Initialize(None)
+        if rv != CKR_OK:
+            print(f"CHILD_FATAL:Init:0x{rv:08x}", flush=True)
+            return 2
+        try:
+            print("CHILD_PHASE:Slot", flush=True)
+            get_slot_ids(raw)
+        except CkrAssertionError as exc:
+            print(f"CHILD_FATAL:Slot:0x{exc.rv:08x}", flush=True)
+            return 7
+        print("CHILD_PHASE:Finalize", flush=True)
+        raw.C_Finalize(None)
+        return 0
+
+    disposition, value = run_in_fork(raw, child)
+    if disposition == "timeout":
+        print("CHILD_TIMEOUT", flush=True)
+    elif value is None:
+        # Unreachable: the wait helper pairs every non-timeout disposition with a value.
+        raise AssertionError(f"missing {disposition} value")
+    elif disposition == "signal":
+        print(f"CHILD_SIGNAL:{value}", flush=True)
+    else:
+        print(f"CHILD_EXIT:{value}", flush=True)
+    raw.C_Finalize(None)
 
 
 # Login error swallow rule: catch only the two documented "already logged in / wrong user

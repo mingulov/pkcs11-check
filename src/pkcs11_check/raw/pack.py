@@ -539,7 +539,8 @@ def attr_auto(attr_type: int, value: Any) -> PackedAttribute:
     - 'ulong': CK_ULONG (accepts int)
     - 'str': RFC2279 UTF-8 (accepts str or bytes)
     - 'bytes': raw byte array (accepts bytes, bytearray)
-    - 'date': CK_DATE 8-byte YYYYMMDD (accepts datetime.date or str 'YYYYMMDD')
+    - 'date': CK_DATE 8-byte YYYYMMDD (accepts datetime.date or str 'YYYYMMDD'; bytes are sent
+      as they are, also if they are no date)
     - 'ulong_array': CK_ULONG[] (accepts list[int] or tuple[int, ...])
     - 'template': CK_ATTRIBUTE[] -- not supported for auto-packing, use pack.template() directly
 
@@ -575,11 +576,11 @@ def attr_auto(attr_type: int, value: Any) -> PackedAttribute:
             if len(value) != 8 or not value.isdigit():
                 raise ValueError(f"attr_auto: 'date' string must be 'YYYYMMDD', got {value!r}")
             date_bytes = value.encode("ascii")
-        elif isinstance(value, bytes) and len(value) == 8:
+        elif isinstance(value, bytes):
             date_bytes = value
         else:
             raise TypeError(
-                f"attr_auto: 'date' type expects datetime.date, 'YYYYMMDD' str, or 8 bytes, "
+                f"attr_auto: 'date' type expects datetime.date, 'YYYYMMDD' str, or bytes, "
                 f"got {type(value).__name__} for attr {attr_type:#x}"
             )
         return attr_bytes(attr_type, date_bytes)

@@ -8,7 +8,6 @@ References: rep11.md Iteration 3, fork detection and exit crash bugs found in so
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -31,6 +30,7 @@ from pkcs11_check.core.crash_codes import (
 from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import CKR_CRYPTOKI_NOT_INITIALIZED
+from pkcs11_check.testcases._another_process import requires_fork
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -38,15 +38,6 @@ from pkcs11_check.testcases._well_formed import judge_valid_request
 from pkcs11_check.testcases.conftest import classify_refusal
 
 pytestmark = [pytest.mark.security, pytest.mark.stress]
-
-# os.fork() is POSIX-only. On Windows/Wine `os.fork` does not exist, so a fork-based
-# probe raises AttributeError and exits 1 - which the isolated runner would otherwise
-# record as a (false) module crash. Skip such tests where fork is absent; fork-safety is
-# a POSIX concept, so no coverage is lost on platforms that cannot fork.
-requires_fork = pytest.mark.skipif(
-    not hasattr(os, "fork"),
-    reason="os.fork() is POSIX-only; fork-safety is inapplicable on this platform",
-)
 
 
 def _run_probe(

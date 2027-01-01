@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from pkcs11_check.testcases._key_pairs import KeyUse
 
 from pkcs11_check import classification as _classification
+from pkcs11_check._running import Running
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name
@@ -184,22 +185,20 @@ def set_vector_context_from_node(node: Any) -> None:
             return
 
 
-@pytest.fixture(autouse=True)
-def _vector_reproducer_context(request: pytest.FixtureRequest) -> None:
-    """Attach a parametrized vector's reproducer identity (source/vector_id) to every
-    classify() the test emits - including the not_operational/xfail paths - without
-    per-emission-site wiring. A no-op for tests with no vector-dict parameter; the
-    classification context is reset per test by the plugin teardown (clear()).
-    """
-    set_vector_context_from_node(request.node)
-
-
 _KEY_STRENGTH = KeyStrength()
 
 
 @pytest.fixture(autouse=True)
 def _keys_as_strong_as_asked_for() -> Iterator[None]:
-    """Compare each generated key and its signatures with the requested strength."""
+    """Compare each generated key and its signatures with the requested strength.
+
+    And attach a parametrized vector's reproducer identity (source/vector_id) to every classify()
+    the test emits - including the not_operational/xfail paths - without per-emission-site wiring.
+    That is a no-op for tests with no vector-dict parameter; the classification context is reset
+    per test by the plugin teardown (clear()). Both are here because each fixture costs time in
+    every test.
+    """
+    set_vector_context_from_node(Running.test)
     with observe_keys(_KEY_STRENGTH):
         yield
 

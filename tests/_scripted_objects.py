@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from ctypes import c_ulong, memmove, string_at
+from ctypes import POINTER, c_ulong, cast, memmove, string_at
 from types import SimpleNamespace
 from typing import Any
 
 from pkcs11_check.raw import known_state
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
+    CK_DERIVED_KEY,
+    CK_OBJECT_HANDLE,
+    CK_SP800_108_FEEDBACK_KDF_PARAMS,
+    CK_SP800_108_KDF_PARAMS,
     CK_UNAVAILABLE_INFORMATION,
     CKA_SENSITIVE,
     CKA_VALUE,
     CKF_WRITE_PROTECTED,
+    CKM_SP800_108_FEEDBACK_KDF,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
@@ -34,6 +40,20 @@ def parse(template: Any, count: int) -> Attributes:
     """Return the attributes of a CK_ATTRIBUTE array."""
     items = (template[i] for i in range(count))
     return {int(a.type): string_at(a.pValue, a.ulValueLen) if a.ulValueLen else b"" for a in items}
+
+
+def sp800_108_parameters(mechanism: Any) -> tuple[Any, list[tuple[Attributes, Any]]]:
+    """The parameters of a key derivation, and for each additional key its attributes and place."""
+    feedback = mechanism.mechanism == CKM_SP800_108_FEEDBACK_KDF
+    kind = CK_SP800_108_FEEDBACK_KDF_PARAMS if feedback else CK_SP800_108_KDF_PARAMS
+    params = kind.from_address(mechanism.pParameter)
+    keys = cast(params.pAdditionalDerivedKeys, POINTER(CK_DERIVED_KEY))
+    more = []
+    for each in keys[: params.ulAdditionalDerivedKeys]:
+        attributes = parse(cast(each.pTemplate, POINTER(CK_ATTRIBUTE)), each.ulAttributeCount)
+        place = cast(each.phKey, POINTER(CK_OBJECT_HANDLE)).contents
+        more.append((attributes, SimpleNamespace(_obj=place)))
+    return params, more
 
 
 class ObjectStore:
@@ -119,6 +139,43 @@ class ObjectStore:
     def C_GetTokenInfo(self, slot: int, info: Any) -> int:  # noqa: N802
         info._obj.flags = int(CKF_WRITE_PROTECTED) if self.fault == "write_protected" else 0
         return int(CKR_OK)
+
+
+class KeyMakingStore(ObjectStore):
+    """It has every call that makes a key from a template. Each of them ends in `add`."""
+
+    def _pair(self, templates: Any, outs: Any) -> int:
+        """Both keys of a pair, or none."""
+        for half in (0, 1):
+            made = parse(*templates[2 * half : 2 * half + 2])
+            rv = self.add(made, outs[half], "C_GenerateKeyPair")
+            if rv != CKR_OK:
+                if half:
+                    del self.objects[outs[0]._obj.value]
+                return rv
+        return int(CKR_OK)
+
+    def C_GenerateKeyPair(self, _session: int, _mechanism: Any, *rest: Any) -> int:  # noqa: N802
+        return self._pair(rest[:4], rest[4:])
+
+    def C_WrapKey(  # noqa: N802
+        self, _session: int, _mechanism: Any, _wrapping: int, _key: int, out: Any, length: Any
+    ) -> int:
+        length._obj.value = 24
+        return int(CKR_OK)
+
+    def C_UnwrapKey(self, *args: Any) -> int:  # noqa: N802
+        return self.add(parse(*args[5:7]), args[7], "C_UnwrapKey")
+
+    def C_DeriveKey(self, *args: Any) -> int:  # noqa: N802
+        return self.add(parse(*args[3:5]), args[5], "C_DeriveKey")
+
+    def C_EncapsulateKey(self, *args: Any) -> int:  # noqa: N802
+        args[6]._obj.value = 1088
+        return self.add(parse(*args[3:5]), args[7], "C_EncapsulateKey") if args[5] else int(CKR_OK)
+
+    def C_DecapsulateKey(self, *args: Any) -> int:  # noqa: N802
+        return self.add(parse(*args[3:5]), args[7], "C_DecapsulateKey")
 
 
 def through_the_call_layer(module: object, slot: int = 0) -> RawPKCS11:

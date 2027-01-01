@@ -26,22 +26,42 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import PurePath
 from typing import Any
 
 from rich.console import Console
 from rich.markup import escape
 
 from pkcs11_check.core._run_units import FileRunResult, _unit_file_key
+from pkcs11_check.core.worker_env import WORKER_ENV as WORKER_ENV
 
 _SPOOL_BYTES = 1 << 20
 _JOIN_POLL_S = 0.2
-#: Tells the test processes of a worker which worker they belong to.
-WORKER_ENV = "PKCS11_CHECK_WORKER"
+_WAIT_POLL_S = 0.2
 #: Results that give no reason to doubt the target.
 _CLEAN = frozenset({"passed", "skipped", "empty"})
+#: The tests in these files give a module more than 4 GiB, and it may copy that several times: up
+#: to 21 GB for one call. Two such files together could take all memory of the computer, so a worker
+#: that finds nothing else to do waits for the other one.
+_LARGE = frozenset(
+    f"test_{name}.py"
+    for name in (
+        "digest_length_truncation",
+        "large_output_buffer",
+        "output_length_truncation",
+        "random_length_truncation",
+        "scalar_attr_length_extended",
+    )
+)
+
+
+def _is_large(unit: str) -> bool:
+    return PurePath(unit.split("::", 1)[0]).name in _LARGE
+
 
 #: Confirms a target: gets a function that must be given the started process, returns
 #: what is wrong or None.
@@ -76,6 +96,8 @@ class WorkerLane:
     def __init__(self, pool: WorkerPool, worker: RunWorker) -> None:
         self.worker = worker
         self.units: list[str] = []
+        #: What this worker does now. None: nothing, or it looks for its next file.
+        self.unit: str | None = None
         #: Why the target is no longer used, for ``results.json``.
         self.lost: dict[str, Any] | None = None
         self._unconfirmed: list[str] = []
@@ -105,9 +127,11 @@ class WorkerLane:
     ) -> int:
         """Position of this worker's next unit, or ``len(units)`` when it has none.
 
-        The rest of a file the worker already owns comes first, in order.
+        The rest of a file the worker already owns comes first, in order. Then the next free file.
+        One that needs much memory has to wait for such a file in another worker.
         """
         self.flush()
+        self.unit = None
         if self._pool.stopping:
             return len(units)
         index = self._find(units, pending)
@@ -119,18 +143,31 @@ class WorkerLane:
         return index if index == len(units) else self._start(index, units[index])
 
     def _find(self, units: Sequence[str], pending: Sequence[str]) -> int:
+        """Position of the next unit. This waits if the only ones that are left have to wait."""
+        while (index := self._look(units, pending)) is None:
+            with self.child_running():
+                time.sleep(_WAIT_POLL_S)
+            if self._pool.stopping:
+                raise WorkerStoppedError
+        return index
+
+    def _look(self, units: Sequence[str], pending: Sequence[str]) -> int | None:
         pool = self._pool
         waiting = set(pending) - pool.started
-        free: int | None = None
+        is_large_now = any(lane.unit is not None and _is_large(lane.unit) for lane in pool.lanes)
+        free, has_to_wait = len(units), False
         for index, unit in enumerate(units):
             if unit not in waiting:
                 continue
             owner = pool.owner_of(unit)
             if owner is self:
                 return index
-            if owner is None and free is None:
-                free = index
-        return len(units) if free is None else free
+            if owner is None and free == len(units):
+                if is_large_now and _is_large(unit):
+                    has_to_wait = True
+                else:
+                    free = index
+        return None if has_to_wait and free == len(units) else free
 
     # -- the target itself --
 
@@ -163,6 +200,7 @@ class WorkerLane:
 
     def _start(self, index: int, unit: str) -> int:
         self._pool.take(self, unit)
+        self.unit = unit
         self.units.append(unit)
         self._unconfirmed.append(unit)
         self._pool.console.print(f"[dim]worker {self.worker.id}: started {unit}[/dim]")

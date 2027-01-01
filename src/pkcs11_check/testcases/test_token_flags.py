@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CK_TOKEN_INFO,
     CK_UNAVAILABLE_INFORMATION,
     CK_UNAVAILABLE_INFORMATION_32,
+    CKF_CLOCK_ON_TOKEN,
     CKF_TOKEN_INITIALIZED,
     CKF_TOKEN_PRESENT,
     CKF_USER_PIN_FINAL_TRY,
@@ -36,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_RANDOM_NO_RNG,
 )
+from pkcs11_check.testcases._clock_time import fail_unless_time
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._interface_version import is_older_version
 from pkcs11_check.testcases.conftest import xfail_unproved_rng_capability
@@ -113,6 +115,15 @@ class TestTokenInfo:
         minor = info.firmwareVersion.minor
         assert (major, minor) != (0xFF, 0xFF), (
             f"firmware_version {major}.{minor} looks like uninitialized memory"
+        )
+
+    def test_token_clock(self, p11_raw_session: Any) -> None:
+        """A token with CKF_CLOCK_ON_TOKEN gives a time. Without the flag the field says nothing."""
+        info = self._get_token_info(p11_raw_session)
+        if not info.flags & CKF_CLOCK_ON_TOKEN:
+            pytest.skip("the token has no clock (CKF_CLOCK_ON_TOKEN is not set)")
+        fail_unless_time(
+            bytes(info.utcTime), label="CK_TOKEN_INFO.utcTime", operation="C_GetTokenInfo"
         )
 
     def test_open_session_is_counted(self, p11_raw_session: Any) -> None:

@@ -18,10 +18,10 @@ import os
 import time
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from rich.console import Console
-from rich.markup import escape
+if TYPE_CHECKING:
+    from rich.console import Console
 
 DEVICE_GONE_ENV = "PKCS11_CHECK_DEVICE_GONE_FILE"
 
@@ -139,6 +139,8 @@ def describe(losses: Iterable[tuple[str, list[dict[str, Any]]]]) -> list[str]:
 
 
 def print_losses(console: Console, losses: Iterable[tuple[str, list[dict[str, Any]]]]) -> None:
+    from rich.markup import escape  # a test process has no console to write to
+
     for text in describe(losses):
         console.print(f"[red]DEVICE GONE[/red] {escape(text)}", highlight=False, soft_wrap=True)
 

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import difflib
 import re
-import tomllib
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +32,7 @@ from pkcs11_check.config import (
     Environment,
     P11TestConfig,
 )
+from pkcs11_check.core.toml_settings import read_toml_settings as read_toml_settings
 
 _PREFIX = "P11TEST_"
 
@@ -227,20 +227,6 @@ class ConfigRow:
     key: str
     effective: str
     source: str
-
-
-def read_toml_settings(path: Path | None = None) -> dict[str, Any]:
-    """Best-effort read of top-level TOML settings (``{}`` when absent/broken).
-
-    A broken file is not reported here: `load_config` came first and did that.
-    """
-    target = path if path is not None else Path(TOML_FILENAME)
-    try:
-        with open(target, "rb") as fh:
-            data = tomllib.load(fh)
-    except (OSError, ValueError):
-        return {}
-    return dict(data) if isinstance(data, dict) else {}
 
 
 def find_ignored_settings(

@@ -22,7 +22,6 @@ from cryptography.hazmat.primitives.asymmetric import rsa as _crypto_rsa
 from cryptography.hazmat.primitives.serialization import Encoding as _Encoding
 from cryptography.hazmat.primitives.serialization import PublicFormat as _PublicFormat
 from cryptography.x509 import ObjectIdentifier as _CryptoObjectIdentifier
-from pydantic import SecretStr
 
 from pkcs11_check.classification import classify, raise_for_record, record_as, xfail_as
 from pkcs11_check.core.call_counters import counted_bucket
@@ -782,7 +781,7 @@ def _usual_attributes(kind: KeyKind) -> dict[Any, Any]:
             return {**attrs, CKA_SIGN: True}
         return {**attrs, CKA_ENCRYPT: True, CKA_DECRYPT: True}
     if kind.obj_class == "cert":
-        return _usual_cert()
+        return usual_certificate()
     if kind.key_type is None:
         value = {CKA_LABEL: b"prov-probe", CKA_VALUE: b"\x00"}
         return {CKA_CLASS: CKO_DATA, CKA_TOKEN: False, **value}
@@ -840,7 +839,7 @@ def _usual_rsa_key(private: bool) -> dict[Any, Any]:
     return {**_key_attributes(CKK_RSA, private), **octets}
 
 
-def _usual_cert() -> dict[int, Any]:
+def usual_certificate() -> dict[int, Any]:
     """The attributes of a minimal self-signed certificate."""
     import datetime
 
@@ -1358,11 +1357,11 @@ def _configured_rsa_material(
     )
 
 
-def _kek_bytes_or_none(value: SecretStr | str | None) -> bytes | None:
+def _kek_bytes_or_none(value: Any) -> bytes | None:
     """Decode configured-KEK hex (SecretStr from real configs, str from doubles)."""
     if value is None:
         return None
-    hexstr = value.get_secret_value() if isinstance(value, SecretStr) else value
+    hexstr = value if isinstance(value, str) else value.get_secret_value()
     return bytes.fromhex(hexstr)
 
 
