@@ -383,6 +383,17 @@ def normalize_policy_file_key(path_str: str) -> str:
     return str(Path(path_str).resolve())
 
 
+class FileKeys(dict[str, str]):
+    """`normalize_policy_file_key` for one loop over the tests of a run.
+
+    It asks the system for each part of a path, and the tests of a file all have the same one.
+    """
+
+    def __missing__(self, path: str) -> str:
+        key = self[path] = normalize_policy_file_key(path)
+        return key
+
+
 def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
     """Flatten a longrepr value, reporting malformed fragments.
 

@@ -66,6 +66,7 @@ from pkcs11_check.core.counters_schema import (
     PARTIAL_REPORT_TYPE,
     REGISTRY_DIRNAME,
     SESSION_REPORT_TYPE,
+    TEST_ENTRY_PROPERTY,
     is_birth_token,
     is_lost_key,
     is_module_first_block,
@@ -81,7 +82,9 @@ from pkcs11_check.core.counters_schema import (
 from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.report_log import (
     REPORT_TYPE_KEY,
+    is_test_report_line,
     parse_report_log_line,
+    without_test_reports,
 )
 from pkcs11_check.core.time_factor import stretched
 
@@ -855,6 +858,24 @@ def _session_claimed_receipts_from_jsonl_lines(
         if keys:
             claims.setdefault(session_uuid, set()).update(keys)
     return claims
+
+
+def _entries_and_claims_of_tests(
+    lines: Iterable[bytes],
+) -> tuple[set[tuple[str, str]], dict[str, set[tuple[str, int]]]]:
+    """What the tests in a log have: the entries of :func:`_committed_from_jsonl_lines`, and the
+    claims of the entries in :func:`_claimed_receipts_from_jsonl_lines`, in one pass.
+    """
+    name = TEST_ENTRY_PROPERTY.encode()
+    relevant = [line for line in lines if name in line or not is_test_report_line(line)]
+    entries: set[tuple[str, str]] = set()
+    claims: dict[str, set[tuple[str, int]]] = {}
+    for uuid, nodeid, entry in _iter_valid_test_entries(relevant):
+        entries.add((uuid, nodeid))
+        keys = _receipt_keys(entry.get("receipts")) | _receipt_keys(entry.get("consumed_probes"))
+        if keys:
+            claims.setdefault(uuid, set()).update(keys)
+    return entries, claims
 
 
 def _claimed_receipts_from_jsonl_lines(
@@ -6663,9 +6684,15 @@ def collect_unit(
         # later sees. Degrade loudly: retain every file for a later
         # pass and name one conflict per dead producer (codex R2-F1a).
         return _collect_unreadable_child(root, reg_dir, child_path, unit, current_run)
-    sessions, entries, lenient_sessions = _committed_from_jsonl_lines(child_lines)
-    claims = _claimed_receipts_from_jsonl_lines(child_lines)
+    # Only the entries of the tests are in test reports: read those once, and leave them out of
+    # what the other readers below parse.
+    entries, entry_claims = _entries_and_claims_of_tests(child_lines)
+    child_lines = without_test_reports(child_lines)
+    sessions, _, lenient_sessions = _committed_from_jsonl_lines(child_lines)
     session_claims = _session_claimed_receipts_from_jsonl_lines(child_lines)
+    claims = {uuid: set(keys) for uuid, keys in session_claims.items()}
+    for uuid, keys in entry_claims.items():
+        claims.setdefault(uuid, set()).update(keys)
     # Prior publication by (run, uuid) (#88R44-[A]r6, run-bound
     # #88R44-[A]r7): the pinned-loss decision suppresses only with
     # proof, and a plain counts partial publishes without claiming

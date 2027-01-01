@@ -350,6 +350,9 @@ from pkcs11_check.core._run_units import (
     CrashStatus as CrashStatus,
 )
 from pkcs11_check.core._run_units import (
+    FileKeys as FileKeys,
+)
+from pkcs11_check.core._run_units import (
     FileRunResult as FileRunResult,
 )
 from pkcs11_check.core._run_units import (
@@ -3938,9 +3941,9 @@ def _run_isolated_pytest_units_impl(
         for unit, nodeids in (deselect_by_file or {}).items()
     }
     tests_by_file: dict[str, list[str]] = {}
+    file_keys = FileKeys()
     for item in collected_items or ():
-        file_key = normalize_policy_file_key(item.file_path)
-        tests_by_file.setdefault(file_key, []).append(name_in_file(item.nodeid))
+        tests_by_file.setdefault(file_keys[item.file_path], []).append(name_in_file(item.nodeid))
     file_test_counts = {file_key: len(tests) for file_key, tests in tests_by_file.items()}
     if unit_test_counts:
         for k, v in unit_test_counts.items():

@@ -125,12 +125,60 @@ def parse_report_log_line(raw: bytes) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
+#: How the line of a test report begins and ends, with the name of the test at the end as the
+#: plugin writes it, or at the start as pytest does. In a text inside of a record a quote has a
+#: backslash before it, and after an inner object there would be one more brace.
+_STARTS_WITH_PLACE = b'{"location": ['
+_STARTS_WITH_NAME = b'{"nodeid": "'
+_TEST_REPORT_ENDS = (b'"$report_type": "TestReport"}\n', b'"$report_type": "TestReport"}')
+
+#: Stands for a test report that the reader did not parse. Never change it.
+NOT_PARSED: dict[str, Any] = {"$report_type": "TestReport"}
+
+
+def is_test_report_line(raw: bytes) -> bool:
+    """Whether a line is a test report as pytest-reportlog writes it, found out without parsing.
+
+    Nearly all lines of a large log are. False only says that nobody knows without parsing. Two
+    records in one line, as a write leaves them that broke off, are not one.
+    """
+    if not raw.endswith(_TEST_REPORT_ENDS):
+        return False
+    start = _STARTS_WITH_PLACE if raw.startswith(_STARTS_WITH_PLACE) else _STARTS_WITH_NAME
+    return raw.startswith(start) and raw.find(start, 1) < 0
+
+
+def without_test_reports(lines: Iterable[bytes]) -> list[bytes]:
+    """The lines for a reader that only wants the other records."""
+    return [line for line in lines if not is_test_report_line(line)]
+
+
+def iter_report_log_lines(
+    path: Path, *, on_invalid: Callable[[], None] | None = None
+) -> Iterator[tuple[bytes, dict[str, Any]]]:
+    """Each record with its line, without parsing a test report: that has ``NOT_PARSED``.
+
+    For a reader that hands the test reports on as they are.
+    """
+    lines: list[bytes] = []
+    for record in iter_report_log_records(
+        path, on_invalid=on_invalid, on_bytes=lines.append, needs=_nothing
+    ):
+        yield lines[-1], record
+        lines.clear()
+
+
+def _nothing(_line: bytes) -> bool:
+    return False
+
+
 def iter_report_log_records(
     path: Path,
     *,
     on_invalid: Callable[[], None] | None = None,
     on_bytes: Callable[[bytes], None] | None = None,
     on_open_error: Callable[[OSError], None] | None = None,
+    needs: Callable[[bytes], bool] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield parseable JSON-object records from a JSONL report log, line by line.
 
@@ -144,6 +192,10 @@ def iter_report_log_records(
     the file cannot be opened, before ``on_invalid``; a hook that raises
     (e.g. the evidence CLI's exit-2 mapping) aborts the iteration with it.
     Both default to None, which keeps the historical behavior verbatim.
+
+    ``needs`` is asked about the line of each test report. If it says no, the record is
+    ``NOT_PARSED``: most readers need only few of the reports, and to parse all of them is most of
+    the work with a large log.
     """
     # Opened in binary mode and decoded per line (rather than text mode) so a
     # concatenated raw report input with invalid UTF-8 on one line (e.g. a corrupted
@@ -166,6 +218,9 @@ def iter_report_log_records(
         for raw_bytes in fh:
             if on_bytes is not None:
                 on_bytes(raw_bytes)
+            if needs is not None and is_test_report_line(raw_bytes) and not needs(raw_bytes):
+                yield NOT_PARSED
+                continue
             if not raw_bytes.strip():
                 continue
             record = parse_report_log_line(raw_bytes)

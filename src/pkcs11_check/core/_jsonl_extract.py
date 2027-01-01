@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -215,6 +216,10 @@ from pkcs11_check.core.report_log import (
     _ISOLATED_UNIT_REPORT_TYPE as _ISOLATED_UNIT_REPORT_TYPE,
 )
 from pkcs11_check.core.report_log import (
+    NOT_PARSED,
+    parse_report_log_line,
+)
+from pkcs11_check.core.report_log import (
     SessionCompletionTracker as _SessionCompletionTracker,
 )
 from pkcs11_check.core.report_log import (
@@ -375,6 +380,14 @@ class _LostCoverage:
         }
 
 
+def _no_test_report(_line: bytes) -> bool:
+    return False
+
+
+def _has_a_claim(line: bytes) -> bool:
+    return b'"pkcs11_claimed_op"' in line
+
+
 def extract_coverage_from_jsonl(
     jsonl_path: Path, *, shard_boundaries: Iterable[int] | None = None
 ) -> dict[str, Any] | None:
@@ -460,7 +473,9 @@ def extract_coverage_from_jsonl(
     # every remaining record. An invalid line may BE a destroyed session boundary,
     # so each one opens a fresh unmeasured segment (fail closed: claims after it
     # are never attributed to the previous session).
-    for yielded, rec in enumerate(_iter_report_log_records(jsonl_path, on_invalid=_open_segment)):
+    # Of the test reports only those with a claim matter.
+    records = _iter_report_log_records(jsonl_path, on_invalid=_open_segment, needs=_has_a_claim)
+    for yielded, rec in enumerate(records):
         if yielded in boundaries:
             _open_segment()
             lost.end()
@@ -727,7 +742,7 @@ def extract_provisioning_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     # rather than a text-mode `for line in fh` loop, so a single undecodable byte anywhere
     # in the file only drops that one line instead of raising UnicodeDecodeError and losing
     # every remaining record.
-    for rec in _iter_report_log_records(jsonl_path):
+    for rec in _iter_report_log_records(jsonl_path, needs=_no_test_report):
         if rec.get("$report_type") != "ProvisioningReport":
             continue
         found = True
@@ -754,7 +769,7 @@ def extract_provenance_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     # rather than a text-mode `for line in fh` loop, so a single undecodable byte anywhere
     # in the file only drops that one line instead of raising UnicodeDecodeError and losing
     # every remaining record.
-    for rec in _iter_report_log_records(jsonl_path):
+    for rec in _iter_report_log_records(jsonl_path, needs=_no_test_report):
         if rec.get("$report_type") != "ProvenanceReport":
             continue
         framework = rec.get("framework")
@@ -1224,6 +1239,56 @@ def _loss_source(
     return ("record", run, pid, scope, target, attempt)
 
 
+#: Pid, number of calls, counters, worker, receipts and isolation.
+_EntryOfTest = tuple[int, int, dict[str, Any], str | None, frozenset[tuple[str, int]], str]
+
+#: An entry without receipts as the plugin writes it: the pid and the round.
+_PLAIN_ENTRY = re.compile(
+    rb'\["pkcs11_call_counters", \{"pid": (\d+), "worker_uuid": "[0-9a-f]{32}", '
+    rb'"isolation": "[\w-]*", "run_id": "([^"\\]+)", "total_calls": \d+, "by_module": \{'
+)
+_PLACE_OF_ENTRY = "place of entry"
+
+
+def _records_with_places_of_entries(jsonl_path: Path) -> Iterator[dict[str, Any]]:
+    """The records of a log. A test report with a plain entry only says where its line is."""
+    end = 0
+    place: tuple[int, int, str] | None = None
+
+    def count(line: bytes) -> None:
+        nonlocal end
+        end += len(line)
+
+    def needs(line: bytes) -> bool:
+        nonlocal place
+        place = None
+        if b'"pkcs11_call_counters"' not in line:
+            return False
+        entry = _PLAIN_ENTRY.search(line)
+        if entry is None or b'"receipts": ' in line:
+            return True
+        place = end - len(line), int(entry[1]), entry[2].decode()
+        return False
+
+    for record in _iter_report_log_records(jsonl_path, on_bytes=count, needs=needs):
+        if record is NOT_PARSED and place is not None:
+            yield {**record, _PLACE_OF_ENTRY: place}
+        else:
+            yield record
+
+
+def _entry_at(jsonl_path: Path, place: int) -> _EntryOfTest | None:
+    """The entry of the test whose report begins there."""
+    with jsonl_path.open("rb") as log:
+        log.seek(place)
+        record = parse_report_log_line(log.readline()) or {}
+    parsed = _parse_test_counters(_user_property(record, CALL_COUNTERS_PROPERTY))
+    if parsed is None:
+        return None
+    pid, total, block, _run, uuid, receipts, isolation = parsed
+    return pid, total, block, uuid, receipts, isolation
+
+
 @dataclass
 class _CountersGroup:
     """One (target, attempt) group's reconciliation state (built, then reconciled).
@@ -1231,6 +1296,8 @@ class _CountersGroup:
     Per-test entries are buffered during the stream pass because a session
     record (emitted at sessionfinish) sorts AFTER the test reports it
     supersedes; the fallback fold runs once the stream is fully read.
+    Of most entries only the pid and the place in the file are kept: nearly
+    all are superseded, and the entries of a large run need much memory.
     (Partials stage globally, not per group: a superseded partial must
     leave no vacuous group behind to poison completeness.)
     """
@@ -1242,9 +1309,7 @@ class _CountersGroup:
     fallback_used: bool = False
     has_partial: bool = False
     has_lost: bool = False
-    pending: list[tuple[int, int, dict[str, Any], str | None, frozenset[tuple[str, int]], str]] = (
-        field(default_factory=list)
-    )
+    pending: list[_EntryOfTest | tuple[int, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -1523,6 +1588,7 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     per-round. Keys and rows are sorted for determinism.
     """
     groups: dict[tuple[str, int, str | None, int | None], _CountersGroup] = {}
+    only_entries: set[tuple[str, int, str | None, int | None]] = set()
     pids: dict[tuple[str, int], _CountersPid] = {}
     merged: dict[str, Any] = {"total_calls": 0, "by_module": {}}
     merged_by_round: dict[str, dict[str, Any]] = {}
@@ -1597,7 +1663,7 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         else:
             current = (scope_id, None, None)
 
-    records = _iter_report_log_records(jsonl_path)
+    records = _records_with_places_of_entries(jsonl_path)
     pending: dict[str, Any] | None = next(records, None)
     nxt: dict[str, Any] | None = next(records, None)
     while pending is not None:
@@ -1735,6 +1801,12 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         if report_type != "TestReport":
             continue
         reported.add(current)
+        if _PLACE_OF_ENTRY in rec:
+            place, entry_pid, entry_run = rec[_PLACE_OF_ENTRY]
+            if (group_key := (entry_run, *current)) not in groups:
+                only_entries.add(group_key)
+            _group(group_key).pending.append((entry_pid, place))
+            continue
         # I1: the shared _user_property iterates the container blindly, so a
         # non-list container (e.g. user_properties: 1) would raise TypeError
         # and abort the whole extraction; validate locally and skip instead
@@ -1765,9 +1837,14 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     # wins, like sessions); pids with session evidence keep the session
     # stamp, and unstamped bare-pytest entries leave "unknown".
     for group_key, group in groups.items():
-        for pid, total, block, uuid, _entry_receipts, isolation in group.pending:
-            if pid in group.session_pids:
+        for entry_of_test in group.pending:
+            if entry_of_test[0] in group.session_pids:
                 continue
+            if len(entry_of_test) == 2:
+                if (read := _entry_at(jsonl_path, entry_of_test[1])) is None:
+                    continue
+                entry_of_test = read
+            pid, total, block, uuid, _entry_receipts, isolation = entry_of_test
             _fold(group_key[0], block)
             group.fallback_used = True
             pid_state = _pid_state((group_key[0], pid))
@@ -1778,6 +1855,11 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
             if uuid is not None and pid_state.worker_uuid is None:
                 pid_state.worker_uuid = uuid
             _fold_module_calls(pid_state.fallback_modules, block)
+
+    for group_key in only_entries:
+        # None of its entries was a valid one.
+        if not (groups[group_key].has_session or groups[group_key].fallback_used):
+            del groups[group_key]
 
     # Keyed staging: an authoritative session anywhere in the run supersedes
     # same-producer partials (both input orders); repeats of one partial
