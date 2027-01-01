@@ -66,7 +66,7 @@ def _write_starter(options: RunOptions, processes: Processes) -> None:
 
 def _run(options: RunOptions, starter: bool, request: Callable[..., CiRequest]) -> int:
     """Do the phases, write the decision whatever became of them, and return the exit code."""
-    from pkcs11_check.report.ci_bundle import (  # type: ignore[import-untyped, unused-ignore]
+    from pkcs11_check.report.ci_bundle import (
         finish,
     )
 

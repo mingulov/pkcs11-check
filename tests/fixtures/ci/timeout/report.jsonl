@@ -1,0 +1,27 @@
+{"$report_type": "IsolatedUnitReport", "target": "src/pkcs11_check/testcases/test_session_info.py", "attempt": 0}
+{"pytest_version": "9.2.0", "$report_type": "SessionStart"}
+{"$report_type": "IsolatedUnitReport", "target": "src/pkcs11_check/testcases/test_session_info.py", "attempt": 0}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_a_second_session_is_refused_only_with_a_limit", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_a_second_session_is_refused_only_with_a_limit", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_a_second_session_is_refused_only_with_a_limit", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_rw_session_is_rw", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_rw_session_is_rw", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_rw_session_is_rw", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_is_not_rw", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "ProcessCutOff", "module_loaded": true, "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_is_not_rw"}
+{"pytest_version": "9.2.0", "$report_type": "SessionStart"}
+{"$report_type": "IsolatedUnitReport", "target": "src/pkcs11_check/testcases/test_session_info.py", "attempt": 1}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_is_not_rw", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_is_not_rw", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_is_not_rw", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"exitstatus": 0, "$report_type": "SessionFinish"}
+{"pytest_version": "9.2.0", "$report_type": "SessionStart"}
+{"$report_type": "IsolatedUnitReport", "target": "src/pkcs11_check/testcases/test_session_info.py", "attempt": 2}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_session_has_token", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_session_has_token", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_session_has_token", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_cannot_generate_token_objects", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_cannot_generate_token_objects", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_cannot_generate_token_objects", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"exitstatus": 0, "$report_type": "SessionFinish"}
+{"$report_type": "ProvenanceReport", "run_ids": ["20270101T132308127376Z-p823006-f1756e82"]}

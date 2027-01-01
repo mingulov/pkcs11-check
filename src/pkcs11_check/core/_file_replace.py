@@ -67,7 +67,7 @@ def replace_when_free(source: Path | str, target: Path | str) -> None:
         time.sleep(0.05)
 
 
-def write_whole_text(path: Path, text: str) -> None:
+def write_whole_text(path: Path, text: str, *, newline: str | None = None) -> None:
     """``Path.write_text``, but a text that does not fit on the disk leaves the old file.
 
     A link, a file with a second name and a device are written directly: they must stay what
@@ -75,7 +75,7 @@ def write_whole_text(path: Path, text: str) -> None:
     temporary one.
     """
     try:
-        _write_whole_text(path, text)
+        _write_whole_text(path, text, newline)
     except OSError as exc:
         if exc.errno is not None:  # else the name would replace the text
             del exc.filename2
@@ -83,22 +83,22 @@ def write_whole_text(path: Path, text: str) -> None:
         raise
 
 
-def _write_whole_text(path: Path, text: str) -> None:
+def _write_whole_text(path: Path, text: str, newline: str | None) -> None:
     try:
         old = path.lstat()
     except FileNotFoundError:
         old = None
     if old is not None and (not stat.S_ISREG(old.st_mode) or old.st_nlink > 1):
-        path.write_text(text, encoding="utf-8", errors=UNENCODABLE)
+        path.write_text(text, encoding="utf-8", errors=UNENCODABLE, newline=newline)
         return
     temporary = path.with_name(f"{path.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}")
     try:
         temporary.touch(exist_ok=False)
     except PermissionError:  # the file can be writable in a folder that is not
-        path.write_text(text, encoding="utf-8", errors=UNENCODABLE)
+        path.write_text(text, encoding="utf-8", errors=UNENCODABLE, newline=newline)
         return
     try:
-        temporary.write_text(text, encoding="utf-8", errors=UNENCODABLE)
+        temporary.write_text(text, encoding="utf-8", errors=UNENCODABLE, newline=newline)
         if old is not None:
             temporary.chmod(stat.S_IMODE(old.st_mode))
         replace_when_free(temporary, path)

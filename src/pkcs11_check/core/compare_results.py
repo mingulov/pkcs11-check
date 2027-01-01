@@ -130,7 +130,7 @@ def read_results(path: Path) -> Mapping[str, Any]:
         raise ValueError(f"invalid results JSON: {path}: nested too deeply") from exc
     except (OSError, UnicodeDecodeError) as exc:
         raise ValueError(f"cannot read {path}: {exc}") from exc
-    if (problem := _shape_problem(data)) is not None:
+    if (problem := shape_problem(data)) is not None:
         raise ValueError(f"{path} is not a results.json of pkcs11-check test: {problem}")
     assert isinstance(data, dict)
     return data
@@ -158,7 +158,7 @@ def check_contract(sides: Iterable[tuple[Path, Mapping[str, Any]]]) -> None:
         )
 
 
-def _shape_problem(data: object) -> str | None:
+def shape_problem(data: object) -> str | None:
     """What a loaded file lacks to be compared, or None."""
     if not isinstance(data, dict):
         return "it is not a JSON object"
@@ -885,6 +885,25 @@ def follow_moved_files(
         raw=raw,
     )
     return comparison, base_view, curr_view
+
+
+def compare_loaded(
+    baseline: tuple[Path, Mapping[str, Any]], current: tuple[Path, Mapping[str, Any]]
+) -> tuple[ResultsComparison, dict[str, str], dict[str, str]]:
+    """Everything that got worse or better between two results files, and their targets.
+
+    The report log beside each path has the names of the tests that passed.
+    """
+    (base_path, base), (curr_path, curr) = baseline, current
+    base_map, base_summary = project_results(base)
+    curr_map, curr_summary = project_results(curr)
+    return follow_moved_files(
+        compare_results(
+            base_map, base_summary, curr_map, curr_summary, files_with_only_skips(base)
+        ),
+        (base_path, base, base_map, base_summary),
+        (curr_path, curr, curr_map, curr_summary),
+    )
 
 
 #: Longer lists of tests are cut in the text without ``--verbose``.

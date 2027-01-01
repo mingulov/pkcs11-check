@@ -1,0 +1,111 @@
+{
+ "tool": "pkcs11-check",
+ "kind": "test-run",
+ "contract_version": "1",
+ "summary": {
+  "passed": 4,
+  "failed": 0,
+  "skipped": 0,
+  "xfailed": 0,
+  "xpassed": 0,
+  "error": 0,
+  "crashed": 0,
+  "timeout": 1,
+  "crash_limited": 0,
+  "total": 5,
+  "child_crash": 0,
+  "child_timeout": 0,
+  "incomplete": true
+ },
+ "units": [
+  {
+   "target": "src/pkcs11_check/testcases/test_session_info.py",
+   "status": "timeout",
+   "returncode": 124,
+   "duration_s": 5.276,
+   "counts": {
+    "passed": 4,
+    "timeout": 1
+   },
+   "tests": [
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_is_not_rw",
+     "outcome": "timeout",
+     "evidence_type": "provider",
+     "returncode": 0,
+     "completion_verified": true,
+     "isolation_outcome": "passed-in-isolation",
+     "longrepr": "File-level pytest run timed out while this test was active; the test passed in isolation. Original timeout detail: This call of the module had not returned: C_GetSessionInfo\n\n=== pkcs11-check: per-test timeout expired in src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_is_not_rw ===\nCurrent thread 0x0000729bec9286c0 (most recent call first):\n  File \"src/pkcs11_check/plugin.py\", line 445 in _explain_timeout\n  File \"src/pkcs11_check/plugin.py\", line 413 in _on_timeout_expired\n  File \"python/threading.py\", line 1345 in run\n  File \"python/threading.py\", line 1044 in _bootstrap_inner\n  File \"python/threading.py\", line 1015 in _bootstrap\n\nThread 0x0000729bed2296c0 (most recent call first):\n  File \"src/pkcs11_check/plugin.py\", line 465 in watch\n  File \"python/threading.py\", line 995 in run\n  File \"python/threading.py\", line"
+    }
+   ]
+  }
+ ],
+ "run_ids": [
+  "20270101T132308127376Z-p823006-f1756e82"
+ ],
+ "provenance": {
+  "framework": {
+   "version": "v0.5.1-4-g8fcf90130"
+  },
+  "platform": {
+   "system": "Linux",
+   "machine": "x86_64",
+   "os": {
+    "id": "ubuntu",
+    "version_id": "26.04"
+   }
+  },
+  "module": {
+   "file": {
+    "basename": "libhang.so",
+    "size_bytes": 15872,
+    "sha256": "1ee3ec91bd8c64fb20ddf4a2b94042188d4076b562a71ee3667e08fc2cae9789"
+   },
+   "manufacturer_id": "SoftHSM",
+   "library_description": "Implementation of PKCS11",
+   "library_version": "2.7",
+   "crypto_libraries": [
+    {
+     "file": "libcrypto.so.3",
+     "name": "OpenSSL",
+     "version": "3.5.5"
+    }
+   ],
+   "mechanism_info": {
+    "CKM_AES_CBC": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 393984
+    },
+    "CKM_ECDSA": {
+     "min_key_size": 112,
+     "max_key_size": 521,
+     "flags": 26224640
+    },
+    "CKM_ECDSA_SHA256": {
+     "min_key_size": 112,
+     "max_key_size": 521,
+     "flags": 26224640
+    },
+    "CKM_SHA256": {
+     "min_key_size": 0,
+     "max_key_size": 0,
+     "flags": 1024
+    }
+   }
+  },
+  "environment": {
+   "interface": "2.40",
+   "slots": 2,
+   "mechanisms": 113
+  }
+ },
+ "run": {
+  "started_at": "2027-01-01T13:23:08Z",
+  "finished_at": "2027-01-01T13:23:17Z",
+  "wall_seconds": 9.286,
+  "selection": {
+   "slot_index": 0
+  }
+ }
+}

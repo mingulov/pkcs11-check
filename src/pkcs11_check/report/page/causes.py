@@ -19,6 +19,8 @@ _MECHANISM = re.compile(r"\bCKM_[A-Z0-9_]+\b")
 _REFUSED = re.compile(r"Unexpected CK_RV (CKR_[A-Z0-9_]+|0x[0-9A-Fa-f]+)")
 # "AES_CTS:sign: advertised but not operational", "AES_CBC advertises CKF_WRAP".
 _FIRST_WORD = re.compile(r"[A-Z][A-Z0-9_]+(?=[: ])")
+# Mechanisms, flags, codes and curves.
+_NAMES = re.compile(r"\b[A-Z][A-Z0-9]*(?:[_-][A-Z0-9]+)+\b")
 # Words before the message that say nothing about the module.
 _ERROR_CLASS = re.compile(r"^(?:[\w.]*\.)?(?:\w*Error|Failed|Exception): (?=\S)")
 #: The severities, the worst one first. Another word is not one.
@@ -37,10 +39,15 @@ class Facts:
     death: Death | None = None
 
 
+#: What the tests of one cause have in common.
+Key = tuple[str, ...]
+
+
 @dataclass
 class Cause:
     """Tests that did not pass for the same reason."""
 
+    key: Key
     function: str | None
     answer: str | None
     reason: str
@@ -68,6 +75,11 @@ def finding_of(case: Case) -> dict[str, Any]:
     return next((one for one in case.findings if one.get("outcome") == wanted), {})
 
 
+def _name(*given: object) -> str | None:
+    """The first one that is a name. A damaged record can have anything there."""
+    return next((one for one in given if isinstance(one, str) and one), None)
+
+
 def facts_of(case: Case) -> Facts:
     """The call behind a test that did not pass.
 
@@ -86,11 +98,11 @@ def facts_of(case: Case) -> Facts:
             names[0] if names else None, None, kinds[0] if kinds else None, words or text, death
         )
     call = as_dict(finding.get("call"))
-    function = call.get("function") or finding.get("operation")
-    answer = call.get("answer") or finding.get("actual_ckr")
-    if answer is not None and not _CODE.fullmatch(str(answer)):
+    function = _name(call.get("function"), finding.get("operation"))
+    answer = _name(call.get("answer"), finding.get("actual_ckr"))
+    if answer is not None and not _CODE.fullmatch(answer):
         answer = None  # a length, a state or the wrong data
-    mechanism = call.get("mechanism") or finding.get("mechanism")
+    mechanism = _name(call.get("mechanism"), finding.get("mechanism"))
     if answer is None and (refused := _REFUSED.search(text)):
         answer = refused[1]
     if function is None and (named := _FUNCTION.search(text)):
@@ -101,7 +113,7 @@ def facts_of(case: Case) -> Facts:
         mechanism = names_in.pop()
     if mechanism is None and (first := _FIRST_WORD.match(text)):
         mechanism = first[0] if hasattr(types_std, f"CKM_{first[0]}") else None
-    if mechanism is not None and not str(mechanism).startswith(("CKM_", "0x")):
+    if mechanism is not None and not mechanism.startswith(("CKM_", "0x")):
         mechanism = f"CKM_{mechanism}"
     if text.startswith("assert "):  # "assert 2 == 0" alone says nothing, and is no common cause.
         text = f"{case.name.partition('[')[0].rpartition('::')[2]}: {text}"
@@ -116,6 +128,11 @@ def _pattern(facts: Facts) -> str:
     return text_pattern(text)
 
 
+def without_names(text: str) -> str:
+    """The reason of a skip as the same one for all mechanisms, flags and curves."""
+    return _NAMES.sub("…", text)
+
+
 def causes(cases: Iterable[Case], outcomes: Iterable[str] = BAD) -> list[Cause]:
     """The causes of the tests with one of ``outcomes``, the most serious one first.
 
@@ -123,7 +140,7 @@ def causes(cases: Iterable[Case], outcomes: Iterable[str] = BAD) -> list[Cause]:
     else is one for each text, because "accepted" or "wrong" alone does not say what is wrong.
     """
     wanted = frozenset(outcomes)
-    found: dict[tuple[object, ...], Cause] = {}
+    found: dict[Key, Cause] = {}
     for case in cases:
         if case.outcome not in wanted:
             continue
@@ -132,15 +149,16 @@ def causes(cases: Iterable[Case], outcomes: Iterable[str] = BAD) -> list[Cause]:
         refused = facts.answer not in (None, "CKR_OK") and facts.function is not None
         if case.outcome in ("crashed", "timeout"):
             place = symbol_of(facts.death.places) if facts.death else ""
-            key: tuple[object, ...] = (case.outcome, facts.function or _pattern(facts), place)
+            key: Key = (case.outcome, facts.function or _pattern(facts), place)
         elif refused:
-            key = (reason, facts.function, facts.answer)
+            key = (reason, str(facts.function), str(facts.answer))
         else:
-            key = (reason, facts.function, _pattern(facts))
+            key = (reason, facts.function or "", _pattern(facts))
         cause = found.get(key)
         if cause is None:
             severity = str(finding.get("severity"))
             cause = found[key] = Cause(
+                key,
                 facts.function,
                 facts.answer,
                 reason,

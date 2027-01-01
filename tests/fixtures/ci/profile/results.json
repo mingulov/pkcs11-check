@@ -1,0 +1,47 @@
+{
+ "tool": "pkcs11-check",
+ "kind": "test-run",
+ "contract_version": "1",
+ "run_ids": [
+  "20261231T221940800878Z-p2289072-7a3aaf14"
+ ],
+ "summary": {
+  "passed": 1,
+  "failed": 1,
+  "total": 2,
+  "incomplete": false
+ },
+ "units": [
+  {
+   "target": "src/pkcs11_check/testcases/characterization/probe_digest_families.py",
+   "status": "passed",
+   "counts": {
+    "passed": 1,
+    "failed": 0
+   },
+   "tests": []
+  },
+  {
+   "target": "src/pkcs11_check/testcases/characterization_disposable/probe_rsa.py",
+   "status": "failed",
+   "counts": {
+    "passed": 0,
+    "failed": 1
+   },
+   "tests": [
+    {
+     "nodeid": "testcases/characterization_disposable/probe_rsa.py::test_rsa_encryption[decrypt-oaep-sha1-label]",
+     "outcome": "failed",
+     "longrepr": "pkcs11_check.raw.rv.CkrAssertionError: C_Decrypt returned unexpected CKR_GENERAL_ERROR\n    cipher_once(s, obs, key, packed, data, _WIDTH, check)\n    record_output_rejection(\n    raise unexpected_retur"
+    }
+   ]
+  }
+ ],
+ "provenance": {
+  "framework": {
+   "version": "v0.5.1-dirty",
+   "dirty": true,
+   "source": "git-describe"
+  }
+ }
+}

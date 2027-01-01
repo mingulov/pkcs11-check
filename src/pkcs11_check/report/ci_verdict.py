@@ -1,0 +1,276 @@
+"""The result of a CI run, from what was found. The table of ``docs/ci.md`` is here; no file is."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from pkcs11_check.report.ci_request import FindingsPolicy
+from pkcs11_check.report.page.text import count, short
+
+Result = Literal["pass", "fail", "error"]
+Level = Literal["fail", "review", "show", "note"]
+EXIT_CODES: dict[Result, int] = {"pass": 0, "fail": 1, "error": 2}
+
+_POLICIES: tuple[FindingsPolicy, ...] = ("auto", "true", "false")
+#: What each thing means under ``auto``, ``true`` and ``false``, in the order of the page.
+#: ``show`` is in the heading and does not block; ``note`` is only in the text below it.
+_LEVELS: dict[str, tuple[Level, Level, Level]] = {
+    "incomplete": ("fail", "fail", "fail"),
+    "build-incomplete": ("fail", "fail", "fail"),
+    "build-failed": ("fail", "fail", "fail"),
+    "builds-not-compared": ("fail", "fail", "fail"),
+    "crash": ("fail", "fail", "fail"),
+    "regression": ("fail", "fail", "show"),
+    "mechanism-gone": ("fail", "fail", "show"),
+    "known-failure-changed": ("fail", "fail", "show"),
+    "list-not-applied": ("fail", "fail", "show"),
+    "not-listed": ("fail", "fail", "show"),
+    "baseline-required": ("fail", "fail", "fail"),
+    "new-failure": ("review", "fail", "show"),
+    "not-compared": ("review", "review", "review"),
+    "tests-gone": ("review", "review", "show"),
+    "nothing-tested": ("review", "review", "review"),
+    "old-failure": ("review", "fail", "show"),
+    # Each build has its own result under these choices, so here they do not block again.
+    "build-failures": ("review", "review", "show"),
+    "different": ("review", "review", "show"),
+    "measurement": ("note", "note", "note"),
+    "compared-partly": ("note", "note", "note"),
+    "since-not-compared": ("note", "note", "note"),
+    "other-conditions": ("note", "note", "note"),
+}
+_IN_HEADING = 3
+
+
+@dataclass(frozen=True)
+class Side:
+    """An older report: how the page calls it, and why it was not compared, if so."""
+
+    name: str
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """What was found in one run. Known failures of the user's list are in no number."""
+
+    #: Why there is no usable result at all.
+    error: str = ""
+    #: Each part of the run that has no result.
+    missing: tuple[str, ...] = ()
+    #: Tests that did run, with any result.
+    ran: int = 0
+    crashed: int = 0
+    timeout: int = 0
+    errors: int = 0
+    #: Helper processes that crashed or hung while a test watched them.
+    helpers: int = 0
+    #: Measurements of the profile that crashed or got no answer.
+    profile_crashes: int = 0
+    regressions: int = 0
+    gone: tuple[str, ...] = ()
+    new_failures: int = 0
+    #: Failures of the baseline too, or all failures if there is no comparison.
+    old_failures: int = 0
+    #: Tests of the baseline that the run does not have.
+    vanished: int = 0
+    #: Why something can be worse that the comparison does not show.
+    limits: tuple[str, ...] = ()
+    has_list: bool = False
+    list_problem: str = ""
+    changed: int = 0
+    #: Measurements of the profile that ended with an unexpected code.
+    measurements: int = 0
+    baseline: Side | None = None
+    since: Side | None = None
+
+    @property
+    def compared(self) -> bool:
+        return self.baseline is not None and not self.baseline.reason
+
+
+@dataclass(frozen=True)
+class BuildsEvidence:
+    """What was found about several builds side by side."""
+
+    #: How many builds there have to be, and how many of them have a complete report.
+    wanted: int = 0
+    complete: int = 0
+    #: Why nobody knows all builds, and what is missing in a build that is there.
+    gaps: tuple[str, ...] = ()
+    incomplete: tuple[str, ...] = ()
+    #: The builds that do not pass on their own.
+    failed: tuple[str, ...] = ()
+    #: The failed tests of all builds, and how many builds have one. ``accepted``: whether the
+    #: list of known failures has others.
+    failures: int = 0
+    failing: int = 0
+    accepted: bool = False
+    different: int = 0
+    measurements: int = 0
+    #: Why their tests were not compared, and whether somebody has named the builds.
+    not_compared: str = ""
+    must_compare: bool = False
+    conditions: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Point:
+    """One thing that the reader has to know, and whether it blocks."""
+
+    kind: str
+    level: Level
+    text: str
+
+
+@dataclass(frozen=True)
+class Verdict:
+    result: Result
+    headline: str
+    incomplete: bool
+    #: Whether it is green, and somebody should look at it.
+    review: bool = False
+    points: tuple[Point, ...] = ()
+
+
+def _found(given: Evidence, *, require_baseline: bool) -> Iterator[tuple[str, str]]:
+    """The kind and the words of each thing that was found."""
+    for text in given.missing:
+        yield "incomplete", text
+    for number, one, many in (
+        (given.crashed, "test crashed", "tests crashed"),
+        (given.timeout, "test without an answer", "tests without an answer"),
+        (given.errors, "error around a test", "errors around tests"),
+        (given.helpers, "crash in a helper process", "crashes in helper processes"),
+        (given.profile_crashes, "crash in the profile", "crashes in the profile"),
+    ):
+        if number:
+            yield "crash", count(number, one, many)
+    before = given.baseline.name if given.baseline else ""
+    if given.regressions:
+        yield "regression", f"{count(given.regressions, 'regression')} against {before}"
+    if given.gone:
+        names = ", ".join(short(name) for name in given.gone[:5])
+        more = f" and {len(given.gone) - 5} more" if len(given.gone) > 5 else ""
+        what = count(len(given.gone), "mechanism is", "mechanisms are")
+        yield "mechanism-gone", f"{what} gone: {names}{more}"
+    if given.changed:
+        what = count(given.changed, "known failure is", "known failures are")
+        yield "known-failure-changed", f"{what} not as listed"
+    if given.list_problem:
+        text = f"the list of known failures was not applied: {given.list_problem}"
+        yield "list-not-applied", text
+    if given.baseline is None:
+        if require_baseline:
+            yield "baseline-required", "NOT COMPARED: no baseline was given"
+    elif given.baseline.reason:
+        kind = "baseline-required" if require_baseline else "not-compared"
+        yield kind, f"NOT COMPARED with {before}: {given.baseline.reason}"
+    yield from _failures(given, before)
+    # A baseline that is required has to cover each test that it has.
+    if given.vanished:
+        what = count(given.vanished, "test")
+        kind = "baseline-required" if require_baseline else "tests-gone"
+        yield kind, f"{what} of {before} {'is' if given.vanished == 1 else 'are'} gone"
+    for text in given.limits:
+        yield ("baseline-required" if require_baseline else "compared-partly"), text
+    if not given.ran:
+        yield "nothing-tested", "nothing was tested, every test was skipped"
+    if given.measurements:
+        what = count(given.measurements, "measurement")
+        yield "measurement", f"{what} of the profile ended with an unexpected answer"
+    if given.since and given.since.reason:
+        text = f"NOT COMPARED with {given.since.name}: {given.since.reason}"
+        yield "since-not-compared", text
+
+
+def _failures(given: Evidence, before: str) -> Iterator[tuple[str, str]]:
+    """The failed tests. With a list, one that nobody knew blocks, also with a baseline."""
+    unknown = " not in the list of known failures" if given.has_list else ""
+    if given.new_failures:
+        kind = "not-listed" if given.has_list else "new-failure"
+        yield kind, count(given.new_failures, "new failure") + unknown
+    if given.old_failures:
+        text = count(given.old_failures, "failure")
+        if given.compared:
+            text += f", {'all ' if given.old_failures > 1 else ''}in {before} too"
+            yield "old-failure", text
+        else:
+            yield ("not-listed" if given.has_list else "old-failure"), text + unknown
+
+
+def _points(found: Iterable[tuple[str, str]], policy: FindingsPolicy) -> list[Point]:
+    """What each thing means under this ``--fail-on-findings``, the worst one first."""
+    column, order = _POLICIES.index(policy), list(_LEVELS)
+    points = [Point(kind, _LEVELS[kind][column], text) for kind, text in found]
+    return sorted(points, key=lambda one: order.index(one.kind))
+
+
+def _verdict(
+    points: list[Point], told: list[Point], *, incomplete: bool, about: Sequence[str] = ()
+) -> Verdict:
+    """``told`` are the points for the heading, and ``about`` the words in front of them."""
+    failed = any(one.level == "fail" for one in points)
+    review = bool(told) and not failed
+    labels = ["CI FAIL" if failed else "CI PASS", *(["REVIEW"] if review else [])]
+    labels += ["INCOMPLETE"] if incomplete else []
+    words = [one.text + (" (not blocking)" if one.level == "show" else "") for one in told]
+    more = [f"and {len(words) - _IN_HEADING} more"] if len(words) > _IN_HEADING else []
+    return Verdict(
+        "fail" if failed else "pass",
+        " · ".join([*labels, *about, *words[:_IN_HEADING], *more]),
+        incomplete=incomplete,
+        review=review,
+        points=tuple(points),
+    )
+
+
+def decide(given: Evidence, policy: FindingsPolicy, *, require_baseline: bool = False) -> Verdict:
+    """The result under this ``--fail-on-findings``, with what has to be said, the worst first."""
+    if given.error:
+        return Verdict("error", f"SETUP ERROR · {given.error}", incomplete=True)
+    points = _points(_found(given, require_baseline=require_baseline), policy)
+    told = [one for one in points if one.level != "note"]
+    about = []
+    if given.missing:
+        if any(one.kind != "incomplete" for one in told):  # The reasons are below the heading.
+            told = [one for one in told if one.kind != "incomplete"]
+    elif not told and given.baseline:
+        about.append(f"no regression against {given.baseline.name}")
+    return _verdict(points, told, incomplete=bool(given.missing), about=about)
+
+
+def decide_builds(given: BuildsEvidence, policy: FindingsPolicy) -> Verdict:
+    """The same for several builds. A difference between them never blocks."""
+    points = _points(_found_in_builds(given), policy)
+    # A build that is not complete is one that failed, and the heading has its name once.
+    told = [one for one in points if one.level != "note" and one.kind != "build-incomplete"]
+    incomplete = bool(given.gaps or given.incomplete)
+    about = [f"{given.complete} of {given.wanted} builds complete"]
+    if not incomplete and not given.failures and not given.failed:
+        about.append("only known failures" if given.accepted else "no test failures")
+    return _verdict(points, told, incomplete=incomplete, about=about)
+
+
+def _found_in_builds(given: BuildsEvidence) -> Iterator[tuple[str, str]]:
+    for text in given.gaps:
+        yield "incomplete", text
+    for text in given.incomplete:
+        yield "build-incomplete", text
+    if given.failed:
+        what = f"{count(len(given.failed), 'build')} failed"
+        yield "build-failed", f"{what}: {', '.join(given.failed)}"
+    if given.not_compared:
+        kind = "builds-not-compared" if given.must_compare else "not-compared"
+        yield kind, f"NOT COMPARED: {given.not_compared}"
+    if given.failures:
+        where = count(given.failing, "build")
+        yield "build-failures", f"{count(given.failures, 'failure')} in {where}"
+    if given.different:
+        yield "different", count(given.different, "different result")
+    if given.measurements:
+        yield "different", count(given.measurements, "different measurement")
+    for text in given.conditions:
+        yield "other-conditions", text

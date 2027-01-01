@@ -16,6 +16,7 @@ from typing import Any
 
 from pkcs11_check.classification import derive_verdict
 from pkcs11_check.core._secrets import FREE_TEXTS
+from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker,
@@ -386,6 +387,8 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
     epoch = 0
     launch = True
     by_the_runner = False
+    explained = 0
+    died: set[object] = set()
     previous: Any = None
     with report.open("rb") as stream:
         for line in stream:
@@ -403,6 +406,11 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
             kind = row.get("$report_type")
             if kind == "SessionStart" and previous == "IsolatedUnitReport" and launch:
                 sessions.process_is_over()  # the runner starts the next one only then
+            if kind == CUT_OFF_TYPE:  # The runner says which test ran when the process ended.
+                before = sessions.cut_off
+                sessions.process_is_over()
+                explained += sessions.cut_off - before
+                died.add(row.get("nodeid"))
             previous = kind
             by_the_runner |= kind == "IsolatedUnitReport"
             sessions.observe(row)
@@ -442,8 +450,10 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
     valid = (
         sessions.complete
         and _summary_allows(summary, needed)
-        # A process that crashed leaves an open session. The run must have counted each.
-        and sessions.cut_off <= summary.get("crashed", 0) + summary.get("timeout", 0)
+        # A process that crashed leaves an open session. The run must have counted each test
+        # that did it: one that crashes again on its own has two sessions.
+        and sessions.cut_off - explained + len(died)
+        <= summary.get("crashed", 0) + summary.get("timeout", 0)
     )
     cases = [
         {
