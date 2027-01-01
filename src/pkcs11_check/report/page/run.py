@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import sys
@@ -34,6 +35,7 @@ _OTHER_LOG = "report.jsonl is from another run and was not used"
 _NUMBER = re.compile(r"0x[0-9a-fA-F]{1,16}")
 #: Mechanisms by number, each with the flag of an operation that the module did with it.
 Used = frozenset[tuple[int, str]]
+_flag_of = functools.lru_cache(maxsize=256)(operation_of)
 
 
 class NoRunError(ValueError):
@@ -157,7 +159,7 @@ def _used(record: dict[str, Any]) -> Iterator[tuple[int, str]]:
     for module in as_dict(counters.get("by_module")).values():
         calls = as_dict(as_dict(as_dict(module).get("buckets")).get("test")).get("by_fn")
         for function, call in as_dict(calls).items():
-            flag = operation_of(function)
+            flag = _flag_of(function)
             for number, one in as_dict(as_dict(call).get("by_mechanism")).items():
                 worked = "0" in as_dict(as_dict(one).get("by_rv"))
                 if flag and worked and _NUMBER.fullmatch(number):
@@ -271,6 +273,11 @@ def _other_module(results: dict[str, Any], measured: Path) -> str:
         if (other := theirs.get(what, mine)) != mine:
             return f"the profile is of another module: {what} {other}, and {mine} in the tests"
     return ""
+
+
+def read_numbers(folder: Path) -> Run:
+    """Only the numbers of a run, at once: its log can take many seconds."""
+    return Run(folder, _results(folder / "results.json"), {}, None, [NO_LOG])
 
 
 def read_run(folder: Path) -> Run:

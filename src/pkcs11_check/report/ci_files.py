@@ -73,12 +73,12 @@ def write_files(
     outputs: Mapping[str, object],
     receipt: Mapping[str, Any],
 ) -> None:
-    """Write the four files. ``ci.json`` comes last: with it, all of them are there."""
+    """Write the four files. ``outputs.txt`` comes last: a CI job goes by it."""
     lines = (f"{key}={_output(value)}\n" for key, value in outputs.items())
     for name, text in (
         ("page.md", page),
         ("summary.md", summary),
-        ("outputs.txt", "".join(lines)),
         (CI_FILE, json.dumps(receipt, indent=2, allow_nan=False) + "\n"),
+        ("outputs.txt", "".join(lines)),
     ):
         write_whole_text(output / name, text, newline="\n")

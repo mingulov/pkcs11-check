@@ -28,6 +28,10 @@ _LEVELS: dict[Level, str] = {
     "note": "note",
 }
 _REPEAT = "Repeat a test with its command: put in the path of the module and set `P11TEST_PIN`."
+_NOTICE = (
+    "The run ended before its page was made. `pkcs11-check-report compare REPORT --output-dir NEW` "
+    "makes it from the files in this folder."
+)
 #: What to do about the first point of a kind.
 _NEXT = {
     "incomplete": "The run has to end first. `log.txt` has the output of each phase.",
@@ -54,6 +58,12 @@ def summary_text(seen: Seen, form: SummaryForm) -> str:
         return page
     lines = [*_heading(seen), *_reasons(seen), *_first(seen), *_next_step(seen)]
     return short(lines, _sections(seen, shown=_FIRST), _end(seen))
+
+
+def notice_text(seen: Seen) -> str:
+    """What stands in place of both until they are made."""
+    lines = [*_heading(seen), *point_lines(seen.verdict.points), "", _NOTICE]
+    return whole(lines, [], _end(seen))
 
 
 def fits(page: str) -> bool:

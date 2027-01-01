@@ -9,9 +9,9 @@ from typing import Any
 
 from pkcs11_check.provenance import known_run_ids
 from pkcs11_check.report.ci_compare import Older
-from pkcs11_check.report.ci_evidence import Seen, look, unreadable
+from pkcs11_check.report.ci_evidence import Seen, glance, look, unreadable
 from pkcs11_check.report.ci_files import SCHEMA, write_files
-from pkcs11_check.report.ci_page import page_text, summary_text
+from pkcs11_check.report.ci_page import notice_text, page_text, summary_text
 from pkcs11_check.report.ci_request import CiRequest
 from pkcs11_check.report.ci_verdict import EXIT_CODES, Result, Verdict
 from pkcs11_check.report.page.changes import around_of
@@ -32,6 +32,20 @@ class Decision:
     exit_code: int
 
 
+def provisional(output: Path, request: CiRequest) -> None:
+    """A decision that is true until :func:`finish` writes its own: a run can be killed before.
+
+    GitHub gives a cancelled run 10 seconds, and the whole report of a large one can take longer.
+    """
+    try:
+        seen = glance(output, request)
+        page = notice_text(seen)
+    except Exception as exc:  # noqa: BLE001  # It must never stop the run itself.
+        seen = unreadable(exc, request)
+        page = notice_text(seen)
+    _write(output, seen, page, page, finished=False)
+
+
 def finish(output: Path, request: CiRequest) -> Decision:
     """Decide about the run in ``output``, and write its report beside it."""
     return publish(output, output, request)
@@ -40,12 +54,18 @@ def finish(output: Path, request: CiRequest) -> Decision:
 def publish(folder: Path, output: Path, request: CiRequest) -> Decision:
     """The same for a saved run in ``folder``. Damaged files are a result, not an exception."""
     try:
-        return _write(output, look(folder, request), request)
+        return _report(output, look(folder, request), request)
     except Exception as exc:  # noqa: BLE001  # A run without any decision would be worse.
-        return _write(output, unreadable(exc, request), request)
+        return _report(output, unreadable(exc, request), request)
 
 
-def _write(output: Path, seen: Seen, request: CiRequest) -> Decision:
+def _report(output: Path, seen: Seen, request: CiRequest) -> Decision:
+    return _write(output, seen, page_text(seen), summary_text(seen, request.summary))
+
+
+def _write(output: Path, seen: Seen, page: str, summary: str, *, finished: bool = True) -> Decision:
+    # Before the tests are done, nobody knows the ID of the run.
+    ids = known_run_ids(seen.run.results.get("run_ids")) if seen.run else []
     verdict = seen.verdict
     baseline, since = _older(seen.baseline), _older(seen.since)
     usable = seen.run is not None and not verdict.incomplete
@@ -54,8 +74,9 @@ def _write(output: Path, seen: Seen, request: CiRequest) -> Decision:
         output,
         verdict,
         {key: seen.run.number(key) for key in COUNTS} if seen.run else {},
-        page=page_text(seen),
-        summary=summary_text(seen, request.summary),
+        page=page,
+        summary=summary,
+        finished=finished,
         receipt={
             "regressions": regressions,
             "phases": [asdict(one) for one in seen.phases],
@@ -65,7 +86,7 @@ def _write(output: Path, seen: Seen, request: CiRequest) -> Decision:
             "findings": [finding_record(one) for one in seen.problems],
             "known_failures": [dict(one) for one in seen.known],
             "usable_as_baseline": usable,
-            "run_ids": known_run_ids(seen.run.results.get("run_ids")) if seen.run else [],
+            "run_ids": ids if seen.run or finished else None,
         },
         outputs={
             "regressions": regressions,
@@ -85,6 +106,7 @@ def write_report(
     summary: str,
     receipt: Mapping[str, Any],
     outputs: Mapping[str, object],
+    finished: bool = True,
 ) -> Decision:
     """Write the files. What each decision has comes first, then ``receipt`` and ``outputs``."""
     code = EXIT_CODES[verdict.result]
@@ -93,6 +115,7 @@ def write_report(
         "result": verdict.result,
         "exit_code": code,
         "incomplete": verdict.incomplete,
+        "finished": finished,
         "review": verdict.review,
         "headline": verdict.headline,
         "points": [asdict(one) for one in verdict.points],
@@ -101,6 +124,7 @@ def write_report(
     lines = {
         "result": verdict.result,
         "incomplete": verdict.incomplete,
+        "finished": finished,
         **{key: counts.get(key) for key in COUNTS},
         **outputs,
         "headline": verdict.headline,

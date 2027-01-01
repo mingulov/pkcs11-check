@@ -30,6 +30,7 @@ from pkcs11_check.report.page.run import BAD, NO_LOG, Run, as_dict, as_list, rea
 _FILE_VERSION = re.compile(r"(?<=\.so)(?:\.\d+)+$|(?:\.\d+)+(?=\.dylib$)")
 #: The name that a build has if nobody gave it one. It says nothing about the build.
 NO_NAME = "default"
+_NAMELESS = "the older report"
 _SHORTEST_SHA = 7
 #: Conditions that each report has.
 _KNOWN = ("module file", "pkcs11-check")
@@ -135,15 +136,20 @@ def gaps_of(report: Report, phases: Sequence[Phase], *, profile: bool = False) -
     return found
 
 
+def not_compared(wanted: Reference, why: str) -> Older:
+    asked = wanted.sha or ""
+    return Older(_called(wanted.name or _NAMELESS, asked), asked, reason=why)
+
+
 def compare(now: Report, wanted: Reference, *, only_shown: bool = False) -> Older:
     """Compare with the older report. ``only_shown``: it decides nothing, so more is allowed."""
-    name, asked = wanted.name or "the older report", wanted.sha or ""
     if wanted.folder is None:
-        return Older(_called(name, asked), asked, reason=wanted.missing or "there is no report")
+        return not_compared(wanted, wanted.missing or "there is no report")
     try:
         old = open_report(wanted.folder)
     except ValueError as exc:
-        return Older(_called(name, asked), asked, reason=str(exc))
+        return not_compared(wanted, str(exc))
+    name, asked = wanted.name or _NAMELESS, wanted.sha or ""
     sha = str(old.facts.get("sha") or "")
     name = _called(name, asked or sha)
     given, earlier = conditions(now), conditions(old)

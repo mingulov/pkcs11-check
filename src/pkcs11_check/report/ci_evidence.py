@@ -16,6 +16,7 @@ from pkcs11_check.report.ci_compare import (
     Report,
     compare,
     gaps_of,
+    not_compared,
     open_report,
     saved_phases,
     unfinished,
@@ -24,7 +25,13 @@ from pkcs11_check.report.ci_files import saved_notes
 from pkcs11_check.report.ci_request import CiRequest, Phase
 from pkcs11_check.report.ci_verdict import Evidence, Side, Verdict, decide
 from pkcs11_check.report.page.problems import RAN, Problem, problems_of
-from pkcs11_check.report.page.run import NO_LOG, Run, as_dict, with_skipped_files
+from pkcs11_check.report.page.run import (
+    NO_LOG,
+    Run,
+    as_dict,
+    read_numbers,
+    with_skipped_files,
+)
 from pkcs11_check.report.page.text import one_line, without_folders
 
 _OUTCOMES = ("passed", "failed", "xfailed", "xpassed", "error", "crashed", "timeout")
@@ -72,6 +79,42 @@ def look(folder: Path, request: CiRequest) -> Seen:
     return _judge(replace(report, facts=facts), phases, request, known, unusable)
 
 
+def glance(folder: Path, request: CiRequest) -> Seen:
+    """The same in an instant, for a run that is not at its end or may not get the time for it."""
+    phases = request.phases or ()
+    if not unfinished(phases):
+        phases += (Phase("report", "interrupted", message="it was not finished"),)
+    try:
+        run = read_numbers(folder)
+    except ValueError:
+        run = None
+    baseline, since = (
+        not_compared(one, one.missing or "the run ended before") if one else None
+        for one in (request.baseline, request.since)
+    )
+    crashed, timeout, errors = (
+        run.number(key) if run else 0 for key in ("crashed", "timeout", "error")
+    )
+    evidence = Evidence(
+        missing=tuple(unfinished(phases)),
+        ran=1,  # Or nobody knows it yet.
+        crashed=crashed,
+        timeout=timeout,
+        errors=errors,
+        baseline=Side(baseline.name, baseline.reason) if baseline else None,
+        since=Side(since.name, since.reason) if since else None,
+    )
+    return Seen(
+        {"variant_id": request.variant_id, **request.facts},
+        phases,
+        decide(evidence, request.fail_on_findings, require_baseline=request.require_baseline),
+        run,
+        evidence,
+        baseline=baseline,
+        since=since,
+    )
+
+
 def unreadable(exc: Exception, request: CiRequest) -> Seen:
     """A run whose files are damaged in a way that nobody has foreseen."""
     why = f"the report cannot be made ({type(exc).__name__}: {without_folders(exc)})"
@@ -112,9 +155,11 @@ def _review(run: Run | None, path: Path | None) -> tuple[list[dict[str, Any]], s
 
 
 def _own_result(notes: Mapping[str, Any]) -> str:
-    """The heading that a saved report got, if it did not pass."""
+    """The heading that a saved report got, if it had a whole decision and did not pass."""
     result = notes.get("result")
-    return one_line(notes.get("headline") or result) if result in ("fail", "error") else ""
+    if result not in ("fail", "error") or notes.get("finished") is False:
+        return ""
+    return one_line(notes.get("headline") or result)
 
 
 def _judge(
