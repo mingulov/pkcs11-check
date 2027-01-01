@@ -404,6 +404,31 @@ def test_an_accepted_failure_is_no_regression(tmp_path: Path) -> None:
     assert made.ci["findings"] == [] and "- expected (1): `test_example.py" in made.page
 
 
+@pytest.mark.parametrize("with_baseline", [False, True])
+@pytest.mark.parametrize(
+    ("policy", "result"), [("auto", "fail"), ("true", "fail"), ("false", "pass")]
+)
+def test_a_listed_failure_that_nobody_can_check_is_not_lost(
+    tmp_path: Path, policy: Any, result: str, with_baseline: bool
+) -> None:
+    """Its rows in the log are ambiguous, so the list cannot say that it is the accepted one."""
+    listed = tmp_path / "known.toml"
+    text = _LIST.format(answer="CKR_GENERAL_ERROR").replace("test_call", "test_example")
+    nodeid = text.partition('nodeid = "')[2].partition('"')[0]
+    listed.write_text(text.replace(nodeid, "testcases/test_example.py::test_a"), encoding="utf-8")
+    run = _run(tmp_path / "run", a=WRONG, b=OK)
+    _with_sessions(run)
+    log = run / "report.jsonl"
+    rows = log.read_text(encoding="utf-8").splitlines(keepends=True)
+    call = next(row for row in rows if "test_a" in row and '"failed"' in row)
+    log.write_text("".join([*rows[:-1], call, rows[-1]]), encoding="utf-8")
+    old = Reference(_run(tmp_path / "old", a=WRONG, b=OK), "main") if with_baseline else None
+    made = _saved(tmp_path, run, baseline=old, known_failures=listed, fail_on_findings=policy)
+    assert made.ci["known_failures"][0]["decision"] == "ambiguous"
+    assert made.decision.result == result
+    assert "1 known failure is not as listed" in made.decision.headline
+
+
 def test_a_damaged_list_is_an_error(tmp_path: Path) -> None:
     listed = tmp_path / "known.toml"
     listed.write_text("version = 7\n", encoding="utf-8")

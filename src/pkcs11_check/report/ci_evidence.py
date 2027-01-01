@@ -147,7 +147,10 @@ def _judge(
     }
     failed = [case.name for case in run.cases.values() if case.outcome == "failed"]
     nameless = max(0, run.number("failed") - len(failed))
-    other = [name for name in failed if counts(name) and name not in {*regressions, *decided}]
+    # A listed test that failed and was not accepted, also if nobody can say how it failed.
+    changed = {name for name in failed if name in decided and name not in accepted}
+    changed |= {name for name, decision in decided.items() if decision == "changed"}
+    other = [name for name in failed if counts(name) and name not in {*regressions, *changed}]
     new = [name for name in other if worse and worse.earlier.get(name) in ("", "skipped")]
     helpers = child_subprocess_findings(run.results["units"])
     ending = run.ending if profile else None
@@ -167,7 +170,7 @@ def _judge(
         limits=baseline.limits if baseline and compared else (),
         has_list=request.known_failures is not None and not unusable,
         list_problem=unusable,
-        changed=sum(decision == "changed" for decision in decided.values()),
+        changed=len(changed),
         measurements=ending.failed if ending else 0,
         baseline=Side(baseline.name, baseline.reason) if baseline else None,
         since=Side(since.name, since.reason) if since else None,
