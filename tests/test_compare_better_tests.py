@@ -34,8 +34,27 @@ def test_a_failure_that_becomes_xfailed_or_skipped_is_no_pass(tmp_path: Path) ->
     _, report, text = _compare(base, curr)
     changes = [(c["target"][-6:], c["current"]) for c in report["no_longer_failing"]]
     assert changes == [("test_a", "xfailed"), ("test_b", "skipped")]
-    assert f"  {_NAME}: failed -> xfailed\n" in text
+    assert (
+        f"FAILED BEFORE, XFAILED NOW: STILL A DEVIATION (1):\n  {_NAME}: failed -> xfailed\n"
+        in text
+    )
+    other = "test_digest.py::test_b: failed -> skipped"
+    assert f"FAILED OR XFAILED BEFORE, NOT TESTED NOW (1):\n  {other}\n" in text
+    assert "NO LONGER FAILING" not in text
     assert "newly_xfailed" not in report  # It is in the other list already.
+
+
+@pytest.mark.parametrize(
+    ("now", "fixed"), [("passed", True), ("xfailed", False), ("skipped", False)]
+)
+def test_a_file_is_fixed_only_if_its_failed_tests_pass(
+    tmp_path: Path, now: str, fixed: bool
+) -> None:
+    base = _run(tmp_path / "a", {_FILE: {**_ALL_PASS, "test_a": "failed"}})
+    _, _, text = _compare(base, _run(tmp_path / "b", {_FILE: {**_ALL_PASS, "test_a": now}}))
+    assert ("FIXED: test_digest.py" in text) is fixed
+    told = "test_digest.py: no failed test now, but 1 of them did not pass"
+    assert (told in text) is not fixed
 
 
 @pytest.mark.parametrize("before", ["skipped", None])

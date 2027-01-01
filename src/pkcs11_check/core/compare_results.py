@@ -912,6 +912,37 @@ def compare_loaded(
 SHOWN_CASES = 50
 
 
+def _not_passed_yet(cases: CaseChanges, file: str) -> int:
+    """How many tests of ``file`` failed before and are xfailed or skipped now."""
+    changes = (one for one in cases.no_longer_failing if one.name.partition("::")[0] == file)
+    return sum(one.number for one in changes if one.before != "xfailed" and one.after != "passed")
+
+
+def _tell_what_fails_no_more(
+    cmp: ResultsComparison,
+    p: Callable[[str], None],
+    list_cases: Callable[[tuple[CaseChange, ...]], None],
+) -> None:
+    if cmp.new_passes:
+        p(f"\nNEW PASSES ({len(cmp.new_passes)}):")
+        for t in cmp.new_passes:
+            base_s, curr_s = cmp.transitions.get(t, ("?", "?"))
+            if rest := _not_passed_yet(cmp.cases, t):
+                p(f"  {t}: no failed test now, but {rest} of them did not pass")
+            else:
+                p(f"  FIXED: {t}: {base_s} -> {curr_s}")
+
+    changed = cmp.cases.no_longer_failing
+    for now, title in (
+        ("xfailed", "FAILED BEFORE, XFAILED NOW: STILL A DEVIATION"),
+        ("skipped", "FAILED OR XFAILED BEFORE, NOT TESTED NOW"),
+        ("passed", "NO LONGER FAILING OR XFAILED"),
+    ):
+        if these := tuple(change for change in changed if change.after == now):
+            p(f"\n{title} ({total(these)}):")
+            list_cases(these)
+
+
 def render_text(
     cmp: ResultsComparison,
     *,
@@ -1066,15 +1097,7 @@ def render_text(
             f"({curr_child - base_child:+d})"
         )
 
-    if cmp.new_passes:
-        p(f"\nNEW PASSES ({len(cmp.new_passes)}):")
-        for t in cmp.new_passes:
-            base_s, curr_s = cmp.transitions.get(t, ("?", "?"))
-            p(f"  FIXED: {t}: {base_s} -> {curr_s}")
-
-    if better := cmp.cases.no_longer_failing:
-        p(f"\nNO LONGER FAILING OR XFAILED ({total(better)}):")
-        list_cases(better)
+    _tell_what_fails_no_more(cmp, p, list_cases)
 
     if first := cmp.cases.newly_xfailed:
         p(f"\nXFAILED NOW, SKIPPED OR ABSENT BEFORE ({total(first)}):")

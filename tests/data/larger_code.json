@@ -63,7 +63,7 @@
  "src/pkcs11_check/core/call_counters.py": 2233,
  "src/pkcs11_check/core/characterization/native_profile.py::profile_report": 393,
  "src/pkcs11_check/core/collection.py": 1978,
- "src/pkcs11_check/core/compare_results.py::render_text": 248,
+ "src/pkcs11_check/core/compare_results.py::render_text": 240,
  "src/pkcs11_check/core/corpus_witness.py::missing_corpus_witnesses": 206,
  "src/pkcs11_check/core/doctor_probe.py::run_login_probe_subprocess": 152,
  "src/pkcs11_check/core/evidence/compare.py::compare_lanes": 156,
