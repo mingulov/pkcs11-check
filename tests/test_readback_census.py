@@ -177,35 +177,36 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Key pairs in the negative tests, DSA and DH pairs of known domains, announced key sizes, messages
 # with a wrong parameter, and older parameters for a wrap add their own sites. No unsafe state.
 # The texts for people say deviation.
+# The newer functions of v3.2 in the tables of misused keys, with their handles and buffers.
 _PINNED = CensusDigest(
-    total=3564,
-    candidate_total=2890,
+    total=3582,
+    candidate_total=2909,
     file_total=452,
     statuses=(
         ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 674),
+        ("non_readback", 673),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1619),
+        ("unresolved", 1638),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 6943),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2663),
+        ("non_readback", 2660),
         ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5804),
+        ("unresolved", 5829),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="f3aea2fbf3c226d8cc0c26b3b35fedd276f7ac2bb1384205e61d266fce77e426",
-    candidate_digest="ac6ee0cb08b40a56c62c8adcdd31cffe0f7da6975dc1fc073aab158f06a43680",
+    digest="9d33147a24d35207a6fe58b357b0f9e9d06ad5079630332f9db5e32e4f657c6b",
+    candidate_digest="477c8be4ec2b22b53d97698ecf82e202f731b29b7557f8820dc9c2e84d768f5d",
     direct_emitter_census=(
         ("assert_correct", 401),
         ("classify", 623),
-        ("fail_as", 808),
+        ("fail_as", 809),
         ("record_as", 583),
-        ("xfail_as", 549),
+        ("xfail_as", 550),
     ),
 )
 

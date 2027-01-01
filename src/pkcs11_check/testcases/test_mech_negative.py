@@ -2127,11 +2127,7 @@ class TestMissingPermission:
                 unwrap_exc = caught
             if unwrap_exc is None:
                 classify_policy_enforcement(claimed=True, violated=True, label=label)
-            reject_or_classify(
-                unwrap_exc,
-                not_permitted_rvs("C_UnwrapKey"),
-                label=label,
-            )
+            reject_or_classify(unwrap_exc, not_permitted_rvs("C_UnwrapKey"), label=label)
         finally:
             if unwrapped_key != 0:
                 destroy_quietly(rs.raw, rs.sh, unwrapped_key)

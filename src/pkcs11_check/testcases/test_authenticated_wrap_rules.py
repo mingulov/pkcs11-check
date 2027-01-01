@@ -12,9 +12,8 @@ CKA_UNWRAP does not do it. An ordinary key is wrapped first, so that a refusal s
 from __future__ import annotations
 
 import ctypes
-import itertools
 from collections.abc import Mapping
-from typing import Any, NamedTuple
+from typing import Any
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -24,55 +23,64 @@ from pkcs11_check.classification import Classification, fail_as, raise_strongest
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import PackedMechanism
-from pkcs11_check.raw.pack_mechanisms import (
-    mech_ccm_message_generated_nonce,
-    mech_gcm_message_generated_iv,
-)
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
+    output_bytes,
     read_attributes,
-    unwrap_key_authenticated,
-    wrap_key_authenticated,
+    to_ubyte_buf,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
-    CKA_CLASS,
+    CK_ULONG,
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_ID,
-    CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_UNWRAP,
+    CKA_VALUE_LEN,
     CKA_WRAP,
     CKA_WRAP_WITH_TRUSTED,
-    CKF_UNWRAP,
     CKF_WRAP,
-    CKG,
     CKG_GENERATE,
     CKG_NO_GENERATE,
-    CKK_AES,
-    CKM_AES_GCM,
-    CKO_SECRET_KEY,
     CKR_ACTION_PROHIBITED,
-    CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_UNEXTRACTABLE,
     CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+    CKR_WRAPPED_KEY_INVALID,
+    CKR_WRAPPED_KEY_LEN_RANGE,
+    CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently, fail_if_other
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._authenticated_wrap import (
+    FLAGS,
+    OTHER_PARAMETERS,
+    UNWRAP,
+    WRAP,
+    Sealed,
+    message_params,
+    new_iv,
+    unwrap,
+    wrap,
+    wrap_with_any_iv,
+)
 from pkcs11_check.testcases._error_tuples import not_permitted_rvs
 from pkcs11_check.testcases._generated_iv import (
     CCM,
     GCM,
-    IV_LEN,
     PATTERN,
     TAG_LEN,
     UNWRAP_INTEGRITY_RVS,
@@ -85,6 +93,7 @@ from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._wrap_keys import KeyStore, WrapKeys, value_or_cipher
 from pkcs11_check.testcases._wrong_refusal import fail_if_it_happened, made_with_label
 from pkcs11_check.testcases.conftest import (
+    classify_negative_rv,
     classify_refusal,
     gen_aes_key_or_xfail,
     skip_unless_mechanism_flag,
@@ -92,20 +101,8 @@ from pkcs11_check.testcases.conftest import (
 
 pytestmark = [pytest.mark.v32, pytest.mark.keymgmt, pytest.mark.wrap, pytest.mark.key_is_a_means]
 
-_WRAP = "C_WrapKeyAuthenticated"
-_UNWRAP = "C_UnwrapKeyAuthenticated"
-_FLAGS = {_WRAP: CKF_WRAP, _UNWRAP: CKF_UNWRAP}
 _AAD = b"wrapped by one side, opened by the other"
 _FIXED_BITS = 32
-#: What a module answers if it does not take this IV, generator or number of fixed bits.
-_OTHER_PARAMETERS = (CKR_ARGUMENTS_BAD, CKR_MECHANISM_PARAM_INVALID)
-
-#: The wrapped bytes say neither the class nor the type of the key, so the caller names both.
-_AES_KEY: dict[int, Any] = {
-    CKA_CLASS: CKO_SECRET_KEY,
-    CKA_KEY_TYPE: CKK_AES,
-    CKA_TOKEN: False,
-}
 #: The usage flags differ from each other, so a module that sets all or none of them shows it.
 _ASKED: dict[int, Any] = {
     CKA_LABEL: "authenticated unwrap",
@@ -115,16 +112,6 @@ _ASKED: dict[int, Any] = {
     CKA_ENCRYPT: False,
     CKA_DECRYPT: True,
 }
-
-_iv_numbers = itertools.count(1)
-
-
-class _Sealed(NamedTuple):
-    """A wrapped key with what is needed to open it."""
-
-    iv: bytes
-    wrapped: bytes
-    tag: bytes
 
 
 @pytest.fixture(scope="module")
@@ -144,97 +131,18 @@ def _require_listed(rs: Any, case: AeadCase) -> None:
         pytest.skip(f"{case.name} is not offered for wrapping")
 
 
-def _new_iv() -> bytes:
-    """Never twice, because the wrapping key can be the same one."""
-    return next(_iv_numbers).to_bytes(IV_LEN, "big")
-
-
-def _params(
-    case: AeadCase, iv: bytes, *, tag: bytes = b"", generator: CKG = CKG_NO_GENERATE, fixed: int = 0
-) -> PackedMechanism:
-    """The message parameters with ``iv`` and ``tag`` in the buffers that the module may write."""
-    if case.mechanism == CKM_AES_GCM:
-        packed = mech_gcm_message_generated_iv(
-            case.mechanism,
-            iv_len=len(iv),
-            iv_fixed_bits=fixed,
-            iv_generator=generator,
-            tag_bits=TAG_LEN * 8,
-        )
-    else:
-        packed = mech_ccm_message_generated_nonce(
-            case.mechanism,
-            data_len=0,  # as section 6.13.5 asks for with these two functions
-            nonce_len=len(iv),
-            nonce_fixed_bits=fixed,
-            nonce_generator=generator,
-            mac_len=TAG_LEN,
-        )
-    for name, data in ((case.iv_buffer, iv), (case.tag_buffer, tag)):
-        storage, size = packed.buffer_storage(name)
-        ctypes.memmove(storage, data, min(size, len(data)))
-    return packed
-
-
-def _wrap(
-    rs: Any,
-    case: AeadCase,
-    wrapping: int,
-    key: int,
-    aad: bytes = b"",
-    *,
-    iv: bytes | None = None,
-    generator: CKG = CKG_NO_GENERATE,
-    fixed: int = 0,
-) -> _Sealed:
-    params = _params(case, iv or _new_iv(), generator=generator, fixed=fixed)
-    wrapped = wrap_key_authenticated(
-        rs.raw, rs.sh, wrapping, key, case.mechanism, aad=aad, mech_param=params
-    )
-    return _Sealed(
-        params.buffer_bytes(case.iv_buffer), wrapped, params.buffer_bytes(case.tag_buffer)
-    )
-
-
-def _wrap_with_any_iv(
-    rs: Any, case: AeadCase, wrapping: int, key: int, aad: bytes = b""
-) -> _Sealed:
-    """Wrap with an IV of the caller, or with a generated one if the module wants that."""
-    try:
-        return _wrap(rs, case, wrapping, key, aad)
-    except CkrAssertionError as exc:
-        if exc.rv not in _OTHER_PARAMETERS:
-            raise
-        return _wrap(rs, case, wrapping, key, aad, generator=CKG_GENERATE)
-
-
-def _unwrap(
-    rs: Any, case: AeadCase, wrapping: int, sealed: _Sealed, aad: bytes, attrs: Mapping[int, Any]
-) -> int:
-    return unwrap_key_authenticated(
-        rs.raw,
-        rs.sh,
-        wrapping,
-        sealed.wrapped,
-        case.mechanism,
-        attrs={**_AES_KEY, **attrs},
-        aad=aad,
-        mech_param=_params(case, sealed.iv, tag=sealed.tag),
-    )
-
-
 def _skip_if_not_offered(rs: Any, exc: CkrAssertionError, function: str, case: AeadCase) -> None:
     """After a refused valid request: skip if the module never said that it can do this."""
     if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
         pytest.skip(f"{function} is not supported by the module")
     if exc.rv == CKR_MECHANISM_INVALID:
-        skip_unless_mechanism_flag(rs, int(case.mechanism), int(_FLAGS[function]))
+        skip_unless_mechanism_flag(rs, int(case.mechanism), int(FLAGS[function]))
 
 
-def _ordinary_wrap(rs: Any, keys: WrapKeys, case: AeadCase) -> _Sealed:
+def _ordinary_wrap(rs: Any, keys: WrapKeys, case: AeadCase) -> Sealed:
     if case.name not in keys.sealed:
-        keys.sealed[case.name] = _wrap_with_any_iv(rs, case, keys.wrapping, keys.ordinary)
-    sealed: _Sealed = keys.sealed[case.name]
+        keys.sealed[case.name] = wrap_with_any_iv(rs, case, keys.wrapping, keys.ordinary)
+    sealed: Sealed = keys.sealed[case.name]
     return sealed
 
 
@@ -254,7 +162,7 @@ def _working_case(rs: Any, keys: WrapKeys) -> AeadCase:
             return case
     if refused is None:
         pytest.skip("neither AES-GCM nor AES-CCM is offered for wrapping")
-    _skip_if_not_offered(rs, refused[0], _WRAP, refused[1])
+    _skip_if_not_offered(rs, refused[0], WRAP, refused[1])
     raise refused[0]
 
 
@@ -265,10 +173,10 @@ def _host(case: AeadCase, value: bytes) -> AESGCM | AESCCM:
     return AESGCM(value) if case is GCM else AESCCM(value, tag_length=TAG_LEN)
 
 
-def _host_wrap(case: AeadCase, wrapping_value: bytes, value: bytes, aad: bytes) -> _Sealed:
-    iv = _new_iv()
+def _host_wrap(case: AeadCase, wrapping_value: bytes, value: bytes, aad: bytes) -> Sealed:
+    iv = new_iv()
     output = _host(case, wrapping_value).encrypt(iv, value, aad)
-    return _Sealed(iv, output[:-TAG_LEN], output[-TAG_LEN:])
+    return Sealed(iv, output[:-TAG_LEN], output[-TAG_LEN:])
 
 
 def _known_wrapping_value(keys: WrapKeys) -> bytes:
@@ -281,7 +189,7 @@ def _known_wrapping_value(keys: WrapKeys) -> bytes:
 
 
 def _what_is_wrong(
-    keys: WrapKeys, case: AeadCase, wrapping_value: bytes, sealed: _Sealed, aad: bytes
+    keys: WrapKeys, case: AeadCase, wrapping_value: bytes, sealed: Sealed, aad: bytes
 ) -> str | None:
     """Why the host does not get the ordinary key out of ``sealed``, or None if it does."""
     host, value = _host(case, wrapping_value), keys.ordinary_value
@@ -305,7 +213,7 @@ def _what_is_wrong(
     )
 
 
-def _fail_unless_host_opens(keys: WrapKeys, case: AeadCase, sealed: _Sealed, aad: bytes) -> None:
+def _fail_unless_host_opens(keys: WrapKeys, case: AeadCase, sealed: Sealed, aad: bytes) -> None:
     value = _known_wrapping_value(keys)
     wrong = _what_is_wrong(keys, case, value, sealed, aad)
     if wrong is None:
@@ -314,11 +222,11 @@ def _fail_unless_host_opens(keys: WrapKeys, case: AeadCase, sealed: _Sealed, aad
         "wrong_result",
         kind="crypto",
         label=f"{case.name}: another implementation opens the wrapped key",
-        operation=_WRAP,
+        operation=WRAP,
         mechanism=case.name,
         expected=f"{case.name} of the key",
         actual=wrong,
-        summary=f"another implementation cannot open the key that {_WRAP} wrapped with "
+        summary=f"another implementation cannot open the key that {WRAP} wrapped with "
         f"{case.name}: {wrong}",
         detail={"iv": sealed.iv.hex(), "tag": sealed.tag.hex(), "aad": aad.hex()},
     )
@@ -332,7 +240,7 @@ _CASES = [
 
 
 class TestWithAnotherImplementation:
-    @pytest.mark.needs_function(_WRAP)
+    @pytest.mark.needs_function(WRAP)
     @pytest.mark.parametrize(("case", "aad"), _CASES)
     def test_host_opens_the_wrapped_key(
         self, p11_module_session: Any, wrap_keys: KeyStore, case: AeadCase, aad: bytes
@@ -342,13 +250,13 @@ class TestWithAnotherImplementation:
         keys = wrap_keys.keys(rs)
         _known_wrapping_value(keys)
         try:
-            sealed = _wrap_with_any_iv(rs, case, keys.wrapping, keys.ordinary, aad)
+            sealed = wrap_with_any_iv(rs, case, keys.wrapping, keys.ordinary, aad)
         except CkrAssertionError as exc:
-            _skip_if_not_offered(rs, exc, _WRAP, case)
+            _skip_if_not_offered(rs, exc, WRAP, case)
             raise
         _fail_unless_host_opens(keys, case, sealed, aad)
 
-    @pytest.mark.needs_function(_UNWRAP)
+    @pytest.mark.needs_function(UNWRAP)
     @pytest.mark.parametrize(("case", "aad"), _CASES)
     def test_module_opens_a_key_wrapped_by_the_host(
         self, p11_module_session: Any, wrap_keys: KeyStore, case: AeadCase, aad: bytes
@@ -360,12 +268,12 @@ class TestWithAnotherImplementation:
         readable: dict[int, Any] = {CKA_ENCRYPT: True, CKA_EXTRACTABLE: True, CKA_SENSITIVE: False}
         try:
             key, _ = negotiate_request(
-                lambda attrs: _unwrap(rs, case, keys.wrapping, sealed, aad, attrs),
+                lambda attrs: unwrap(rs, case, keys.wrapping, sealed, aad, attrs),
                 [readable, {CKA_ENCRYPT: True}],
                 label=f"{case.name} unwrap",
             )
         except CkrAssertionError as exc:
-            _skip_if_not_offered(rs, exc, _UNWRAP, case)
+            _skip_if_not_offered(rs, exc, UNWRAP, case)
             fail_if_called_invalid(
                 exc,
                 label=f"{case.name}: key wrapped by another implementation",
@@ -379,7 +287,7 @@ class TestWithAnotherImplementation:
             destroy_quietly(rs.raw, rs.sh, key)
         if compared is None:
             note(
-                f"{_UNWRAP} opened a key of another implementation, but the module gives neither "
+                f"{UNWRAP} opened a key of another implementation, but the module gives neither "
                 "its value nor a block encrypted with it, so the value was not compared",
                 ComplianceLevel.STANDARD,
             )
@@ -388,15 +296,15 @@ class TestWithAnotherImplementation:
                 "wrong_result",
                 kind="crypto",
                 label=f"{case.name}: key wrapped by another implementation",
-                operation=_UNWRAP,
+                operation=UNWRAP,
                 mechanism=case.name,
                 expected=compared[1],
                 actual=compared[0],
-                summary=f"{_UNWRAP} with {case.name} made another key than the one that "
+                summary=f"{UNWRAP} with {case.name} made another key than the one that "
                 "another implementation wrapped",
             )
 
-    @pytest.mark.needs_function(_UNWRAP)
+    @pytest.mark.needs_function(UNWRAP)
     @pytest.mark.parametrize("case", [GCM, CCM], ids=["AES_GCM", "AES_CCM"])
     def test_wrong_tag_is_refused(
         self, p11_module_session: Any, wrap_keys: KeyStore, case: AeadCase
@@ -406,43 +314,41 @@ class TestWithAnotherImplementation:
         _require_listed(rs, case)
         keys = wrap_keys.keys(rs)
         sealed = _to_open(rs, keys, case)
-        destroy_quietly(rs.raw, rs.sh, _open(rs, keys, case, sealed, {}))
+        destroy_quietly(rs.raw, rs.sh, _open(rs, keys.wrapping, case, sealed, {}))
         forged = sealed._replace(tag=sealed.tag[:-1] + bytes([sealed.tag[-1] ^ 1]))
-        label, name = f"{_UNWRAP} with a wrong {case.name} tag", new_label()
+        label, name = f"{UNWRAP} with a wrong {case.name} tag", new_label()
         rv = _unwrap_rv(rs, case, keys.wrapping, forged, {CKA_LABEL: name})
         if rv != CKR_OK and (left := made_with_label(rs, name)):
             fail_if_it_happened(
-                rv, function=_UNWRAP, label=label, happened=lambda: left, kind="lifecycle"
+                rv, function=UNWRAP, label=label, happened=lambda: left, kind="lifecycle"
             )
         classify_refusal(
             rv,
             UNWRAP_INTEGRITY_RVS,
             label=label,
             kind="crypto",
-            operation=_UNWRAP,
+            operation=UNWRAP,
             mechanism=case.name,
         )
 
 
-def _to_open(rs: Any, keys: WrapKeys, case: AeadCase) -> _Sealed:
+def _to_open(rs: Any, keys: WrapKeys, case: AeadCase) -> Sealed:
     """A valid wrapped key, from the host if the value of the wrapping key is known."""
     if keys.wrapping_value is not None:
         return _host_wrap(case, keys.wrapping_value, keys.host_key, b"")
     try:
         return _ordinary_wrap(rs, keys, case)
     except CkrAssertionError as exc:
-        _skip_if_not_offered(rs, exc, _WRAP, case)
+        _skip_if_not_offered(rs, exc, WRAP, case)
         raise
 
 
-def _open(
-    rs: Any, keys: WrapKeys, case: AeadCase, sealed: _Sealed, attrs: Mapping[int, Any]
-) -> int:
+def _open(rs: Any, wrapping: int, case: AeadCase, sealed: Sealed, attrs: Mapping[int, Any]) -> int:
     """Unwrap a valid key."""
     try:
-        return _unwrap(rs, case, keys.wrapping, sealed, b"", attrs)
+        return unwrap(rs, case, wrapping, sealed, b"", attrs)
     except CkrAssertionError as exc:
-        _skip_if_not_offered(rs, exc, _UNWRAP, case)
+        _skip_if_not_offered(rs, exc, UNWRAP, case)
         fail_if_called_invalid(
             exc, label=f"{case.name}: valid wrapped key", holds_valid_key=True, mechanism=case.name
         )
@@ -450,10 +356,10 @@ def _open(
 
 
 def _unwrap_rv(
-    rs: Any, case: AeadCase, wrapping: int, sealed: _Sealed, attrs: Mapping[int, Any] | None = None
+    rs: Any, case: AeadCase, wrapping: int, sealed: Sealed, attrs: Mapping[int, Any] | None = None
 ) -> int:
     try:
-        key = _unwrap(rs, case, wrapping, sealed, b"", attrs or {})
+        key = unwrap(rs, case, wrapping, sealed, b"", attrs or {})
     except CkrAssertionError as exc:
         return int(exc.rv)
     destroy_quietly(rs.raw, rs.sh, key)
@@ -461,7 +367,7 @@ def _unwrap_rv(
 
 
 class TestRequestedAttributes:
-    @pytest.mark.needs_function(_WRAP)
+    @pytest.mark.needs_function(WRAP)
     def test_fixed_bits_are_in_the_generated_iv(
         self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
@@ -470,7 +376,7 @@ class TestRequestedAttributes:
         keys = wrap_keys.keys(rs)
         case = _working_case(rs, keys)
         try:
-            sealed = _wrap(
+            sealed = wrap(
                 rs,
                 case,
                 keys.wrapping,
@@ -480,7 +386,7 @@ class TestRequestedAttributes:
                 fixed=_FIXED_BITS,
             )
         except CkrAssertionError as exc:
-            if exc.rv in _OTHER_PARAMETERS:  # "Modules may also reject" too many of them
+            if exc.rv in OTHER_PARAMETERS:  # "Modules may also reject" too many of them
                 pytest.skip(f"the module generates no IV with {_FIXED_BITS} fixed bits")
             raise
         fixed = _FIXED_BITS // 8
@@ -489,18 +395,18 @@ class TestRequestedAttributes:
                 "wrong_result",
                 kind="crypto",
                 label=f"{case.name}: fixed bits of a generated IV",
-                operation=_WRAP,
+                operation=WRAP,
                 mechanism=case.name,
                 expected=PATTERN[:fixed],
                 actual=sealed.iv[:fixed],
-                summary=f"{_WRAP} did not keep the {_FIXED_BITS} fixed bits of the IV: "
+                summary=f"{WRAP} did not keep the {_FIXED_BITS} fixed bits of the IV: "
                 f"{case.iv_field} starts with {sealed.iv[:fixed].hex()}, "
                 f"but {PATTERN[:fixed].hex()} was asked for",
             )
         if keys.wrapping_value is not None:
             _fail_unless_host_opens(keys, case, sealed, b"")
 
-    @pytest.mark.needs_function(_UNWRAP)
+    @pytest.mark.needs_function(UNWRAP)
     def test_unwrapped_key_has_the_attributes_of_the_template(
         self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
@@ -509,7 +415,7 @@ class TestRequestedAttributes:
         keys = wrap_keys.keys(rs)
         case = GCM if _listed(rs, GCM) else CCM
         _require_listed(rs, case)
-        key = _open(rs, keys, case, _to_open(rs, keys, case), _ASKED)
+        key = _open(rs, keys.wrapping, case, _to_open(rs, keys, case), _ASKED)
         try:
             told = read_attributes(rs.raw, rs.sh, key, list(_ASKED))
         finally:
@@ -522,7 +428,7 @@ class TestRequestedAttributes:
             if value is MISSING_ATTRIBUTE:
                 continue
             if isinstance(asked, bool):
-                fail_if_other(value, attribute, asked, _UNWRAP)
+                fail_if_other(value, attribute, asked, UNWRAP)
             elif value != asked:
                 records.append(_other_attribute(attribute, asked, value))
         raise_strongest(records)
@@ -533,12 +439,12 @@ def _other_attribute(attribute: int, asked: Any, told: Any) -> Classification:
     return record_as(
         "wrong_result",
         kind="metadata",
-        label=f"{_UNWRAP}: {name} as asked for",
-        operation=_UNWRAP,
+        label=f"{UNWRAP}: {name} as asked for",
+        operation=UNWRAP,
         inherit_mechanism=False,
         expected=repr(asked),
         actual=repr(told),
-        summary=f"{_UNWRAP} returned CKR_OK and made an object with {name}={told!r}, "
+        summary=f"{UNWRAP} returned CKR_OK and made an object with {name}={told!r}, "
         f"although {asked!r} was asked for",
     )
 
@@ -546,7 +452,7 @@ def _other_attribute(attribute: int, asked: Any, told: Any) -> Classification:
 def _wrap_rv(rs: Any, keys: WrapKeys, case: AeadCase, wrapping: int, key: int) -> int:
     """Wrap as the ordinary key was wrapped; only the keys are different."""
     try:
-        _wrap_with_any_iv(rs, case, wrapping, key)
+        wrap_with_any_iv(rs, case, wrapping, key)
     except CkrAssertionError as exc:
         return int(exc.rv)
     return int(CKR_OK)
@@ -571,7 +477,7 @@ def _must_stay(
         if exc.rv == CKR_ATTRIBUTE_TYPE_INVALID:
             pytest.skip(f"the module makes no {purpose}")
         raise
-    label = f"{_WRAP} of a {purpose}"
+    label = f"{WRAP} of a {purpose}"
     try:
         rv = _wrap_rv(rs, keys, case, keys.wrapping, key)
         if rv == CKR_OK:
@@ -580,20 +486,20 @@ def _must_stay(
                 "self_contradiction",
                 kind="policy",
                 label=label,
-                operation=_WRAP,
+                operation=WRAP,
                 mechanism=case.name,
                 expected=expected,
                 actual=CKR_OK,
-                summary=f"{_WRAP} wrapped a {purpose}: a protected key leaves the token",
+                summary=f"{WRAP} wrapped a {purpose}: a protected key leaves the token",
             )
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
-    classify_refusal(rv, expected, label=label, kind="policy", operation=_WRAP, mechanism=case.name)
+    classify_refusal(rv, expected, label=label, kind="policy", operation=WRAP, mechanism=case.name)
 
 
 @pytest.mark.security
 class TestRulesForTheKeys:
-    @pytest.mark.needs_function(_WRAP)
+    @pytest.mark.needs_function(WRAP)
     def test_key_that_is_not_extractable_stays(
         self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
@@ -606,7 +512,7 @@ class TestRulesForTheKeys:
             (CKR_KEY_UNEXTRACTABLE, CKR_KEY_NOT_WRAPPABLE, CKR_ACTION_PROHIBITED),
         )
 
-    @pytest.mark.needs_function(_WRAP)
+    @pytest.mark.needs_function(WRAP)
     def test_key_for_trusted_wrapping_keys_stays(
         self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
@@ -620,7 +526,7 @@ class TestRulesForTheKeys:
             (CKR_KEY_NOT_WRAPPABLE, CKR_ACTION_PROHIBITED),
         )
 
-    @pytest.mark.needs_function(_WRAP)
+    @pytest.mark.needs_function(WRAP)
     def test_wrapping_key_without_permission_to_wrap(
         self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
@@ -635,9 +541,9 @@ class TestRulesForTheKeys:
                 fail_if_made_differently(rs, wrapping, CKA_WRAP, False, "C_GenerateKey")
         finally:
             destroy_quietly(rs.raw, rs.sh, wrapping)
-        _judge_permission(rv, _WRAP, "CKA_WRAP", case)
+        _judge_permission(rv, WRAP, "CKA_WRAP", case)
 
-    @pytest.mark.needs_function(_UNWRAP)
+    @pytest.mark.needs_function(UNWRAP)
     def test_wrapping_key_without_permission_to_unwrap(
         self, p11_module_session: Any, wrap_keys: KeyStore
     ) -> None:
@@ -645,17 +551,165 @@ class TestRulesForTheKeys:
         rs = p11_module_session
         keys = wrap_keys.keys(rs)
         case = _working_case(rs, keys)
-        destroy_quietly(rs.raw, rs.sh, _open(rs, keys, case, _ordinary_wrap(rs, keys, case), {}))
+        works = _open(rs, keys.wrapping, case, _ordinary_wrap(rs, keys, case), {})
+        destroy_quietly(rs.raw, rs.sh, works)
         attrs = {CKA_TOKEN: False, CKA_WRAP: True, CKA_UNWRAP: False}
         wrapping = gen_aes_key_or_xfail(rs, 256, attrs=attrs, purpose="key without CKA_UNWRAP")
         try:
-            sealed = _wrap_with_any_iv(rs, case, wrapping, keys.ordinary)
+            sealed = wrap_with_any_iv(rs, case, wrapping, keys.ordinary)
             rv = _unwrap_rv(rs, case, wrapping, sealed)
             if rv == CKR_OK:
                 fail_if_made_differently(rs, wrapping, CKA_UNWRAP, False, "C_GenerateKey")
         finally:
             destroy_quietly(rs.raw, rs.sh, wrapping)
-        _judge_permission(rv, _UNWRAP, "CKA_UNWRAP", case)
+        _judge_permission(rv, UNWRAP, "CKA_UNWRAP", case)
+
+
+#: The lists of 5.18.6 and 5.18.7 have all these for a template that the wrapped key cannot fit.
+_CANNOT_FIT = (
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_WRAPPED_KEY_INVALID,
+    CKR_WRAPPED_KEY_LEN_RANGE,
+)
+_GUARD = 64
+
+
+@pytest.mark.negative
+class TestWrongRequests:
+    """A handle of no key, a small buffer and a wrong length. A right request goes first."""
+
+    def _key(self, rs: Any) -> int:
+        """A key that may wrap and be wrapped, so after its end only the handle is wrong."""
+        attrs = {CKA_TOKEN: False, CKA_WRAP: True, CKA_UNWRAP: True, CKA_EXTRACTABLE: True}
+        return gen_aes_key_or_xfail(rs, 256, attrs=attrs, purpose="key to destroy")
+
+    def _destroy(self, rs: Any, key: int) -> int:
+        expect_rv(rs.raw.C_DestroyObject(rs.sh, key), CKR_OK, operation="C_DestroyObject")
+        return key
+
+    def _judge_handle(self, rv: int, function: str, expected: int, what: str, name: str) -> None:
+        classify_negative_rv(
+            rv,
+            (expected,),
+            label=f"{function} with the handle of a destroyed {what}",
+            kind="lifecycle",
+            operation=function,
+            mechanism=name,
+        )
+
+    @pytest.mark.needs_function(WRAP)
+    def test_wrapping_key_that_is_gone(self, p11_module_session: Any, wrap_keys: KeyStore) -> None:
+        rs, keys = p11_module_session, wrap_keys.keys(p11_module_session)
+        case = _working_case(rs, keys)
+        rv = _wrap_rv(rs, keys, case, self._destroy(rs, self._key(rs)), keys.ordinary)
+        expected = int(CKR_WRAPPING_KEY_HANDLE_INVALID)
+        self._judge_handle(rv, WRAP, expected, "wrapping key", case.name)
+
+    @pytest.mark.needs_function(WRAP)
+    def test_key_to_wrap_that_is_gone(self, p11_module_session: Any, wrap_keys: KeyStore) -> None:
+        rs, keys = p11_module_session, wrap_keys.keys(p11_module_session)
+        case = _working_case(rs, keys)
+        rv = _wrap_rv(rs, keys, case, keys.wrapping, self._destroy(rs, self._key(rs)))
+        self._judge_handle(rv, WRAP, int(CKR_KEY_HANDLE_INVALID), "key to wrap", case.name)
+
+    @pytest.mark.needs_function(UNWRAP)
+    def test_unwrapping_key_that_is_gone(
+        self, p11_module_session: Any, wrap_keys: KeyStore
+    ) -> None:
+        rs, keys = p11_module_session, wrap_keys.keys(p11_module_session)
+        case = _working_case(rs, keys)
+        key = self._key(rs)
+        try:
+            sealed = wrap_with_any_iv(rs, case, key, keys.ordinary)
+            opened = _open(rs, key, case, sealed, {})  # with this handle it works
+            destroy_quietly(rs.raw, rs.sh, opened)
+        finally:
+            self._destroy(rs, key)
+        rv = _unwrap_rv(rs, case, key, sealed)
+        expected = int(CKR_UNWRAPPING_KEY_HANDLE_INVALID)
+        self._judge_handle(rv, UNWRAP, expected, "unwrapping key", case.name)
+
+    @pytest.mark.needs_function(WRAP)
+    def test_small_buffer_and_then_a_right_one(
+        self, p11_module_session: Any, wrap_keys: KeyStore
+    ) -> None:
+        """Section 5.2: CKR_BUFFER_TOO_SMALL and a size that is enough. The next call works."""
+        rs, keys = p11_module_session, wrap_keys.keys(p11_module_session)
+        case = _working_case(rs, keys)
+        needed = len(_ordinary_wrap(rs, keys, case).wrapped)
+        label = f"{WRAP} with a buffer of {needed - 1} bytes for {needed}"
+        # The buffer is larger than the module is told, so that a fault does no harm here.
+        filled = bytes([0xA5]) * (needed + _GUARD)
+        for generator in (CKG_NO_GENERATE, CKG_GENERATE):
+            params, out = message_params(case, new_iv(), generator=generator), to_ubyte_buf(filled)
+            size = CK_ULONG(needed - 1)
+
+            def send(params: PackedMechanism = params, out: Any = out, size: Any = size) -> int:
+                return int(
+                    rs.raw.C_WrapKeyAuthenticated(
+                        rs.sh,
+                        params.byref(),
+                        keys.wrapping,
+                        keys.ordinary,
+                        None,
+                        0,
+                        out,
+                        ctypes.byref(size),
+                    )
+                )
+
+            rv = send()
+            if rv not in OTHER_PARAMETERS:
+                break
+        classify_negative_rv(
+            rv, (CKR_BUFFER_TOO_SMALL,), label=label, operation=WRAP, mechanism=case.name
+        )
+        past = bytes(out)[needed - 1 :] != filled[needed - 1 :]
+        if past or size.value < needed:
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=label,
+                operation=WRAP,
+                mechanism=case.name,
+                expected=f"a size of at least {needed}",
+                actual=size.value,
+                summary=f"{label} answered CKR_BUFFER_TOO_SMALL "
+                + ("but wrote past the buffer" if past else f"and the size {size.value}"),
+            )
+        size.value = min(size.value, len(out))
+        expect_rv(send(), CKR_OK, operation=WRAP, context="the same call with enough room")
+        sealed = Sealed(
+            params.buffer_bytes(case.iv_buffer),
+            output_bytes(WRAP, out, size.value),
+            params.buffer_bytes(case.tag_buffer),
+        )
+        if keys.wrapping_value is not None:
+            _fail_unless_host_opens(keys, case, sealed, b"")
+
+    @pytest.mark.needs_function(UNWRAP)
+    def test_template_with_another_length(
+        self, p11_module_session: Any, wrap_keys: KeyStore
+    ) -> None:
+        """Section 5.18.7: without support for the precise template the call makes no key."""
+        rs, keys = p11_module_session, wrap_keys.keys(p11_module_session)
+        case = GCM if _listed(rs, GCM) else CCM
+        _require_listed(rs, case)
+        sealed = _to_open(rs, keys, case)
+        destroy_quietly(rs.raw, rs.sh, _open(rs, keys.wrapping, case, sealed, {}))
+        size = len(sealed.wrapped)
+        other = 32 if size == 16 else 16
+        classify_refusal(
+            _unwrap_rv(rs, case, keys.wrapping, sealed, {CKA_VALUE_LEN: other}),
+            _CANNOT_FIT,
+            label=f"{UNWRAP} of a key of {size} bytes with CKA_VALUE_LEN {other}",
+            kind="metadata",
+            operation=UNWRAP,
+            mechanism=case.name,
+        )
 
 
 def _judge_permission(rv: int, function: str, permission: str, case: AeadCase) -> None:

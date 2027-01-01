@@ -2087,9 +2087,8 @@ def _run_neg(p11_config: Any, probe: str) -> tuple[int, str, str]:
     """Run a TLS negative-attribute probe; return ``(returncode, stdout, stderr)`` (stripped).
 
     The child body lives in ``_probes/tls12.py``, dispatched on ``extra["probe"]``.  The PIN
-    travels ONLY via ``run_probe(pin=...)`` -> ``_P11CHECK_PIN`` env (Invariant I3); it is
-    never embedded in the probe params or source.  Coverage routes to the session accumulator;
-    rv-trace is recorded by ``run_probe`` (I7).
+    travels ONLY via ``run_probe(pin=...)``; it is never embedded in the probe params or
+    source.  Coverage routes to the session accumulator; ``run_probe`` records the rv-trace.
     """
     result = run_probe(
         "tls12",

@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
@@ -80,6 +81,7 @@ class _Token:
         self.old: dict[str, _Operation] = {}
         self.calls: list[str] = []
         self.missing: set[str] = set()
+        self.gone: set[int] = set()
 
     def available_function_names(self) -> set[str]:
         return {name for name in dir(self) if name.startswith("C_")} - self.missing
@@ -96,7 +98,9 @@ class _Token:
             return answer
         if key == _FORBIDDEN and "permany" not in self.faults:
             return int(CKR_KEY_FUNCTION_NOT_PERMITTED)
-        if kind in self.active:
+        if key in self.gone and "gonekey" not in self.faults:
+            return int(CKR_KEY_HANDLE_INVALID)
+        if kind in self.active and "restarts" not in self.faults:
             return int(CKR_OPERATION_ACTIVE)
         self.active[kind] = _Operation(code, signature)
         return int(CKR_OK)
@@ -224,6 +228,10 @@ class _Token:
         self.old["verify"] = self.active.pop("verify")
         return int(CKR_OK)
 
+    def C_DestroyObject(self, _session: int, handle: int) -> int:  # noqa: N802
+        self.gone.add(handle)
+        return int(CKR_OK)
+
     def C_SessionCancel(self, _session: int, flags: int) -> int:  # noqa: N802
         if "cannotcancel" in self.faults:
             return int(CKR_OPERATION_CANCEL_FAILED)
@@ -342,6 +350,8 @@ _ONCE: list[tuple[Callable[..., None], tuple[str, ...]]] = [
     (_FIRST.test_wrong_length_is_refused, ()),
     (_FIRST.test_a_null_mechanism_cancels, ()),
     (_FIRST.test_a_verdict_ends_the_operation, ()),
+    (_FIRST.test_a_key_that_is_gone_is_refused, ()),
+    (_FIRST.test_a_second_start_is_refused, ()),
 ]
 _FORBIDS: list[tuple[Callable[..., None], str]] = [
     (_PERMISSION.test_message_sign_init_refuses_it, "C_MessageSignInit"),
@@ -424,6 +434,8 @@ def test_a_fault_is_found_for_every_family(
         ("vsnull", 6, "C_VerifySignatureInit", ("nonspec_reject", "xfail")),
         ("vsnullok", 6, "C_VerifySignatureInit", _LIFECYCLE),
         ("vsstays", 7, "C_VerifySignature", _LIFECYCLE),
+        ("gonekey", 8, "C_VerifySignatureInit", _FORGERY),
+        ("restarts", 9, "C_VerifySignatureInit", ("honest_deviation", "xfail")),
     ],
 )
 def test_a_fault_in_the_life_of_an_operation_is_found(

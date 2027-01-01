@@ -241,7 +241,7 @@
  "src/pkcs11_check/testcases/test_mech_derive.py::_derive_hkdf": 175,
  "src/pkcs11_check/testcases/test_mech_message.py": 2254,
  "src/pkcs11_check/testcases/test_mech_message.py::TestMessageEncrypt.test_message_encrypt_decrypt_aes_gcm": 213,
- "src/pkcs11_check/testcases/test_mech_negative.py": 2392,
+ "src/pkcs11_check/testcases/test_mech_negative.py": 2389,
  "src/pkcs11_check/testcases/test_mech_sign.py::TestMechSignKAT.test_kat_vector": 248,
  "src/pkcs11_check/testcases/test_mech_sign.py::_run_asymmetric_sign_kat": 154,
  "src/pkcs11_check/testcases/test_mech_wrap.py::TestMechWrapRoundtrip.test_wrap_unwrap_aes_key": 175,

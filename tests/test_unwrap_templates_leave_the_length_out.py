@@ -20,6 +20,7 @@ _ALLOWED = {
     ("_probes/secret_key_value_len.py", "_run_aes_ecb_unwrap"),
     ("security/test_unwrap_padding_oracle.py", "_unwrap"),
     ("security/test_unwrapped_key_size.py", "unwrap"),
+    ("test_authenticated_wrap_rules.py", "test_template_with_another_length"),
     # Raw RSA only: the block does not say how long the key is (v3.2, 6.1.12).
     ("test_wrap_with_another_implementation.py", "_unwrap"),
     ("_key_pair_refusals.py", "start"),
