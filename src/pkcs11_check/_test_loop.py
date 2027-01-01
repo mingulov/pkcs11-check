@@ -69,6 +69,13 @@ _PHASES = {
 }
 #: Who may have a function for these hooks. This loop does, or calls, what each of them does.
 _KNOWN = {
+    "pytest_runtestloop": {
+        _OURS,
+        "pkcs11_check._plugin_loop",
+        "_pytest.main",
+        "_pytest.logging",
+        "_pytest.terminal",
+    },
     "pytest_runtest_protocol": {
         _RUNNER,
         _OURS,
@@ -216,8 +223,8 @@ class TestLoop:
         self._open: ExitStack | None = None
         self._caught: list[warnings.WarningMessage] = []
         self._filters: tuple[object, ...] = ()
-        self._output: tuple[int, int] = (-1, -1)
-        self._streams: tuple[Any, Any] = (None, None)
+        #: The files that take the output of the tests.
+        self._output: tuple[Any, Any] = (None, None)
         self._handlers: list[logging.Handler] = []
         self._to_show: list[TestReport] = []
         self._show_at = 0.0
@@ -290,11 +297,9 @@ class TestLoop:
             for handler in (self._logging.caplog_handler, self._logging.report_handler):
                 opened.enter_context(catching_logs(handler, level=self._logging.log_level))
                 handler.reset()
-            self._capture.resume_global_capture()
             opened.callback(self._capture.suspend_global_capture, in_=False)
             files = self._capture._global_capturing
-            self._output = (files.out.tmpfile.fileno(), files.err.tmpfile.fileno())
-            self._streams = (sys.stdout, sys.stderr)
+            self._output = (files.out.tmpfile, files.err.tmpfile)
             self._handlers = list(logging.root.handlers)
             self._open = opened.pop_all()
 
@@ -306,11 +311,12 @@ class TestLoop:
 
     def _put_back(self) -> None:
         """Undo what a test or fixture did to the output and the log. Pytest does in each phase."""
+        self._capture.resume_global_capture()  # if somebody has read the output
         out, err = self._output
-        os.dup2(out, 1)
-        os.dup2(err, 2)
-        if sys.stdout is not self._streams[0] or sys.stderr is not self._streams[1]:
-            sys.stdout, sys.stderr = self._streams
+        os.dup2(out.fileno(), 1)
+        os.dup2(err.fileno(), 2)
+        if sys.stdout is not out or sys.stderr is not err:
+            sys.stdout, sys.stderr = out, err
         if logging.root.handlers != self._handlers:
             for handler in (self._logging.caplog_handler, self._logging.report_handler):
                 logging.root.removeHandler(handler)
@@ -320,7 +326,7 @@ class TestLoop:
     def _open_warnings(self) -> None:
         self._catching = self._config._catch_configured_warnings(record=True)
         self._caught = self._catching.__enter__()
-        self._filters = (len(warnings.filters), warnings.filters[0], warnings.showwarning)
+        self._filters = ([*warnings.filters], warnings.showwarning)
 
     def _close_warnings(self) -> None:
         self._catching.__exit__(None, None, None)
@@ -349,11 +355,11 @@ class TestLoop:
 
     def _take_output(self, item: Any, when: str) -> None:
         self._capture.deactivate_fixture()
-        out, err = self._output
-        if os.lseek(out, 0, os.SEEK_CUR) or os.lseek(err, 0, os.SEEK_CUR):
+        out, err = (file.fileno() for file in self._output)
+        # The end of the file and not our place in it: a library that opens it again has its own.
+        if os.lseek(out, 0, os.SEEK_END) or os.lseek(err, 0, os.SEEK_END):
             self._capture.suspend_global_capture(in_=False)
             printed = self._capture.read_global_capture()
-            self._capture.resume_global_capture()
             item.add_report_section(when, "stdout", printed.out)
             item.add_report_section(when, "stderr", printed.err)
         if (handler := self._logging.report_handler).records:
@@ -383,7 +389,8 @@ class TestLoop:
         """
         call, known = getattr(item, "callspec", None), item._fixtureinfo.name2fixturedefs
         for name, value in () if call is None else call.params.items():
-            if type((known.get(name) or (None,))[-1]) is DirectParamFixtureDef:
+            of_name = (known.get(name) or (None,))[-1]
+            if type(of_name) is DirectParamFixtureDef and of_name._scope is Scope.Function:
                 item.funcargs[name] = value
         if item._fixtureinfo is self._ready_for and all(
             each.cached_result is result for each, result in self._ready.values()
@@ -458,13 +465,11 @@ class TestLoop:
         plugin.pytest_runtest_logfinish(nodeid, location)
         if limited:
             self._config.hook.pytest_timeout_cancel_timer(item=item)
-        filters: Any = warnings.filters or [None]
-        if self._caught or (len(filters), filters[0], warnings.showwarning) != self._filters:
+        if self._caught or (warnings.filters, warnings.showwarning) != self._filters:
             self._take_warnings(item)
         if len(self._to_show) >= _SHOW_AFTER or time.monotonic() >= self._show_at:
             self._capture.suspend_global_capture(in_=False)
             self._show()
-            self._capture.resume_global_capture()
 
     def _set_up(self, item: Any) -> None:
         with _plugin_counters.setup_of(item):
@@ -502,12 +507,17 @@ class TestLoop:
             collect_thread_exception(self._config)
 
     def _phase(self, item: Any, when: Any, run: Callable[[], None]) -> TestReport:
-        self._put_back()
-        self._capture.activate_fixture()
-        records: list[logging.LogRecord] = []
-        self._logging.caplog_handler.records = item.stash[caplog_records_key][when] = records
-        call = runner.CallInfo.from_call(run, when=when, reraise=_RERAISE)
-        self._take_output(item, when)
+        def run_and_take_output() -> None:
+            self._put_back()
+            self._capture.activate_fixture()
+            records: list[logging.LogRecord] = []
+            self._logging.caplog_handler.records = item.stash[caplog_records_key][when] = records
+            try:
+                run()
+            finally:
+                self._take_output(item, when)
+
+        call = runner.CallInfo.from_call(run_and_take_output, when=when, reraise=_RERAISE)
         self._name(item)
         report = self._report(item, call)
         if not report.passed or when == "call":
@@ -557,7 +567,16 @@ class TestLoop:
         if len(report.__dict__) != _PLAIN_REPORT or not isinstance(reason, tuple | None):
             self._log.pytest_runtest_logreport(report)
             return
-        start, sections = self._line, report.sections
+        try:
+            line = self._line_of(report)
+        except TypeError:  # JSON does not know a value that the test has recorded
+            self._log.pytest_runtest_logreport(report)
+            return
+        self._log._file.write(line)
+        self._log._file.flush()
+
+    def _line_of(self, report: TestReport) -> str:
+        start, sections, reason = self._line, report.sections, report.longrepr
         if report.location is not self._place or (
             report.keywords is not self._keywords and report.keywords != self._keywords
         ):
@@ -566,7 +585,7 @@ class TestLoop:
                 f'"keywords": {json.dumps(report.keywords)}, "outcome": "'
             )
         properties = report.user_properties
-        line = (
+        return (
             f'{start}{report.outcome}", '
             f'"longrepr": {json.dumps(reason) if reason else "null"}, "when": "{report.when}", '
             f'"user_properties": {json.dumps(basic_types(properties)) if properties else "[]"}, '
@@ -575,5 +594,3 @@ class TestLoop:
             f'"start": {report.start!r}, "stop": {report.stop!r}, '
             f'"nodeid": {quoted(report.nodeid)}, "$report_type": "TestReport"}}\n'
         )
-        self._log._file.write(line)
-        self._log._file.flush()

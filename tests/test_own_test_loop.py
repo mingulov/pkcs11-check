@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from pkcs11_check.plugin import UNIT_CHILD_ENV
+from pkcs11_check._plugin_state import UNIT_CHILD_ENV
 from tests._child_crash import CRASH
 
 pytestmark = [pytest.mark.timeout(180), pytest.mark.independent_tests]
@@ -180,6 +180,24 @@ _SAME = {
         def test_says_much(): print("x" * 200_000)
         def test_at_the_end(): pass
         """,
+    "output of a library that opens the file itself": """
+        def write(text, name="/dev/stderr"):
+            if os.path.exists(name):
+                with open(name, "a") as file:
+                    file.write(text)
+        @pytest.fixture
+        def writes():
+            write("before the test\\n")
+            yield
+            write("after the test\\n")
+        def test_quiet(): pass
+        def test_writes(): write("a line\\n"); write("another\\n", "/dev/stdout")
+        def test_quiet_again(): pass
+        def test_writes_and_fails(writes): write("the reason\\n"); assert False
+        def test_prints(): print("only this")
+        def test_fixture_writes(writes): pass
+        def test_fails(): assert False
+        """,
     "fixtures of pytest": """
         def test_capsys(capsys):
             print("taken"); assert capsys.readouterr().out == "taken\\n"; print("left")
@@ -193,6 +211,10 @@ _SAME = {
         def test_monkeypatch(monkeypatch): monkeypatch.setenv("A_VARIABLE", "1")
         def test_it_is_gone(): assert "A_VARIABLE" not in os.environ
         def test_property(record_property): record_property("a", 1)
+        class Thing: pass
+        def test_property_that_is_not_for_json(record_property):
+            record_property("a", Thing()); record_property("b", {1: {2, 3}, "x": b"\\xff"})
+        def test_property_with_another_key(record_property): record_property("a", {(1, 2): 3})
         def test_subtests(subtests):
             with subtests.test("one"): pass
             with subtests.test("two"): assert False
@@ -240,6 +262,12 @@ _SAME = {
         def test_after_it(): warnings.warn("the usual way")
         def test_no_filters(): warnings.resetwarnings()
         def test_usual_filters(): warnings.warn("one"); warnings.warn("old", DeprecationWarning)
+        def test_other_filters():
+            for n in range(1, len(warnings.filters)):
+                warnings.filters[n] = ("ignore", None, Warning, None, 0)
+            warnings.filterwarnings("default", "no such text")  # so they are read again
+            del warnings.filters[0]
+        def test_usual_filters_again(): warnings.warn("seen"); warnings.warn("old", ImportWarning)
         """,
     "warnings": """
         @pytest.fixture
@@ -281,6 +309,27 @@ _SAME = {
             "n", [1, pytest.param(2, marks=pytest.mark.xfail(reason="two")), 3]
         )
         def test_one_has_a_mark(n): assert n == 1
+        """,
+    "parameters for more than one test": """
+        @pytest.fixture(scope="module")
+        def of_module(n):
+            print("begin", n)
+            yield n
+            print("end", n)
+        @pytest.mark.parametrize("n", range(3), scope="module")
+        def test_without_it(n): print(n)
+        @pytest.mark.parametrize("m", range(2))
+        @pytest.mark.parametrize("n", range(3), scope="module")
+        def test_with_it(m, n, of_module): print(m, n); assert n == of_module
+        class TestClass:
+            @pytest.fixture(scope="class")
+            def of_class(self, k):
+                yield k
+                print("end", k)
+            @pytest.mark.parametrize("k", range(2), scope="class")
+            def test_a(self, k): print(k)
+            @pytest.mark.parametrize("k", range(2), scope="class")
+            def test_b(self, k, of_class): print(of_class)
         """,
     "classes of unittest": """
         import unittest
@@ -465,6 +514,27 @@ def test_a_process_without_a_test_ends_as_usual(tmp_path: Path, tests: str) -> N
     assert own.code == pytest.ExitCode.NO_TESTS_COLLECTED
 
 
+def test_a_test_that_closes_the_output_ends_only_the_output(tmp_path: Path) -> None:
+    """No test after it can pass, in both loops. But each one has a result."""
+    tests = """
+        def test_before(): print("something")
+        def test_closes_a_file(): os.close(1)
+        def test_writes(): print("still there")
+        @pytest.mark.parametrize("name", ["stdout"])
+        def test_closes(name): getattr(sys, name).close(); open(os.devnull)
+        def test_after(): pass
+        def test_last(): assert False
+        """
+    usual, own = _both(_file(tmp_path, tests))
+    assert own.code == usual.code == pytest.ExitCode.TESTS_FAILED
+    outcomes = [
+        [(each.get("nodeid"), each.get("when"), each.get("outcome")) for each in seen.records]
+        for seen in (usual, own)
+    ]
+    assert outcomes[0] == outcomes[1]
+    assert ("test_it.py::test_last", "setup", "failed") in outcomes[1]
+
+
 _WHICH = """
 @pytest.mark.parametrize("n", range(3))
 def test_which(n, request): print("ours" if is_ours() else "the one of pytest")
@@ -500,9 +570,10 @@ def test_an_option_that_it_does_not_know_leaves_the_tests_to_pytest(
         "def pytest_runtest_call(item): pass",
         "def pytest_runtest_logreport(report): pass",
         "def pytest_fixture_setup(fixturedef, request): pass",
+        "def pytest_runtestloop(session): pass",
         "from pkcs11_check import _test_loop; _test_loop._COMPARED_WITH = ()",
     ],
-    ids=["around a test", "a report", "a fixture", "another version of pytest"],
+    ids=["around a test", "a report", "a fixture", "a loop", "another version of pytest"],
 )
 def test_what_it_does_not_know_leaves_the_tests_to_pytest(tmp_path: Path, plugin: str) -> None:
     file = _file(tmp_path, _WHICH)
