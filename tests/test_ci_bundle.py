@@ -117,7 +117,7 @@ def test_a_file_that_is_skipped_now_lost_its_passed_tests_and_the_mechanism(
     assert (regression["before"], regression["after"]) == ("passed", "skipped")
     assert made.ci["baseline"]["gone"] == ["CKM_ECDSA"]
     line = made.summary.partition("### Findings\n\n")[2].partition("\n")[0]
-    assert line.startswith("- **new**, passed before · skipped · 4 tests · `ECDSA`<br>ECDSA not")
+    assert line.startswith("- **new**, passed before, now skipped · 4 tests · `ECDSA`<br>ECDSA not")
     assert "`pkcs11-check test --module MODULE 'test_ec_import_coherence.py::" in line
     assert "**1 worse**" in made.page and "passed → skipped · 4 tests" in made.page
 
@@ -277,8 +277,8 @@ def test_the_regression_comes_first_with_before_after_and_command(tmp_path: Path
     made = _saved(tmp_path, run, baseline=Reference(before, "main"))
     line = made.summary.partition("### Findings\n\n")[2].partition("\n")[0]
     assert line == (
-        "- **high** · **new**, passed before · `C_Sign` answered `CKR_GENERAL_ERROR` · 1 test · "
-        "`ECDSA`<br>C\\_Sign: Unexpected CK\\_RV CKR\\_GENERAL\\_ERROR; expected one of: CKR\\_OK"
+        "- **high** · **new**, passed before, now failed · `C_Sign` answered `CKR_GENERAL_ERROR` "
+        "· 1 test · `ECDSA`<br>C\\_Sign: Unexpected CK\\_RV CKR\\_GENERAL\\_ERROR; expected one of: CKR\\_OK"
         "<br>`pkcs11-check test --module MODULE 'test_example.py::test_a'`"
     )
     assert made.ci["baseline"]["regressions"] == [

@@ -32,14 +32,14 @@ class Problem:
         if not self.state:
             return ""
         words = {**RAN, **_OTHERS}.get(self.before)
-        return f"**new**, {words}" if words else "failed before too"
+        return f"**new**, {words}, now {self.cause.outcome}" if words else "failed before too"
 
     @property
-    def place(self) -> tuple[bool, int, tuple[int, int, int]]:
+    def place(self) -> tuple[bool, int, bool, tuple[int, int, int]]:
         """A crash first, then what got worse, then what is new, then the old ones."""
-        order = ("regression", "new", "old", "")
-        alive = self.cause.outcome not in ("crashed", "timeout")
-        return alive, order.index(self.state), self.cause.rank
+        order, outcome = ("regression", "new", "old", ""), self.cause.outcome
+        alive = outcome not in ("crashed", "timeout")
+        return alive, order.index(self.state), outcome not in BAD, self.cause.rank
 
 
 def problems_of(

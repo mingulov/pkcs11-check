@@ -24,10 +24,14 @@ def _run(folder: Path, **tests: tuple[str, Any]) -> Path:
 @pytest.mark.parametrize(
     ("before", "state", "mark"),
     [
-        (OK, "regression", "**new**, passed before"),
-        (("xfailed", finding("xfail", "a little other")), "regression", "**new**, xfailed before"),
-        (("skipped", "no CKM_X"), "new", "**new**, skipped before"),
-        (None, "new", "**new**, not there before"),
+        (OK, "regression", "**new**, passed before, now failed"),
+        (
+            ("xfailed", finding("xfail", "a little other")),
+            "regression",
+            "**new**, xfailed before, now failed",
+        ),
+        (("skipped", "no CKM_X"), "new", "**new**, skipped before, now failed"),
+        (None, "new", "**new**, not there before, now failed"),
         (REFUSED, "old", "failed before too"),
         (("crashed", "C_Sign"), "old", "failed before too"),
     ],
@@ -53,7 +57,9 @@ def test_a_new_test_of_an_old_cause_is_a_problem_of_its_own_and_comes_first(tmp_
     text = page(read_run(now), read_run(before)).partition("### Problems: ")[2]
     first, second, third = text.split("\n")[2:5]
     assert text.startswith("3 causes for 102 tests\n")
-    assert "passed before · `C_Sign`" in first and "'test_example.py::test_new'" in first
+    assert (
+        "passed before, now failed · `C_Sign`" in first and "'test_example.py::test_new'" in first
+    )
     assert "**critical** · failed before too" in second
     assert "failed before too · `C_Sign` answered `CKR_GENERAL_ERROR` · 100 tests" in third
 
@@ -68,6 +74,13 @@ def test_an_old_crash_comes_before_a_new_failure(tmp_path: Path) -> None:
         ("crashed", "old"),
         ("failed", "regression"),
     ]
+
+
+def test_a_failed_test_comes_before_one_that_is_skipped_now(tmp_path: Path) -> None:
+    now = read_run(_run(tmp_path / "new", a=("skipped", "no CKM_X"), b=REFUSED))
+    names = [f"test_example.py::test_{one}" for one in "ab"]
+    found = problems_of(now, dict.fromkeys(names, "passed"), lost={names[0]})
+    assert [one.cause.outcome for one in found] == ["failed", "skipped"]
 
 
 def test_a_lost_pass_is_a_problem_and_a_known_failure_is_none(tmp_path: Path) -> None:

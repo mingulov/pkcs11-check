@@ -121,7 +121,7 @@ def cause_line(cause: Cause, *, mark: str = "", repeat: bool = False) -> str:
     lead = joined(
         f"**{severity}**" if severity else "",
         mark,
-        _call(cause) or ("skipped" if cause.outcome == "skipped" else ""),
+        _call(cause),
         count(len(cause.tests), "test"),
         names(cause.mechanisms, 6),
     )
