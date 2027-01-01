@@ -11,17 +11,27 @@ References: Tookan paper, Mozilla common PKCS#11 problems, rep11.md Iteration 3.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from ctypes import byref
 from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import (
+    Classification,
+    classify,
+    raise_strongest,
+    record_as,
+    xfail_as,
+)
+from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     PackedAttribute,
+    attr_auto,
     attr_bool,
     attr_bytes,
     attr_ulong,
+    mech_simple,
     template,
 )
 from pkcs11_check.raw.recipes import (
@@ -35,17 +45,23 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
+    CKA_END_DATE,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_LABEL,
+    CKA_MODULUS,
     CKA_SENSITIVE,
+    CKA_SIGN,
+    CKA_START_DATE,
     CKA_TOKEN,
     CKA_VALUE,
+    CKA_VALUE_LEN,
     CKK_AES,
     CKM_AES_KEY_GEN,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_DATA,
     CKO_SECRET_KEY,
+    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_MEMORY,
@@ -62,9 +78,12 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._error_tuples import KEY_SIZE_ERRORS, TEMPLATE_ERRORS
 from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._side_question import read_or_none
+from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._well_formed import (
     AES_KEY,
     DATA_OBJECT,
+    aes_key,
     require_import,
     skip_if_not_offered,
 )
@@ -73,8 +92,11 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
     is_known_error,
+    negative_rv_record,
     reject_or_classify,
+    skip_refused,
     skip_unless_create_object_supported,
+    skip_unless_mechanism,
 )
 
 pytestmark = pytest.mark.security
@@ -311,6 +333,144 @@ class TestMalformedAttributes:
             destroy_quietly(rs.raw, rs.sh, h)
         except CkrAssertionError as e:
             _judge_refusal(rs, e, DATA_OBJECT, "data object with a key type", own=own)
+
+
+class TestAttributeOfAnotherClass:
+    """An attribute of the standard that an object of this class does not have.
+
+    PKCS#11 v3.2 section 4.1.1 item 5 calls such a template inconsistent, with the second case
+    here as its example, and says that the attempt should fail. So accepting it is a deviation.
+    """
+
+    @pytest.mark.parametrize(
+        ("wanted", "attribute", "value"),
+        [
+            pytest.param(DATA_OBJECT, CKA_SIGN, True, id="data-object-with-CKA_SIGN"),
+            pytest.param(AES_KEY, CKA_MODULUS, bytes([193] * 256), id="AES-key-with-CKA_MODULUS"),
+        ],
+    )
+    def test_create_object(
+        self, p11_raw_session: Any, wanted: Mapping[Any, Any], attribute: int, value: Any
+    ) -> None:
+        rs = p11_raw_session
+        skip_unless_create_object_supported(rs)
+        is_data = wanted is DATA_OBJECT
+        good = DATA_OBJECT if is_data else aes_key(rs)
+        what, name = "data object" if is_data else "AES key", ATTR_NAMES[attribute]
+        bad = {**good, CKA_LABEL: (own := new_label()), attribute: value}
+        try:
+            handle = create_object(rs.raw, rs.sh, bad)
+        except CkrAssertionError as refusal:
+            _judge_refusal(rs, refusal, good, f"{what} with {name}", own=own)
+            return
+        shown = read_or_none(rs.raw, rs.sh, handle, attribute)
+        destroy_quietly(rs.raw, rs.sh, handle)
+        then = f"shows no {name}" if shown is None else f"has {name}"
+        xfail_as(
+            "honest_deviation",
+            label=f"C_CreateObject: {what} with {name}",
+            operation="C_CreateObject",
+            inherit_mechanism=False,
+            expected=CKR_TEMPLATE_INCONSISTENT,
+            actual=CKR_OK,
+            summary=f"C_CreateObject accepted a template with {name}, which is no attribute of "
+            f"this object ({what}). The new object {then}",
+        )
+
+
+#: No CK_DATE has another length.
+_NO_DATE_LENGTH = {"7 bytes": b"2026010", "9 bytes": b"202601011"}
+#: The month is "01" - "12" and the day "01" - "31", and "the fields hold numeric characters".
+_NO_DATE = {"month 13": b"20261301", "day 32": b"20260132", "letters": b"2026JA01"}
+_DATE = b"20260101"
+
+
+class TestBadDates:
+    """CKA_START_DATE and CKA_END_DATE of a key with a value that is no CK_DATE.
+
+    PKCS#11 v3.2 section 4.1.1 item 2: the attempt should fail. That goes for changes too
+    (4.1.2). A date of 7 bytes does not fit the type, so a client that reads it into a CK_DATE
+    gets a wrong one: a failure, as with every other attribute of a fixed size. Cryptoki does
+    not use the dates itself, so a date that is not in the calendar is a deviation. The year is
+    left out, and so are zeros and spaces: they meant "no date" in old versions.
+    """
+
+    @pytest.mark.parametrize("function", ["C_GenerateKey", "C_CreateObject", "C_SetAttributeValue"])
+    def test_bad_date(self, p11_raw_session: Any, function: str) -> None:
+        rs = p11_raw_session
+        key = 0
+        if function == "C_CreateObject":
+            skip_unless_create_object_supported(rs)
+        else:
+            skip_unless_mechanism(rs, "AES_KEY_GEN")
+        if function == "C_SetAttributeValue":
+            key = gen_aes_key_or_xfail(rs, attrs={CKA_TOKEN: False}, purpose="a key with dates")
+        send = _requests_with_a_date(rs, function, key)
+        try:
+            for attribute in (CKA_START_DATE, CKA_END_DATE):
+                rv, _ = send(attribute, _DATE)
+                if rv != CKR_OK:
+                    label = f"{function} with a valid {ATTR_NAMES[attribute]}"
+                    reason = f"the module refuses {ATTR_NAMES[attribute]}, also with a valid date"
+                    skip_refused(rv, reason, label=label, operation=function)
+            bad = [(CKA_START_DATE, *each) for each in (_NO_DATE_LENGTH | _NO_DATE).items()]
+            bad.append((CKA_END_DATE, "7 bytes", _NO_DATE_LENGTH["7 bytes"]))
+            records = [_record_bad_date(function, *each, *send(each[0], each[2])) for each in bad]
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+        raise_strongest([each for each in records if each is not None])
+
+
+def _requests_with_a_date(
+    rs: Any, function: str, key: int
+) -> Callable[[int, bytes], tuple[int, bytes | None]]:
+    """Calls ``function`` with a date. Returns its answer, and the date that the key has then."""
+
+    def send(attribute: int, value: bytes) -> tuple[int, bytes | None]:
+        date = attr_bytes(attribute, value)
+        made = CK_OBJECT_HANDLE(0)
+        if function == "C_SetAttributeValue":
+            only = template(date)
+            rv = int(rs.raw.C_SetAttributeValue(rs.sh, key, only.ptr, only.count))
+        elif function == "C_CreateObject":
+            full = template(*(attr_auto(kind, each) for kind, each in aes_key(rs).items()), date)
+            rv = int(rs.raw.C_CreateObject(rs.sh, full.ptr, full.count, byref(made)))
+        else:
+            size = attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES) // 8)
+            full = template(size, attr_bool(CKA_TOKEN, False), date)
+            mechanism = mech_simple(CKM_AES_KEY_GEN)
+            rv = int(
+                rs.raw.C_GenerateKey(rs.sh, mechanism.byref(), full.ptr, full.count, byref(made))
+            )
+        if rv != CKR_OK:
+            return rv, None
+        shown = read_or_none(rs.raw, rs.sh, key or made.value, attribute)
+        destroy_quietly(rs.raw, rs.sh, made.value)
+        return rv, shown
+
+    return send
+
+
+def _record_bad_date(
+    function: str, attribute: int, what: str, value: bytes, rv: int, shown: bytes | None
+) -> Classification | None:
+    """The verdict on the answer to a date that is none. ``shown`` is what the key has then."""
+    label = f"{function} with {ATTR_NAMES[attribute]}: {what}"
+    if rv != CKR_OK:
+        return negative_rv_record(
+            rv, TEMPLATE_ERRORS, label=label, kind="metadata", operation=function
+        )
+    told = "no date" if not shown else "the same" if shown == value else f"{len(shown)} other bytes"
+    return record_as(
+        "accepted_invalid" if what in _NO_DATE_LENGTH else "honest_deviation",
+        kind="metadata",
+        label=label,
+        operation=function,
+        inherit_mechanism=False,
+        expected=CKR_ATTRIBUTE_VALUE_INVALID,
+        actual=rv,
+        summary=f"{label}: accepted, but this is no CK_DATE. The key shows {told}",
+    )
 
 
 class TestLargeAttributes:

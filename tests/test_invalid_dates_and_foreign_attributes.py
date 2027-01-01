@@ -1,0 +1,95 @@
+"""A date that is no date, and an attribute of another class, with faulty modules."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.raw import known_state
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.testcases import test_attribute_fuzz as fuzz
+from tests._scripted_objects import ObjectStore, parse
+from tests.test_general_error_for_a_bad_request import _session
+from tests.test_unnamed_refusals import outcome
+
+NO_SKIP_OR_XFAIL = True
+DATES = (int(ck.CKA_START_DATE), int(ck.CKA_END_DATE))
+FUNCTIONS = ["C_GenerateKey", "C_CreateObject", "C_SetAttributeValue"]
+#: Takes a date of any length; one that is not in the calendar; none at all; any attribute.
+ANY_LENGTH, ANY_TEXT, NONE, ANY_ATTRIBUTE = "any-length", "any-text", "none", "any-attribute"
+
+
+class Module(ObjectStore):
+    """It looks at the dates and at the class. ``fault`` names what it does not look at."""
+
+    def _refusal(self, template: Any, count: int) -> int:
+        given = parse(template, count)
+        kind = given.get(int(ck.CKA_CLASS), b"\4")[0]
+        foreign = {int(ck.CKA_SIGN)} if kind == ck.CKO_DATA else {int(ck.CKA_MODULUS)}
+        if foreign & given.keys() and self.fault != ANY_ATTRIBUTE:
+            return int(ck.CKR_TEMPLATE_INCONSISTENT)
+        for date in (given[kind] for kind in DATES if kind in given):
+            if self.fault == NONE:
+                return int(ck.CKR_ATTRIBUTE_TYPE_INVALID)
+            if len(date) != 8 and self.fault != ANY_LENGTH:
+                return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+            is_date = date.isdigit() and b"01" <= date[4:6] <= b"12" and b"01" <= date[6:8] <= b"31"
+            if not is_date and self.fault != ANY_TEXT and not self._is_taken(date):
+                return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+        return 0
+
+    def _is_taken(self, date: bytes) -> bool:
+        return self.fault == ANY_LENGTH and len(date) != 8
+
+    def C_CreateObject(self, session: int, template: Any, count: int, out: Any) -> int:  # noqa: N802
+        return self._refusal(template, count) or super().C_CreateObject(
+            session, template, count, out
+        )
+
+    def C_GenerateKey(  # noqa: N802
+        self, session: int, mechanism: Any, template: Any, count: int, out: Any
+    ) -> int:
+        return self._refusal(template, count) or super().C_GenerateKey(
+            session, mechanism, template, count, out
+        )
+
+    def C_SetAttributeValue(self, session: int, handle: int, template: Any, count: int) -> int:  # noqa: N802
+        return self._refusal(template, count) or super().C_SetAttributeValue(
+            session, handle, template, count
+        )
+
+
+def _told() -> list[str]:
+    return [each.summary for each in C.get_records()]
+
+
+@pytest.mark.parametrize("function", FUNCTIONS)
+@pytest.mark.parametrize(
+    ("fault", "wanted", "findings"),
+    [("", "pass", 0), (ANY_LENGTH, "fail", 3), (ANY_TEXT, "xfail", 3), (NONE, "skip", 0)],
+)
+def test_dates(function: str, fault: str, wanted: str, findings: int) -> None:
+    known_state.forget_everything()
+    module = Module(fault)
+    test = fuzz.TestBadDates().test_bad_date
+    assert outcome(lambda: test(_session(module), function)) == wanted
+    assert len(_told()) == findings, _told()
+    assert all("no CK_DATE" in each for each in _told())
+    assert not module.objects
+
+
+@pytest.mark.parametrize(
+    ("wanted", "attribute", "value"),
+    [(fuzz.DATA_OBJECT, ck.CKA_SIGN, True), (fuzz.AES_KEY, ck.CKA_MODULUS, b"\xc1" * 256)],
+)
+@pytest.mark.parametrize(("fault", "verdict"), [("", "pass"), (ANY_ATTRIBUTE, "xfail")])
+def test_attribute_of_another_class(
+    wanted: dict[Any, Any], attribute: int, value: Any, fault: str, verdict: str
+) -> None:
+    known_state.forget_everything()
+    module = Module(fault)
+    test = fuzz.TestAttributeOfAnotherClass().test_create_object
+    assert outcome(lambda: test(_session(module), wanted, attribute, value)) == verdict
+    assert not module.objects
