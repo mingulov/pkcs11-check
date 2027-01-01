@@ -1723,9 +1723,13 @@ def _stop_watching(error: OSError) -> None:
     if not _state.watches_pages:
         return
     _state.watches_pages = False
-    text = f"{NOT_WATCHED} in a part of the run, because the system refused it: {error}."
+    _tell(f"{NOT_WATCHED} in a part of the run, because the system refused it: {error}.")
+
+
+def _tell(text: str) -> None:
+    """Something for the end of the run."""
     if not _state.tell(text):
-        _state.remark = text
+        _state.remark = " ".join(filter(None, [_state.remark, text]))
 
 
 def _add_late_use(hit: Hit, name: str | None, rv: int, note: CallChecks | None = None) -> None:
@@ -1880,6 +1884,7 @@ class _State:
     left_out: Counter[tuple[str, str]] = field(default_factory=Counter)
     #: What is only read stands next to pages that nobody may touch.
     watches_pages: bool = False
+    told_of_reader: bool = False
     #: The number of the last call, see `_next_turn`.
     turn: int | None = None
     #: Outputs have a pattern in them before the call, and how many had one in this test.
@@ -2024,6 +2029,9 @@ def take_findings() -> list[Finding]:
             hits = []
         for hit in hits:
             _add_late_use(hit, None, _OK)
+        if forbidden_pages.take_reader() and not _state.told_of_reader:
+            _state.told_of_reader = True
+            _tell(HAS_READER)
     taken, _state.findings = _state.findings, []
     return taken
 
@@ -2051,6 +2059,10 @@ def watch_memory(wanted: bool = True, tell: Callable[[str], bool] = _nobody) -> 
 
 #: For the end of a run, which says why.
 NOT_WATCHED = "Reads and writes next to data and later uses of it were not looked for"
+HAS_READER = (
+    "Another process read the memory of the tests in a part of the run. That is no fault of the "
+    "module, but PINs and keys of the token are in this memory."
+)
 #: Set for a probe process if its parent does `watch_memory`.
 WATCH_ENV = "_P11CHECK_WATCH_MEMORY"
 
@@ -2065,6 +2077,7 @@ def forget_everything() -> None:
     global _state
     with suppress(OSError):
         forbidden_pages.take_late_hits()
+    forbidden_pages.take_reader()
     _state = _State()
 
 

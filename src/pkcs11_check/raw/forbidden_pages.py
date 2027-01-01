@@ -51,6 +51,10 @@ _PAGEMAP = "/proc/self/pagemap"
 _OTHERS_TAKE_SECONDS = 1.0
 
 
+#: Another process has read the memory of this one.
+_has_reader = False
+
+
 class Region(NamedTuple):
     """Memory that a module got for one argument."""
 
@@ -199,11 +203,18 @@ class Pool:
             touched = [bool(found & edge) for edge in self._edges]
             if all(touched) or self._others_go_on and any(touched):
                 self._others_go_on = True
+                self._note_reader(touched)
                 return True
             if not (self._others_go_on or any(touched)) or time.monotonic() > until:
                 self._others_go_on = False
                 return False
             time.sleep(0.0001)
+
+    def _note_reader(self, touched: list[bool]) -> None:
+        """Not if the memory is only locked: its pages then belong to this process alone."""
+        global _has_reader
+        page = 0 if touched[0] else len(self._touched) - 1
+        _has_reader = _has_reader or not _is_own(self._base // PAGE + page)
 
     def give_back(self, regions: Iterable[Region]) -> list[Hit]:
         """End of a call: take the hits, then forget the content and watch these regions too."""
@@ -380,6 +391,13 @@ def put_back(lent: Lent) -> None:
     lent.pools.is_unknown = False
     del _lent[lent.pools]
     _idle.append(lent.pools)
+
+
+def take_reader() -> bool:
+    """Whether another process has read the memory of this one since the last question."""
+    global _has_reader
+    had, _has_reader = _has_reader, False
+    return had
 
 
 def take_late_hits() -> list[Hit]:

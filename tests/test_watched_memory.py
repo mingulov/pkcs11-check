@@ -7,6 +7,7 @@ also of structures that point to other memory, so this is also about every byte 
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 import threading
 import warnings
@@ -1591,6 +1592,31 @@ def test_a_refusal_before_a_call_or_at_the_end_is_no_error(
     _use(raw)
     assert not red_zones.take_findings()
     assert len(said()) == 1 and "mmap" in said()[0]
+
+
+@watched
+@pytest.mark.parametrize("who", ["another", "module", "locked"])
+def test_the_end_says_once_that_another_process_read_the_memory(
+    who: str, said: Callable[[], list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keys and PINs are in this memory. Nobody else reads it if the module has locked it."""
+    monkeypatch.setattr(forbidden_pages, "_OTHERS_TAKE_SECONDS", 0.05)
+    raw = _module(C_Digest=_correct)
+    _use(raw)
+    pool = forbidden_pages._idle[-1]._small
+    start, size = pool._base, len(pool._memory)
+    for _ in range(2):
+        if who == "another":
+            with open("/proc/self/mem", "rb", buffering=0) as memory:
+                os.pread(memory.fileno(), size, start)
+        elif who == "module":
+            ctypes.string_at(start + 9 * PAGE, 1)
+        else:
+            forbidden_pages._libc().mlock(ctypes.c_void_p(start), ctypes.c_size_t(size))
+        _use(raw)
+        red_zones.take_findings()
+    told = [line for line in said() if "Another process read the memory" in line]
+    assert len(told) == (who == "another")
 
 
 @watched
