@@ -12,6 +12,19 @@ pkcs11-check ci --module ./libmodule.so --output-dir report --baseline main-repo
 Build the module and make a token for tests before. The PIN comes only from the environment.
 `pkcs11-check ci --help` has all options.
 
+## The phases
+
+`ci` checks its options, gets the test vectors of `--fetch-data`, runs the tests, and with
+`--profile full` measures the first token. Then it compares and decides, whatever became of the
+phases. It runs in the folder where it is called, and `pkcs11_check.toml` counts as with `test`.
+
+- `--workers N` needs a `--worker-config` with at least N tokens.
+- `--fetch-data "wycheproof cctv"` takes several names, or `all`. The download gets no PIN.
+- `--profile full` needs complete tests, and the same token as the tests.
+- `--known-failures-starter` writes the failed tests into `known-failures.toml`, as a first list
+  for `--known-failures`.
+- After Ctrl-C or SIGTERM the results so far are written, and the run is incomplete.
+
 ## Results
 
 | Result | Exit code | Meaning |

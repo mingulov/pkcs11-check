@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from markdown_it import MarkdownIt
 
+from pkcs11_check import classification
 from pkcs11_check.report import ci_bundle
 from pkcs11_check.report.ci_bundle import finish, publish
 from pkcs11_check.report.ci_request import CiRequest, Phase, Reference
@@ -266,6 +267,13 @@ def test_a_failure_is_judged_by_what_it_was(
     assert (found["state"], found["before"]) == (state, "" if before is None else before[0])
 
 
+def test_a_name_with_another_sign_is_another_test(tmp_path: Path) -> None:
+    old = run_folder(tmp_path / "old", {r"test_a[x\y]": OK, "test_b": OK})
+    run = run_folder(tmp_path / "run", {"test_a[x/y]": WRONG, "test_b": OK})
+    made = _saved(tmp_path, run, baseline=Reference(old, "main"))
+    assert made.kinds == ["new-failure", "tests-gone"]
+
+
 def test_the_regression_comes_first_with_before_after_and_command(tmp_path: Path) -> None:
     wrong = ("failed", finding("fail", "the output is wrong", severity="CRITICAL"))
     old = {f"old{number}": wrong for number in range(4)}
@@ -320,6 +328,17 @@ expected_ckr = ["CKR_OPERATION_ACTIVE"]
 """
 
 
+def _with_sessions(run: Path) -> None:
+    """Give each test its three parts, and the log a begin and an end, which a list needs."""
+    log = run / "report.jsonl"
+    rows: list[dict[str, Any]] = [{"$report_type": "SessionStart"}]
+    for row in map(json.loads, log.read_text(encoding="utf-8").splitlines()):
+        other = {**row, "outcome": "passed", "longrepr": None, "user_properties": []}
+        rows += [{**other, "when": "setup"}, row, {**other, "when": "teardown"}]
+    rows.append({"$report_type": "SessionFinish", "exitstatus": 1})
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     ("answer", "decision", "kinds"),
     [
@@ -344,16 +363,33 @@ def test_a_baseline_does_not_switch_the_list_off(tmp_path: Path) -> None:
     listed.write_text(_LIST.format(answer="CKR_OK"), encoding="utf-8")
     old = _run(tmp_path / "old", a=WRONG)
     run = _run(tmp_path / "run", a=WRONG, b=WRONG)
-    for name in (old, run):  # A list needs a log with a begin and an end.
-        log = name / "report.jsonl"
-        rows = log.read_text(encoding="utf-8").splitlines()
-        rows = ['{"$report_type": "SessionStart"}', *rows]
-        rows.append('{"$report_type": "SessionFinish", "exitstatus": 1}')
-        log.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    _with_sessions(run)
     made = _saved(tmp_path, run, baseline=Reference(old, "main"), known_failures=listed)
     assert made.decision.headline == (
         "CI FAIL · 1 new failure not in the list of known failures · 1 failure, in main too"
     )
+
+
+def test_an_accepted_failure_is_no_regression(tmp_path: Path) -> None:
+    """The test passed before. Somebody has looked at it and put it into the list."""
+    listed = tmp_path / "known.toml"
+    listed.write_text(
+        'version = 1\n[[case]]\nnodeid = "testcases/test_example.py::test_a"\n'
+        'note = "see the issue"\nreason = "self_contradiction"\noperation = "C_Sign"\n',
+        encoding="utf-8",
+    )
+    classification.clear()
+    classification.record_as("self_contradiction", operation="C_Sign")
+    (recorded,) = classification.serialize(classification.get_records())
+    classification.clear()
+    wrong = ("failed", recorded)
+    old, run = _run(tmp_path / "old", a=OK, b=OK), _run(tmp_path / "run", a=wrong, b=OK)
+    _with_sessions(run)
+    made = _saved(tmp_path, run, baseline=Reference(old, "main"), known_failures=listed)
+    assert made.decision.headline == "CI PASS · no regression against main"
+    assert made.outputs["regressions"] == "0" and made.outputs["failed"] == "1"
+    assert made.ci["known_failures"][0]["decision"] == "expected"
+    assert made.ci["findings"] == [] and "- expected (1): `test_example.py" in made.page
 
 
 def test_a_damaged_list_is_an_error(tmp_path: Path) -> None:
