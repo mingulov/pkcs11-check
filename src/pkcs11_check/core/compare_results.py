@@ -887,6 +887,25 @@ def follow_moved_files(
     return comparison, base_view, curr_view
 
 
+def compare_loaded(
+    baseline: tuple[Path, Mapping[str, Any]], current: tuple[Path, Mapping[str, Any]]
+) -> tuple[ResultsComparison, dict[str, str], dict[str, str]]:
+    """Everything that got worse or better between two results files, and their targets.
+
+    The report log beside each path has the names of the tests that passed.
+    """
+    (base_path, base), (curr_path, curr) = baseline, current
+    base_map, base_summary = project_results(base)
+    curr_map, curr_summary = project_results(curr)
+    return follow_moved_files(
+        compare_results(
+            base_map, base_summary, curr_map, curr_summary, files_with_only_skips(base)
+        ),
+        (base_path, base, base_map, base_summary),
+        (curr_path, curr, curr_map, curr_summary),
+    )
+
+
 #: Longer lists of tests are cut in the text without ``--verbose``.
 SHOWN_CASES = 50
 
