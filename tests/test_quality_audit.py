@@ -799,7 +799,6 @@ def test_build_quality_audit_understands_crashed_and_timeout_outcomes() -> None:
     [
         "RSA_PKCS: mechanism params are not required",
         "AES_CBC: registered mechanism -- tested elsewhere",
-        "AES_CBC needs a mechanism parameter, so the message call was not tried",
         "PBE: the key follows from the mechanism parameter, it is not random",
         "SHAKE_128: XOF mechanism requires C_DigestXof* (v3.1), not tested here",
         "Curve P-192 not in test map",

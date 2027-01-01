@@ -215,7 +215,7 @@ def test_stale_wrap_oracle_uses_valid_setup_and_current_raw_call(
     ("rv", "outcome"),
     (
         (int(CKR_WRAPPING_KEY_HANDLE_INVALID), "pass"),
-        (int(CKR_KEY_HANDLE_INVALID), "xfail"),
+        (int(CKR_KEY_HANDLE_INVALID), "pass"),
         (int(CKR_OBJECT_HANDLE_INVALID), "xfail"),
         (int(CKR_FUNCTION_FAILED), "xfail"),
         (0x80000001, "xfail"),
@@ -255,7 +255,10 @@ def test_stale_wrap_oracle_classifies_every_raw_rv(
         assert record.mechanism == "CKM_AES_KEY_WRAP"
         if rv != int(CKR_OK):
             assert record.actual_ckr == ckr_name(rv)
-            assert record.expected_ckr == ["CKR_WRAPPING_KEY_HANDLE_INVALID"]
+            assert record.expected_ckr == [
+                "CKR_WRAPPING_KEY_HANDLE_INVALID",
+                "CKR_KEY_HANDLE_INVALID",
+            ]
         if outcome == "xfail":
             assert record.reason == "nonspec_reject"
             assert record.kind == "lifecycle"

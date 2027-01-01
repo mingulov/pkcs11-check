@@ -283,19 +283,15 @@ def test_sign_recover_oversize_expected_reject_passes(
     )
 
 
-def test_sign_recover_oversize_arguments_bad_is_nonspec_xfail(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Only CKR_DATA_LEN_RANGE is normative for the oversize vector."""
-    with pytest.raises(pytest.xfail.Exception, match="CKR_DATA_LEN_RANGE"):
-        _run_sign_recover_length_probe(
-            monkeypatch,
-            f"RESULT:REJECTED:0x{int(CKR_ARGUMENTS_BAD):08x}\nOK:sign_recover_wrong_data_length\n",
-        )
-
+def test_sign_recover_oversize_arguments_bad_is_right(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The length is an argument of the call (PKCS#11 v3.2, 5.1.6)."""
     from pkcs11_check.classification import get_records
 
-    assert get_records()[-1].reason == "nonspec_reject"
+    _run_sign_recover_length_probe(
+        monkeypatch,
+        f"RESULT:REJECTED:0x{int(CKR_ARGUMENTS_BAD):08x}\nOK:sign_recover_wrong_data_length\n",
+    )
+    assert get_records() == []
 
 
 def test_sign_recover_oversize_nonstandard_reject_is_xfail(

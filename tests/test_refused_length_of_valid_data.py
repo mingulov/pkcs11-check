@@ -30,9 +30,9 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
 )
 from pkcs11_check.testcases import test_digest
+from pkcs11_check.testcases._signature_policy import judge_refused_genuine
 from pkcs11_check.testcases.acvp import acvp_loader
 from pkcs11_check.testcases.acvp.aes import base_runner_aead
-from pkcs11_check.testcases.wycheproof import test_wycheproof_hmac
 
 _RS: Any = SimpleNamespace(
     raw=SimpleNamespace(
@@ -105,7 +105,7 @@ def _wycheproof_hmac(monkeypatch: pytest.MonkeyPatch) -> None:
     try:
         _refuse("C_Verify")()
     except CkrAssertionError as refused:
-        test_wycheproof_hmac._xfail_if_hmac_runtime_reject(refused, "tc1")
+        judge_refused_genuine(refused, "tc1")
 
 
 @pytest.mark.parametrize(

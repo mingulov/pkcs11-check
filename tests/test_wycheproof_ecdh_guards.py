@@ -15,6 +15,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_GENERAL_ERROR,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_PUBLIC_KEY_INVALID,
     CKR_VENDOR_DEFINED,
 )
 from pkcs11_check.testcases.wycheproof import test_wycheproof_ecdh as ecdh
@@ -93,6 +94,28 @@ def _setup_success(
     )
     monkeypatch.setattr(ecdh, "destroy_quietly", lambda *_args: destroyed.append(_args[-1]))
     return destroyed
+
+
+@pytest.mark.parametrize(("result", "length"), [("invalid", 32), ("valid", 31)])
+def test_a_bad_point_comes_with_a_private_value_of_full_length(
+    monkeypatch: pytest.MonkeyPatch, result: str, length: int
+) -> None:
+    """A module that refuses the short value never looks at the point."""
+    _setup_success(monkeypatch)
+    given: list[bytes] = []
+
+    def provision(*_args: Any, value: bytes, **_more: Any) -> int:
+        given.append(value)
+        return 1
+
+    def refuse(*_args: Any, **_more: Any) -> int:
+        raise CkrAssertionError("", int(CKR_PUBLIC_KEY_INVALID), "C_DeriveKey")
+
+    monkeypatch.setattr(ecdh, "provision_ec_private_key", provision)
+    monkeypatch.setattr(ecdh, "derive_key", refuse if result == "invalid" else _handle)
+    vec = {**_synthetic_vector(result, shared=b"\x02" * 32), "private": "7f" * 31}
+    ecdh.test_ecdh(_EcdhSession(), None, "synthetic", vec)
+    assert [len(value) for value in given] == [length]
 
 
 def test_duplicate_ecdh_container_vector_is_skipped(

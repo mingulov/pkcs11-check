@@ -23,6 +23,7 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError, note_works
 from pkcs11_check.testcases import _changed_pin, _usable_sizes, _well_formed
 from pkcs11_check.testcases._probes import api_boundary as boundary_probe
+from pkcs11_check.testcases._probes import ffi_null_pointer as null_probe
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._probes.session import ProbeContext
 from pkcs11_check.testcases.security import _normal_keys as normal_keys
@@ -252,18 +253,35 @@ def test_an_empty_message_is_signed_with_what_the_token_offers(
 
 
 @pytest.mark.parametrize("direction", ["encrypt", "decrypt"])
-def test_a_message_init_may_need_a_parameter(outcome: Any, direction: str) -> None:
-    """The probe gives none, and the standard does not say that this must work."""
-    other = {"encrypt": "plaintext", "decrypt": "ciphertext"}[direction]
-    code = int(ck.CKR_MECHANISM_PARAM_INVALID)
-    got = outcome(
-        null_pointer,
-        null_pointer.TestNullMessageApi,
-        f"test_{direction}_message_null_{other}",
-        {},
-        f"init_rv={code}\nrv={code}\n",
+def test_a_message_init_gets_its_parameter(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], direction: str
+) -> None:
+    """v3.2, section 6.13.2: "The mechanism parameter is passed to all three of these"."""
+    name = f"C_Message{direction.title()}Init"
+    calls: list[str] = []
+
+    def start(_session: int, mechanism: Any, _key: int) -> int:
+        given = mechanism._obj
+        assert given.pParameter and given.ulParameterLen
+        calls.append(name)
+        return 0
+
+    def message(*_args: Any) -> int:
+        calls.append("message")
+        return int(ck.CKR_ARGUMENTS_BAD)
+
+    raw = SimpleNamespace(
+        available_function_names=lambda: {name},
+        **{name: start, f"C_{direction.title()}Message": message},
+        **{name.replace("Init", "Final"): lambda _session: 0},
     )
-    assert got == "skip"
+    monkeypatch.setattr(null_probe, "gen_aes_key", lambda *_a: 1)
+    monkeypatch.setattr(null_probe, "destroy_quietly", lambda *_a: None)
+    part = {"encrypt": "plaintext", "decrypt": "ciphertext"}[direction]
+    run = getattr(null_probe, f"_run_{direction}_message_null_{part}")
+    run(SimpleNamespace(raw=raw, sh=1), {})
+    assert calls == [name, "message"]
+    assert f"rv={int(ck.CKR_ARGUMENTS_BAD)}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("probe", ["ffi_null_pointer", "api_boundary"])

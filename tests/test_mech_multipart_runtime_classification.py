@@ -15,6 +15,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CBC,
     CKM_AES_CMAC,
     CKM_AES_GCM,
+    CKM_HOTP,
     CKM_SHA256,
     CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
@@ -25,7 +26,12 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_mech_multipart as mech_multipart
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
-from pkcs11_check.testcases.mechanism_registry import KeygenRecipe, MechConfig, ParamRecipe
+from pkcs11_check.testcases.mechanism_registry import (
+    MECHANISM_REGISTRY,
+    KeygenRecipe,
+    MechConfig,
+    ParamRecipe,
+)
 from tests.test_unnamed_refusals import outcome
 
 
@@ -172,6 +178,14 @@ def test_multipart_digest_runtime_reject_is_xfail(
             _session(),
             _digest_entry(),
         )
+
+
+@pytest.mark.parametrize("name", [n for n in vars(mech_multipart.TestMultipartSign) if "test" in n])
+def test_a_one_time_password_signs_no_data(name: str) -> None:
+    """PKCS#11 v3.2, 6.53.9.3: pData is NULL and ulDataLen is 0."""
+    entry = MechEntry(int(CKM_HOTP), "HOTP", 0, 16, 64, MECHANISM_REGISTRY[CKM_HOTP])
+    with pytest.raises(pytest.skip.Exception, match="one-time passwords have their own tests"):
+        getattr(mech_multipart.TestMultipartSign(), name)(_session(), entry)
 
 
 def test_multipart_sign_runtime_reject_is_xfail(

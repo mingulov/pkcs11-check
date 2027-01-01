@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
+from pkcs11_check.testcases.conftest import skip_refused
 
 #: The bytes of each hash that has an RSA-PSS mechanism of its own.
 _HASHES = {
@@ -111,3 +112,18 @@ def pbkdf2_choice(prf: int, iterations: int = 1) -> str | None:
     if prf == CKP_PKCS5_PBKD2_HMAC_SHA256 and iterations <= _MOST_ITERATIONS:
         return None
     return f"{prf} with {iterations} iterations for CKM_PKCS5_PBKD2"
+
+
+@contextmanager
+def three_primes_may_be_refused(has_three: bool, label: str) -> Iterator[None]:
+    """Skip if C_UnwrapKey refuses an RSA key with a third prime.
+
+    The object has no attribute for it, and PKCS#11 v3.2, 6.7, wraps what the object has.
+    """
+    try:
+        yield
+    except CkrAssertionError as exc:
+        if not has_three:
+            raise
+        reason = f"the token does not take an RSA key with three primes ({ckr_name(exc.rv)})"
+        skip_refused(exc.rv, reason, label=f"{label}: three primes", operation="C_UnwrapKey")

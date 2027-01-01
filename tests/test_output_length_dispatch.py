@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
+from pkcs11_check.raw import types_std
 from pkcs11_check.raw.types_std import (
     CK_CHACHA20_PARAMS,
     CKK_AES,
@@ -302,6 +303,27 @@ def test_a_full_output_passes_and_says_what_was_checked(
     assert classification.get_records() == []
     (said,) = notes
     assert text in said
+
+
+@pytest.mark.usefixtures("_clean_records")
+@pytest.mark.parametrize(
+    "code", ["CKR_DEVICE_ERROR", "CKR_DEVICE_MEMORY", "CKR_USER_NOT_LOGGED_IN"]
+)
+def test_a_problem_of_the_token_is_a_refusal_of_the_length(
+    monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    """Section 5.1.3 lists "some problem has occurred with the token" beside a lack of memory."""
+    monkeypatch.setattr(
+        test_output_length_truncation,
+        "_parse_prefixed_int",
+        lambda _text, _prefix: int(getattr(types_std, code)),
+    )
+    if code == "CKR_USER_NOT_LOGGED_IN":
+        with pytest.raises(pytest.xfail.Exception):
+            _judge(monkeypatch, "", *_ROUTES[0].values[:2])
+    else:
+        _judge(monkeypatch, "", *_ROUTES[0].values[:2])
+        assert classification.get_records() == []
 
 
 @pytest.mark.parametrize("missing", ["UNDERFILL:0\n", "END:right 0x0\n"])

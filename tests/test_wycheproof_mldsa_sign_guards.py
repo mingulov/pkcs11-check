@@ -23,6 +23,7 @@ NSS fresh run 2026-06-09, two mis-classifications found in test_mldsa_sign:
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -32,6 +33,7 @@ from cryptography.hazmat.primitives.asymmetric import mldsa
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import _local_verify
 from pkcs11_check.testcases.wycheproof import test_wycheproof_mldsa_sign as mldsa_sign
 from tests._skip_assert import assert_runs, assert_skips
@@ -101,6 +103,25 @@ def test_malformed_key_signed_is_recorded_deviation(monkeypatch: pytest.MonkeyPa
     _wire_sign_ok(monkeypatch)
 
     with pytest.raises(pytest.xfail.Exception, match="lenient"):
+        mldsa_sign.test_mldsa_sign(vec_id, vec, _Session())
+
+
+@pytest.mark.parametrize(
+    ("rv", "right"), [(ck.CKR_FUNCTION_FAILED, True), (ck.CKR_GENERAL_ERROR, False)]
+)
+def test_a_damaged_key_is_found_when_it_is_used(
+    monkeypatch: pytest.MonkeyPatch, rv: int, right: bool
+) -> None:
+    """C_Sign has no code for a damaged key."""
+    vec_id = "mldsa_44_sign_noseed_test.json:tc50-invalid"
+    vec = _vec(vec_id)
+    _wire_sign_ok(monkeypatch)
+
+    def refuse(*_args: Any, **_more: Any) -> bytes:
+        raise CkrAssertionError("refused", int(rv))
+
+    monkeypatch.setattr(mldsa_sign, "sign_single", refuse)
+    with nullcontext() if right else pytest.raises(pytest.xfail.Exception, match="sign reject"):
         mldsa_sign.test_mldsa_sign(vec_id, vec, _Session())
 
 

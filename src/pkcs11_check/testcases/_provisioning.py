@@ -1970,6 +1970,7 @@ def provision_rsa_private_key(
             wrap-context / strategy is unavailable.
     """
     from pkcs11_check.raw.recipes import unwrap_key
+    from pkcs11_check.testcases._optional_values import three_primes_may_be_refused
 
     mode: str = getattr(cfg, "key_inject", "off")
     multiprime_pkcs8 = pkcs8 is not None and int.from_bytes(n, "big") != (
@@ -2017,9 +2018,7 @@ def provision_rsa_private_key(
         )
 
     if mode == "off":
-        # Multi-prime keys never probed create (the CRT template cannot express
-        # 3+ primes), so the skip must name the material limit, not a missing
-        # C_CreateObject (issue #27).
+        # The object has no attribute for a third prime, so create was never asked (issue #27).
         if multiprime_pkcs8:
             skip_msg = (
                 "multi-prime RSA key requires PKCS#8-preserving injection "
@@ -2094,15 +2093,16 @@ def provision_rsa_private_key(
     unwrap_template: dict[Any, Any] = {CKA_CLASS: CKO_PRIVATE_KEY, CKA_KEY_TYPE: CKK_RSA}
     unwrap_template.update(attrs)
 
-    handle = unwrap_key(
-        rs.raw,
-        rs.sh,
-        unwrap_handle,
-        blob,
-        strategy.unwrap_mech,
-        attrs=unwrap_template,
-        mech_param=strategy.unwrap_mech_param(ctx),
-    )
+    with three_primes_may_be_refused(multiprime_pkcs8, label):
+        handle = unwrap_key(
+            rs.raw,
+            rs.sh,
+            unwrap_handle,
+            blob,
+            strategy.unwrap_mech,
+            attrs=unwrap_template,
+            mech_param=strategy.unwrap_mech_param(ctx),
+        )
 
     from pkcs11_check.compliance import ComplianceLevel, note
 

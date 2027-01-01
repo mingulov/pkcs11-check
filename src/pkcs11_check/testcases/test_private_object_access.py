@@ -55,6 +55,7 @@ from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._login_state import judge_logout, log_out, skip_if_open_to_all
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._own_objects import data_object_needed
 from pkcs11_check.testcases._so_login import so_session
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
@@ -117,9 +118,10 @@ def _create(rs: Any, kind: str, label: str) -> tuple[int, list[int]]:
     common: dict[int, Any] = {CKA_TOKEN: True, CKA_PRIVATE: True, CKA_LABEL: label}
     if kind == "data":
         try:
-            handle = create_object(
-                rs.raw, rs.sh, {CKA_CLASS: CKO_DATA, CKA_VALUE: _MARKER, **common}
-            )
+            with data_object_needed():
+                handle = create_object(
+                    rs.raw, rs.sh, {CKA_CLASS: CKO_DATA, CKA_VALUE: _MARKER, **common}
+                )
         except CkrAssertionError as exc:
             xfail_as(
                 "not_operational",

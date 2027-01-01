@@ -13,15 +13,17 @@ Follows the pattern of tests/test_provision_secret_key.py.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa as _crypto_rsa
 
 import pkcs11_check.testcases._provisioning as _prov
+from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.key_encoding import rsa_pkcs8_from_crt
 from pkcs11_check.raw.pack import PackedMechanism
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECRYPT,
@@ -347,6 +349,43 @@ def test_multiprime_pkcs8_bypasses_create_and_uses_trusted_payload(
 
     assert h == 202
     assert wrapped == [trusted_pkcs8]
+
+
+@pytest.mark.parametrize("two_primes", [True, False])
+@pytest.mark.parametrize(
+    ("code", "wanted"),
+    [(ck.CKR_WRAPPED_KEY_INVALID, pytest.skip.Exception), (ck.CKR_DEVICE_ERROR, None)],
+)
+def test_a_key_with_three_primes_may_be_refused(
+    monkeypatch: pytest.MonkeyPatch, two_primes: bool, code: int, wanted: type[BaseException] | None
+) -> None:
+    """PKCS#11 has no attribute for a third prime, and 6.7 wraps what the object has."""
+    strategy: Any = SimpleNamespace(
+        name="RSA_AES_KEY_WRAP",
+        unwrap_mech=0x250,
+        max_target_size=lambda _ctx: None,
+        unwrapping_key_handle=lambda _ctx: 555,
+        unwrap_mech_param=lambda _ctx: None,
+        wrap=lambda _ctx, _target: b"wrapped",
+    )
+    ctx = SimpleNamespace(strategy_name=strategy.name)
+    monkeypatch.setattr(_prov, "wrap_context_for", lambda *_args: ctx)
+    monkeypatch.setattr(_prov, "DEFAULT_STRATEGIES", [strategy])
+
+    def refuse(*_args: Any, **_given: Any) -> int:
+        raise CkrAssertionError("refused", int(code))
+
+    monkeypatch.setattr("pkcs11_check.raw.recipes.unwrap_key", refuse)
+    numbers = dict(e=RSA_E, d=RSA_D, p=RSA_P, q=RSA_Q)
+    numbers |= dict(dmp1=RSA_DMP1, dmq1=RSA_DMQ1, iqmp=RSA_IQMP)
+    n = RSA_N if two_primes else (int.from_bytes(RSA_N, "big") + 1).to_bytes(len(RSA_N), "big")
+    given: dict[str, Any] = {"n": n, **numbers, "pkcs8": b"pkcs8", "attrs": {}, "label": "key"}
+    raised = CkrAssertionError if two_primes else wanted or pytest.xfail.Exception
+    with pytest.raises(raised) as caught:
+        _prov.provision_rsa_private_key(_make_rs(sh=306), _make_cfg("force-unwrap"), **given)
+    assert type(caught.value) is raised
+    if not two_primes:
+        assert ckr_name(code) in str(caught.value)
 
 
 def test_multiprime_pkcs8_no_path_skips_and_records_event(
