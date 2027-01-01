@@ -34,6 +34,17 @@ SETUP_XFAIL_PREFIX = "SETUP_XFAIL:"
 # swap; the mapping outlasts the returned pointer (the OS reclaims it at process exit).
 _HONEYPOT_SIZES = (1 << 40, 1 << 38, 1 << 36, 1 << 34, 1 << 32, 1 << 30)
 
+#: No claimed length above this can have memory behind it.
+LARGEST_MAPPING = _HONEYPOT_SIZES[0]
+
+#: A probe prints this line before a call whose claimed length has no such memory behind it. What
+#: the module does then is an observation (`security/_hostile_caller.py`), never a fault.
+HOSTILE_CALLER_PREFIX = "HOSTILE_CALLER:"
+
+#: The real size of a buffer with a false length. A module that only looks at its own result writes
+#: all of it here, so this is larger than any result: less would damage the memory of the probe.
+_HOSTILE_BUFFER = 1 << 16
+
 # Module-level ref keeps the mapping alive for the process lifetime (ctypes pointer
 # does not own it).
 _honeypot_mapping: mmap.mmap | None = None
@@ -83,6 +94,20 @@ def hostile_unbacked_region(
     Such an input is an out-of-contract hostile-caller observation only.
     """
     return ZeroRegion(ptr=pointer, mapped_length=0, honest=0)
+
+
+def readable_or_hostile(claimed_length: int) -> tuple[ZeroRegion, Any]:
+    """Memory of the claimed length, or a small marked buffer if no mapping can be that large.
+
+    Returns the region and what the caller keeps for the time of the call. Raises
+    `HoneypotUnavailable` if this run cannot map a length that is possible: then the probe prints
+    ``SETUP_XFAIL`` and makes no call. For a region that is not ``honest`` the probe prints
+    `HOSTILE_CALLER_PREFIX` first.
+    """
+    if claimed_length <= LARGEST_MAPPING:
+        return demand_zero_region(claimed_length), None
+    small = (ctypes.c_ubyte * _HOSTILE_BUFFER)(*range(16))
+    return hostile_unbacked_region(ctypes.cast(small, ctypes.POINTER(ctypes.c_ubyte))), small
 
 
 def demand_zero_region(minimum_length: int = 0) -> ZeroRegion:
@@ -259,8 +284,11 @@ def _reserve(length: int) -> tuple[mmap.mmap, Any]:
     return mapping, (ctypes.c_ubyte * length).from_buffer(mapping)
 
 
-def output_region(length: int) -> OutputRegion:
+def output_region(length: int, *, own_start: bool = False) -> OutputRegion:
     """Memory for an output of ``length`` bytes. Raises HoneypotUnavailable if there is none.
+
+    With ``own_start`` the first 8 MiB have memory of their own as well: for a small result there,
+    which a module must not lose when it fills the rest.
 
     Where the system does not map the same memory many times, each page has its own memory,
     and a module that fills the region takes all of it.
@@ -273,7 +301,8 @@ def output_region(length: int) -> OutputRegion:
     count = max(0, length - _OWN_BYTES) // _REPEATED_BYTES
     if count > 1:
         try:
-            _repeat_memory(ctypes.addressof(view), count)
+            own = int(own_start)
+            _repeat_memory(ctypes.addressof(view) + own * _REPEATED_BYTES, count - own)
         except (OSError, AttributeError):
             # A mapping that failed may leave a hole: go on with a new region, without holes.
             view = None

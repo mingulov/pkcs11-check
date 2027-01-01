@@ -3005,7 +3005,7 @@ def _probeid_reset_notes() -> None:
 def _probeid_recording_demand(
     monkeypatch: pytest.MonkeyPatch, module: object, *, fail: bool = False
 ) -> list[int]:
-    """Replace ``module.demand_zero_region`` with a recorder (F2-local).
+    """Replace ``demand_zero_region`` of the module and its owner with a recorder (F2-local).
 
     Returns the list of requested minima. The fake region reports
     ``mapped_length == minimum`` over a small real buffer (no huge backing).
@@ -3031,6 +3031,7 @@ def _probeid_recording_demand(
         )
 
     monkeypatch.setattr(module, "demand_zero_region", _fake)
+    monkeypatch.setattr(honeypot, "demand_zero_region", _fake)
     return calls
 
 
@@ -3039,11 +3040,11 @@ class TestV022FixHostileCallerObservation:
 
     def test_v022fix_f2_ffi_hostile_crash_is_observation_not_finding(self) -> None:
         _probeid_reset_notes()
-        test_ffi_length_boundary._observe_hostile_caller_robustness(
+        test_ffi_length_boundary.observe_hostile_caller_robustness(
             -11,
             "HOSTILE_CALLER:C_Encrypt(ulDataLen=0x7fffffffffffffff) unbacked\n",
             "",
-            label_op="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
+            context="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
             test_id="TestV022FixHostileCallerObservation.test",
         )
         (note,) = _probeid_extended_notes()
@@ -3053,11 +3054,11 @@ class TestV022FixHostileCallerObservation:
 
     def test_v022fix_f2_ffi_hostile_windows_crash_is_observation(self) -> None:
         _probeid_reset_notes()
-        test_ffi_length_boundary._observe_hostile_caller_robustness(
+        test_ffi_length_boundary.observe_hostile_caller_robustness(
             0xC0000005,
             "HOSTILE_CALLER:C_Sign unbacked\n",
             "",
-            label_op="C_Sign(ulDataLen=0x8000000000000000)",
+            context="C_Sign(ulDataLen=0x8000000000000000)",
             test_id="TestV022FixHostileCallerObservation.test",
         )
         (note,) = _probeid_extended_notes()
@@ -3065,11 +3066,11 @@ class TestV022FixHostileCallerObservation:
 
     def test_v022fix_f2_ffi_hostile_timeout_is_observation_not_hang_finding(self) -> None:
         _probeid_reset_notes()
-        test_ffi_length_boundary._observe_hostile_caller_robustness(
+        test_ffi_length_boundary.observe_hostile_caller_robustness(
             124,
             "HOSTILE_CALLER:C_Digest unbacked\n",
             f"partial\n{SUBPROCESS_TIMEOUT_MARKER}:30s\n",
-            label_op="C_Digest(ulDataLen=0x7fffffffffffffff)",
+            context="C_Digest(ulDataLen=0x7fffffffffffffff)",
             test_id="TestV022FixHostileCallerObservation.test",
         )
         (note,) = _probeid_extended_notes()
@@ -3078,11 +3079,11 @@ class TestV022FixHostileCallerObservation:
 
     def test_v022fix_f2_ffi_hostile_clean_reject_is_observation(self) -> None:
         _probeid_reset_notes()
-        test_ffi_length_boundary._observe_hostile_caller_robustness(
+        test_ffi_length_boundary.observe_hostile_caller_robustness(
             0,
             "HOSTILE_CALLER:C_Encrypt unbacked\nTARGET_RV:0x00000007\n",
             "",
-            label_op="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
+            context="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
             test_id="TestV022FixHostileCallerObservation.test",
         )
         (note,) = _probeid_extended_notes()
@@ -3091,11 +3092,11 @@ class TestV022FixHostileCallerObservation:
 
     def test_v022fix_f2_ffi_hostile_ckr_ok_is_observation_not_accepted_invalid(self) -> None:
         _probeid_reset_notes()
-        test_ffi_length_boundary._observe_hostile_caller_robustness(
+        test_ffi_length_boundary.observe_hostile_caller_robustness(
             0,
             "HOSTILE_CALLER:C_Encrypt unbacked\nTARGET_RV:0x00000000\n",
             "",
-            label_op="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
+            context="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
             test_id="TestV022FixHostileCallerObservation.test",
         )
         (note,) = _probeid_extended_notes()
@@ -3104,11 +3105,11 @@ class TestV022FixHostileCallerObservation:
 
     def test_v022fix_f2_ffi_hostile_missing_rv_is_inconclusive_observation(self) -> None:
         _probeid_reset_notes()
-        test_ffi_length_boundary._observe_hostile_caller_robustness(
+        test_ffi_length_boundary.observe_hostile_caller_robustness(
             0,
             "HOSTILE_CALLER:C_Encrypt unbacked\n",
             "",
-            label_op="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
+            context="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
             test_id="TestV022FixHostileCallerObservation.test",
         )
         (note,) = _probeid_extended_notes()
@@ -3117,38 +3118,38 @@ class TestV022FixHostileCallerObservation:
     def test_v022fix_f2_ffi_hostile_traceback_exit_stays_loud(self) -> None:
         _probeid_reset_notes()
         with pytest.raises(AssertionError, match="hostile-path probe bug"):
-            test_ffi_length_boundary._observe_hostile_caller_robustness(
+            test_ffi_length_boundary.observe_hostile_caller_robustness(
                 1,
                 "HOSTILE_CALLER:C_Encrypt unbacked\n",
                 "Traceback (most recent call last):\n  File ...\nValueError: f2 probe bug\n",
-                label_op="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
+                context="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
                 test_id="TestV022FixHostileCallerObservation.test",
             )
         assert _probeid_extended_notes() == []
 
     def test_v022fix_f2_ffi_hostile_abrupt_exit_is_observation(self) -> None:
         _probeid_reset_notes()
-        test_ffi_length_boundary._observe_hostile_caller_robustness(
+        test_ffi_length_boundary.observe_hostile_caller_robustness(
             5,
             "HOSTILE_CALLER:C_Encrypt unbacked\n",
             "module stderr without traceback\n",
-            label_op="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
+            context="C_Encrypt(ulDataLen=0x7fffffffffffffff)",
             test_id="TestV022FixHostileCallerObservation.test",
         )
         (note,) = _probeid_extended_notes()
         assert "hostile-caller" in note
 
     def test_v022fix_f2_ffi_is_hostile_caller_matches_marker_only(self) -> None:
-        assert test_ffi_length_boundary._is_hostile_caller("HOSTILE_CALLER:x\nTARGET_RV:0x5\n")
-        assert not test_ffi_length_boundary._is_hostile_caller("TARGET_RV:0x5\n")
-        assert not test_ffi_length_boundary._is_hostile_caller("SETUP_XFAIL:keygen rejected\n")
-        assert not test_ffi_length_boundary._is_hostile_caller("")
-        assert test_arithmetic_overflow._is_hostile_caller("HOSTILE_CALLER:x\nrv=5\n")
-        assert not test_arithmetic_overflow._is_hostile_caller("rv=5\n")
+        assert test_ffi_length_boundary.is_hostile_caller("HOSTILE_CALLER:x\nTARGET_RV:0x5\n")
+        assert not test_ffi_length_boundary.is_hostile_caller("TARGET_RV:0x5\n")
+        assert not test_ffi_length_boundary.is_hostile_caller("SETUP_XFAIL:keygen rejected\n")
+        assert not test_ffi_length_boundary.is_hostile_caller("")
+        assert test_arithmetic_overflow.is_hostile_caller("HOSTILE_CALLER:x\nrv=5\n")
+        assert not test_arithmetic_overflow.is_hostile_caller("rv=5\n")
 
     def test_v022fix_f2_arith_hostile_crash_is_observation_not_finding(self) -> None:
         _probeid_reset_notes()
-        test_arithmetic_overflow._observe_hostile_caller_robustness(
+        test_arithmetic_overflow.observe_hostile_caller_robustness(
             -11,
             "HOSTILE_CALLER:C_CreateObject(template_count=0xffffffffffffffff) unbacked\n",
             "",
@@ -3162,7 +3163,7 @@ class TestV022FixHostileCallerObservation:
 
     def test_v022fix_f2_arith_hostile_clean_reject_is_observation(self) -> None:
         _probeid_reset_notes()
-        test_arithmetic_overflow._observe_hostile_caller_robustness(
+        test_arithmetic_overflow.observe_hostile_caller_robustness(
             0,
             "HOSTILE_CALLER:C_UnwrapKey unbacked\nrv=7\n",
             "",
@@ -3175,7 +3176,7 @@ class TestV022FixHostileCallerObservation:
 
     def test_v022fix_f2_arith_hostile_ckr_ok_is_observation_not_accepted_invalid(self) -> None:
         _probeid_reset_notes()
-        test_arithmetic_overflow._observe_hostile_caller_robustness(
+        test_arithmetic_overflow.observe_hostile_caller_robustness(
             0,
             "HOSTILE_CALLER:C_GenerateKey unbacked\nrv=0\n",
             "",
@@ -3189,7 +3190,7 @@ class TestV022FixHostileCallerObservation:
     def test_v022fix_f2_arith_hostile_traceback_exit_stays_loud(self) -> None:
         _probeid_reset_notes()
         with pytest.raises(AssertionError, match="hostile-path probe bug"):
-            test_arithmetic_overflow._observe_hostile_caller_robustness(
+            test_arithmetic_overflow.observe_hostile_caller_robustness(
                 1,
                 "HOSTILE_CALLER:C_CreateObject unbacked\n",
                 "Traceback (most recent call last):\nValueError: f2 probe bug\n",
@@ -3205,10 +3206,10 @@ class TestV022FixHonestDemandHelpers:
     def test_v022fix_f2_base_helper_demands_exactly_the_claimed_length(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from pkcs11_check.testcases._probes import _ffi_length_base as base
+        from pkcs11_check.testcases._probes import honeypot
 
-        calls = _probeid_recording_demand(monkeypatch, base)
-        region, _keep = base._demand_readable_or_hostile(0x80000000)
+        calls = _probeid_recording_demand(monkeypatch, honeypot)
+        region, _keep = honeypot.readable_or_hostile(0x80000000)
         assert calls == [0x80000000]
         assert region.honest == 1
         assert region.mapped_length >= 0x80000000
@@ -3216,10 +3217,10 @@ class TestV022FixHonestDemandHelpers:
     def test_v022fix_f2_base_helper_marks_unmappable_magnitudes_hostile(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from pkcs11_check.testcases._probes import _ffi_length_base as base
+        from pkcs11_check.testcases._probes import honeypot
 
-        calls = _probeid_recording_demand(monkeypatch, base)
-        region, keep = base._demand_readable_or_hostile(0x7FFFFFFFFFFFFFFF)
+        calls = _probeid_recording_demand(monkeypatch, honeypot)
+        region, keep = honeypot.readable_or_hostile(0x7FFFFFFFFFFFFFFF)
         assert calls == []
         assert region.honest == 0
         assert region.mapped_length == 0
@@ -3228,12 +3229,11 @@ class TestV022FixHonestDemandHelpers:
     def test_v022fix_f2_base_helper_propagates_honeypot_unavailable(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from pkcs11_check.testcases._probes import _ffi_length_base as base
         from pkcs11_check.testcases._probes import honeypot
 
-        _probeid_recording_demand(monkeypatch, base, fail=True)
+        _probeid_recording_demand(monkeypatch, honeypot, fail=True)
         with pytest.raises(honeypot.HoneypotUnavailable):
-            base._demand_readable_or_hostile(0x80000000)
+            honeypot.readable_or_hostile(0x80000000)
 
     def test_v022fix_f2_arith_template_helper_backs_small_counts_honestly(
         self, monkeypatch: pytest.MonkeyPatch
@@ -3511,7 +3511,7 @@ class TestV022FixProbeHonestMigration:
         def _must_not_demand(*_a: object, **_k: object) -> object:
             raise AssertionError("NULL case must not demand a region")
 
-        monkeypatch.setattr(params, "_demand_readable_or_hostile", _must_not_demand)
+        monkeypatch.setattr(params, "readable_or_hostile", _must_not_demand)
         monkeypatch.setattr(params, "import_secret_key", lambda *_a, **_k: 5)
         monkeypatch.setattr(params, "destroy_quietly", lambda *_a, **_k: None)
         params._run_aes_cbc_encrypt_data_malformed(
