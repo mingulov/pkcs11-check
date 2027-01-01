@@ -556,11 +556,14 @@ class TestVerifyErrors:
             genuine = _genuine_signature(rs, _priv, CKM_ECDSA, data, 64)
             mech = mech_simple(CKM_ECDSA)
             data_buf = (ctypes.c_ubyte * len(data))(*data)
+            answers = {}
             for size in (63, 32):
                 rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
                 judge_valid_start(rs, rv, "C_VerifyInit", CKM_ECDSA)
                 short = to_ubyte_buf(cut_short(genuine, size))
-                rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), short, size)
+                answers[size] = rs.raw.C_Verify(rs.sh, data_buf, len(data), short, size)
+            # An accepted signature is the worst answer, so it is judged first.
+            for size, rv in sorted(answers.items(), key=lambda answer: answer[1] != CKR_OK):
                 if size % 2 or rv != CKR_SIGNATURE_INVALID:
                     assert_ckr(CKR_VERIFY["ecdsa_signature_len_range"], rv, ckr_strict)
         finally:

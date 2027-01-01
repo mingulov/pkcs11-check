@@ -303,6 +303,7 @@ def test_a_generated_key_that_is_not_local_is_a_failure(
         (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE, "xfail"),
         (CKR_SIGNATURE_LEN_RANGE, CKR_OK, "fail"),
         (CKR_OK, CKR_SIGNATURE_INVALID, "fail"),
+        (CKR_SIGNATURE_INVALID, CKR_OK, "fail"),
     ],
 )
 def test_only_an_odd_length_is_a_wrong_length(odd: int, short: int, expected: str) -> None:
