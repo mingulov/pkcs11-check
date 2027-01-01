@@ -12,7 +12,7 @@ system hands orphans to (``PR_SET_CHILD_SUBREAPER``). So waiting, signals, exit 
 usage are as with `subprocess`.
 
 A command starts as a new program if anything about it does not fit: another interpreter or
-option, or an environment that the C library or an interpreter reads when it starts.
+option, or another value of a variable that is only read when a process starts.
 """
 
 from __future__ import annotations
@@ -41,10 +41,15 @@ from pkcs11_check.core import linux_process, process_log
 
 #: Set to 0 to start each process as a new program.
 SWITCH_ENV = "PKCS11_CHECK_FORK"
-#: The variables that a process of ours reads itself. All others are the same in the prepared one.
-_OURS = ("PKCS11_CHECK_", "_P11CHECK_", "P11TEST_", "_P11TEST_", "PYTEST_")
-#: Except this one, which is read during an import.
-_AT_IMPORT = "PKCS11_CHECK_RV_TRACE_JOURNAL"
+#: The beginnings of the variables that somebody reads only once, when a process starts or imports:
+#: the loader, the C library, Python, OpenSSL. All others reach the one that wants them with the
+#: command, as the settings of a module do.
+_AT_START = tuple(
+    "LD_ GLIBC_ MALLOC_ GCONV_ LC_ LANG LOCPATH NLSPATH TZ PYTHON _PYTHON __PYVENV PATH HOME "
+    "OPENSSL CRYPTOGRAPHY_ COVERAGE_ COV_CORE_ PKCS11_CHECK_RV_TRACE_JOURNAL".split()
+)
+#: And the end of others, like ``ASAN_OPTIONS``.
+_OF_A_SANITIZER = "SAN_OPTIONS"
 _LENGTH = struct.Struct("!I")
 _PID = struct.Struct("!i")
 
@@ -53,11 +58,12 @@ def available() -> bool:
     return sys.platform == "linux" and os.environ.get(SWITCH_ENV) != "0"
 
 
-def _common(env: Mapping[str, str]) -> dict[str, str]:
+def _at_start(env: Mapping[str, str]) -> dict[str, str]:
+    """What a prepared process and a command must have in common."""
     return {
         name: value
         for name, value in env.items()
-        if name == _AT_IMPORT or not name.startswith(_OURS)
+        if name.startswith(_AT_START) or name.endswith(_OF_A_SANITIZER)
     }
 
 
@@ -187,13 +193,13 @@ class ForkServer:
     """A prepared process, for the thread-safe use of one process."""
 
     def __init__(self, process: int, connection: socket.socket, env: Mapping[str, str]) -> None:
-        self.process, self._connection, self._env = process, connection, _common(env)
+        self.process, self._connection, self._env = process, connection, _at_start(env)
         self._lock = threading.Lock()
         self._owner = os.getpid()
         self.failed = False
 
     def fits(self, env: Mapping[str, str]) -> bool:
-        return not self.failed and self._owner == os.getpid() and _common(env) == self._env
+        return not self.failed and self._owner == os.getpid() and _at_start(env) == self._env
 
     def fork(self, request: dict[str, Any], stdout: int, stderr: int) -> int:
         """The number of the new process, 0 if there is none."""
@@ -324,7 +330,7 @@ def _request(
 
 
 class ForkServers:
-    """The prepared processes of a run: one for each environment that its processes have."""
+    """The prepared processes of a run: one, and more only if its workers start differently."""
 
     #: So many processes start as programs first: for a few it is not worth it.
     _FIRST = 2
@@ -337,13 +343,13 @@ class ForkServers:
     def get(self, env: Mapping[str, str]) -> ForkServer | None:
         if not available():
             return None
-        common = _common(env)
+        at_start = _at_start(env)
         with self._lock:
             for known, server, count in self._servers:
-                if known == common:
+                if known == at_start:
                     break
             else:
-                known, server, count = common, [], [0]
+                known, server, count = at_start, [], [0]
                 self._servers.append((known, server, count))
             count[0] += 1
             if count[0] <= self._FIRST:

@@ -103,14 +103,60 @@ def test_a_variable_that_is_gone_is_gone_in_the_copy(
     assert _run(server, command, env=env)[1] == "None\n"
 
 
-def test_an_environment_that_a_library_may_read_starts_a_program(
-    server: ForkServer, env: dict[str, str], tmp_path: Path
+@pytest.mark.parametrize(
+    "name",
+    ["MALLOC_PERTURB_", "LC_ALL", "TZ", "OPENSSL_CONF", "ASAN_OPTIONS", "PYTHONWARNINGS"]
+    + ["PKCS11_CHECK_RV_TRACE_JOURNAL"],
+)
+def test_a_variable_that_is_read_at_the_start_starts_a_program(
+    server: ForkServer, env: dict[str, str], tmp_path: Path, name: str
 ) -> None:
     command = _program(tmp_path, "import os; print(open('/proc/self/cmdline').read())")
     assert "fork_server" in _run(server, command, env=env)[1]
-    assert _MODULE in _run(server, command, env=env | {"MALLOC_PERTURB_": "7"})[1]
-    assert _MODULE in _run(server, command, env=env | {fork_server._AT_IMPORT: "x"})[1]
+    assert _MODULE in _run(server, command, env=env | {name: "0"})[1]
     assert _MODULE in _run(server, command, env=env, umask=0o77)[1]
+
+
+def test_a_library_reads_each_other_variable_of_the_command(
+    server: ForkServer, env: dict[str, str], tmp_path: Path
+) -> None:
+    """Each worker has its own settings for the module, and a copy of the same process."""
+    command = _program(
+        tmp_path,
+        """
+        import ctypes
+        getenv = ctypes.CDLL(None).getenv
+        getenv.restype = ctypes.c_char_p
+        print(getenv(b"SOFTHSM2_CONF"), "fork_server" in open("/proc/self/cmdline").read())
+        """,
+    )
+    for value in ("one", "two"):
+        out = _run(server, command, env=env | {"SOFTHSM2_CONF": value})[1]
+        assert out == f"b'{value}' True\n"
+    assert _run(server, command, env=env)[1] == "None True\n"
+
+
+def test_no_import_reads_another_variable(env: dict[str, str]) -> None:
+    """What an import has read stays in the prepared process, so it must fit each command."""
+    code = """
+        import importlib, os
+
+        class Noted(type(os.environ)):
+            def __getitem__(self, name):
+                print(name)
+                return super().__getitem__(name)
+
+        os.environ.__class__ = Noted
+        from pkcs11_check.core import fork_server, prepared_processes
+        for argument in prepared_processes._IN_EACH_TEST_PROCESS:
+            for name in fork_server._names(argument):
+                importlib.import_module(name)
+        """
+    command = [sys.executable, "-c", textwrap.dedent(code)]
+    read = subprocess.run(command, env=env, capture_output=True, encoding="utf-8", check=True)
+    names = set(read.stdout.split()) - {process_log._TEST_ENV}  # a copy reads this one again
+    assert "HOME" in names
+    assert [name for name in names if not name.startswith(fork_server._AT_START)] == []
 
 
 @pytest.mark.parametrize("number", [signal.SIGSEGV, signal.SIGKILL, signal.SIGABRT])
@@ -267,7 +313,8 @@ def test_the_first_processes_of_a_run_are_programs(env: dict[str, str]) -> None:
         assert prepared is not None and servers.get(env) is prepared
         other = env | {"LC_ALL": "C.UTF-8", "LANG": "x"}
         assert servers.get(other) is None and servers.get(env) is prepared
-        assert servers.get(env | {"PKCS11_CHECK_X": "1"}) is prepared
+        for name in ("PKCS11_CHECK_X", "SOFTHSM2_CONF"):  # as each worker of a run has it
+            assert servers.get(env | {name: "1"}) is prepared
     finally:
         servers.close()
 
