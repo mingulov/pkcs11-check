@@ -41,6 +41,7 @@ _CRASH = 0xC0000005 if sys.platform == "win32" else -11
 def test_a_crash_after_the_answer_is_not_called_a_crash_of_the_call(answer: str) -> None:
     text = _note(_CRASH, f"HOSTILE_CALLER:C_Digest unbacked\n{answer}\n")
     assert "returned CKR_OK, and after that the child crashed" in text
+    assert "no call running" not in text  # the probe may be closing its session
 
 
 def test_a_crash_in_the_call_is_told_as_before() -> None:

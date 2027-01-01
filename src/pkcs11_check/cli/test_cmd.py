@@ -4318,10 +4318,11 @@ def _run_planned_shard(
                         else {}
                     ),
                 )
-            finally:
-                # The start check called the module too. After Ctrl-C as well: without this the
-                # counters would claim to be complete.
+            except KeyboardInterrupt:
+                # Without the start check the counters would claim to be complete.
                 _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+                raise
+            _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
             run_selection = _effective_run_selection(
                 marker=selection.marker,
                 skip_slow=selection.skip_slow,

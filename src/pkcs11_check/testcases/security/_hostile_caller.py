@@ -52,7 +52,7 @@ def observe_hostile_caller_robustness(
     if is_crash_returncode(rc):
         crash = crash_detail_name(rc)
         if returned:
-            outcome = f"{returned}, and after that the child crashed ({crash}) with no call running"
+            outcome = f"{returned}, and after that the child crashed ({crash})"
         else:
             outcome = f"terminated the child ({crash})"
     elif SUBPROCESS_TIMEOUT_MARKER in stderr:

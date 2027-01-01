@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
 
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
 from pkcs11_check.core import file_runner, preflight
 from pkcs11_check.core._durability_io import COUNTERS_DIR_ENV
+from pkcs11_check.core._run_state import StateFingerprintMismatchError
 from pkcs11_check.core.call_counters import RUN_ID_ENV
+from tests._plain_cli_runner import PlainCliRunner
 from tests.test_cli import _ok_preflight
 from tests.test_shard_planner import HEX_RUNTIME
 from tests.test_shard_planner import _planner_env as _planner_env
@@ -140,29 +142,49 @@ def test_calls_of_the_start_check_are_counted(
         "state-file": tmp_path / "state.json",
     }
     words = [word for name, value in options.items() for word in (f"--{name}", str(value))]
-    done = CliRunner().invoke(app, ["test", *words, "--ignore-disabled-tests"])
+    done = PlainCliRunner().invoke(app, ["test", *words, "--ignore-disabled-tests"])
     assert done.exit_code == 2, done.output
     assert _counters(tmp_path)["total_calls"] == 12
 
 
-def test_calls_of_the_start_check_of_a_part_are_counted(
-    arithmetic: dict[str, Path], request: pytest.FixtureRequest
-) -> None:
-    root = arithmetic["root"]
-    assert make_plan(arithmetic, "--isolation", "file", k=1).exit_code == 0
-    request.getfixturevalue("interrupted")
+def _run_part(arithmetic: dict[str, Path]) -> Path:
+    out = arithmetic["root"] / "out"
     options = {
         "module": arithmetic["module"],
-        "shard-plan": root / "plan",
+        "shard-plan": arithmetic["root"] / "plan",
         "shard-index": 0,
         "shard-attempt-id": "first",
         "shard-resource-id": "synthetic",
         "runtime-equivalence-sha256": HEX_RUNTIME,
         "isolation": "file",
         "output": "json",
-        "output-file": root / "out" / "results.json",
+        "output-file": out / "results.json",
     }
     words = [word for name, value in options.items() for word in (f"--{name}", str(value))]
-    done = CliRunner().invoke(app, ["test", *words])
+    done = PlainCliRunner().invoke(app, ["test", *words])
     assert done.exit_code == 2, done.output
-    assert _counters(root / "out")["total_calls"] == 12
+    return out
+
+
+def test_calls_of_the_start_check_of_a_part_are_counted(
+    arithmetic: dict[str, Path], request: pytest.FixtureRequest
+) -> None:
+    assert make_plan(arithmetic, "--isolation", "file", k=1).exit_code == 0
+    request.getfixturevalue("interrupted")
+    assert _counters(_run_part(arithmetic))["total_calls"] == 12
+
+
+def test_a_part_that_is_refused_leaves_the_earlier_files_alone(
+    arithmetic: dict[str, Path], request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert make_plan(arithmetic, "--isolation", "file", k=1).exit_code == 0
+    request.getfixturevalue("interrupted")
+    tests = test_cmd.run_isolated_pytest_units
+
+    def refused(*args: Any, **options: Any) -> int:
+        with suppress(KeyboardInterrupt):
+            tests(*args, **options)
+        raise StateFingerprintMismatchError("the state is of another run")
+
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", refused)
+    assert _counters(_run_part(arithmetic))["total_calls"] == 7
