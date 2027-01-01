@@ -128,20 +128,25 @@ class PackedAttribute:
     length_arg: LengthArg
 
 
-def _numbers(params: Any, storage: Any) -> tuple[object, ...]:
-    """The numbers in a mechanism parameter, such as a salt or MAC length; no data or IV."""
-    if isinstance(params, ctypes.Structure):
-        found: list[object] = []
-        for field in params._fields_:
-            value = getattr(params, field[0])
-            if isinstance(value, ctypes.Structure):
-                found.append(_numbers(value, None))
-            elif isinstance(value, int) and field[1] is not ctypes.c_void_p:  # no address
-                found.append(value)
-        return tuple(found)
-    if isinstance(storage, ctypes.Array) and ctypes.sizeof(storage) == ctypes.sizeof(CK_ULONG):
-        return (bytes(storage),)
-    return ()
+def _numbers(part: Any, *, name_objects: bool = True) -> tuple[object, ...]:
+    """The numbers in a structure or an array of them, such as a salt or MAC length.
+
+    No data, IV or address. With ``name_objects=False`` the handle of an object only says
+    whether there is one.
+    """
+    if isinstance(part, ctypes.Array) and issubclass(part._type_, ctypes.Structure):
+        return tuple(_numbers(each, name_objects=name_objects) for each in part)
+    if not isinstance(part, ctypes.Structure):
+        return ()
+    found: list[object] = []
+    for name, kind, *_bits in part._fields_:
+        value = getattr(part, name)
+        if isinstance(value, ctypes.Structure):
+            found.append(_numbers(value, name_objects=name_objects))
+        elif isinstance(value, int) and kind is not ctypes.c_void_p:  # no address
+            is_handle = kind is CK_OBJECT_HANDLE and _HANDLE_FIELD.match(name)
+            found.append(bool(value) if is_handle and not name_objects else value)
+    return tuple(found)
 
 
 def has_data(mechanism: Any) -> bool:
@@ -218,7 +223,7 @@ class PackedMechanism:
         # diff-safe; only the param ids, never key material). See rv-trace-design.
         if sub_mechanisms:
             self.ck._rv_trace_sub = dict(sub_mechanisms)
-        self.ck._numbers = _numbers(params, storage)
+        self.ck._numbers = self._all_numbers()
         # For `has_data`, which looks when a call is made: buffers may still be added.
         self.ck._storage = storage
 
@@ -229,13 +234,29 @@ class PackedMechanism:
         """
         data = hashlib.sha256()
         for part in (self.storage, *self._keepalive):
-            if isinstance(part, ctypes.Array):
+            if isinstance(part, ctypes.Array) and not issubclass(part._type_, ctypes.Structure):
                 data.update(len(part).to_bytes(8, "big") + bytes(part))
         return (self.ck.ulParameterLen, self.ck._numbers, data.hexdigest())
 
+    def choices(self) -> tuple[object, ...]:
+        """What the parameter chooses, such as a hash or a KDF, in every structure of it.
+
+        To be read before a call: the module may write into the parameter.
+        """
+        return (self.ck.ulParameterLen, *self._all_numbers(name_objects=False))
+
+    def _all_numbers(self, *, name_objects: bool = True) -> tuple[object, ...]:
+        """The numbers of the parameter and of the structures that it points to."""
+        storage = self.storage
+        if isinstance(storage, ctypes.Array) and ctypes.sizeof(storage) == ctypes.sizeof(CK_ULONG):
+            return (bytes(storage),)
+        parts = [self.params, *(each for each in self._keepalive if each is not self.params)]
+        described = (_numbers(each, name_objects=name_objects) for each in parts)
+        return tuple(each for each in described if each)
+
     def byref(self) -> Any:
         """The argument for a call. A test may have changed a number since the last one."""
-        self.ck._numbers = _numbers(self.params, self.storage)
+        self.ck._numbers = self._all_numbers()
         if self.sub_mechanisms:
             with _mechanism_detail_lock:
                 _mechanism_detail_log.append((int(self.ck.mechanism), dict(self.sub_mechanisms)))
