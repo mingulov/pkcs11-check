@@ -201,7 +201,9 @@ class TestRecoverOutputLengthBoundary:
         rv = _parse_output_value(result.stdout, "CKR:")
         classify_negative_rv(
             rv,
-            (CKR_BUFFER_TOO_SMALL,),
+            # The buffer is much smaller than this length, so the length is an argument that is
+            # "not appropriate" (v3.2, section 5.1.6).
+            (CKR_BUFFER_TOO_SMALL, CKR_ARGUMENTS_BAD),
             label=(f"C_VerifyRecover with *pulDataLen={inflated} (high 32 bits set)"),
             allow_ok=True,
         )

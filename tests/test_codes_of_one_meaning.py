@@ -104,22 +104,26 @@ def test_an_accepted_request_still_fails() -> None:
         reject_or_classify(None, (PARAMETER,), label="a wrong request")
 
 
-@pytest.mark.parametrize("function", ["C_SignRecover", "C_VerifyRecover"])
+@pytest.mark.parametrize("wrong", ["data", "signature", "output"])
 @pytest.mark.parametrize(("rv", "right"), [(ARGUMENTS, True), (ck.CKR_GENERAL_ERROR, False)])
-def test_a_length_that_no_memory_has(
-    monkeypatch: pytest.MonkeyPatch, function: str, rv: int, right: bool
+def test_a_length_that_the_memory_does_not_have(
+    monkeypatch: pytest.MonkeyPatch, wrong: str, rv: int, right: bool
 ) -> None:
     answer = ProbeResult(0, f"INIT_RV:0\nCKR:{int(rv)}\n", "")
     monkeypatch.setattr(recover_length, "run_probe", lambda *_args, **_kwargs: answer)
     rs = SimpleNamespace(has_mechanism=lambda _name: True)
     config = SimpleNamespace(module="module", slot=0, pin=None)
-    tests = recover_length.TestRecoverInputLengthBoundary()
-    probe = {
-        "C_SignRecover": tests.test_sign_recover_huge_data_len_does_not_crash,
-        "C_VerifyRecover": tests.test_verify_recover_huge_signature_len_does_not_crash,
-    }[function]
+    given = recover_length.TestRecoverInputLengthBoundary()
+    room = recover_length.TestRecoverOutputLengthBoundary()
+    probe: Any = {
+        "data": lambda: given.test_sign_recover_huge_data_len_does_not_crash(rs, config, 1 << 63),
+        "signature": lambda: given.test_verify_recover_huge_signature_len_does_not_crash(
+            rs, config, 1 << 63
+        ),
+        "output": lambda: room.test_verify_recover_inflated_pul_data_len_does_not_crash(rs, config),
+    }[wrong]
     if right:
-        probe(rs, config, 1 << 63)
+        probe()
     else:
         with pytest.raises(pytest.xfail.Exception):
-            probe(rs, config, 1 << 63)
+            probe()
