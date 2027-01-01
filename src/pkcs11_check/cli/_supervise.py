@@ -314,8 +314,7 @@ def _end_with_parent() -> None:
     """Let the system end this process if the waiting one is killed (Linux only)."""
     if not sys.platform.startswith("linux"):
         return
-    import ctypes
+    from pkcs11_check.core import linux_process
 
-    set_parent_death_signal = 1
     with contextlib.suppress(OSError, AttributeError):
-        ctypes.CDLL(None).prctl(set_parent_death_signal, signal.SIGKILL)
+        linux_process.set_option(linux_process.PARENT_DEATH_SIGNAL, signal.SIGKILL)

@@ -28,7 +28,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
-from pkcs11_check.core import changed_pins, fork_server, never_called, process_log
+from pkcs11_check.core import changed_pins, never_called, prepared_processes, process_log
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -350,9 +350,6 @@ from pkcs11_check.core._run_units import (
     CrashStatus as CrashStatus,
 )
 from pkcs11_check.core._run_units import (
-    FileKeys as FileKeys,
-)
-from pkcs11_check.core._run_units import (
     FileRunResult as FileRunResult,
 )
 from pkcs11_check.core._run_units import (
@@ -496,6 +493,7 @@ from pkcs11_check.core._unit_tests import (
     kill_note,
     name_dead_test,
     name_in_file,
+    names_by_file,
     remember_dead_tests,
     restore_deaths,
     session_cut_off,
@@ -536,7 +534,6 @@ from pkcs11_check.core.collection_errors import (
 )
 from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
-from pkcs11_check.core.fork_server import IMPORTS_OF, ForkServers
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
@@ -1978,12 +1975,7 @@ def _run_subprocess_tee(
     """
     if (remaining := seconds_remaining()) is not None and remaining <= 0:
         raise ProfileBudgetExpiredError
-    # Pytest changes the asserts of the plugins that it finds by itself, when it imports them.
-    plugins_are_named = env.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
-    servers = _FORK_SERVERS_CTX.get() if plugins_are_named else None
-    server = servers.get(env) if servers is not None else None
-    proc = fork_server.start(
-        server,
+    proc = prepared_processes.start(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -2175,16 +2167,6 @@ def _observation_claims_timeout(observation: Mapping[str, object]) -> bool:
     return _termination(observation).get("kind") == "timeout"
 
 
-_FORK_SERVERS_CTX: contextvars.ContextVar[ForkServers | None] = contextvars.ContextVar(
-    "fork_servers", default=None
-)
-#: What every test process imports before it reads its test file.
-_IN_EACH_TEST_PROCESS = (
-    "pytest",
-    "pytest_timeout",
-    "pkcs11_check.plugin",
-    f"{IMPORTS_OF}pkcs11_check.testcases.conftest",
-)
 #: Where the report logs of the test processes are during a run. Nobody else can write there:
 #: some files have a name that anybody can derive from the one of a log.
 _LOG_FOLDER_CTX: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -3956,18 +3938,12 @@ def _run_isolated_pytest_units_impl(
         unit: {normalize_nodeid(_absolute_nodeid(_unit_file_key(unit), n)) for n in nodeids}
         for unit, nodeids in (deselect_by_file or {}).items()
     }
-    tests_by_file: dict[str, list[str]] = {}
-    file_keys = FileKeys()
-    for item in collected_items or ():
-        tests_by_file.setdefault(file_keys[item.file_path], []).append(name_in_file(item.nodeid))
+    tests_by_file = names_by_file(collected_items or ())
     file_test_counts = {file_key: len(tests) for file_key, tests in tests_by_file.items()}
     if unit_test_counts:
         for k, v in unit_test_counts.items():
-            norm_k = normalize_policy_file_key(k)
-            unit_k = _unit_file_key(k)
-            file_test_counts[k] = v
-            file_test_counts[norm_k] = v
-            file_test_counts[unit_k] = v
+            for key in (k, normalize_policy_file_key(k), _unit_file_key(k)):
+                file_test_counts[key] = v
     group_units = _class_and_function_units(units, tests_by_file)
     _shard_identity = shard_binding.fingerprint_payload() if shard_binding is not None else None
     if workers:
@@ -6055,13 +6031,10 @@ def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
             prefix="pkcs11-check-logs-", ignore_cleanup_errors=True
         ) as folder:
             logs = _LOG_FOLDER_CTX.set(folder)
-            servers = ForkServers(_IN_EACH_TEST_PROCESS)
-            forks = _FORK_SERVERS_CTX.set(servers)
             try:
-                return _run_isolated_pytest_units_impl(*args, **kwargs)
+                with prepared_processes.of_a_run():
+                    return _run_isolated_pytest_units_impl(*args, **kwargs)
             finally:
-                _FORK_SERVERS_CTX.reset(forks)
-                servers.close()
                 _LOG_FOLDER_CTX.reset(logs)
     finally:
         _SHARD_BINDING_CTX.reset(token)

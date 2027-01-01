@@ -11,6 +11,7 @@ from typing import Any
 from pkcs11_check.core._report_records import _report_record_cache_path
 from pkcs11_check.core._run_units import (
     _TIMEOUT_RETURN_CODE,
+    FileKeys,
     FileRunState,
     _empty_counts,
     _unit_file_key,
@@ -24,6 +25,7 @@ from pkcs11_check.core._unit_details import (
     supplemental_counts,
 )
 from pkcs11_check.core.child_progress import is_started_test, running_test
+from pkcs11_check.core.collection import CollectedPytestItem
 from pkcs11_check.core.crash_codes import (
     death_text,
     external_kill_cause,
@@ -96,6 +98,15 @@ def how_it_died(status: str, returncode: int) -> str:
 def name_in_file(nodeid: str) -> str:
     """The part of a node-id after its file; the file has more than one spelling."""
     return nodeid.partition("::")[2]
+
+
+def names_by_file(items: Iterable[CollectedPytestItem]) -> dict[str, list[str]]:
+    """The names of the tests in each file of a run."""
+    keys = FileKeys()
+    names: dict[str, list[str]] = {}
+    for item in items:
+        names.setdefault(keys[item.file_path], []).append(name_in_file(item.nodeid))
+    return names
 
 
 def is_inside(test: str, selector: str) -> bool:

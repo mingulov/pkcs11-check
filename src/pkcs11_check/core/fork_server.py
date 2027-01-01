@@ -18,7 +18,6 @@ option, or an environment that the C library or an interpreter reads when it sta
 from __future__ import annotations
 
 import ast
-import ctypes
 import faulthandler
 import gc
 import importlib
@@ -36,10 +35,9 @@ import threading
 import time
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
-from functools import cache
 from typing import Any
 
-from pkcs11_check.core import process_log
+from pkcs11_check.core import linux_process, process_log
 
 #: Set to 0 to start each process as a new program.
 SWITCH_ENV = "PKCS11_CHECK_FORK"
@@ -47,7 +45,6 @@ SWITCH_ENV = "PKCS11_CHECK_FORK"
 _OURS = ("PKCS11_CHECK_", "_P11CHECK_", "P11TEST_", "_P11TEST_", "PYTEST_")
 #: Except this one, which is read during an import.
 _AT_IMPORT = "PKCS11_CHECK_RV_TRACE_JOURNAL"
-_PR_SET_CHILD_SUBREAPER = 36
 _LENGTH = struct.Struct("!I")
 _PID = struct.Struct("!i")
 
@@ -236,12 +233,27 @@ class _taking_orphans:  # noqa: N801  # used like a function
 
     @staticmethod
     def _set(value: int) -> None:
-        _prctl()(_PR_SET_CHILD_SUBREAPER, ctypes.c_ulong(value), 0, 0, 0)
+        linux_process.set_option(linux_process.CHILD_SUBREAPER, value)
 
 
-@cache
-def _prctl() -> Any:
-    return ctypes.CDLL(None).prctl
+#: The private functions of `subprocess.Popen` that start a process, and what each one gets.
+_HANDED_TO = {
+    "_execute_child": (
+        "args executable preexec_fn close_fds pass_fds cwd env startupinfo creationflags shell "
+        "p2cread p2cwrite c2pread c2pwrite errread errwrite restore_signals gid gids uid umask "
+        "start_new_session process_group"
+    ).split(),
+    "_close_pipe_fds": "p2cread p2cwrite c2pread c2pwrite errread errwrite".split(),
+}
+
+
+def _is_known_subprocess() -> bool:
+    """Whether this Python has these functions in the form that `Popen` here stands in for."""
+    for name, handed in _HANDED_TO.items():
+        code = getattr(getattr(subprocess.Popen, name, None), "__code__", None)
+        if code is None or list(code.co_varnames[1 : code.co_argcount]) != handed:
+            return False
+    return True
 
 
 class Popen(subprocess.Popen[Any]):
@@ -252,12 +264,7 @@ class Popen(subprocess.Popen[Any]):
         super().__init__(args, **options)
 
     def _execute_child(self, args: Any, *rest: Any) -> None:
-        names = (
-            "executable preexec_fn close_fds pass_fds cwd env startupinfo creationflags shell "
-            "p2cread p2cwrite c2pread c2pwrite errread errwrite restore_signals gid gids uid "
-            "umask start_new_session process_group"
-        ).split()
-        given = dict(zip(names, rest, strict=True))
+        given = dict(zip(_HANDED_TO["_execute_child"][1:], rest, strict=True))
         env = dict(os.environ) if given["env"] is None else given["env"]
         request = _request(args, env, given) if self._server.fits(env) else None
         if request is not None:
@@ -265,17 +272,22 @@ class Popen(subprocess.Popen[Any]):
             pid = self._server.fork(request, 1 if out == -1 else out, 2 if err == -1 else err)
             if pid:
                 self.pid, self._child_created = pid, True
-                pipes = ("p2cread", "p2cwrite", "c2pread", "c2pwrite", "errread", "errwrite")
-                self._close_pipe_fds(*[given[name] for name in pipes])  # type: ignore[attr-defined]
+                pipes = [given[name] for name in _HANDED_TO["_close_pipe_fds"]]
+                self._close_pipe_fds(*pipes)  # type: ignore[attr-defined]
                 return
         super()._execute_child(args, *rest)  # type: ignore[misc]
 
 
 def start(server: ForkServer | None, args: list[str], **options: Any) -> subprocess.Popen[Any]:
     """Start a command as `subprocess.Popen` does, as a copy if there is a prepared process."""
-    if server is None:
+    if server is None or not _is_known_subprocess():
         return subprocess.Popen(args, **options)
     return Popen(server, args, **options)
+
+
+def start_helper(args: list[str], **options: Any) -> subprocess.Popen[Any]:
+    """Start a helper process of this one in the same way."""
+    return start(of_this_process, args, **options)
 
 
 #: What `subprocess.Popen` has for an option that nobody gave.

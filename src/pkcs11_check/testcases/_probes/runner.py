@@ -1329,8 +1329,7 @@ def _launch_probe(
         # turn a finished probe into a timeout.
         with (
             child_output() as files,
-            fork_server.start(
-                fork_server.of_this_process,
+            fork_server.start_helper(
                 cmd,
                 stdout=files.stdout,
                 stderr=files.stderr,
@@ -1517,12 +1516,8 @@ def _launch_probe(
         # probes, expected crash(rc<0)/timeout(124) outcomes are routine, so
         # unconditional on-failure retention would accumulate p11probe-*.json in
         # TMPDIR without bound. The coverage temp is always removed.
-        keep_params = (
-            rc is not None and rc != 0 and bool(os.environ.get("PKCS11_CHECK_KEEP_PROBE_PARAMS"))
-        )
-        to_remove = (
-            [cov_path, cleanup_path] if keep_params else [cov_path, params_path, cleanup_path]
-        )
+        keep_params = rc and os.environ.get("PKCS11_CHECK_KEEP_PROBE_PARAMS")
+        to_remove = [cov_path, cleanup_path] + ([] if keep_params else [params_path])
         # FW2: retain irregular cleanup evidence on disk even when a
         # persistence error bypassed reconciliation above. The check
         # must not break the finally path: unreadable evidence counts

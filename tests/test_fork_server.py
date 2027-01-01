@@ -219,6 +219,21 @@ def test_without_its_server_a_command_starts_as_a_program(
     dead.close()
 
 
+@pytest.mark.parametrize("name", ["_execute_child", "_close_pipe_fds"])
+def test_where_python_starts_processes_in_another_way_a_command_is_a_program(
+    server: ForkServer,
+    env: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    usual = getattr(subprocess.Popen, name)
+    monkeypatch.setattr(subprocess.Popen, name, lambda self, *given: usual(self, *given))
+    command = _program(tmp_path, "print(open('/proc/self/cmdline').read())")
+    code, out, _ = _run(server, command, env=env)
+    assert code == 0 and _MODULE in out and "fork_server" not in out
+
+
 def test_a_server_that_cannot_import_its_modules_is_no_problem(
     env: dict[str, str], tmp_path: Path
 ) -> None:
