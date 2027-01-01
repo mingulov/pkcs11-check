@@ -21,13 +21,7 @@ import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw import types_std
-from pkcs11_check.raw.pack import (
-    PackedMechanism,
-    mech_bytes,
-    mech_ctr,
-    mech_gcm,
-    mech_simple,
-)
+from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly, output_bytes, to_ubyte_buf
 from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
@@ -36,14 +30,10 @@ from pkcs11_check.raw.types_std import (
     CKF_DIGEST,
     CKF_ENCRYPT,
     CKF_SIGN,
-    CKM_AES_CBC,
-    CKM_AES_CBC_PAD,
-    CKM_AES_CTR,
-    CKM_AES_ECB,
-    CKM_AES_GCM,
     CKM_RSA_PKCS,
     CKR_OK,
 )
+from pkcs11_check.testcases._aes_modes import AES_MODES, AES_MODES_IN_PARTS
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._mechanism_requirements import (
@@ -55,21 +45,10 @@ from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail, gen_rsa_keypai
 
 pytestmark = pytest.mark.key_is_a_means
 
-_IV = bytes(range(1, 17))
 #: 65 blocks, so also a module that works in pieces of 64 or 1024 bytes has more than one.
 _DATA = bytes((7 * each + each // 251) % 256 for each in range(1040))
 #: What an output can be longer than its input: a padding or a tag, or a block of the part before.
 _MORE = 16
-
-_AES: dict[str, PackedMechanism] = {
-    "AES_ECB": mech_simple(CKM_AES_ECB),
-    "AES_CBC": mech_bytes(CKM_AES_CBC, _IV),
-    "AES_CBC_PAD": mech_bytes(CKM_AES_CBC_PAD, _IV),
-    "AES_CTR": mech_ctr(CKM_AES_CTR, 128, _IV),
-    "AES_GCM": mech_gcm(CKM_AES_GCM, _IV[:12]),
-}
-#: GCM is left out: a module may keep the text until it has the tag.
-_IN_PARTS = ("AES_ECB", "AES_CBC", "AES_CBC_PAD", "AES_CTR")
 
 
 class _Answer(NamedTuple):
@@ -160,7 +139,7 @@ def _aes_key(rs: Any, mechanism: str, *flags: int) -> Iterator[int]:
 
 
 def _start(rs: Any, function: str, mechanism: str, key: int) -> None:
-    _call(rs, f"{function}Init", _AES[mechanism].byref(), key)
+    _call(rs, f"{function}Init", AES_MODES[mechanism].byref(), key)
 
 
 def _ciphertext(rs: Any, mechanism: str, key: int) -> bytes:
@@ -189,26 +168,26 @@ def _in_parts(rs: Any, function: str, mechanism: str, key: int, data: bytes) -> 
     _judge(f"{function}Update", mechanism, *answers)
 
 
-@pytest.mark.parametrize("mechanism", _AES)
+@pytest.mark.parametrize("mechanism", AES_MODES)
 def test_encrypt_in_place(p11_raw_session: Any, mechanism: str) -> None:
     with _aes_key(p11_raw_session, mechanism, CKF_ENCRYPT) as key:
         _one_call(p11_raw_session, "C_Encrypt", mechanism, key, _DATA)
 
 
-@pytest.mark.parametrize("mechanism", _AES)
+@pytest.mark.parametrize("mechanism", AES_MODES)
 def test_decrypt_in_place(p11_raw_session: Any, mechanism: str) -> None:
     rs = p11_raw_session
     with _aes_key(rs, mechanism, CKF_ENCRYPT, CKF_DECRYPT) as key:
         _one_call(rs, "C_Decrypt", mechanism, key, _ciphertext(rs, mechanism, key))
 
 
-@pytest.mark.parametrize("mechanism", _IN_PARTS)
+@pytest.mark.parametrize("mechanism", AES_MODES_IN_PARTS)
 def test_encrypt_in_place_in_parts(p11_raw_session: Any, mechanism: str) -> None:
     with _aes_key(p11_raw_session, mechanism, CKF_ENCRYPT) as key:
         _in_parts(p11_raw_session, "C_Encrypt", mechanism, key, _DATA)
 
 
-@pytest.mark.parametrize("mechanism", _IN_PARTS)
+@pytest.mark.parametrize("mechanism", AES_MODES_IN_PARTS)
 def test_decrypt_in_place_in_parts(p11_raw_session: Any, mechanism: str) -> None:
     rs = p11_raw_session
     with _aes_key(rs, mechanism, CKF_ENCRYPT, CKF_DECRYPT) as key:

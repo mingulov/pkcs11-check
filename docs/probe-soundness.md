@@ -312,6 +312,33 @@ What the check cannot see:
   vendors, plain `ctypes` calls.
 - If threads make calls at the same time, a thread of the module that reads for another call.
 
+### Pages that end the process
+
+Three things stay unseen there: a read beside an *output*, a write that puts the same value back, and
+on macOS and Windows every read beside an input. `security/test_mapped_memory.py` makes them visible in
+a helper process, one for each function (digest, sign, verify, encrypt, decrypt). It makes the same
+request in ordinary memory first and then with its data
+
+- at an odd address,
+- directly in front of a page without access, and directly behind one,
+- in a read-only page (input only).
+
+A crash, an error, another output or a changed input is a finding, because the same request worked
+just before. Each request is announced, so a crash names the mechanism and the place of the data.
+
+Last comes an input and an output that are two mappings of the same memory. The standard allows the same
+*location* for both, and a module cannot see that two addresses are one location. So this is only a note
+in the report, also if the process crashes.
+
+| System | How the pages are closed | What a touch is |
+|---|---|---|
+| Linux | `mprotect` | SIGSEGV |
+| macOS | `mprotect` | SIGBUS or SIGSEGV |
+| Windows | `VirtualProtect` | an access violation, which ctypes turns into an OSError |
+
+If the system refuses such pages, the test is skipped and says so. The regions have a few pages, far
+below the size that the other process of the section above reads.
+
 ## Output that was reported and not written
 
 A module that returns `CKR_OK` with a length and leaves the buffer as it was hands old data to the

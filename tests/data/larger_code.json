@@ -305,7 +305,7 @@
  "tests/test_attribute_access_security_policy.py": 1956,
  "tests/test_attribute_encoding_contract.py": 1931,
  "tests/test_byte_kdf_protection_contract.py": 2038,
- "tests/test_call_counters_child.py": 2217,
+ "tests/test_call_counters_child.py": 2187,
  "tests/test_call_counters_contracts.py": 1749,
  "tests/test_call_counters_durability.py": 55915,
  "tests/test_call_counters_durability.py::test_partial_proof_holds_whole_uuid": 156,
