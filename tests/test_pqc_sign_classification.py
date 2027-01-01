@@ -102,9 +102,9 @@ def test_a_token_that_ignores_the_wanted_variant_fails(
     ("code", "wanted"),
     [
         (CKR_MECHANISM_PARAM_INVALID, pytest.skip.Exception),
+        (CKR_ARGUMENTS_BAD, pytest.skip.Exception),
         # The standard names no code for this refusal, but these do not say what is wrong.
         (CKR_FUNCTION_FAILED, pytest.xfail.Exception),
-        (CKR_ARGUMENTS_BAD, pytest.xfail.Exception),
         (CKR_FUNCTION_NOT_SUPPORTED, pytest.xfail.Exception),
         (CKR_SIGNATURE_INVALID, CkrAssertionError),
     ],

@@ -71,7 +71,7 @@ from pkcs11_check.testcases._hotp import (
     sign,
     start,
 )
-from pkcs11_check.testcases._object_labels import new_tag
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._probes.otp_counter import passwords
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._side_question import read_or_none
@@ -85,7 +85,7 @@ from pkcs11_check.testcases.conftest import (
     skip_unless_mechanism_flag,
 )
 
-pytestmark = [pytest.mark.full, pytest.mark.key_is_a_means]
+pytestmark = pytest.mark.full
 
 _HOTP, _RFC = "CKM_HOTP", "RFC 4226 section 7.4"
 #: A token need not take the attribute or the value in the template of a new key.
@@ -291,7 +291,7 @@ class TestCounterOfTheKey:
         """
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
-        label = f"{new_tag()}hotp"
+        label = new_object_label()
         key = _key_that_counts(rs, {CKA_TOKEN: True, CKA_LABEL: label.encode()})
         ours: dict[str, Any] = {"values": [], "refused": None}
 

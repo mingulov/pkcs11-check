@@ -699,7 +699,7 @@ class TestWrongRequests:
                 operation=WRAP,
                 mechanism=case.name,
                 expected=f"a size of at least {needed}",
-                actual=size.value,
+                actual=f"the size {size.value}",
                 summary=f"{label} answered CKR_BUFFER_TOO_SMALL "
                 + ("but wrote past the buffer" if past else f"and the size {size.value}"),
             )
