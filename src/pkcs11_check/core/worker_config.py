@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._settings_text import settings_text
 from pkcs11_check.core.pkcs11_uri import URIError, format_pkcs11_uri, parse_pkcs11_uri
 from pkcs11_check.core.second_token import canonical_selector
 
@@ -161,7 +162,7 @@ def _target(record: Any, position: int) -> WorkerTarget:
 def read_worker_config(path: Path) -> tuple[WorkerTarget, ...]:
     """Return every target of the list in its order, or raise ``WorkerConfigError``."""
     try:
-        data = tomllib.loads(path.read_bytes().decode("utf-8"))
+        data = tomllib.loads(settings_text(path.read_bytes()))
     except OSError as exc:
         raise WorkerConfigError(f"cannot read the worker list: {exc.strerror}") from None
     except UnicodeDecodeError:

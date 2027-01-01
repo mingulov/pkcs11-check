@@ -780,7 +780,7 @@ uv run pkcs11-check merge-shards --plan plan shard-0 shard-1 -o combined \
   --expected-failures gaps.toml --fail-on-now-passing
 ```
 
-Version 1 is UTF-8 TOML (at most 1 MiB). Each case needs a unique `nodeid`,
+Version 1 is TOML (at most 1 MiB), in UTF-8 or as PowerShell 5 saves it. Each case needs a unique `nodeid`,
 a nonempty public `note` and exactly one of these reasons: `not_operational`,
 `nonspec_reject`, `honest_deviation`, `undeclared_capability`, `wrong_result`,
 `accepted_invalid`, `self_contradiction`, `crash`. Include all non-null signature

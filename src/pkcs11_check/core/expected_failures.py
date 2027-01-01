@@ -16,6 +16,7 @@ from typing import Any
 
 from pkcs11_check.classification import derive_verdict
 from pkcs11_check.core._secrets import FREE_TEXTS
+from pkcs11_check.core._settings_text import settings_text
 from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import (
@@ -129,7 +130,10 @@ def load_policy(path: Path) -> Policy:
         raw = stream.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
         raise ValueError("expected failures: policy exceeds 1 MiB")
-    doc = tomllib.loads(raw.decode("utf-8"))
+    try:
+        doc = tomllib.loads(settings_text(raw))
+    except UnicodeDecodeError:
+        raise ValueError("expected failures: the list is not UTF-8 text") from None
     rows = doc.get("case")
     if (
         set(doc) != {"version", "case"}
