@@ -22,8 +22,10 @@ from typing import Any, NamedTuple
 import pytest
 
 from pkcs11_check.classification import raise_for_record
+from pkcs11_check.raw import key_login
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
+from pkcs11_check.raw.nonce_units import start_cipher
 from pkcs11_check.raw.pack import (
     PackedMechanism,
     _mech_struct,
@@ -212,6 +214,7 @@ class Case:
         self.use, self.name = _USES[function], f"CKM_{entry.mech_name}"
         self.handles: list[int] = []
         self.wrapped = b""
+        self.key = 0
 
     def __enter__(self) -> Case:
         for name in (self.function, self.use.then, self.use.final):
@@ -230,11 +233,23 @@ class Case:
         config = self.entry.config
         assert config is not None
         uses = [dict.fromkeys(half, True) for half in self.use.needs.value]
-        if not permitted:
+
+        def make() -> tuple[int, int]:
+            return gen_keypair_for_mech(
+                self.rs, self.entry, config, needs=self.use.needs, uses=(uses[0], uses[1])
+            )
+
+        if permitted:
+            pair = make()
+        else:
             uses[self.use.half][self.use.permission] = False
-        pair = gen_keypair_for_mech(
-            self.rs, self.entry, config, needs=self.use.needs, uses=(uses[0], uses[1])
-        )
+            try:
+                pair = make()
+            except CkrAssertionError:
+                # A module may try each new pair, and then it needs both halves or none. It may
+                # refuse templates that it "cannot support", C_GenerateKeyPair in section 5.18.
+                uses[1 - self.use.half] = dict.fromkeys(uses[1 - self.use.half], False)
+                pair = make()
         self.handles.extend(pair)
         return pair
 
@@ -284,8 +299,12 @@ class Case:
         """The answer of the function to ``key``."""
         rs = self.rs
         if self.use.final:
+            self.key = key
             return start_message(rs.raw, rs.sh, self.function, self.mechanism, key)
         if self.use.then:
+            self.key = key
+            if self.function in ("C_EncryptInit", "C_DecryptInit"):
+                return start_cipher(rs.raw, self.function, rs.sh, self.mechanism, key)
             return int(getattr(rs.raw, self.function)(rs.sh, self.mechanism.byref(), key))
         if self.function == "C_WrapKey":
             return wrap_key_rv(rs.raw, rs.sh, self.mechanism, key, self._target())
@@ -330,6 +349,8 @@ class Case:
             arguments = [signed, len(given), out, byref(size)]
         if self.use.final:  # no parameter, and no associated data
             arguments = [None, 0, *([None, 0] if "crypt" in name else []), *arguments]
+        if self.use.half:
+            key_login.log_in(self.rs.raw, self.rs.sh, self.key)
         rv = int(getattr(self.rs.raw, name)(self.rs.sh, *arguments))
         if rv == CKR_OPERATION_NOT_INITIALIZED:
             expect_rv(rv, CKR_OK, operation=name)  # the start said that it is

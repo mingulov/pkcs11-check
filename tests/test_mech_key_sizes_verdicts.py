@@ -10,6 +10,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_mech_key_sizes as sizes
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY
@@ -173,10 +174,30 @@ def test_a_key_that_the_module_does_not_make_shows_nothing() -> None:
         _others(module, _entry(*_POLY, 32, 32))
 
 
-def test_a_mechanism_that_refuses_the_usual_key_shows_nothing() -> None:
+@pytest.mark.parametrize(
+    ("start", "then", "text"),
+    [(_RANGE, 0, "C_SignInit.* was refused with"), (0, _GENERAL, "C_Sign.* refused valid data")],
+)
+def test_a_mechanism_that_refuses_the_usual_key_does_not_work(
+    start: int, then: int, text: str
+) -> None:
     for run in (_offered, _others):
-        with pytest.raises(pytest.skip.Exception, match="refused the usual key of 16 bytes too"):
-            run(_Module(set()), _entry(*_XCBC, 16, 32))
+        with pytest.raises(pytest.xfail.Exception, match=text):
+            run(_Module(set(), start, then), _entry(*_XCBC, 16, 32))
+
+
+def test_an_undefined_code_is_not_lost() -> None:
+    """For a size in the range, and for the key that is no key of the algorithm."""
+    for run in (_offered, _others):
+        with pytest.raises(CkrAssertionError):
+            run(_Module({16}, 0x7FFFFFF1), _entry(*_XCBC, 16, 32))
+
+
+def test_a_token_with_one_size_only_shows_nothing() -> None:
+    module = _Module({32})
+    module.smallest_import = 32
+    with pytest.raises(pytest.skip.Exception, match="only the usual size"):
+        _offered(module, _entry(*_HMAC, 14, 32))
 
 
 def test_a_range_without_a_meaning_is_not_compared() -> None:

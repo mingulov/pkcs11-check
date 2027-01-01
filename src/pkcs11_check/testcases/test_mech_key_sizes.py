@@ -17,7 +17,6 @@ whose parameters are fixed. `test_capability_boundary` has the generation of key
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import suppress
 from typing import Any, NamedTuple
 
 import pytest
@@ -52,6 +51,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._key_pair_refusals import Case
 from pkcs11_check.testcases._key_size_limits import uses_key_sizes
+from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     import_rsa_private_key_negotiated,
     import_rsa_public_key_negotiated,
@@ -240,12 +240,20 @@ def _words(case: Case, bits: int) -> str:
 
 
 def _usual_key_works(case: Case, keys: _Keys, bits: int) -> None:
-    """The positive control."""
+    """The positive control. A mechanism that refuses this key too does not work at all."""
     last, rv = _try(case, keys.of(case, bits))
-    if rv != CKR_OK:
-        pytest.skip(
-            f"{case.name}: {last} refused the usual key of {_words(case, bits)} too, with "
-            f"{ckr_name(rv)}, so this shows nothing about its sizes"
+    if last == case.function:
+        judge_valid_start(case.rs, rv, last, int(case.entry.mech_id))
+    elif rv != CKR_OK:
+        text = f"{last}({case.name}) refused valid data and the usual key with {ckr_name(rv)}"
+        xfail_as(
+            "not_operational",
+            label=f"{case.entry.mech_name}: usual key",
+            operation=last,
+            mechanism=case.name,
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"{text}, so the other sizes were not tried",
         )
 
 
@@ -254,16 +262,20 @@ def _offered_sizes_work(rs: RawSession, entry: MechEntry, keys: _Keys, function:
     if len(sizes.offered) < 2:
         pytest.skip(f"{entry.mech_name}: the token offers one size of key only, or tells no range")
     bad: list[tuple[str, int]] = []
+    made = 0
     with Case(rs, entry, function) as case:
         _usual_key_works(case, keys, sizes.usual)
         for bits in sizes.offered:
             if bits == sizes.usual:
                 continue
-            with suppress(CkrAssertionError):  # the token makes no such key: another test
+            try:
                 key = keys.of(case, bits)
-                last, rv = _try(case, key)
-                if rv != CKR_OK:
-                    bad.append((f"{last} refused {_words(case, bits)} with {ckr_name(rv)}", rv))
+            except CkrAssertionError:
+                continue  # the token makes no such key, or has another range for that
+            made += 1
+            last, rv = _try(case, key)
+            if rv != CKR_OK:
+                bad.append((f"{last} refused {_words(case, bits)} with {ckr_name(rv)}", rv))
         if bad:
             xfail_as(
                 "not_operational",
@@ -276,6 +288,8 @@ def _offered_sizes_work(rs: RawSession, entry: MechEntry, keys: _Keys, function:
                 summary=f"C_GetMechanismInfo says {entry.min_key_size} to {entry.max_key_size} for "
                 f"{case.name}, but {'; '.join(text for text, _rv in bad)}",
             )
+    if not made:
+        pytest.skip(f"{entry.mech_name}: the token makes only the usual size of key")
 
 
 def _other_sizes_are_refused(rs: RawSession, entry: MechEntry, keys: _Keys, function: str) -> None:

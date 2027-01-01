@@ -37,6 +37,7 @@ class _Module(ObjectStore):
         self.mechanism = 0
         self.refusal = _OK
         self.worked = 0
+        self.tries_new_pairs = False
 
     def C_GenerateKey(self, _sh: int, _mechanism: Any, template: Any, count: int, out: Any) -> int:
         made = {int(ck.CKA_KEY_TYPE): ulong(int(ck.CKK_AES))} | parse(template, count)
@@ -44,6 +45,9 @@ class _Module(ObjectStore):
 
     def C_GenerateKeyPair(self, _sh: int, mechanism: Any, *rest: Any) -> int:
         public, public_count, private, private_count, *handles = rest
+        may = {**parse(public, public_count), **parse(private, private_count)}
+        if self.tries_new_pairs and may.get(int(ck.CKA_SIGN)) != may.get(int(ck.CKA_VERIFY)):
+            return _WRONG
         kind = {int(ck.CKA_KEY_TYPE): ulong(_TYPE_OF_GENERATOR[mechanism._obj.mechanism])}
         self.add(kind | parse(public, public_count), handles[0], "C_GenerateKeyPair")
         return self.add(kind | parse(private, private_count), handles[1], "C_GenerateKeyPair")
@@ -223,6 +227,18 @@ def test_a_module_that_refuses_every_key_shows_nothing(
 ) -> None:
     with pytest.raises(pytest.xfail.Exception, match="with valid input was refused"):
         _run(judge, _Module("refuses all"), entry, function)
+
+
+@pytest.mark.parametrize("function", ["C_SignInit", "C_VerifyInit"])
+def test_a_module_that_tries_each_new_pair_is_asked_all_the_same(function: str) -> None:
+    """It cannot make a pair of which one half may not work. Then neither half may."""
+    entry = _entry(ck.CKM_EDDSA, "EDDSA")
+    correct, faulty = _Module(), _Module("never")
+    correct.tries_new_pairs = faulty.tries_new_pairs = True
+    _run(refusals.refuses_without_permission, correct, entry, function)
+    assert classification.get_records() == []
+    with pytest.raises(pytest.fail.Exception):
+        _run(refusals.refuses_without_permission, faulty, entry, function)
 
 
 @pytest.mark.parametrize("fault", ["", "late"])
