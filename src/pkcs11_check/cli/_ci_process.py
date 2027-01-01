@@ -46,7 +46,10 @@ class Processes:
         """Show a line of `ci` itself, in the order of the output of its processes."""
         with contextlib.suppress(OSError, ValueError):
             sys.stdout.flush()
-        self._show(hide_pins(f"{text}\n", self._secrets).encode("utf-8", "backslashreplace"))
+        text = hide_pins(text, self._secrets)
+        # A name of a token or a build can have a line break, and a CI service obeys some lines.
+        line = "".join(one if one.isprintable() else " " for one in text)
+        self._show(f"{line}\n".encode())
 
     def run(self, arguments: Sequence[str], environment: Mapping[str, str]) -> int:
         """Run ``pkcs11-check`` with ``arguments`` to its end and return its exit code."""

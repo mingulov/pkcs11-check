@@ -85,7 +85,8 @@ def _run(options: RunOptions, starter: bool, request: Callable[..., CiRequest]) 
                 if starter:
                     _write_starter(options, processes)
                 decision = finish(options.output_dir, request(phases, execution.has_pin))
-                processes.say(f"== {decision.headline}\n   {options.output_dir / 'page.md'}")
+                processes.say(f"== {decision.headline}")
+                processes.say(f"   {options.output_dir / 'page.md'}")
     except (OSError, ValueError) as exc:
         typer.echo(hide_pins(f"Error: {exc}", secrets), err=True)
         return 2

@@ -99,6 +99,13 @@ def test_a_pin_in_two_parts_is_hidden(child: Any, capfdbinary: Any) -> None:
     assert log.getvalue() == b"login <redacted> ok\nthe PIN <redacted> was wrong\n"
 
 
+def test_what_ci_says_is_one_line_each_time() -> None:
+    """A line that begins with two colons would be a command to GitHub."""
+    log = io.BytesIO()
+    Processes(log, set()).say("== token A\n::error::made up\r::x \x1b[2Jé")
+    assert log.getvalue().decode() == "== token A ::error::made up ::x  [2Jé\n"
+
+
 def test_a_sink_that_fails_does_not_stop_the_phase(child: Any) -> None:
     class Full(io.BytesIO):
         def write(self, data: Any) -> int:
