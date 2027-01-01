@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from pkcs11_check.core.deviations import outcome_word
 from pkcs11_check.core.moved_tests import shipped_moved_tests
 from tests.test_compare_lost_passes import _ALL_PASS, _FILE, _compare, _run
 
@@ -24,7 +25,10 @@ def test_a_repaired_test_has_a_name_also_in_a_file_that_stays_red(
     assert report["no_longer_failing"] == [
         {"target": _NAME, "number": 1, "baseline": before, "current": "passed"}
     ]
-    assert f"NO LONGER FAILING OR XFAILED (1):\n  {_NAME}: {before} -> passed\n" in text
+    assert (
+        f"NO LONGER A FAILURE OR DEVIATION (1):\n  {_NAME}: {outcome_word(before)} -> passed\n"
+        in text
+    )
     assert "RESULT: NO REGRESSIONS" in text
 
 
@@ -34,12 +38,9 @@ def test_a_failure_that_becomes_xfailed_or_skipped_is_no_pass(tmp_path: Path) ->
     _, report, text = _compare(base, curr)
     changes = [(c["target"][-6:], c["current"]) for c in report["no_longer_failing"]]
     assert changes == [("test_a", "xfailed"), ("test_b", "skipped")]
-    assert (
-        f"FAILED BEFORE, XFAILED NOW: STILL A DEVIATION (1):\n  {_NAME}: failed -> xfailed\n"
-        in text
-    )
+    assert f"FAILED BEFORE, A DEVIATION NOW (1):\n  {_NAME}: failed -> deviation\n" in text
     other = "test_digest.py::test_b: failed -> skipped"
-    assert f"FAILED OR XFAILED BEFORE, NOT TESTED NOW (1):\n  {other}\n" in text
+    assert f"A FAILURE OR DEVIATION BEFORE, NOT TESTED NOW (1):\n  {other}\n" in text
     assert "NO LONGER FAILING" not in text
     assert "newly_xfailed" not in report  # It is in the other list already.
 
@@ -70,7 +71,10 @@ def test_a_test_that_is_xfailed_for_the_first_time_is_named(
         {"target": "test_digest.py::test_new", "number": 1, "baseline": before}
     ]
     told = "" if before is None else " (skipped before)"
-    assert f"XFAILED NOW, SKIPPED OR ABSENT BEFORE (1):\n  test_digest.py::test_new{told}\n" in text
+    assert (
+        f"A DEVIATION NOW, SKIPPED OR ABSENT BEFORE (1):\n  test_digest.py::test_new{told}\n"
+        in text
+    )
 
 
 def test_without_the_names_nothing_is_claimed(tmp_path: Path) -> None:
@@ -88,7 +92,7 @@ def test_equal_runs_have_neither_list(tmp_path: Path) -> None:
         _run(tmp_path / "a", {_FILE: tests}), _run(tmp_path / "b", {_FILE: tests})
     )
     assert not {"no_longer_failing", "newly_xfailed"} & report.keys()
-    assert "XFAILED" not in text
+    assert "A DEVIATION NOW" not in text
 
 
 def test_the_xfailed_tests_of_a_new_file_are_named(tmp_path: Path) -> None:
@@ -102,7 +106,7 @@ def test_the_xfailed_tests_of_a_new_file_are_named(tmp_path: Path) -> None:
     assert report["newly_xfailed"] == [
         {"target": "test_new.py::test_a", "number": 1, "baseline": None}
     ]
-    assert "XFAILED NOW, SKIPPED OR ABSENT BEFORE (1):\n  test_new.py::test_a\n" in text
+    assert "A DEVIATION NOW, SKIPPED OR ABSENT BEFORE (1):\n  test_new.py::test_a\n" in text
 
 
 @pytest.mark.parametrize("log", [True, False], ids=["cases-known", "cases-unknown"])

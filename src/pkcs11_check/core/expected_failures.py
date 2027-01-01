@@ -105,7 +105,7 @@ def _tables(row: dict[str, Any], name: str, allowed: tuple[str, ...], label: str
 
 
 def _entry(row: Any, number: int) -> str:
-    label = f"expected failures: case {number}"
+    label = f"reviewed list: case {number}"
     if not isinstance(row, dict) or set(row) - {"nodeid", "note", "or", "and", *_FIELDS}:
         raise ValueError(f"{label}: expected a case table with known keys")
     if not _text(row.get("nodeid")) or not _text(row.get("note")):
@@ -129,11 +129,11 @@ def load_policy(path: Path) -> Policy:
     with path.open("rb") as stream:
         raw = stream.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
-        raise ValueError("expected failures: policy exceeds 1 MiB")
+        raise ValueError("reviewed list: policy exceeds 1 MiB")
     try:
         doc = tomllib.loads(settings_text(raw))
     except UnicodeDecodeError:
-        raise ValueError("expected failures: the list is not UTF-8 text") from None
+        raise ValueError("reviewed list: the list is not UTF-8 text") from None
     rows = doc.get("case")
     if (
         set(doc) != {"version", "case"}
@@ -142,12 +142,12 @@ def load_policy(path: Path) -> Policy:
         or not isinstance(rows, list)
         or not rows
     ):
-        raise ValueError("expected failures: provide version = 1 and [[case]] entries")
+        raise ValueError("reviewed list: provide version = 1 and [[case]] entries")
     cases: dict[str, dict[str, Any]] = {}
     for i, row in enumerate(rows, 1):
         key = _entry(row, i)
         if key in cases:
-            raise ValueError(f"expected failures: duplicate nodeid at case {i}")
+            raise ValueError(f"reviewed list: duplicate nodeid at case {i}")
         cases[key] = row
     return Policy(path, hashlib.sha256(raw).hexdigest(), cases)
 
@@ -373,9 +373,9 @@ def _summary_allows(summary: Mapping[str, Any], needed: Counter[str]) -> bool:
 def review_problem(block: Mapping[str, Any], *, fail_on_now_passing: bool) -> str | None:
     """Why an opt-in review blocks the run, independent of the raw outcomes."""
     if block["status"] != "reviewed":
-        return "expected failures review unverified"
+        return "review of the list unverified"
     if fail_on_now_passing and any(c["decision"] == "now_passing" for c in block["cases"]):
-        return "expected failure now passing"
+        return "listed test now passing"
     return None
 
 

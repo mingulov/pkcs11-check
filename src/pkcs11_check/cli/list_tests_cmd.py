@@ -194,7 +194,7 @@ def check_moves(
         root=root,
     )
     sources = {
-        "expected failures": expected_failures,
+        "reviewed list": expected_failures,
         "disabled entry": disabled_file or "disabled-tests.txt of the data directory",
     }
     return [
@@ -280,7 +280,7 @@ def list_tests_command(
         False,
         "--check-moves",
         help="Instead of node-ids, list the saved policies that a moved test file affects "
-        "(disabled entries, isolation promotions, expected failures). Changes no file",
+        "(disabled entries, isolation promotions, the reviewed list). Changes no file",
     ),
     expected_failures: Path | None = typer.Option(
         None, "--expected-failures", help="With --check-moves: the reviewed list to check"

@@ -12,10 +12,13 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
+from rich.markup import escape
+
 if TYPE_CHECKING:
     from pkcs11_check.core.test_selection import CaseSelection
 
 from pkcs11_check.core.crash_codes import is_external_kill
+from pkcs11_check.core.deviations import deviations
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 from pkcs11_check.core.time_factor import IN_PLANNED_SHARDS, MEMORY_NOTE, slow_module_advice
 from pkcs11_check.refused_cleanups import end_of_run_lines
@@ -193,11 +196,22 @@ def _nodeid_spellings(file_unit: str, canonical: str) -> tuple[str, ...]:
 
 
 def _counters_line(summary: Mapping[str, Any], *, partial: bool) -> str:
-    counters = ", ".join(f"{summary[key]} {key}" for key in RESULT_OUTCOME_KEYS if summary.get(key))
+    counters = ", ".join(
+        deviations(summary[key]) if key == "xfailed" else f"{summary[key]} {key}"
+        for key in RESULT_OUTCOME_KEYS
+        if summary.get(key)
+    )
     if partial and not counters:
         return "Report counters: unavailable (incomplete detail)"
     suffix = " (incomplete)" if partial else ""
     return f"Report counters{suffix}: {counters or '0 recorded outcomes'}"
+
+
+def passed_line(unit: str, status: str, seconds: float, detail: Mapping[str, Any] | None) -> str:
+    """The line of a file without a failure. Its deviations are named: it is no clean pass."""
+    number = ((detail or {}).get("counts") or {}).get("xfailed")
+    more = f", {deviations(number)}" if number else ""
+    return f"[green]{status.upper()}[/green] {escape(unit)} ({seconds:.1f}s{more})"
 
 
 def _report_counter_lines(

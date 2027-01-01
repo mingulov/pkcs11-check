@@ -78,7 +78,14 @@ def test_the_table_shows_calls_as_calls(report: Any) -> None:
     text = report("summary", _coverage())
     assert "Functions: 3/104 called\n" in text
     assert "--rv-trace" in text
-    assert _row(text, "Function") == ["Function", "Status", "Calls", "Passed", "Failed", "XFailed"]
+    assert _row(text, "Function") == [
+        "Function",
+        "Status",
+        "Calls",
+        "Passed",
+        "Failed",
+        "Deviations",
+    ]
     assert _row(text, "C_Digest") == ["C_Digest", "CALLED", "38", "?", "?", "?"]
     assert _row(text, "C_Sign") == ["C_Sign", "NOT_TESTED", "0", "0", "0", "0"]
 

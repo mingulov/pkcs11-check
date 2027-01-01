@@ -369,6 +369,7 @@ from pkcs11_check.core._run_units import (
     _report_counter_lines,
     _reports_line,
     _unit_totals_line,
+    passed_line,
     time_limit_lines,
 )
 from pkcs11_check.core._run_units import (
@@ -532,6 +533,7 @@ from pkcs11_check.core.collection_errors import (
     ensure_failed_collection_report,
 )
 from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
+from pkcs11_check.core.deviations import deviation_end_lines
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
@@ -3447,16 +3449,16 @@ def _print_end_of_run(
     """End every run with the same lines, whatever kind of report it writes."""
     config = report_config
     lines = _failed_test_lines(payload, config.output_path if config else None)
+    log = config.jsonl_path if config else None
     lines += _report_counter_lines(state, details, payload["summary"])
+    lines += deviation_end_lines(payload["summary"], log)
     lines += _incomplete_lines(payload, gaps)
     lines += time_limit_lines(payload, planned=_SHARD_BINDING_CTX.get() is not None)
     if state.results:
         lines.append(_unit_totals_line(state))
-    if config is None:
-        lines.append(_reports_line())
-    else:
-        log = config.jsonl_path if config.jsonl_path and config.jsonl_path.exists() else None
-        lines.append(_reports_line(config.output_path, log, config.junit_path))
+    shown = log if log and log.exists() else None
+    reports = (config.output_path, shown, config.junit_path) if config else ()
+    lines.append(_reports_line(*reports))
     _print_lines(console, lines)
 
 
@@ -5383,9 +5385,7 @@ def _run_isolated_pytest_units_impl(
                     continue
 
                 if status in {"passed", "empty"}:
-                    console.print(
-                        f"[green]{status.upper()}[/green] {escape(unit)} ({duration_s:.1f}s)"
-                    )
+                    console.print(passed_line(unit, status, duration_s, detail))
                     index += 1
                     continue
 

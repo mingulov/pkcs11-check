@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.core.deviations import outcome_word
 from tests._plain_cli_runner import PIPED, PlainCliRunner
 
 _FILE = "src/pkcs11_check/testcases/test_digest.py"
@@ -105,13 +106,13 @@ def test_a_pass_that_becomes_xfail_or_skip_is_a_regression(
     unknown = [] if log else [{"target": name, "current": outcome}]
     assert report.get("earlier_result_unknown", []) == unknown
     if log:
-        assert f"REGRESSION: {name}: passed -> {outcome}" in text
+        assert f"REGRESSION: {name}: passed -> {outcome_word(outcome)}" in text
     else:
         assert (
             "REGRESSION: test_digest.py: at least 1 test(s), names not known: "
-            "passed -> xfailed or skipped"
+            "passed -> deviation or skipped"
         ) in text
-        assert f"XFAILED OR SKIPPED NOW, EARLIER RESULT NOT KNOWN (1):\n  {name}: " in text
+        assert f"A DEVIATION OR SKIPPED NOW, EARLIER RESULT NOT KNOWN (1):\n  {name}: " in text
     assert "1 test(s) no longer passing" in text
     assert "NO REGRESSIONS" not in text
     assert ("passed_names_unknown" in report) is not log
@@ -226,7 +227,7 @@ def test_xfailed_tests_are_counted(tmp_path: Path) -> None:
     curr = _run(tmp_path / "b", {_FILE: {"test_a": "xfailed", "test_b": "xfailed"}})
     code, report, text = _compare(base, curr)
     assert code == 0
-    assert "Xfailed:     1 -> 2 (+1)" in text
+    assert "Deviations:  1 -> 2 (+1)" in text
     assert "Xpassed:     1 -> 0 (-1)" in text
     assert report["counts"]["xfailed"] == {"baseline": 1, "current": 2, "delta": 1}
     assert report["counts"]["xpassed"] == {"baseline": 1, "current": 0, "delta": -1}
@@ -246,7 +247,7 @@ def test_a_file_that_is_skipped_before_it_starts_is_a_regression(tmp_path: Path)
     base = _run(tmp_path / "c", {_FILE: _ALL_PASS}, log=False)
     code, report, text = _compare(base, curr)
     assert code == 1
-    says = "test_digest.py: at least 3 test(s), names not known: passed -> xfailed or skipped"
+    says = "test_digest.py: at least 3 test(s), names not known: passed -> deviation or skipped"
     assert says in text
 
 
