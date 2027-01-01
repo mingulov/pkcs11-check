@@ -127,7 +127,9 @@ def _child(fault: str, function: str) -> None:
 
 def _in_a_process(fault: str, function: str) -> ProbeResult:
     code = f"from tests.{Path(__file__).stem} import _child; _child({fault!r}, {function!r})"
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=_ROOT)
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, encoding="utf-8", cwd=_ROOT
+    )
     rc, error = done.returncode, done.stderr
     seen = build_process_observation("mapped_memory", "probe", 0, rc, stderr=error)
     return ProbeResult(rc, done.stdout, error, seen)
