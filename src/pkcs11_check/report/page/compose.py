@@ -22,8 +22,10 @@ from pkcs11_check.report.page.mechanisms import (
     test_results,
     title_of,
 )
+from pkcs11_check.report.page.problems import Problem, problems_of
 from pkcs11_check.report.page.run import BAD, Run, as_dict, files_of
 from pkcs11_check.report.page.text import (
+    Section,
     code,
     count,
     folded,
@@ -57,7 +59,7 @@ _SKIPS = {
 }
 
 
-def _numbers(run: Run) -> str:
+def numbers(run: Run) -> str:
     """The tests by outcome. The expected failures are deviations, so they always have a number."""
     parts = [
         f"{run.number(key)} {key}"
@@ -101,11 +103,13 @@ def _call(cause: Cause) -> str:
     return f"answer {code(cause.answer)}" if cause.answer not in (None, "CKR_OK") else ""
 
 
-def _cause_lines(cause: Cause, *, repeat: bool) -> list[str]:
+def cause_line(cause: Cause, *, mark: str = "", repeat: bool = False) -> str:
+    """One point of a list. ``mark`` says what the tests were before."""
     severity = cause.severity.lower() if cause.outcome != "xfailed" else ""
     lead = joined(
         f"**{severity}**" if severity else "",
-        _call(cause),
+        mark,
+        _call(cause) or ("skipped" if cause.outcome == "skipped" else ""),
         count(len(cause.tests), "test"),
         names(cause.mechanisms, 6),
     )
@@ -115,12 +119,12 @@ def _cause_lines(cause: Cause, *, repeat: bool) -> list[str]:
     if repeat and (command := repeat_command(cause.tests[0].name)):
         parts.append(code(command))
     # On one line: in a comment GitHub makes a line break of its own out of each new line.
-    return ["<br>".join(parts)]
+    return "<br>".join(parts)
 
 
-def _only_measured(module: Module, found: list[Cause]) -> list[str]:
+def _only_measured(module: Module, found: list[Problem]) -> list[str]:
     """Wrong results of the profile for mechanisms that no failed test names."""
-    known = {name for cause in found for name in cause.mechanisms}
+    known = {name for one in found for name in one.cause.mechanisms}
     return [
         f"{code(short(name))} {OPERATIONS.get(flag, short(flag))}"
         for name, one in module.mechanisms.items()
@@ -129,23 +133,21 @@ def _only_measured(module: Module, found: list[Cause]) -> list[str]:
     ]
 
 
-def _problem_lines(found: list[Cause], measured: list[str]) -> list[str]:
-    tests = sum(len(one.tests) for one in found)
+def _problem_section(found: list[Problem], measured: list[str]) -> Section:
+    tests = sum(len(one.cause.tests) for one in found)
     title = f": {count(len(found), 'cause')} for {count(tests, 'test')}" if found else ""
-    out = ["", f"### Problems{title}", ""]
-    for cause in found[:_OPEN]:
-        out += _cause_lines(cause, repeat=True)
+    out = [cause_line(one.cause, mark=one.mark, repeat=True) for one in found[:_OPEN]]
     if measured:
         more = f" and {len(measured) - _OPEN} more" if len(measured) > _OPEN else ""
         out.append(
             f"- **wrong result**, seen only by the profile: {', '.join(measured[:_OPEN])}{more}"
         )
-    rest = found[_OPEN:_MOST]
-    lines = [line for cause in rest for line in _cause_lines(cause, repeat=False)]
+    lines = [cause_line(one.cause, mark=one.mark) for one in found[_OPEN:_MOST]]
     if len(found) > _MOST:
         lines.append(f"- … and {count(len(found) - _MOST, 'more cause')}")
     out += folded(count(len(found) - _OPEN, "more cause"), lines)
-    return out + folded("The tests of each cause", _tests_of(found))
+    out += folded("The tests of each cause", _tests_of([one.cause for one in found]))
+    return Section(f"Problems{title}", out)
 
 
 def _tests_of(found: list[Cause]) -> list[str]:
@@ -172,7 +174,10 @@ def _totals(changes: Changes) -> str:
     return joined(*(f"**{number} {what}**" if number else f"0 {what}" for number, what in parts))
 
 
-def _change_lines(changes: Changes, since: str) -> list[str]:
+def since_section(run: Run, before: Run, since: str) -> Section:
+    """What is different from an older run."""
+    changes = changes_of(run, before, module_of(run), module_of(before))
+
     def listed(lines: Iterable[Change]) -> list[str]:
         texts = [f"- {change_text(line)}" for line in lines]
         more = [f"- … and {len(texts) - _MOST} more"] if len(texts) > _MOST else []
@@ -184,8 +189,7 @@ def _change_lines(changes: Changes, since: str) -> list[str]:
             for family, some in by_family(ones).items()
         ]
 
-    out = ["", f"### Since {plain(since)}", ""]
-    out.append(_totals(changes))
+    out = [_totals(changes)]
     if changes.around:
         out += ["", f"⚠️ Not only the module is different: {', '.join(changes.around)}. "]
         out[-1] += "A change can come from there."
@@ -202,10 +206,10 @@ def _change_lines(changes: Changes, since: str) -> list[str]:
             f"{changes.no_longer_tested} ran only before",
         )
         out += ["", joined(*moved)]
-    return out
+    return Section(f"Since {since}", out)
 
 
-def _module_lines(now: Module, before: Module | None, since: str) -> list[str]:
+def _module_section(now: Module, before: Module | None, since: str) -> Section:
     facts = {title: text for title, text in rows(now) if text}
     old = dict(rows(before)) if before else {}
     lead = joined(
@@ -222,7 +226,7 @@ def _module_lines(now: Module, before: Module | None, since: str) -> list[str]:
             changed += 1
         lines.append([title, text])
     title = "Slot, token, flags and limits" + (f", {changed} changed" if changed else "")
-    return ["", "### Module and token", "", lead, *folded(title, table(["", ""], lines))]
+    return Section("Module and token", [lead, *folded(title, table(["", ""], lines))])
 
 
 def _measured_lines(module: Module) -> list[str]:
@@ -268,7 +272,7 @@ def _outside_lines(module: Module) -> list[str]:
     return [f"**Not in the standard:** {', '.join(parts)}", ""] if parts else []
 
 
-def _not_tested_lines(run: Run) -> list[str]:
+def _not_tested(run: Run) -> Section:
     """Why tests did not run, and the functions that no test called."""
     found: dict[str, dict[str, int]] = {}
     for case in run.cases.values():
@@ -288,7 +292,7 @@ def _not_tested_lines(run: Run) -> list[str]:
     coverage = as_dict(as_dict(run.results.get("coverage")).get("function_coverage"))
     if never := coverage.get("uncalled_names"):
         lines.append(f"- **{count(len(never), 'function')} not called**: {names(never, 20)}")
-    return folded(f"Not tested ({run.number('skipped')})", lines)
+    return Section(f"Not tested ({run.number('skipped')})", lines, closed=True)
 
 
 def _crash_lines(run: Run) -> list[str]:
@@ -336,7 +340,7 @@ def short_page(run: Run, before: Run | None = None, *, name: str = "", since: st
     facts = dict(rows(module))
     found = causes(run.cases.values(), BAD)
     families = by_family(module.mechanisms)
-    out = [f"**{plain(name or module.file.get('basename') or 'MODULE')}**: {_numbers(run)}", ""]
+    out = [f"**{plain(name or module.file.get('basename') or 'MODULE')}**: {numbers(run)}", ""]
     if missing := not_complete(run):
         out.append(f"- ⚠️ not complete: {', '.join(plain(one) for one in missing)}")
     if before is not None:
@@ -356,43 +360,61 @@ def short_page(run: Run, before: Run | None = None, *, name: str = "", since: st
     return "\n".join(out)
 
 
-def page(run: Run, before: Run | None = None, *, name: str = "", since: str = "") -> str:
-    """The whole page as Markdown."""
-    module = module_of(run)
-    old = module_of(before) if before else None
-    file_name = str(module.file.get("basename") or "MODULE")
-    since = since or "the earlier run"
-    found = causes(run.cases.values(), BAD)
+def _xfailed(run: Run) -> Section:
     known = causes(run.cases.values(), {"xfailed"})
-    out = [f"## {plain(name or file_name)}", "", _numbers(run)]
-    if missing := not_complete(run):
-        out += ["", f"⚠️ **Not complete:** {', '.join(plain(one) for one in missing)}"]
-    out += _crash_lines(run)
-    if before is not None and old is not None:
-        out += _change_lines(changes_of(run, before, module, old), since)
-    measured = _only_measured(module, found)
-    if found or measured:
-        out += _problem_lines(found, measured)
-    out += _module_lines(module, old, since)
-    if module.mechanisms:
-        out += ["", "### Mechanisms", "", *_measured_lines(module), *_outside_lines(module)]
-        offered = "• offered · empty: not offered"
-        has_profile = any(one.operations for one in module.mechanisms.values())
-        tests = test_results(run)
-        out.append(joined(LEGEND if has_profile else offered, TESTS_LEGEND if tests else ""))
-        out += mechanism_lines(module.mechanisms, tests, old.mechanisms if old else None)
-    lines = [line for one in known[:_MOST] for line in _cause_lines(one, repeat=False)]
+    lines = [cause_line(one) for one in known[:_MOST]]
     if len(known) > _MOST:
         lines.append(f"- … and {len(known) - _MOST} more")
     title = f"Differences from the standard (xfailed): {count(len(known), 'cause')} for "
-    out += folded(title + count(run.number("xfailed"), "test"), lines)
+    return Section(title + count(run.number("xfailed"), "test"), lines, closed=True)
+
+
+def _mechanism_section(run: Run, module: Module, old: Module | None) -> Section:
+    if not module.mechanisms:
+        return Section("Mechanisms", [])
+    offered = "• offered · empty: not offered"
+    has_profile = any(one.operations for one in module.mechanisms.values())
+    tests = test_results(run)
+    lines = [*_measured_lines(module), *_outside_lines(module)]
+    lines.append(joined(LEGEND if has_profile else offered, TESTS_LEGEND if tests else ""))
+    lines += mechanism_lines(module.mechanisms, tests, old.mechanisms if old else None)
+    return Section("Mechanisms", lines)
+
+
+def sections(
+    run: Run, found: list[Problem], before: Run | None = None, since: str = ""
+) -> list[Section]:
+    """Everything below the numbers. ``since`` is the name of the older run ``before``."""
+    module = module_of(run)
+    old = module_of(before) if before else None
     choices = as_dict((run.profile or {}).get("choices"))
-    out += folded(
-        "Choices where the standard permits several",
-        [f"- {plain(what)}: {plain(value)}" for what, value in choices.items()],
-    )
-    out += _not_tested_lines(run)
-    if run.cases and (line := _memory_line(run)):
-        out += ["", line]
+    memory = _memory_line(run) if run.cases else ""
+    return [
+        *([since_section(run, before, since)] if before else []),
+        _problem_section(found, _only_measured(module, found)),
+        _module_section(module, old, since),
+        _mechanism_section(run, module, old),
+        _xfailed(run),
+        Section(
+            "Choices where the standard permits several",
+            [f"- {plain(what)}: {plain(value)}" for what, value in choices.items()],
+            closed=True,
+        ),
+        _not_tested(run),
+        Section("", [memory] if memory else []),
+    ]
+
+
+def page(run: Run, before: Run | None = None, *, name: str = "", since: str = "") -> str:
+    """The whole page as Markdown."""
+    file_name = str(module_of(run).file.get("basename") or "MODULE")
+    earlier = {one.name: one.outcome for one in before.cases.values()} if before else None
+    out = [f"## {plain(name or file_name)}", "", numbers(run)]
+    if missing := not_complete(run):
+        out += ["", f"⚠️ **Not complete:** {', '.join(plain(one) for one in missing)}"]
+    out += _crash_lines(run)
+    found = problems_of(run, earlier)
+    for section in sections(run, found, before, since or "the earlier run"):
+        out += section.text()
     out += ["", f"<sub>pkcs11-check {plain(run.version or '')}</sub>", ""]
     return "\n".join(out)

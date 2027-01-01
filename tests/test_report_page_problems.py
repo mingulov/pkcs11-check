@@ -1,0 +1,77 @@
+"""With an older run, each problem says whether it is new, and the new ones come first."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.report.page.compose import page
+from pkcs11_check.report.page.problems import problems_of
+from pkcs11_check.report.page.run import read_run
+from tests._run_folders import finding, refused, run_folder
+
+OK = ("passed", None)
+REFUSED = ("failed", refused("C_Sign", "CKR_GENERAL_ERROR"))
+
+
+def _run(folder: Path, **tests: tuple[str, Any]) -> Path:
+    return run_folder(folder, {f"test_{name}": one for name, one in tests.items()})
+
+
+@pytest.mark.parametrize(
+    ("before", "state", "mark"),
+    [
+        (OK, "regression", "**new**, passed before"),
+        (("xfailed", finding("xfail", "a little other")), "regression", "**new**, xfailed before"),
+        (("skipped", "no CKM_X"), "new", "**new**, skipped before"),
+        (None, "new", "**new**, not there before"),
+        (REFUSED, "old", "failed before too"),
+        (("crashed", "C_Sign"), "old", "failed before too"),
+    ],
+)
+def test_a_problem_says_what_its_test_was_before(
+    tmp_path: Path, before: tuple[str, Any] | None, state: str, mark: str
+) -> None:
+    old = _run(tmp_path / "old", b=OK, **({"a": before} if before else {}))
+    new = _run(tmp_path / "new", b=OK, a=REFUSED)
+    earlier = {name: case.outcome for name, case in read_run(old).cases.items()}
+    (found,) = problems_of(read_run(new), earlier)
+    assert (found.state, found.mark) == (state, mark)
+    line = f"- **high** · {mark} · `C_Sign` answered `CKR_GENERAL_ERROR` · 1 test"
+    assert line in page(read_run(new), read_run(old))
+
+
+def test_a_new_test_of_an_old_cause_is_a_problem_of_its_own_and_comes_first(tmp_path: Path) -> None:
+    """One broken test must not be the 101st of a cause that everybody knows."""
+    old = {f"test_{n}": REFUSED for n in range(100)}
+    wrong = ("failed", finding("fail", "the output is wrong", severity="CRITICAL"))
+    before = run_folder(tmp_path / "old", {**old, "test_new": OK, "test_wrong": wrong})
+    now = run_folder(tmp_path / "new", {**old, "test_new": REFUSED, "test_wrong": wrong})
+    text = page(read_run(now), read_run(before)).partition("### Problems: ")[2]
+    first, second, third = text.split("\n")[2:5]
+    assert text.startswith("3 causes for 102 tests\n")
+    assert "passed before · `C_Sign`" in first and "'test_example.py::test_new'" in first
+    assert "**critical** · failed before too" in second
+    assert "failed before too · `C_Sign` answered `CKR_GENERAL_ERROR` · 100 tests" in third
+
+
+def test_an_old_crash_comes_before_a_new_failure(tmp_path: Path) -> None:
+    dead = ("crashed", "This call of the module had not returned: C_Sign")
+    now = read_run(_run(tmp_path / "new", a=REFUSED, b=dead))
+    found = problems_of(
+        now, {"test_example.py::test_a": "passed", "test_example.py::test_b": "crashed"}
+    )
+    assert [(one.cause.outcome, one.state) for one in found] == [
+        ("crashed", "old"),
+        ("failed", "regression"),
+    ]
+
+
+def test_a_lost_pass_is_a_problem_and_a_known_failure_is_none(tmp_path: Path) -> None:
+    now = read_run(_run(tmp_path / "new", a=REFUSED, b=("skipped", "no CKM_X"), c=("skipped", "-")))
+    name = "test_example.py::test_"
+    earlier = {f"{name}{one}": "passed" for one in "abc"}
+    (found,) = problems_of(now, earlier, lost={f"{name}b"}, known={f"{name}a"})
+    assert (found.cause.outcome, found.cause.text) == ("skipped", "no CKM_X")

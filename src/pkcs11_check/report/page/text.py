@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 
 from pkcs11_check.report.sanitize import sanitize_line
 
@@ -94,6 +96,22 @@ def folded(title: str, lines: Sequence[str]) -> list[str]:
     return (
         ["", f"<details><summary>{title}</summary>", "", *lines, "", "</details>"] if lines else []
     )
+
+
+@dataclass(frozen=True)
+class Section:
+    """A part of a page with its title. A closed one opens with a click."""
+
+    title: str
+    lines: Sequence[str]
+    closed: bool = False
+
+    def text(self, *, closed: bool = False) -> list[str]:
+        if not self.title or not self.lines:
+            return ["", *self.lines] if self.lines else []
+        if closed or self.closed:
+            return folded(html.escape(self.title), self.lines)
+        return ["", f"### {plain(self.title)}", "", *self.lines]
 
 
 def memory(value: int) -> str:
