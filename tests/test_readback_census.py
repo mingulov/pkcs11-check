@@ -185,6 +185,7 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # one reader less in the HOTP tests
 # no read of the value of a sensitive key
 # merge of the right answers
+# a key of one byte may be refused
 _PINNED = CensusDigest(
     total=3644,
     candidate_total=2964,
@@ -198,7 +199,7 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6944),
+        ("explicit_mechanism_grouping", 6945),
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2689),
         ("safe_mechanism_free_readback", 4312),
@@ -206,8 +207,8 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="8af447f929b4c3f8d8a09d7737d088f832809ca34b2f53c5b9de964424faa80e",
-    candidate_digest="cb6c5e0d2d075857a3cf78276e84f639dc025b0a9845f5115c5987453d796c27",
+    digest="060e3a993643c78d689afb77dba236df4544b5597e8046fc38832e3cb04bd8eb",
+    candidate_digest="7cfcfe66bb2824992e55eb98fcfdfd2129d96c50125a7923241fdc5e66f758ae",
     direct_emitter_census=(
         ("assert_correct", 403),
         ("classify", 629),

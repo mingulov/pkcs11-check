@@ -18,32 +18,10 @@ Covered production behavior:
   ``CKA_VALUE`` refusal (``CKR_ATTRIBUTE_SENSITIVE``) and an
   independently validated wrap attempt (``CKR_KEY_UNEXTRACTABLE`` for
   unextractable children, success for extractable ones).
-- ``TestByteKdfShortChild``: permitted 1-byte extraction from sealed
-  (inheritance holds) and unsealed (KAT value) bases. Recovery
-  composition is QC12b, not probed here.
+- ``TestByteKdfShortChild``: a key of one byte from a sealed and from an open key.
 - ``TestHkdfInheritanceScope``: HKDF from a sealed base under its own
   oracle (§6.62.3 independent selection — permitted unsealed children
   pass; histories and access follow the child's actual protection).
-- Every child template carries an explicit ``CKA_VALUE_LEN``; the fake
-  refuses incomplete templates with ``CKR_TEMPLATE_INCOMPLETE``.
-- Seeded defects: forwarded caller template (the Haskoki pre-fix shape),
-  aux-blind derivation, accepted-but-sealed downgrade, dropped or
-  fabricated histories, value leaks, refusal-with-data, wrap of an
-  unextractable child, phantom objects after refusal, malformed
-  outputs, ignored explicit matching attributes — each must fail with
-  its specified reason/kind.
-- Permitted variation: alternate clean refusals xfail with the original
-  RV preserved; clean wrap refusals of extractable children xfail
-  (never fail policy); strengthened omitted children pass (one-sided
-  oracle); missing wrap mechanism skips only the wrap leg; genuinely
-  missing provisioning capabilities skip the dependent leg.
-- History readback absence routing (G1): a history attribute omitted
-  with no refusal CKR fails metadata; a defined clean refusal stays
-  xfail skip evidence while the sibling component is still checked.
-- Success-path legs collect nonterminating observations (value, wrap,
-  histories, flags) and raise the strongest verdict; refused derives
-  prove the no-object effect before cleanup; downgrade passes consult a
-  matching operability control (vacuous rejections xfail).
 """
 
 from __future__ import annotations
@@ -55,7 +33,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from _pytest.outcomes import Failed, XFailed
+from _pytest.outcomes import Failed, Skipped, XFailed
 
 from pkcs11_check import classification as C  # noqa: N812 - matches project convention
 from pkcs11_check.raw.recipes import destroy_quietly
@@ -81,8 +59,10 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_HOST_MEMORY,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_UNEXTRACTABLE,
     CKR_MECHANISM_INVALID,
@@ -2036,3 +2016,22 @@ def test_hkdf_matching_weakened_child_fails_policy() -> None:
     _run_must_fail(_hkdf, _rs(fake), "matching")
     record = _assert_fail_record("self_contradiction", "policy")
     assert record.operation == "C_DeriveKey"
+
+
+@pytest.mark.parametrize("code", [_TEMPLATE_INCONSISTENT, int(CKR_KEY_FUNCTION_NOT_PERMITTED)])
+def test_a_sealed_key_need_not_give_a_key_of_one_byte(code: int) -> None:
+    """256 tries find such a key, so the recovery tests want the refusal."""
+    fake = _ByteKdfFake(derive_script=[code])
+    with pytest.raises(Skipped, match=r"one byte.*CKR_"):
+        _short_sealed(_rs(fake))
+    assert C.get_records() == []
+    assert fake.find_calls, "the refusal must not leave a key"
+
+
+def test_an_error_is_no_refusal_of_a_key_of_one_byte() -> None:
+    assert_xfails(_short_sealed, _rs(_ByteKdfFake(derive_script=[int(CKR_DEVICE_ERROR)])))
+
+
+def test_a_refused_key_of_one_byte_leaves_no_key() -> None:
+    fake = _ByteKdfFake(derive_script=[_TEMPLATE_INCONSISTENT], refusal_creates_child=True)
+    _run_must_fail(_short_sealed, _rs(fake))
