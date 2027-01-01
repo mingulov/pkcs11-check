@@ -159,16 +159,20 @@ under `--fail-on-findings` and `--known-failures`, and one that fails blocks. So
 failed when its report was made, for example against its own baseline. A difference between builds
 is for review and never blocks.
 
-The page has for these builds:
+The page begins with what blocks: a crash, also one in a helper process of a test, then a
+regression that made a build red. It has for these builds:
 
 - the mechanisms that all of them advertise, and those that worked in all of them: at least one
   test or measurement had the right result in each build. It says with which keys or curves;
 - the tests that all of them have, and how many ended in the same way. Another CKR or another
   reason is a difference; other numbers or bytes in the same message are none;
-- each difference, by mechanism and function. Up to five builds are columns; with more builds, or
-  with long names, each answer names its builds;
+- each difference, by mechanism and function, first those of tests that each build ran. Tests
+  with the same pattern of answers are one row, with their number and up to three reasons. Up to
+  five builds are columns; with more builds, or with long names, each answer names its builds;
 - mechanisms, key sizes, flags and limits that are not the same;
 - how many tests only some builds have. Their names are in `ci.json`.
+
+What `--build`, `--crypto-backend` and `--backend-family` say of a build is in the list of builds.
 
 The profiles are compared for the builds that have a whole one, and the others are named. Tests
 and profiles are compared only if all builds have the same version of pkcs11-check and the same
@@ -188,8 +192,9 @@ Without `--expected` the page says that only the given reports were looked at. T
 What is there is compared all the same. With one of these two options, builds that cannot be
 compared fail too.
 
-In `ci.json`, `builds` has the result of each build, and `comparison` has `tests`, `mechanisms`,
-`profiles`, `differences`, `only_some`, `offered_by` and `facts`. What nobody knows is `null`. The
+In `ci.json`, `builds` has the result of each build, and `comparison` has `tests`,
+`not_run_by_each`, `mechanisms`, `profiles`, `differences`, `only_some`, `offered_by` and `facts`.
+`not_run_by_each` is how many of the different tests some build does not support or skipped. What nobody knows is `null`. The
 numbers in `outputs.txt` are the sums of all builds.
 
 ## Changes from pkcs11-check-action v1
