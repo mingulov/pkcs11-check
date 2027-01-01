@@ -136,7 +136,7 @@ def _results(path: Path) -> dict[str, Any]:
 
 
 def _text(record: Mapping[str, Any]) -> str:
-    """The reason of a skip or of an expected failure, or the last words of a failure."""
+    """The reason of a skip or of a deviation, or the last words of a failure."""
     known = record.get("wasxfail")
     if isinstance(known, str) and known:
         return known.removeprefix("reason: ")

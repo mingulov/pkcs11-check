@@ -16,7 +16,7 @@ Also callable as ``python -m pkcs11_check.report``.
 
 For each provider this writes ``<out>/<provider>.md`` (render),
 ``<out>/<provider>.fail.md`` (every different failure and crash),
-``<out>/<provider>.xfail.md`` (all expected failures) and
+``<out>/<provider>.xfail.md`` (all deviations) and
 ``<out>/<provider>.jsonl`` (one enriched group per line). With more than one
 provider it also writes ``<out>/_index.md`` (counts table + top themes + links)
 and ``<out>/_universal.md`` (cross-provider correlation).

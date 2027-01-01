@@ -94,7 +94,7 @@ in the report log (`user_properties`) say which part that was:
   the `CKA_ID` of their private key. A token that takes no new key pair may have a certificate and
   its private key already. The test then uses the first such pair among eight certificates. It
   knows the pair by the public key and not by `CKA_ID` or a label. A wrong `CKA_ID` there is an
-  expected failure, because whoever stored the objects chose it.
+  deviation, because whoever stored the objects chose it.
 
 ## Inventory smoke is information, not a profile verdict
 
@@ -178,19 +178,19 @@ The dominant `not_operational` pattern is an advertised **mechanism** (e.g. `CKM
 
 A use that the flags of `C_GetMechanismInfo` do not offer is not in this bucket. If a token has `CKM_RSA_PKCS` without `CKF_SIGN` and refuses `C_SignInit` with `CKR_MECHANISM_INVALID`, the test is a skip that names the flag. The call is always made, so what a token does without the flag still counts.
 
-A key size outside the range of `C_GetMechanismInfo` is not in this bucket either. If a token announces `CKM_SHA256_RSA_PKCS` for 2048 to 2048 bits and refuses a key of 3072 bits, for example with `CKR_KEY_SIZE_RANGE`, the test is a skip that names the range. For an EC key the size is that of the curve. An import names no mechanism: then it is the one that the test names, or no mechanism for such keys may announce the size. A refused size within the range stays an expected failure.
+A key size outside the range of `C_GetMechanismInfo` is not in this bucket either. If a token announces `CKM_SHA256_RSA_PKCS` for 2048 to 2048 bits and refuses a key of 3072 bits, for example with `CKR_KEY_SIZE_RANGE`, the test is a skip that names the range. For an EC key the size is that of the curve. An import names no mechanism: then it is the one that the test names, or no mechanism for such keys may announce the size. A refused size within the range stays a deviation.
 
 The same goes for three more things that a token does not offer:
 
 - a type of key. If a token lists no mechanism for DSA keys and cleanly refuses to import one, the test is a skip that names the type.
-- a key derivation function of `CKM_ECDH1_DERIVE` other than `CKD_NULL`, if the token refuses it with `CKR_MECHANISM_PARAM_INVALID`. The standard says that the supported values of a parameter vary from token to token. Any other code stays an expected failure.
+- a key derivation function of `CKM_ECDH1_DERIVE` other than `CKD_NULL`, if the token refuses it with `CKR_MECHANISM_PARAM_INVALID`. The standard says that the supported values of a parameter vary from token to token. Any other code stays a deviation.
 - a nonce of ChaCha20 or ChaCha20-Poly1305 that has not the usual 96 bits, but the 64 bits of the original or the 192 bits of XChaCha20, if `C_EncryptInit` refuses it with `CKR_MECHANISM_PARAM_INVALID`.
 
 **Read the reasoned buckets, not the raw xfail total:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 
 ## Nonce length of ChaCha20-Poly1305 in bytes
 
-PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bits. Many modules count bytes and refuse 96. The tests ask with bits first. After a refusal they ask with bytes and stay with the unit that works, so the cipher itself is tested. The deviation is one expected failure of `test_length_of_the_nonce_counts_bits`, and each test that used bytes has a note. A module that takes the 96 as bytes and reads them all, although only 12 are there, fails in that test.
+PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bits. Many modules count bytes and refuse 96. The tests ask with bits first. After a refusal they ask with bytes and stay with the unit that works, so the cipher itself is tested. It is one deviation, of `test_length_of_the_nonce_counts_bits`, and each test that used bytes has a note. A module that takes the 96 as bytes and reads them all, although only 12 are there, fails in that test.
 
 ## Draft of PKCS #11 3.3
 
@@ -208,7 +208,7 @@ For the keys of SSH the draft has no number yet, so [you name it](configuration.
 What these results mean:
 
 - A wrong result, a crash or an undefined code is a failure.
-- Any other difference from the draft is an expected failure (xfail), because the draft can still change.
+- Any other difference from the draft is a deviation (xfail), because the draft can still change.
 - What an algorithm itself asks for is no question of the draft: a FrodoKEM or composite key has to agree with the published algorithm.
 - A module that follows v3.2 gets no remark for a rule of the draft.
 - A module can use a number of the draft for something else. Then its flags do not fit, and the tests are skipped with `the module uses its number ... for another mechanism`.
@@ -360,7 +360,7 @@ the token refuses it all the same, the test passes. With the flag, the same beha
 
 Two things are still reported for a token without the flag. A user PIN that is set
 (`CKF_USER_PIN_INITIALIZED`) has to be checked: a wrong one that is accepted is a failure. And if
-such a token shows private objects to a session without a login, one test gives an expected failure
+such a token shows private objects to a session without a login, one test gives a deviation
 that says so, because the PIN protects nothing then.
 
 A refused `C_Logout` leaves the user logged in. A test about a session without a login ends there
