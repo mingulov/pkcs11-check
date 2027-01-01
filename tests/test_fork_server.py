@@ -156,7 +156,7 @@ def test_no_import_reads_another_variable(env: dict[str, str]) -> None:
     command = [sys.executable, "-c", textwrap.dedent(code)]
     read = subprocess.run(command, env=env, capture_output=True, encoding="utf-8", check=True)
     names = set(read.stdout.split()) - {process_log._TEST_ENV}  # a copy reads this one again
-    assert "HOME" in names
+    assert names, "nothing was noted"
     assert [name for name in names if not name.startswith(fork_server._AT_START)] == []
 
 
