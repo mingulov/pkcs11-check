@@ -24,6 +24,7 @@ from .types_std import (
     CKA_ID,
     CKA_LABEL,
     CKM,
+    CKM_CONCATENATE_BASE_AND_KEY,
 )
 
 # Thread-safe mechanism detail log for stacked coverage tracking
@@ -164,6 +165,8 @@ def has_data(mechanism: Any) -> bool:
 
 #: The fields of mechanism parameters with the handle of an object: hKey, but not hash.
 _HANDLE_FIELD = re.compile("h[A-Z]|certificateHandle$|publicKey$")
+#: The mechanisms whose whole parameter is the handle of an object.
+_ONLY_A_HANDLE = frozenset({int(CKM_CONCATENATE_BASE_AND_KEY)})
 
 
 def may_name_an_object(mechanism: Any) -> bool:
@@ -175,7 +178,10 @@ def may_name_an_object(mechanism: Any) -> bool:
         return False
     if not hasattr(mechanism, "_owned"):
         return True  # it was not packed here
-    parts = (getattr(mechanism, "_storage", None), *mechanism._owned)
+    storage = getattr(mechanism, "_storage", None)
+    if mechanism.mechanism in _ONLY_A_HANDLE and isinstance(storage, ctypes.Array):
+        return any(storage)
+    parts = (storage, *mechanism._owned)
     return any(
         kind is CK_OBJECT_HANDLE and _HANDLE_FIELD.match(name) and getattr(part, name)
         for part in parts
@@ -249,7 +255,8 @@ class PackedMechanism:
         """The numbers of the parameter and of the structures that it points to."""
         storage = self.storage
         if isinstance(storage, ctypes.Array) and ctypes.sizeof(storage) == ctypes.sizeof(CK_ULONG):
-            return (bytes(storage),)
+            is_handle = self.ck.mechanism in _ONLY_A_HANDLE
+            return (any(storage) if is_handle and not name_objects else bytes(storage),)
         parts = [self.params, *(each for each in self._keepalive if each is not self.params)]
         described = (_numbers(each, name_objects=name_objects) for each in parts)
         return tuple(each for each in described if each)
