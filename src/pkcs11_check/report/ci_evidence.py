@@ -141,7 +141,12 @@ def _judge(
     unusable: str,
 ) -> Seen:
     run = report.run
-    profile = request.profile_requested or report.facts.get("profile") == "full"
+    # A folder with a profile says that somebody wanted one, also if nothing else does.
+    profile = (
+        request.profile_requested
+        or report.facts.get("profile") == "full"
+        or (run.folder / "profile").is_dir()
+    )
     baseline = compare(report, request.baseline) if request.baseline else None
     since = compare(report, request.since, only_shown=True) if request.since else None
     decided = {normalize_target(one["nodeid"]): one["decision"] for one in known}
@@ -167,6 +172,7 @@ def _judge(
     other = [name for name in failed if counts(name) and name not in {*regressions, *changed}]
     new = [name for name in other if worse and worse.earlier.get(name) in ("", "skipped")]
     helpers = child_subprocess_findings(run.results["units"])
+    unnamed_helpers = max(0, run.number("child_crash", "child_timeout") - len(helpers))
     ending = run.ending if profile else None
     evidence = Evidence(
         missing=tuple(_missing(run, phases, request, profile=profile)),
@@ -174,7 +180,8 @@ def _judge(
         crashed=max(run.number("crashed"), _units(run, "crashed")),
         timeout=max(run.number("timeout"), _units(run, "timeout")),
         errors=run.number("error"),
-        helpers=sum(normalize_target(name) not in accepted for name, _ in helpers),
+        helpers=sum(normalize_target(name) not in accepted for name, _ in helpers)
+        + unnamed_helpers,
         profile_crashes=ending.crashed + ending.timeout if ending else 0,
         regressions=len(regressions) + (worse.unnamed if worse else 0),
         gone=worse.gone if worse else (),

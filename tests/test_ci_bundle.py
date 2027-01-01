@@ -241,6 +241,27 @@ def test_a_log_that_does_not_fit_makes_the_run_incomplete(tmp_path: Path) -> Non
     assert "report.jsonl does not fit results.json" in made.decision.headline
 
 
+def _not_verified(data: dict[str, Any]) -> None:
+    data["units"][0]["completion_verified"] = False
+
+
+def _a_helper_crashed(data: dict[str, Any]) -> None:
+    data["summary"]["child_crash"] = 1
+
+
+@pytest.mark.parametrize(
+    ("change", "kind", "incomplete"),
+    [(_not_verified, "incomplete", True), (_a_helper_crashed, "crash", False)],
+)
+def test_one_mark_of_a_bad_end_is_enough(
+    tmp_path: Path, change: Callable[[dict[str, Any]], None], kind: str, incomplete: bool
+) -> None:
+    """Also if all other marks of it are gone, as in a file that somebody has edited."""
+    made = _saved(tmp_path, saved_run(tmp_path / "run", "with-ecdsa", results=change))
+    assert made.decision.result == "fail" and made.ci["incomplete"] is incomplete
+    assert made.kinds[0] == kind
+
+
 @pytest.mark.parametrize(("live", "result"), [(True, "fail"), (False, "pass")])
 def test_only_a_saved_report_may_be_without_its_log(
     tmp_path: Path, live: bool, result: str
@@ -458,9 +479,47 @@ def test_a_profile_that_was_asked_for_has_to_be_complete(
     damage(run / "profile")
     for asked in (True, False):
         made = _made(run, profile_requested=asked, fail_on_findings="false")
-        assert made.ci["incomplete"] is asked
-        assert made.decision.result == ("fail" if asked else "pass")
+        # Without the wish only a folder can say that there was one.
+        whole = not asked and not (run / "profile").exists()
+        assert made.ci["incomplete"] is not whole
+        assert made.decision.result == ("pass" if whole else "fail")
         assert made.outputs["passed"] == "10"
+
+
+def _measured_module(run: Path, **module: Any) -> None:
+    """Let the results of the profile name this module."""
+    path = run / "profile" / "results.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["provenance"]["module"] = module
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("module", "says"),
+    [
+        ({"file": {"basename": "libsoftokn3.so"}}, "file libsoftokn3.so, and libsofthsm2.so"),
+        ({"library_version": "2.6"}, "version 2.6, and 2.7"),
+        ({"file": {"basename": "libsofthsm2.so", "sha256": "ab" * 32}}, "SHA-256 abababababab"),
+    ],
+)
+@pytest.mark.parametrize("live", [True, False])
+def test_the_profile_has_to_be_of_the_module_of_the_tests(
+    tmp_path: Path, module: dict[str, Any], says: str, live: bool
+) -> None:
+    run = saved_run(tmp_path / "run", "with-ecdsa", profile=True)
+    _measured_module(run, **module)
+    made = _made(run, profile_requested=True) if live else _saved(tmp_path, run)
+    assert made.decision.headline.startswith("CI FAIL · INCOMPLETE · the profile is of another")
+    assert says in made.decision.headline
+    assert "measurement" not in made.kinds, "what it measured is of no use here"
+
+
+def test_a_profile_of_the_same_module_is_used(tmp_path: Path) -> None:
+    run = saved_run(tmp_path / "run", "with-ecdsa", profile=True)
+    data = json.loads((run / "results.json").read_text(encoding="utf-8"))
+    _measured_module(run, **data["provenance"]["module"])
+    made = _saved(tmp_path, run)
+    assert made.decision.result == "pass" and made.kinds == ["measurement"]
 
 
 # The files.

@@ -7,7 +7,7 @@ from collections.abc import Iterable, Sequence
 
 from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.quality_audit import classify_skip_reason
-from pkcs11_check.core.run_metrics import only_a_time_limit_is_open
+from pkcs11_check.core.run_metrics import only_a_time_limit_is_open, run_is_incomplete
 from pkcs11_check.report.page.causes import Cause, causes, without_names
 from pkcs11_check.report.page.changes import Change, Changes, change_text, changes_of
 from pkcs11_check.report.page.crash import places_text
@@ -90,7 +90,8 @@ def tests_gaps(run: Run) -> list[str]:
         found.append(f"{text}, {what} not confirmed ({named})" if files else text)
     # After a time limit alone each test has a result, and the page shows the one that hung.
     limit = only_a_time_limit_is_open(run.results)
-    if run.results["summary"].get("incomplete") and not found and not limit:
+    units = map(as_dict, run.results["units"])
+    if run_is_incomplete(run.results["summary"], units) and not found and not limit:
         found.append("the run stopped before its end")
     return found + run.problems
 

@@ -88,8 +88,7 @@ class Run:
 
     @property
     def provenance(self) -> dict[str, Any]:
-        given = as_dict(self.results.get("provenance"))
-        return as_dict(given.get("known_provenance")) or given
+        return _provenance(self.results)
 
     @property
     def version(self) -> str | None:
@@ -106,6 +105,11 @@ def as_dict(value: object) -> dict[str, Any]:
 
 def as_list(value: object) -> list[Any]:
     return value if isinstance(value, list) else []
+
+
+def _provenance(results: Mapping[str, Any]) -> dict[str, Any]:
+    given = as_dict(results.get("provenance"))
+    return as_dict(given.get("known_provenance")) or given
 
 
 def files_of(lost: Mapping[str, Any]) -> list[str]:
@@ -242,6 +246,33 @@ def _disagreement(results: dict[str, Any], log: dict[str, Case]) -> str:
     return ""
 
 
+def _identity(results: Mapping[str, Any]) -> dict[str, str]:
+    """What tells one module, or one build of it, from another. What is not known is left out."""
+    module = as_dict(_provenance(results).get("module"))
+    file = as_dict(module.get("file"))
+    facts = {
+        "file": file.get("basename"),
+        "manufacturer": module.get("manufacturer_id"),
+        "version": module.get("library_version"),
+        "SHA-256": str(file.get("sha256") or "")[:12],
+    }
+    return {what: str(value) for what, value in facts.items() if value}
+
+
+def _other_module(results: dict[str, Any], measured: Path) -> str:
+    """Why the profile does not belong to the module of the tests, if both say what it was."""
+    if not measured.is_file():
+        return ""
+    try:
+        theirs = _identity(_results(measured))
+    except NoRunError:
+        return "the profile cannot be used, its results.json is damaged"
+    for what, mine in _identity(results).items():
+        if (other := theirs.get(what, mine)) != mine:
+            return f"the profile is of another module: {what} {other}, and {mine} in the tests"
+    return ""
+
+
 def read_run(folder: Path) -> Run:
     """Read a folder with ``results.json``, or raise :class:`NoRunError`.
 
@@ -257,6 +288,8 @@ def read_run(folder: Path) -> Run:
     is_profile = (folder / "profile-selection.json").is_file()
     profile, ending = read_profile(folder if is_profile else folder / "profile")
     if not is_profile:
+        if ending and (other := _other_module(results, folder / "profile" / "results.json")):
+            profile, ending = None, replace(ending, problem=other)
         if not log.is_file():
             problems.append(NO_LOG)
         elif log_is_of_this_run(results, log) is False:
