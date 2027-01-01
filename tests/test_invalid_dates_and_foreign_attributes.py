@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check import compliance
 from pkcs11_check.raw import known_state
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.pack import attr_auto
@@ -79,6 +80,18 @@ def test_dates(function: str, fault: str, wanted: str, findings: int) -> None:
     assert len(_told()) == findings, _told()
     assert all("no CK_DATE" in each for each in _told())
     assert not module.objects
+
+
+@pytest.mark.parametrize("function", FUNCTIONS)
+def test_a_new_date_that_is_refused_for_a_key_gets_a_note(function: str) -> None:
+    """It may be refused (4.1.2), but the table of the standard says that it can be changed."""
+    compliance.clear_notes()
+    test = fuzz.TestBadDates().test_bad_date
+    assert outcome(lambda: test(_session(Module(NONE)), function)) == "skip"
+    noted = [each.description for each in compliance.get_notes()]
+    compliance.clear_notes()
+    wanted = ["CKA_START_DATE cannot be changed"] if function == "C_SetAttributeValue" else []
+    assert len(noted) == len(wanted) and all(map(str.__contains__, noted, wanted)), noted
 
 
 @pytest.mark.parametrize(

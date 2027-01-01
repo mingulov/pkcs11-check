@@ -26,6 +26,7 @@ from pkcs11_check.classification import (
     record_as,
     set_params,
 )
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     PackedAttribute,
@@ -42,7 +43,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
     set_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
@@ -423,6 +424,14 @@ class TestBadDates:
             if rv != CKR_OK:
                 label = f"{_in_words(function)} with a valid {ATTR_NAMES[attribute]}"
                 reason = f"the module refuses {ATTR_NAMES[attribute]}, also with a valid date"
+                if function == "C_SetAttributeValue":
+                    note(
+                        f"{ATTR_NAMES[attribute]} cannot be changed: {refusal_name(rv)}. The table "
+                        "of the key attributes says that it may be modified. A token need not "
+                        "support that, so look whether it is meant",
+                        ComplianceLevel.STANDARD,
+                        reference="PKCS#11 v3.2, table 26 with footnote 8, and section 4.1.2",
+                    )
                 skip_refused(rv, reason, label=label, operation=function.split("-")[0])
         bad = [(CKA_START_DATE, *each) for each in (_NO_DATE_LENGTH | _NO_DATE).items()]
         bad.append((CKA_END_DATE, "7 bytes", _NO_DATE_LENGTH["7 bytes"]))
