@@ -19,6 +19,8 @@ NO_TRUST, NO_CHANGE, ONE_EACH = "no-trust", "no-change", "one-for-each-certifica
 TAKES_ALL, COPIES_ALL, WANTS_HASH = "takes-all", "copies-all", "always-wants-a-hash"
 IGNORES_CHANGE, LOSES_HASH, NOT_FOUND, STAYS = "ignores-change", "loses-hash", "not-found", "stays"
 PRIVATE, SHARED_COPY = "private", "shared-copy"
+#: It looks for the hash only in C_CreateObject; it has a rule of its own, with the right code.
+ONLY_CREATE, OWN_RULE = "only-create", "own-rule"
 _TRUSTS_NOTHING = (ulong(ck.CKT_TRUST_UNKNOWN), ulong(ck.CKT_NOT_TRUSTED))
 _USAGES = (int(ck.CKA_TRUST_SERVER_AUTH), int(ck.CKA_TRUST_CLIENT_AUTH))
 _NEEDED = {int(ck.CKA_ISSUER), int(ck.CKA_SERIAL_NUMBER)}
@@ -31,10 +33,18 @@ class Module(ObjectStore):
     def _refusal(self, new: Attributes, operation: str) -> int:
         if self.fault == NO_TRUST:
             return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+        if self.fault == TAKES_ALL or (
+            self.fault in (COPIES_ALL, ONLY_CREATE) and operation == "C_CopyObject"
+        ):
+            return 0
         trusts = any(new.get(each, _TRUSTS_NOTHING[0]) not in _TRUSTS_NOTHING for each in _USAGES)
-        needed = _NEEDED | ({_HASH} if trusts or self.fault == WANTS_HASH else set())
-        free = self.fault == TAKES_ALL or (self.fault == COPIES_ALL and operation == "C_CopyObject")
-        return 0 if free or needed <= new.keys() else int(ck.CKR_TEMPLATE_INCOMPLETE)
+        always = self.fault in (WANTS_HASH, OWN_RULE)
+        if _NEEDED | ({_HASH} if trusts or always else set()) <= new.keys():
+            return 0
+        code = (
+            ck.CKR_TEMPLATE_INCONSISTENT if self.fault == OWN_RULE else ck.CKR_TEMPLATE_INCOMPLETE
+        )
+        return int(code)
 
     def add(self, attributes: Attributes, out: Any, operation: str) -> int:
         if not attributes:
@@ -63,6 +73,10 @@ class Module(ObjectStore):
             return int(ck.CKR_ATTRIBUTE_READ_ONLY)
         if self.fault == IGNORES_CHANGE:
             return 0
+        if self.fault == COPIES_ALL:
+            new = self.objects[handle] | parse(template, count)
+            if refused := self._refusal(new, "C_SetAttributeValue"):
+                return refused
         return super().C_SetAttributeValue(session, handle, template, count)
 
     def C_DestroyObject(self, session: int, handle: int) -> int:  # noqa: N802
@@ -97,15 +111,15 @@ def test_a_good_module_and_one_without_trust_objects(test: str, fault: str, want
 @pytest.mark.parametrize(
     ("fault", "test", "wanted", "words"),
     [
-        (LOSES_HASH, _CREATE, "xfail", "CKA_HASH_OF_CERTIFICATE cannot be read"),
+        (LOSES_HASH, _CREATE, "fail", "CKA_HASH_OF_CERTIFICATE cannot be read"),
         (PRIVATE, _CREATE, "fail", "CKA_PRIVATE has another value"),
         (NOT_FOUND, _CREATE, "fail", "not found"),
         (STAYS, _CREATE, "fail", "still found"),
         (IGNORES_CHANGE, _CHANGE, "fail", "CKA_TRUST_SERVER_AUTH has another value"),
         (SHARED_COPY, _COPY, "fail", "after its copy"),
-        (TAKES_ALL, _WITHOUT, "xfail", "without CKA_ISSUER: accepted"),
-        (WANTS_HASH, _DISTRUST, "xfail", "needs none"),
-        (COPIES_ALL, _RULES, "xfail", "trust anchor without CKA_HASH_OF_CERTIFICATE"),
+        (TAKES_ALL, _WITHOUT, "fail", "without CKA_ISSUER: accepted"),
+        (WANTS_HASH, _DISTRUST, "xfail", "nothing is missing"),
+        (COPIES_ALL, _RULES, "fail", "trust anchor without CKA_HASH_OF_CERTIFICATE"),
     ],
 )
 def test_a_faulty_module(fault: str, test: str, wanted: str, words: str) -> None:
@@ -119,6 +133,8 @@ def test_a_faulty_module(fault: str, test: str, wanted: str, words: str) -> None
         (NO_CHANGE, _CHANGE, "skip"),
         (ONE_EACH, _COPY, "skip"),
         (ONE_EACH, _RULES, "pass"),
+        (ONLY_CREATE, _RULES, "pass"),
+        (OWN_RULE, _DISTRUST, "pass"),
         (TAKES_ALL, _RULES, "skip"),  # the same is found without a copy
         (WANTS_HASH, _RULES, "skip"),
     ],

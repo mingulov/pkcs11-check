@@ -68,7 +68,7 @@ def _told() -> list[str]:
 @pytest.mark.parametrize("function", FUNCTIONS)
 @pytest.mark.parametrize(
     ("fault", "wanted", "findings"),
-    [("", "pass", 0), (ANY_LENGTH, "fail", 3), (ANY_TEXT, "xfail", 3), (NONE, "skip", 0)],
+    [("", "pass", 0), (ANY_LENGTH, "fail", 3), (ANY_TEXT, "fail", 3), (NONE, "skip", 0)],
 )
 def test_dates(function: str, fault: str, wanted: str, findings: int) -> None:
     known_state.forget_everything()
@@ -84,7 +84,7 @@ def test_dates(function: str, fault: str, wanted: str, findings: int) -> None:
     ("wanted", "attribute", "value"),
     [(fuzz.DATA_OBJECT, ck.CKA_SIGN, True), (fuzz.AES_KEY, ck.CKA_MODULUS, b"\xc1" * 256)],
 )
-@pytest.mark.parametrize(("fault", "verdict"), [("", "pass"), (ANY_ATTRIBUTE, "xfail")])
+@pytest.mark.parametrize(("fault", "verdict"), [("", "pass"), (ANY_ATTRIBUTE, "fail")])
 def test_attribute_of_another_class(
     wanted: dict[Any, Any], attribute: int, value: Any, fault: str, verdict: str
 ) -> None:

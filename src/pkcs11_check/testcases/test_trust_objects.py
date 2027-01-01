@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, NoReturn
 
@@ -56,6 +56,7 @@ from pkcs11_check.raw.types_std import (
     CKO_TRUST,
     CKR_ACTION_PROHIBITED,
     CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -68,6 +69,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
 from pkcs11_check.testcases.conftest import (
+    classify_negative_rv,
     negative_rv_record,
     reject_or_classify,
     skip_refused,
@@ -305,6 +307,23 @@ def _distrusted() -> dict[int, Any]:
     return wanted | {CKA_TRUST_SERVER_AUTH: CKT_NOT_TRUSTED}
 
 
+#: The answers to a change that say that the object would not be right afterwards.
+_MISSES_THE_HASH = (
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+)
+
+
+def _answer(call: Callable[[], object]) -> int:
+    """The code of the call that refused, or CKR_OK."""
+    try:
+        call()
+    except CkrAssertionError as refusal:
+        return int(refusal.rv)
+    return int(CKR_OK)
+
+
 @contextmanager
 def _trust_object(rs: Any, wanted: dict[int, Any]) -> Iterator[int]:
     """The object, as a session object, or in the token if the module wants that. Else skip."""
@@ -334,11 +353,14 @@ def _names(attributes: Any) -> str:
 
 
 def _compare(rs: Any, handle: int, wanted: dict[int, Any], what: str) -> None:
-    """Each attribute has the value of the request. A missing one is only a deviation."""
+    """Each attribute can be read and has the value that it should.
+
+    A module that "cannot support the precise template" has to refuse it (PKCS#11 v3.2, 5.7.1).
+    """
     has = read_attributes(rs.raw, rs.sh, handle, list(wanted))
     records = [
         record_as(
-            "wrong_result" if attribute in has else "honest_deviation",
+            "wrong_result" if attribute in has else "self_contradiction",
             kind="metadata",
             label=f"{what}: {ATTR_NAMES[attribute]}",
             operation="C_GetAttributeValue",
@@ -459,19 +481,23 @@ class TestOwnTrustObjects:
             raise_strongest([record] if record else [])
             return
         destroy_quietly(rs.raw, rs.sh, made)
-        xfail_as(
-            "honest_deviation",
+        fail_as(
+            "accepted_invalid",
             kind="metadata",
             label=label,
             operation="C_CreateObject",
             inherit_mechanism=False,
             expected=CKR_TEMPLATE_INCOMPLETE,
             actual=CKR_OK,
-            summary=f"{label}: accepted, but they are needed (PKCS#11 v3.2, Table 25)",
+            summary=f"{label}: accepted, but the object needs them (PKCS#11 v3.2, Table 25)",
         )
 
     def test_distrust_needs_no_hash(self, p11_raw_session: Any) -> None:
-        """Without the hash, if "all trust attributes are CKT_TRUST_UNKNOWN, or CKT_NOT_TRUSTED"."""
+        """Without the hash, if "all trust attributes are CKT_TRUST_UNKNOWN, or CKT_NOT_TRUSTED".
+
+        A token may have a requirement of its own. Then the template is "inconsistent" (PKCS#11
+        v3.2, 4.1.1, item 5), and not incomplete: for the standard nothing is missing.
+        """
         rs = p11_raw_session
         with _trust_object(rs, _new_trust()):
             pass
@@ -485,6 +511,9 @@ class TestOwnTrustObjects:
                 continue
             destroy_quietly(rs.raw, rs.sh, made)
             return
+        if CKR_TEMPLATE_INCONSISTENT in refused:
+            note("the token wants a hash in each trust object", ComplianceLevel.STANDARD)
+            return
         xfail_as(
             "honest_deviation",
             kind="metadata",
@@ -494,51 +523,59 @@ class TestOwnTrustObjects:
             expected=CKR_OK,
             actual=refused[0],
             summary=f"C_CreateObject refused a trust object without {_names(_HASH)} with "
-            f"{ckr_name(refused[0])}. It trusts nothing, so it needs none (PKCS#11 v3.2, Table 25, "
-            "footnote 2)",
+            f"{ckr_name(refused[0])}. It trusts nothing, so nothing is missing (PKCS#11 v3.2, "
+            "Table 25, footnote 2)",
         )
 
     def test_a_copy_follows_the_rules_of_a_new_object(self, p11_raw_session: Any) -> None:
-        """No copy is an object that C_CreateObject refuses.
+        """The module judges a copy as it judges a new object and a change.
 
         The original trusts nothing and has no hash. The copy would be a trust anchor without a
-        hash, so nobody could check which certificate is meant.
-
-        It is a deviation and no failure: PKCS#11 v3.2, 4.1.3 uses the rules for new objects for
-        a copy as well, but "except for the possibility of a template being incomplete".
+        hash, so nobody could check which certificate is meant. PKCS#11 v3.2 has the same rules
+        for a copy (4.1.3) and for a change (4.1.2), "except for the possibility of a template
+        being incomplete". So a module that refuses the object and the change, but makes the copy,
+        contradicts itself. One that looks at the hash only in C_CreateObject does not.
         """
         rs = p11_raw_session
         original = _distrusted()
-        trusted = {CKA_TRUST_SERVER_AUTH: CKT_TRUST_ANCHOR}
+        trusted: dict[int, Any] = {CKA_TRUST_SERVER_AUTH: CKT_TRUST_ANCHOR}
         with _trust_object(rs, original) as handle:
             other = _distrusted() | trusted | {CKA_TOKEN: original[CKA_TOKEN]}
-            try:
-                made = create_object(rs.raw, rs.sh, other)
-            except CkrAssertionError as refusal:
-                refused = refusal.rv
-            else:
-                destroy_quietly(rs.raw, rs.sh, made)
+            created = _answer(
+                lambda: destroy_quietly(rs.raw, rs.sh, create_object(rs.raw, rs.sh, other))
+            )
+            if created == CKR_OK:
                 pytest.skip("C_CreateObject takes a trust anchor without a hash as well")
-            try:
-                copy = copy_object(rs.raw, rs.sh, handle, trusted)
-            except CkrAssertionError as refusal:
-                reject_or_classify(
-                    refusal,
-                    {*TEMPLATE_ERRORS, CKR_ATTRIBUTE_READ_ONLY, CKR_ACTION_PROHIBITED},
-                    label="copy of a trust object as a trust anchor without a hash",
-                    operation="C_CopyObject",
-                    kind="metadata",
-                )
-                return
-            destroy_quietly(rs.raw, rs.sh, copy)
-        xfail_as(
-            "honest_deviation",
+            copied = _answer(
+                lambda: destroy_quietly(rs.raw, rs.sh, copy_object(rs.raw, rs.sh, handle, trusted))
+            )
+            changed = _answer(lambda: set_attributes(rs.raw, rs.sh, handle, trusted))
+        if copied != CKR_OK:
+            # Some of them also say that there is one trust object for each certificate.
+            expected = (*TEMPLATE_ERRORS, CKR_ATTRIBUTE_READ_ONLY, CKR_ACTION_PROHIBITED)
+            classify_negative_rv(
+                copied,
+                expected,
+                label="copy of a trust object as a trust anchor without a hash",
+                operation="C_CopyObject",
+                kind="metadata",
+            )
+            return
+        told = (
+            "C_CopyObject made a trust anchor without CKA_HASH_OF_CERTIFICATE. C_CreateObject "
+            f"refuses such an object with {ckr_name(created)}, and C_SetAttributeValue answers "
+            f"the same change with {ckr_name(changed)}"
+        )
+        if changed not in _MISSES_THE_HASH:
+            note(told, ComplianceLevel.STANDARD)
+            return
+        fail_as(
+            "self_contradiction",
             kind="metadata",
             label="copy of a trust object",
             operation="C_CopyObject",
             inherit_mechanism=False,
             expected=CKR_TEMPLATE_INCONSISTENT,
             actual=CKR_OK,
-            summary="C_CopyObject made a trust anchor without CKA_HASH_OF_CERTIFICATE. "
-            f"C_CreateObject refuses such an object with {ckr_name(refused)}",
+            summary=told,
         )

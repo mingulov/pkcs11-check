@@ -20,9 +20,9 @@ import pytest
 from pkcs11_check.classification import (
     Classification,
     classify,
+    fail_as,
     raise_strongest,
     record_as,
-    xfail_as,
 )
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
@@ -338,8 +338,11 @@ class TestMalformedAttributes:
 class TestAttributeOfAnotherClass:
     """An attribute of the standard that an object of this class does not have.
 
-    PKCS#11 v3.2 section 4.1.1 item 5 calls such a template inconsistent, with the second case
-    here as its example, and says that the attempt should fail. So accepting it is a deviation.
+    PKCS#11 v3.2 section 4.1.1 item 5: "trying to create a secret key object with an attribute
+    which is appropriate for various types of public keys or private keys, but not for secret
+    keys" is an inconsistent template, and the attempt "should fail". That does not depend on the
+    token, as the next example there does. A module that leaves the attribute out is no better:
+    if it "cannot support the precise template supplied to it, it will fail" (5.7.1).
     """
 
     @pytest.mark.parametrize(
@@ -366,8 +369,9 @@ class TestAttributeOfAnotherClass:
         shown = read_or_none(rs.raw, rs.sh, handle, attribute)
         destroy_quietly(rs.raw, rs.sh, handle)
         then = f"shows no {name}" if shown is None else f"has {name}"
-        xfail_as(
-            "honest_deviation",
+        fail_as(
+            "accepted_invalid",
+            kind="metadata",
             label=f"C_CreateObject: {what} with {name}",
             operation="C_CreateObject",
             inherit_mechanism=False,
@@ -388,11 +392,11 @@ _DATE = b"20260101"
 class TestBadDates:
     """CKA_START_DATE and CKA_END_DATE of a key with a value that is no CK_DATE.
 
-    PKCS#11 v3.2 section 4.1.1 item 2: the attempt should fail. That goes for changes too
-    (4.1.2). A date of 7 bytes does not fit the type, so a client that reads it into a CK_DATE
-    gets a wrong one: a failure, as with every other attribute of a fixed size. Cryptoki does
-    not use the dates itself, so a date that is not in the calendar is a deviation. The year is
-    left out, and so are zeros and spaces: they meant "no date" in old versions.
+    PKCS#11 v3.2 section 4.1.1 item 2: with an invalid value "the attempt should fail", and "the
+    valid values for Cryptoki attributes are described in the Cryptoki specification". The
+    description of CK_DATE has the length, the numbers of the months and days, and "numeric
+    characters". That goes for changes too (4.1.2). Zeros and spaces are left out, because they
+    meant "no date" in old versions, and so is a day that only this month does not have.
     """
 
     @pytest.mark.parametrize("function", ["C_GenerateKey", "C_CreateObject", "C_SetAttributeValue"])
@@ -462,7 +466,7 @@ def _record_bad_date(
         )
     told = "no date" if not shown else "the same" if shown == value else f"{len(shown)} other bytes"
     return record_as(
-        "accepted_invalid" if what in _NO_DATE_LENGTH else "honest_deviation",
+        "accepted_invalid",
         kind="metadata",
         label=label,
         operation=function,
