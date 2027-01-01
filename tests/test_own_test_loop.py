@@ -457,6 +457,14 @@ def test_an_option_does_the_same(tmp_path: Path, options: tuple[str, ...]) -> No
     _compare(usual, own)
 
 
+@pytest.mark.parametrize("tests", ["", "def test_it(): pass"], ids=["no test", "none left"])
+def test_a_process_without_a_test_ends_as_usual(tmp_path: Path, tests: str) -> None:
+    """After a crash a run goes on with the rest of a file, and there may be none."""
+    usual, own = _both(_file(tmp_path, tests), "-k", "another")
+    _compare(usual, own)
+    assert own.code == pytest.ExitCode.NO_TESTS_COLLECTED
+
+
 _WHICH = """
 @pytest.mark.parametrize("n", range(3))
 def test_which(n, request): print("ours" if is_ours() else "the one of pytest")

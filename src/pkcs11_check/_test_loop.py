@@ -238,7 +238,8 @@ class TestLoop:
         session = self._session
         tests = session.items
         try:
-            for item, nextitem in zip(tests, [*tests[1:], None], strict=True):
+            for number, item in enumerate(tests, 1):
+                nextitem = tests[number] if number < len(tests) else None
                 if self._is_plain(item):
                     if self._open is None or item.path != self._path:
                         self._leave()
