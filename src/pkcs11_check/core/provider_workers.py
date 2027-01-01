@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -40,10 +41,12 @@ from pkcs11_check.core.worker_env import WORKER_ENV as WORKER_ENV
 
 _SPOOL_BYTES = 1 << 20
 _JOIN_POLL_S = 0.2
+_WAIT_POLL_S = 0.2
 #: Results that give no reason to doubt the target.
 _CLEAN = frozenset({"passed", "skipped", "empty"})
 #: The tests in these files give a module more than 4 GiB, and it may copy that several times: up
-#: to 21 GB for one call. Two such files together could take all memory of the computer.
+#: to 21 GB for one call. Two such files together could take all memory of the computer, so a worker
+#: that finds nothing else to do waits for the other one.
 _LARGE = frozenset(
     f"test_{name}.py"
     for name in (
@@ -125,8 +128,7 @@ class WorkerLane:
         """Position of this worker's next unit, or ``len(units)`` when it has none.
 
         The rest of a file the worker already owns comes first, in order. Then the next free file.
-        One that needs much memory waits as long as there is such a file in another worker and
-        anything else to do.
+        One that needs much memory has to wait for such a file in another worker.
         """
         self.flush()
         self.unit = None
@@ -141,22 +143,31 @@ class WorkerLane:
         return index if index == len(units) else self._start(index, units[index])
 
     def _find(self, units: Sequence[str], pending: Sequence[str]) -> int:
+        """Position of the next unit. This waits if the only ones that are left have to wait."""
+        while (index := self._look(units, pending)) is None:
+            with self.child_running():
+                time.sleep(_WAIT_POLL_S)
+            if self._pool.stopping:
+                raise WorkerStoppedError
+        return index
+
+    def _look(self, units: Sequence[str], pending: Sequence[str]) -> int | None:
         pool = self._pool
         waiting = set(pending) - pool.started
         is_large_now = any(lane.unit is not None and _is_large(lane.unit) for lane in pool.lanes)
-        free = later = len(units)
+        free, has_to_wait = len(units), False
         for index, unit in enumerate(units):
             if unit not in waiting:
                 continue
             owner = pool.owner_of(unit)
             if owner is self:
                 return index
-            if owner is None and index < free:
+            if owner is None and free == len(units):
                 if is_large_now and _is_large(unit):
-                    later = min(later, index)
+                    has_to_wait = True
                 else:
                     free = index
-        return free if free < len(units) else later
+        return None if has_to_wait and free == len(units) else free
 
     # -- the target itself --
 
