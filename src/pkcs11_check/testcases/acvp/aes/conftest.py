@@ -244,7 +244,7 @@ def _detect_variant_via_pkcs11(config: pytest.Config) -> _CtsDetectionResult:
     # skips). The module stays CLI-only by design (fixtures skip without
     # --p11-module). Only forwarding a subset would leak env/TOML values
     # that CLI overrides at runtime, so the full shared resolver runs.
-    from pkcs11_check.config import ConfigurationError
+    from pkcs11_check.core.configuration_error import ConfigurationError
     from pkcs11_check.fixtures import resolve_cli_settings
 
     try:

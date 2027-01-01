@@ -33,8 +33,10 @@ def module(tmp_path: Path) -> Path:
         pytest.skip("needs a C compiler on Linux")
     own, library = tmp_path / "own", tmp_path / "libmodule.so"
     own.mkdir()
-    (tmp_path / "own.c").write_text("int own(void) { return 1; }\n")
-    (tmp_path / "module.c").write_text("int own(void);\nint module(void) { return own(); }\n")
+    (tmp_path / "own.c").write_text("int own(void) { return 1; }\n", encoding="utf-8")
+    (tmp_path / "module.c").write_text(
+        "int own(void);\nint module(void) { return own(); }\n", encoding="utf-8"
+    )
     build = [compiler, "-shared", "-fPIC", "-o"]
     name = own / "libcrypto.so.3"
     subprocess.run(

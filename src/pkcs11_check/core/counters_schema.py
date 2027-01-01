@@ -1074,15 +1074,20 @@ def merge_by_mechanism(target_fn: dict[str, Any], fn_block: Mapping[str, Any]) -
                 rv_existing["name"] = _resolve_rv_name(rv_existing["name"], rv_block["name"])
 
 
-def merge_module_first(target: dict[str, Any], incoming: Mapping[str, Any]) -> dict[str, Any]:
+def merge_module_first(
+    target: dict[str, Any], incoming: Mapping[str, Any], *, is_sum: bool = False
+) -> dict[str, Any]:
     """Add ``incoming`` module-first counts into ``target`` in place (both validated).
 
     Mirrors the rc1 serialized merge one level down: missing modules,
     buckets, functions, RVs, or mechanisms are created (leaves copied, never
     aliased) and conflicting RV/mechanism leaf names resolve
     deterministically.
+
+    ``is_sum`` says that ``target`` began empty and only this function changed it. Then it is not
+    looked at again for each of its parts, which can be thousands.
     """
-    if not is_module_first_block(target) or not is_module_first_block(incoming):
+    if not (is_sum or is_module_first_block(target)) or not is_module_first_block(incoming):
         raise ValueError("merge requires module-first blocks")
     target["total_calls"] += incoming["total_calls"]
     target_modules = target["by_module"]

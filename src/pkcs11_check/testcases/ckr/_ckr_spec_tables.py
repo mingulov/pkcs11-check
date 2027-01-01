@@ -4874,8 +4874,7 @@ CKR_SESSION: dict[str, CkrExpectation] = {
         spec_ckr=CKR_SESSION_PARALLEL_NOT_SUPPORTED,
         compat_tuple=(CKR_SESSION_PARALLEL_NOT_SUPPORTED, CKR_FUNCTION_FAILED),
         spec_ref="PKCS#11 v3.2",
-        testable=False,  # Legacy parallel sessions - not testable
-        # Untestable: legacy deprecated function
+        testable=True,
     ),
     "open_session_rw_so_exists": CkrExpectation(
         function="C_OpenSession",

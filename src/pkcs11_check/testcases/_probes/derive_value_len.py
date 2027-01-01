@@ -11,7 +11,8 @@ Output protocol:
   AFTER_LEN:<int|None>   -- length of that key
   PROVIDER_FINDING:{...} -- a key was derived with a length other than the requested one
 
-Required extra keys: ``which`` (mechanism name), ``value_len`` (int).
+Required extra keys: ``which`` (mechanism name), ``value_len`` (int). An SP 800-108 derivation makes
+two keys in one call, and each of them gets the length.
 """
 
 from __future__ import annotations
@@ -60,23 +61,24 @@ from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
 from pkcs11_check.testcases._key_pairs import gen_nist_keypair
 from pkcs11_check.testcases._probes._emit import emit_provider_finding, emit_setup_xfail
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._sp800_108_keys import BASE_KEY, KDFS, parameters
 
 CONTROL_LEN = 32
 
 
+def _template(value_len: int) -> dict[Any, Any]:
+    return {
+        CKA_CLASS: CKO_SECRET_KEY,
+        CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+        CKA_VALUE_LEN: value_len,
+        CKA_TOKEN: False,
+        CKA_SENSITIVE: False,
+        CKA_EXTRACTABLE: True,
+    }
+
+
 def _derive(raw: Any, sh: int, mech: Any, base: int, value_len: int) -> tuple[int, int]:
-    tmpl = template(
-        *pack_attrs(
-            {
-                CKA_CLASS: CKO_SECRET_KEY,
-                CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                CKA_VALUE_LEN: value_len,
-                CKA_TOKEN: False,
-                CKA_SENSITIVE: False,
-                CKA_EXTRACTABLE: True,
-            }
-        )
-    )
+    tmpl = template(*pack_attrs(_template(value_len)))
     key = CK_OBJECT_HANDLE(0)
     rv = raw.C_DeriveKey(sh, mech.byref(), base, *template_ptr_count(tmpl), ctypes.byref(key))
     return int(rv), int(key.value)
@@ -132,6 +134,8 @@ def _setup(ctx: ProbeContext, which: str, handles: list[int]) -> tuple[Any, int]
 
     # HKDF wants a base key as long as the hash output (PKCS#11 v3.2 section 6.62.3).
     base = secret(bytes(range(32 if which == "HKDF_DERIVE" else 16)))
+    if which in KDFS:
+        return None, secret(BASE_KEY)  # `_main` makes one for each length
     if which == "CONCATENATE_BASE_AND_KEY":
         return mech_ulong(CKM_CONCATENATE_BASE_AND_KEY, secret(bytes(range(16, 32)))), base
     if which == "CONCATENATE_BASE_AND_DATA":
@@ -163,9 +167,12 @@ def _main(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     handles: list[int] = []
 
     def derive(length: int) -> tuple[int, int]:
-        rv, key = _derive(raw, sh, mech, base, length)
+        used, more = mech, list[CK_OBJECT_HANDLE]()
+        if which in KDFS:  # without the DKM length, which has a limit of its own
+            used, more = parameters(which, [_template(length)], dkm_length=False)
+        rv, key = _derive(raw, sh, used, base, length)
         if rv == CKR_OK:
-            handles.append(key)
+            handles.extend([key, *(int(each.value) for each in more)])
         return rv, key
 
     try:

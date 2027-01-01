@@ -109,6 +109,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._changed_pin import ChangedPin, judge_refused_change
 from pkcs11_check.testcases._further_session import READ_ONLY, READ_WRITE
+from pkcs11_check.testcases._login_state import PUBLIC_STATES, require_state
 from pkcs11_check.testcases._own_objects import note_reused_number
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._so_login import guard_user_lockout
@@ -402,13 +403,8 @@ class TestSessions:
             return
         if acts.open(READ_WRITE if acts.writable else READ_ONLY) != CKR_OK:
             return  # the next test asks again, and tells
-        if acts.is_logged_in():
-            fail_mixed(
-                f"the user is still logged in to {acts.name} after {function} closed its "
-                f"last session, while a session on {other.name} was open",
-                function,
-                kind="lifecycle",
-            )
+        label = f"{acts.name} after {function} closed its last session, with {other.name} in use"
+        require_state(acts, acts.sh, PUBLIC_STATES, label=label)
 
 
 # -- login ----------------------------------------------------------------------------------

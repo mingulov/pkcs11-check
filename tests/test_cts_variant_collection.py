@@ -446,7 +446,6 @@ def test_acvp_aes_cbc_cs2_encrypt():
 from pathlib import Path
 
 import pkcs11_check.core.test_selection as selection
-import pkcs11_check.plugin as core_plugin
 from pkcs11_check.testcases.acvp.aes import conftest as aes_conftest
 from pkcs11_check.testcases.acvp.aes.base_cts import (
     CtsDetectionResult,
@@ -455,7 +454,6 @@ from pkcs11_check.testcases.acvp.aes.base_cts import (
 
 testcases_root = Path(__file__).parent / "testcases"
 selection.get_testcases_root = lambda: testcases_root
-core_plugin.get_testcases_root = lambda: testcases_root
 
 real_cts_hook = aes_conftest.pytest_collection_modifyitems
 

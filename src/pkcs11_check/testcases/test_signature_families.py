@@ -41,6 +41,8 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_ACTIVE,
     CKR_OPERATION_CANCEL_FAILED,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SIGNATURE_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases import _verify_signature_operation as verify_signature
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
@@ -73,6 +75,7 @@ from pkcs11_check.testcases.conftest import (
     skip_without_function,
 )
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
+from pkcs11_check.testcases.test_call_order import judge_second_init
 
 pytestmark = [pytest.mark.sign, pytest.mark.full]
 
@@ -118,7 +121,9 @@ def _offered(signer: Signer, families: tuple[str, ...], *flags: int) -> list[Sch
     return found
 
 
-def _offered_in_parts(signer: Signer, family: str, flag: int, *more: int) -> list[Scheme]:
+def _offered_in_parts(
+    signer: Signer, families: tuple[str, ...], flag: int, *more: int
+) -> list[Scheme]:
     """`_offered` for messages in parts, which CKF_MULTI_MESSAGE promises.
 
     A mechanism without that flag is taken as well if C_*MessageBegin works with it.
@@ -126,12 +131,13 @@ def _offered_in_parts(signer: Signer, family: str, flag: int, *more: int) -> lis
     signs = flag == CKF_MESSAGE_SIGN
     offered = [
         scheme
-        for scheme in _offered(signer, (family,), flag, *more)
+        for scheme in _offered(signer, families, flag, *more)
         if (scheme.sign_parts if signs else scheme.verify_parts)
     ]
     if not offered:
         what = "sign" if signs else "verify"
-        pytest.skip(f"the {family} mechanisms of the token {what} a message only as a whole")
+        named = f"{families[0]} " if len(families) == 1 else ""
+        pytest.skip(f"the {named}mechanisms of the token {what} a message only as a whole")
     promised = [
         each for each in offered if signer.rs.has_mechanism_flag(each.mechanism, CKF_MULTI_MESSAGE)
     ]
@@ -142,7 +148,7 @@ def _offered_in_parts(signer: Signer, family: str, flag: int, *more: int) -> lis
         handle, kind = (key.sign, "Sign") if signs else (key.verify, "Verify")
         if messages_in_parts_work(signer.rs, scheme.packed(), handle, kind):
             return [scheme]
-    return _offered(signer, (family,), flag, CKF_MULTI_MESSAGE, *more)
+    return _offered(signer, families, flag, CKF_MULTI_MESSAGE, *more)
 
 
 def _start(signer: Signer, function: str, schemes: list[Scheme], *signed: bytes) -> Scheme:
@@ -239,6 +245,19 @@ def _verify_message(rs: Any, data: bytes, signature: bytes) -> int:
     return int(rs.raw.C_VerifyMessage(rs.sh, None, 0, given, len(data), signed, len(signature)))
 
 
+def _verify_message_in_parts(rs: Any, data: bytes, signature: bytes) -> tuple[str, int]:
+    """The last function that was called, and its answer."""
+    rv = int(rs.raw.C_VerifyMessageBegin(rs.sh, None, 0))
+    if rv != CKR_OK:
+        return "C_VerifyMessageBegin", rv
+    for part, signed in ((data[:CUT], b""), (data[CUT:], signature)):
+        given = (to_ubyte_buf(signed), len(signed)) if signed else (None, 0)
+        rv = int(rs.raw.C_VerifyMessageNext(rs.sh, None, 0, to_ubyte_buf(part), len(part), *given))
+        if rv != CKR_OK:
+            break
+    return "C_VerifyMessageNext", rv
+
+
 def _require_refused(rv: int, function: str, scheme: Scheme, what: str) -> None:
     """The signature is genuine, but not for this message. CKR_OK accepts a forgery."""
     classify_negative_rv(
@@ -325,7 +344,7 @@ class TestMessageSignatures:
     ) -> None:
         """Two messages in parts in one operation: both signatures are checked."""
         rs = signer.rs
-        schemes = _offered_in_parts(signer, family, CKF_MESSAGE_SIGN)
+        schemes = _offered_in_parts(signer, (family,), CKF_MESSAGE_SIGN)
         _require_functions(rs, "C_SignMessageBegin", "C_SignMessageNext", "C_MessageSignFinal")
         scheme = _start(signer, "C_MessageSignInit", schemes)
         made = []
@@ -377,7 +396,7 @@ class TestMessageSignatures:
     ) -> None:
         """C_VerifyMessageNext: a genuine signature, and the same with another second part."""
         rs = signer.rs
-        schemes = _offered_in_parts(signer, family, CKF_MESSAGE_VERIFY, CKF_SIGN)
+        schemes = _offered_in_parts(signer, (family,), CKF_MESSAGE_VERIFY, CKF_SIGN)
         _require_functions(
             rs, "C_VerifyMessageBegin", "C_VerifyMessageNext", "C_MessageVerifyFinal"
         )
@@ -426,6 +445,12 @@ _MESSAGE = {
 }
 
 
+_IN_PARTS = {
+    "sign": ("C_SignMessageBegin", "C_SignMessageNext"),
+    "verify": ("C_VerifyMessageBegin", "C_VerifyMessageNext"),
+}
+
+
 @pytest.mark.message_based
 @pytest.mark.v30
 class TestMessageOperationLife:
@@ -463,47 +488,169 @@ class TestMessageOperationLife:
             return
         _require_no_operation(send(), one, scheme, final)
 
+    def _begin_in_parts(self, signer: Signer, direction: str) -> tuple[Scheme, bool]:
+        """Start an operation, and send it one genuine message in parts. Was that accepted?"""
+        rs = signer.rs
+        init, _one, final, flag = _MESSAGE[direction]
+        begin, following = _IN_PARTS[direction]
+        signs = direction == "sign"
+        schemes = _offered_in_parts(signer, ANY_FAMILY, flag, *(() if signs else (CKF_SIGN,)))
+        _require_functions(rs, init, begin, following, final)
+        scheme = _start(signer, init, schemes, *(() if signs else MESSAGES[:2]))
+        try:
+            if signs:
+                room = signer.key(scheme).size + 64
+                function, rv, _ = _sign_message_in_parts(rs, MESSAGES[1], room)
+                if _started_with_login(signer, scheme, rv):
+                    function, rv, _ = _sign_message_in_parts(rs, MESSAGES[1], room)
+            else:
+                signature = signer.signature(scheme, MESSAGES[1])
+                function, rv = _verify_message_in_parts(rs, MESSAGES[1], signature)
+            return scheme, step_accepted(rs, rv, function, scheme.mechanism, "a message in parts")
+        except BaseException:
+            end_message(rs.raw, rs.sh, final)
+            raise
+
+    def _first_part(self, signer: Signer, scheme: Scheme, direction: str) -> bool:
+        """Begin the next message with its first part. Was that accepted?"""
+        rs, what = signer.rs, "the first part of the second message"
+        begin, following = _IN_PARTS[direction]
+        rv = int(getattr(rs.raw, begin)(rs.sh, None, 0))
+        if not step_accepted(rs, rv, begin, scheme.mechanism, what):
+            return False
+        part = to_ubyte_buf(MESSAGES[0][:CUT])
+        none = (None, None) if direction == "sign" else (None, 0)
+        rv = int(getattr(rs.raw, following)(rs.sh, None, 0, part, len(part), *none))
+        return step_accepted(rs, rv, following, scheme.mechanism, what)
+
+    def _small_buffer(
+        self, signer: Signer, scheme: Scheme, function: str, sent: bytes
+    ) -> tuple[bytes, str] | None:
+        """``sent``, with room for a signature that lacks one byte, and then with enough room.
+
+        The signature and what it is, or None if the module may refuse it.
+        """
+        rs, size, name = signer.rs, signer.key(scheme).size, scheme.name
+        label = f"{name}: {function} with a buffer of {size - 1} bytes for {size}"
+        given = to_ubyte_buf(sent)
+
+        def call(out: Any, length: Any) -> int:
+            return int(
+                getattr(rs.raw, function)(rs.sh, None, 0, given, len(sent), out, byref(length))
+            )
+
+        # The buffer is larger than the module is told, so that a fault does no harm here.
+        out, length = to_ubyte_buf(bytes([0xA5]) * (size + 64)), CK_ULONG(size - 1)
+        rv = call(out, length)
+        if rv == CKR_OPERATION_NOT_INITIALIZED:  # that is no answer to the buffer
+            step_accepted(rs, rv, function, scheme.mechanism, "the second message")
+        fail_for_a_vendor_code(rv, CKR_BUFFER_TOO_SMALL, label=label, operation=function)
+        past = bytes(out[size - 1 :]) != bytes([0xA5]) * 65
+        if rv != CKR_BUFFER_TOO_SMALL or length.value < size or past:
+            wrote = " and wrote past the end of the buffer" if past else ""
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=label,
+                operation=function,
+                mechanism=name,
+                expected=CKR_BUFFER_TOO_SMALL,
+                actual=rv,
+                summary=f"{label} answered {ckr_name(rv)} and the size {length.value}{wrote}, "
+                f"but a client needs CKR_BUFFER_TOO_SMALL and at least {size} to go on",
+            )
+        what = "the same message again after CKR_BUFFER_TOO_SMALL"
+        room = max(size + 64, min(length.value, 1 << 16))
+        out, length = (ctypes.c_ubyte * room)(), CK_ULONG(room)
+        rv = call(out, length)
+        if not step_accepted(rs, rv, function, scheme.mechanism, what):
+            return None
+        return output_of(function, rv, out, length.value), what
+
+    @pytest.mark.needs_function("C_MessageSignInit")
+    @pytest.mark.parametrize("direction", list(_MESSAGE))
+    def test_second_start(self, signer: Signer, direction: str) -> None:
+        """A process for messages is active, and the same function starts one again."""
+        rs = signer.rs
+        init, _one, final, _flag = _MESSAGE[direction]
+        scheme, _send = self._begin(signer, direction)
+        key = signer.key(scheme)
+        try:
+            handle = key.sign if direction == "sign" else key.verify
+            rv = int(getattr(rs.raw, init)(rs.sh, scheme.packed().byref(), handle))
+        finally:
+            end_message(rs.raw, rs.sh, final)
+        judge_second_init(init, rv)
+
     @pytest.mark.needs_function("C_MessageSignInit")
     def test_a_small_buffer_keeps_the_operation(self, signer: Signer) -> None:
         """A buffer one byte too small: CKR_BUFFER_TOO_SMALL, the size, and another try works."""
         rs = signer.rs
         scheme, send = self._begin(signer, "sign")
-        size = signer.key(scheme).size
-        name, data = scheme.name, MESSAGES[0]
-        label = f"{name}: C_SignMessage with a buffer of {size - 1} bytes for {size}"
-        given = to_ubyte_buf(data)
-        # The buffer is larger than the module is told, so that a fault does no harm here.
-        out, length = to_ubyte_buf(bytes([0xA5]) * (size + 64)), CK_ULONG(size - 1)
+        data = MESSAGES[0]
         try:
             # A module that refuses this message with enough room says nothing about the buffer.
             what = "a message before the one with a small buffer"
             if not step_accepted(rs, send(), "C_SignMessage", scheme.mechanism, what):
                 return
-            rv = int(rs.raw.C_SignMessage(rs.sh, None, 0, given, len(data), out, byref(length)))
-            if rv == CKR_OPERATION_NOT_INITIALIZED:  # that is no answer to the buffer
-                step_accepted(rs, rv, "C_SignMessage", scheme.mechanism, "the second message")
-            fail_for_a_vendor_code(rv, CKR_BUFFER_TOO_SMALL, label=label, operation="C_SignMessage")
-            past = bytes(out[size - 1 :]) != bytes([0xA5]) * 65
-            if rv != CKR_BUFFER_TOO_SMALL or length.value < size or past:
-                wrote = " and wrote past the end of the buffer" if past else ""
-                fail_as(
-                    "self_contradiction",
-                    kind="lifecycle",
-                    label=label,
-                    operation="C_SignMessage",
-                    mechanism=name,
-                    expected=CKR_BUFFER_TOO_SMALL,
-                    actual=rv,
-                    summary=f"{label} answered {ckr_name(rv)} and the size {length.value}{wrote}, "
-                    f"but a client needs CKR_BUFFER_TOO_SMALL and at least {size} to go on",
-                )
-            what = "the same message again after CKR_BUFFER_TOO_SMALL"
-            rv, signature = _sign_message(rs, data, max(size + 64, min(length.value, 1 << 16)))
-            if not step_accepted(rs, rv, "C_SignMessage", scheme.mechanism, what):
-                return
+            made = self._small_buffer(signer, scheme, "C_SignMessage", data)
         finally:
             end_message(rs.raw, rs.sh, "C_MessageSignFinal")
-        signer.require_genuine(scheme, data, signature, "C_SignMessage", what)
+        if made is not None:
+            signer.require_genuine(scheme, data, made[0], "C_SignMessage", made[1])
+
+    @pytest.mark.needs_function("C_MessageSignInit")
+    def test_a_small_buffer_keeps_the_message_in_parts(self, signer: Signer) -> None:
+        """The same with C_SignMessageNext: the last part comes again, and counts once."""
+        rs, data, made = signer.rs, MESSAGES[0], None
+        scheme, goes_on = self._begin_in_parts(signer, "sign")
+        try:
+            if goes_on and self._first_part(signer, scheme, "sign"):
+                made = self._small_buffer(signer, scheme, "C_SignMessageNext", data[CUT:])
+        finally:
+            end_message(rs.raw, rs.sh, "C_MessageSignFinal")
+        if made is not None:
+            signer.require_genuine(scheme, data, made[0], "C_SignMessageNext", made[1])
+
+    @pytest.mark.needs_function("C_MessageSignInit")
+    @pytest.mark.parametrize("direction", list(_MESSAGE))
+    def test_an_error_ends_the_message(self, signer: Signer, direction: str) -> None:
+        """A C_SignMessageNext "with a NULL pulSignatureLen which results in an error terminates
+        the current message signature operation" (v3.2, 5.14.4), and so for C_VerifyMessageNext
+        (5.16.4). The error comes from data that is not there."""
+        rs, rest = signer.rs, MESSAGES[0][CUT:]
+        final, following = _MESSAGE[direction][2], _IN_PARTS[direction][1]
+        scheme, goes_on = self._begin_in_parts(signer, direction)
+        call, size = getattr(rs.raw, following), signer.key(scheme).size
+        try:
+            if not goes_on or not self._first_part(signer, scheme, direction):
+                return
+            none = (None, None) if direction == "sign" else (None, 0)
+            refused = int(call(rs.sh, None, 0, None, 16, *none))
+            if refused == CKR_OK:
+                pytest.skip(f"{following} takes a part without data, so no error ended the message")
+            if direction == "sign":
+                last: tuple[Any, Any] = (ctypes.c_ubyte * (size + 64))(), byref(CK_ULONG(size + 64))
+            else:
+                signature = signer.signature(scheme, MESSAGES[0])
+                last = to_ubyte_buf(signature), len(signature)
+            rv = int(call(rs.sh, None, 0, to_ubyte_buf(rest), len(rest), *last))
+        finally:
+            end_message(rs.raw, rs.sh, final)
+        after = f"a call without data, which got {ckr_name(refused)}"
+        if rv in (CKR_OK, CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE):
+            label = f"{scheme.name}: {following} after {after}"
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=label,
+                operation=following,
+                mechanism=scheme.name,
+                expected=CKR_OPERATION_NOT_INITIALIZED,
+                actual=rv,
+                summary=f"{label}: {ckr_name(rv)}, so the message went on. The error ends it",
+            )
+        _require_no_operation(rv, following, scheme, after)
 
     @pytest.mark.needs_function("C_SessionCancel")
     @pytest.mark.parametrize("direction", list(_MESSAGE))

@@ -24,10 +24,10 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from pkcs11_check.core import file_runner
+from pkcs11_check.core import file_runner, provider_workers
 from pkcs11_check.core._run_units import IsolatedReportConfig
 from pkcs11_check.core.merge import merge_results_payloads
-from pkcs11_check.core.provider_workers import RunWorker, WorkerPool
+from pkcs11_check.core.provider_workers import RunWorker, WorkerLane, WorkerPool
 from pkcs11_check.core.recovery import build_recovery_config
 from pkcs11_check.report.__main__ import main as report_main
 from tests._child_crash import CRASH
@@ -150,6 +150,9 @@ def _stable(value: Any) -> Any:
             r"\1",
             value,
         )
+        # The last lines of a stack say how its process was started: as a program or as a copy
+        # of a prepared one (`fork_server`).
+        value = re.sub(r"(\[\.\.\. )\d+( characters left out.*\n).*\n(?:  .*\n)*", r"\1N\2", value)
         # After a timeout; the line is filled up with ~, so its ends depend on the number.
         value = re.sub(r"~* (Stack of \S+) \(\d+\) ~*", r"~ \1 (N) ~", value)
         value = re.sub(r"pkcs11-check-logs-\w{8}", "logs", value)
@@ -522,6 +525,96 @@ def test_targets_work_at_the_same_time_and_never_share_one(tmp_path: Path) -> No
         )
     units = [str(path) for path in sorted(folder.glob("test_*.py"))]
     assert _run(tmp_path / "out", units, workers=2, test_timeout=15)[0] == 0
+
+
+def _schedule(units: list[str], *, workers: int, fails: str = "") -> tuple[int, int, list[str]]:
+    """Let real workers take files that only need time.
+
+    Returns how many ran at the same time, how many of those that need much memory, and the order.
+    """
+    pool = WorkerPool(
+        [RunWorker(str(n), (), {}) for n in range(workers)],
+        Console(file=io.StringIO()),
+        kill_tree=lambda _: None,
+    )
+    running: set[str] = set()
+    order: list[str] = []
+    most = [0, 0]
+
+    def drive(lane: WorkerLane) -> None:
+        while (index := lane.next_index(units, units, [])) < len(units):
+            unit = units[index]
+            order.append(unit)
+            running.add(unit)
+            large = [each for each in running if provider_workers._is_large(each)]
+            most[:] = max(most[0], len(running)), max(most[1], len(large))
+            with lane.child_running():
+                time.sleep(0.03)
+            running.remove(unit)
+            if unit == fails:
+                raise OSError("this worker ends here")
+
+    pool.run(drive)
+    return most[0], most[1], order
+
+
+_MUCH = [f"security/{name}" for name in sorted(provider_workers._LARGE)]
+
+
+@pytest.mark.parametrize("workers", [2, 5])
+@pytest.mark.parametrize(
+    "units",
+    [
+        _MUCH,
+        [*_MUCH, *(f"test_{n}.py" for n in range(12))],
+        [*(f"test_{n}.py" for n in range(12)), *_MUCH],
+        [f"{name}::test_{n}" for name in _MUCH for n in range(3)],
+        ["test_1.py", _MUCH[0], f"{_MUCH[1]}::test_1", "test_2.py", f"{_MUCH[1]}::test_2"],
+    ],
+    ids=["only these", "at the begin", "at the end", "single tests", "some of each"],
+)
+def test_never_do_two_files_that_need_much_memory_run_together(
+    units: list[str], workers: int
+) -> None:
+    together, large, order = _schedule(units, workers=workers)
+    assert large == 1
+    assert sorted(order) == sorted(units)
+    assert together > 1 or all(map(provider_workers._is_large, units))
+    for name in _MUCH:  # the tests of a file stay in their order
+        of_file = [unit for unit in order if unit.startswith(name)]
+        assert of_file == sorted(of_file)
+
+
+def test_nobody_waits_for_a_worker_that_has_ended() -> None:
+    with pytest.raises(OSError, match="this worker ends here"):
+        _schedule(_MUCH, workers=3, fails=_MUCH[0])
+
+
+def test_two_files_that_need_much_memory_do_not_run_together(tmp_path: Path) -> None:
+    folder, marks = tmp_path / "suite", tmp_path / "marks"
+    folder.mkdir()
+    marks.mkdir()
+    # The first file runs until the small ones have started. The second would fail before that.
+    names = ["digest_length_truncation", "output_length_truncation", "small", "other"]
+    small = [str(marks / name) for name in names[2:]]
+    for name in names:
+        (folder / f"test_{name}.py").write_text(
+            "import os, time\n"
+            "def test_it():\n"
+            f"    is_there = [os.path.exists(path) for path in {small}]\n"
+            f"    assert {name != names[1]} or all(is_there)\n"
+            f"    while {name == names[0]} and not all(map(os.path.exists, {small})):\n"
+            "        time.sleep(0.01)\n"
+            f"    open({str(marks / name)!r}, 'w').close()\n",
+            encoding="utf-8",
+        )
+    units = [str(folder / f"test_{name}.py") for name in names]
+    assert _run(tmp_path / "out", units, workers=2, test_timeout=15)[0] == 0
+
+
+def test_the_files_that_need_much_memory_exist() -> None:
+    testcases = Path(provider_workers.__file__).parents[1] / "testcases"
+    assert {path.name for path in testcases.rglob("test_*.py")} >= provider_workers._LARGE
 
 
 def test_output_of_a_unit_is_shown_whole(tmp_path: Path) -> None:

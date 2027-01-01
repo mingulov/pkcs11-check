@@ -8,6 +8,7 @@ import pytest
 
 from pkcs11_check.config import ConfigurationError, P11TestConfig
 from pkcs11_check.core.expected_failures import load_policy
+from pkcs11_check.core.toml_settings import read_toml_settings
 from pkcs11_check.core.worker_config import WorkerConfigError, read_worker_config
 
 WORKERS = '# Ger\xe4t\n[[worker]]\nid = "first"\nslot = 1\n'
@@ -28,6 +29,8 @@ def test_a_file_that_names_its_encoding_is_read(
     assert [target.id for target in read_worker_config(tmp_path / "w")] == ["first"]
     assert list(load_policy(tmp_path / "k").cases) == ["test_x.py::test_y"]
     assert P11TestConfig().slot == 7
+    # The second reader gives the PINs that are hidden in the output.
+    assert read_toml_settings()["slot"] == 7
 
 
 @pytest.mark.parametrize("encoding", ["cp1252", "utf-16-le"])

@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_UNWRAP,
+    CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_WRAP,
     CKA_WRAP_WITH_TRUSTED,
@@ -87,10 +88,11 @@ from pkcs11_check.testcases._generated_iv import (
     AeadCase,
 )
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
+from pkcs11_check.testcases._given_key_material import judge_given_material
 from pkcs11_check.testcases._negotiation import negotiate_request
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
-from pkcs11_check.testcases._wrap_keys import KeyStore, WrapKeys, value_or_cipher
+from pkcs11_check.testcases._wrap_keys import KeyStore, WrapKeys, is_this_key, value_or_cipher
 from pkcs11_check.testcases._wrong_refusal import fail_if_it_happened, made_with_label
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
@@ -432,6 +434,26 @@ class TestRequestedAttributes:
             elif value != asked:
                 records.append(_other_attribute(attribute, asked, value))
         raise_strongest(records)
+
+    @pytest.mark.needs_function(UNWRAP)
+    def test_template_with_another_value(
+        self, p11_module_session: Any, wrap_keys: KeyStore
+    ) -> None:
+        """The value of the new key is the wrapped one, so the template must not have CKA_VALUE."""
+        rs = p11_module_session
+        keys = wrap_keys.keys(rs)
+        case = GCM if _listed(rs, GCM) else CCM
+        _require_listed(rs, case)
+        sealed = _to_open(rs, keys, case)
+        uses: dict[int, Any] = {CKA_ENCRYPT: True}
+        destroy_quietly(rs.raw, rs.sh, _open(rs, keys.wrapping, case, sealed, uses))
+        other = bytes(each ^ 0xFF for each in keys.host_key)
+
+        def make(label: bytes) -> tuple[int]:
+            attrs = {**uses, CKA_LABEL: label, CKA_VALUE: other}
+            return (unwrap(rs, case, keys.wrapping, sealed, b"", attrs),)
+
+        judge_given_material(rs, UNWRAP, CKA_VALUE, make, lambda key: is_this_key(rs, key, other))
 
 
 def _other_attribute(attribute: int, asked: Any, told: Any) -> Classification:

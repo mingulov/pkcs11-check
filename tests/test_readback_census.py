@@ -180,35 +180,36 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The newer functions of v3.2 in the tables of misused keys, with their handles and buffers.
 # tests for the counter of a HOTP key
 # tests for optional derivation parameters and broken keys in C_UnwrapKey
+# merge of the new starts, dates and additional keys with the newer functions
 _PINNED = CensusDigest(
-    total=3600,
-    candidate_total=2927,
-    file_total=454,
+    total=3643,
+    candidate_total=2962,
+    file_total=463,
     statuses=(
         ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 673),
+        ("non_readback", 681),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1656),
+        ("unresolved", 1691),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6944),
+        ("explicit_mechanism_grouping", 6946),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2660),
-        ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5859),
+        ("non_readback", 2679),
+        ("safe_mechanism_free_readback", 4312),
+        ("unresolved", 5965),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="25672f181be8c705022b412438eef55c3f6ec693ef4fb028c206969da6d5c531",
-    candidate_digest="c984c497bf373b9671a90b0692eace7aaed0e585cd488c879b0e7c91e9dd8b7b",
+    digest="f2e4fb0ea5343ef23cf0ecd9e99136ef236cdde0e61475f4dda19abc06067a53",
+    candidate_digest="e1ad87e51b8c5dd42ff8a207a504335051e1ecb7c08c3d9636b866bccc2f8b28",
     direct_emitter_census=(
-        ("assert_correct", 402),
-        ("classify", 628),
-        ("fail_as", 812),
-        ("record_as", 583),
-        ("xfail_as", 551),
+        ("assert_correct", 403),
+        ("classify", 630),
+        ("fail_as", 826),
+        ("record_as", 593),
+        ("xfail_as", 555),
     ),
 )
 

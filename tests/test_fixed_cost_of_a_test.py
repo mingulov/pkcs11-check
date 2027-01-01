@@ -55,7 +55,7 @@ def test_the_output_goes_out_in_portions_and_complete(monkeypatch: pytest.Monkey
     monkeypatch.setattr(plugin.time, "monotonic", lambda: now[0])
     writer = _Writer()
     manager = SimpleNamespace(get_plugin=lambda _name: SimpleNamespace(_tw=writer))
-    config: Any = SimpleNamespace(pluginmanager=manager)
+    config: Any = SimpleNamespace(pluginmanager=manager, getoption=lambda _name: "fd")
     with pytest.raises(KeyboardInterrupt), plugin._output_in_portions(config):
         for _ in range(100):
             writer.write(".")
@@ -65,6 +65,17 @@ def test_the_output_goes_out_in_portions_and_complete(monkeypatch: pytest.Monkey
     assert len(writer.sent) <= 6
     writer.write("after")
     assert writer.sent[-1] == "after"
+
+
+def test_what_tests_print_themselves_stays_in_its_place() -> None:
+    """With ``-s`` it goes to the same terminal, between the dots."""
+    writer = _Writer()
+    manager = SimpleNamespace(get_plugin=lambda _name: SimpleNamespace(_tw=writer))
+    config: Any = SimpleNamespace(pluginmanager=manager, getoption=lambda _name: "no")
+    with plugin._output_in_portions(config):
+        for _ in range(3):
+            writer.write(".")
+            assert writer.waiting == ""
 
 
 def test_only_a_process_for_one_file_freezes_its_objects(monkeypatch: pytest.MonkeyPatch) -> None:

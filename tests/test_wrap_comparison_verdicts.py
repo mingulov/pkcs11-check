@@ -282,7 +282,8 @@ def outcomes(monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[str, str]]:
         }.items():
             monkeypatch.setattr(tested, name, stand_in)
         monkeypatch.setattr(_wrap_keys, "sign_single", module.sign)
-        rs = SimpleNamespace(raw=None, sh=1, slot_id=0, has_mechanism=lambda _name: True)
+        raw = SimpleNamespace(C_GetInfo=lambda _info: 0)  # a module of an older version
+        rs = SimpleNamespace(raw=raw, sh=1, slot_id=0, has_mechanism=lambda _name: True)
         found = {}
         for case in cases:
             tests: Any = tested.TestAes() if case in _AES else tested.TestRsa()
@@ -359,7 +360,7 @@ def test_older_parameters_are_the_second_choice(outcomes: Any) -> None:
     assert outcomes("older parameters", cases=_AES) == _all("pass", _AES)
     assert [note.description.split()[:3] for note in get_notes()] == [
         [function, "with", name]
-        for name in ("AES_GCM", "AES_CCM")
+        for name in ("CKM_AES_GCM", "CKM_AES_CCM")
         for function in ("C_WrapKey", "C_UnwrapKey")
     ]
 
@@ -371,7 +372,7 @@ def test_the_length_for_ccm_is_the_second_choice(outcomes: Any) -> None:
     assert get_notes() == []
     assert outcomes("older CCM", cases=cases) == _all("pass", cases)
     assert [note.description.split()[:3] for note in get_notes()] == [
-        ["C_UnwrapKey", "with", "AES_CCM"]
+        ["C_UnwrapKey", "with", "CKM_AES_CCM"]
     ]
 
 

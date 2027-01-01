@@ -22,6 +22,7 @@ from pkcs11_check._plugin_report_attach import (
     _attach_classification_to_report,
     _judge_unjudged_refusal,
 )
+from pkcs11_check._plugin_state import Running
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -401,10 +402,11 @@ def test_the_real_shared_session_keeps_the_refusals(
     fake = module(lambda _attrs: ck.CKR_TEMPLATE_INCONSISTENT)
     fixture = inspect.unwrap(fixtures.p11_module_session)
     fixture = getattr(fixture, "_fixture_function", fixture)
-    request = SimpleNamespace(node=SimpleNamespace(get_closest_marker=lambda _name: None))
+    test = SimpleNamespace(get_closest_marker=lambda _name: None)
+    monkeypatch.setattr(Running, "test", test)
 
     def one_test(value: bytes) -> None:
-        handout = fixture(holder, object(), request)
+        handout = fixture(holder, object())
         _refused(next(handout), _key(value))
         handout.close()
 

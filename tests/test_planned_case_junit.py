@@ -47,7 +47,7 @@ def _cases(suite: ET.Element) -> dict[str, ET.Element]:
 @pytest.mark.parametrize(
     ("finish", "strict", "decision", "problem"),
     [
-        (None, False, "unverified", "review unverified"),
+        (None, False, "unverified", "review of the list unverified"),
         (0, True, "now_passing", "now passing"),
         (0, False, "now_passing", ""),
     ],

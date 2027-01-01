@@ -170,6 +170,22 @@ class TestCreateObjectErrors:
         classify_negative_rv(rv, TEMPLATE_ERRORS, label=label, operation="C_CreateObject")
         require_import(rs, rv, aes_key(rs), "AES key")
 
+    def test_public_key_without_key_type(self, p11_raw_session: Any) -> None:
+        """The same of an RSA public key: "MUST be specified", also if CKA_MODULUS hints at it."""
+        rs = p11_raw_session
+        good: dict[int, Any] = {**RSA_PUBLIC_KEY, CKA_TOKEN: False}
+        asked = "C_CreateObject of an RSA public key without CKA_KEY_TYPE"
+        attrs = {kind: value for kind, value in good.items() if kind != CKA_KEY_TYPE}
+        attrs[CKA_LABEL] = own = new_label()
+        try:
+            destroy_quietly(rs.raw, rs.sh, create_object(rs.raw, rs.sh, attrs))
+            rv = int(CKR_OK)
+        except CkrAssertionError as exc:
+            rv = exc.rv
+        fail_if_left_over(rs, rv, own, asked=asked)
+        classify_negative_rv(rv, TEMPLATE_ERRORS, label=asked, operation="C_CreateObject")
+        require_import(rs, rv, good, "RSA public key")
+
     def test_invalid_class_value(self, p11_raw_session: Any) -> None:
         """CKA_CLASS=0x7EADBEEF -> CKR_ATTRIBUTE_VALUE_INVALID."""
         rs = p11_raw_session
