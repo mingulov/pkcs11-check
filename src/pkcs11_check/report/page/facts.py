@@ -12,7 +12,7 @@ from pkcs11_check.provenance import data_commit
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.draft33 import DRAFT_MECHANISMS, VENDOR_DEFINED
 from pkcs11_check.report.page.run import Run, as_dict, as_list
-from pkcs11_check.report.page.text import code, joined, memory, names, plain, short
+from pkcs11_check.report.page.text import code, count, joined, memory, names, plain, short
 
 #: Behind a version that only the build of the module told.
 BUILD_MARK = "(of the build)"
@@ -199,6 +199,25 @@ def library_names(run: Run) -> frozenset[str]:
     built = as_dict(run.provenance.get("crypto_backend")).get("name")
     found = {str(name) for name in names or [built] if name}
     return frozenset(name for name in found if not any(name.startswith(f"{one} ") for one in found))
+
+
+def selection_of(run: Run) -> dict[str, Any]:
+    """What was chosen of the tests. An empty one is the full suite."""
+    given = as_dict(as_dict(run.results.get("run")).get("selection"))
+    return {key: given[key] for key in ("marker", "keyword", "targets") if given.get(key)}
+
+
+def selection_text(run: Run) -> str:
+    """The same in words, with the options of the command."""
+    chosen = selection_of(run)
+    parts = [
+        f"{option} {code(chosen[key])}"
+        for key, option in (("marker", "-m"), ("keyword", "-k"))
+        if key in chosen
+    ]
+    if files := as_list(chosen.get("targets")):
+        parts.append(count(len(files), "chosen test file"))
+    return ", ".join(parts) or "full suite"
 
 
 def _data(run: Run) -> dict[str, str]:

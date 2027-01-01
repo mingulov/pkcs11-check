@@ -107,5 +107,18 @@ def test_a_profile_with_a_damaged_log_is_a_problem(tmp_path: Path) -> None:
     assert any(one.startswith("the profile cannot be used (") for one in not_complete(run))
 
 
+@pytest.mark.parametrize("plan", [None, b'{"schema": 1}'])
+def test_a_profile_without_a_plan_that_fits_may_have_gaps(
+    tmp_path: Path, plan: bytes | None
+) -> None:
+    """The measurements are there, but nobody knows how many there should be."""
+    profile = _profile(tmp_path)
+    (profile / "profile-selection.json").unlink()
+    if plan is not None:
+        (profile / "profile-selection.json").write_bytes(plan)
+    gap = not_complete(read_run(profile.parent))[0]
+    assert gap.startswith("the profile may have gaps, its plan cannot be used (")
+
+
 def test_a_run_without_a_profile_has_no_ending() -> None:
     assert read_run(SAVED / "with-ecdsa").ending is None

@@ -221,7 +221,7 @@ class Ending:
     crashed: int = 0
     timeout: int = 0
     problem: str = ""
-    """Why nobody can say it."""
+    """Why nobody can say it, in words for the page."""
 
 
 def _ending(folder: Path, profile: dict[str, Any]) -> Ending:
@@ -240,7 +240,7 @@ def _ending(folder: Path, profile: dict[str, Any]) -> Ending:
     try:
         planned = read_bound_selection(folder / SELECTION_FILE, profile["source"])
     except (ProfileError, ValueError, OSError) as exc:
-        return Ending(problem=f"its plan cannot be used: {exc}")
+        return Ending(problem=f"the profile may have gaps, its plan cannot be used ({exc})")
     return Ending(
         missing=len(planned - done),
         failed=len(set(failed) - died.keys()),
@@ -249,7 +249,7 @@ def _ending(folder: Path, profile: dict[str, Any]) -> Ending:
     )
 
 
-def read_profile(folder: Path, problems: list[str]) -> tuple[dict[str, Any] | None, Ending | None]:
+def read_profile(folder: Path) -> tuple[dict[str, Any] | None, Ending | None]:
     """The measurement in a folder and how it ended. A damaged one is a problem, not an end."""
     log = folder / "report.jsonl"
     if not log.is_file():
@@ -258,5 +258,4 @@ def read_profile(folder: Path, problems: list[str]) -> tuple[dict[str, Any] | No
         profile = profile_report(log)
         return document(profile), _ending(folder, profile)
     except (ProfileError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        problems.append(f"the profile cannot be used ({exc})")
-        return None, Ending(problem=str(exc))
+        return None, Ending(problem=f"the profile cannot be used ({exc})")

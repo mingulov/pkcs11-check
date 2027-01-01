@@ -51,7 +51,7 @@ class Run:
     results: dict[str, Any]
     cases: dict[str, Case]
     profile: dict[str, Any] | None
-    #: What is wrong with the files. The page says it, because a number may be missing.
+    #: What is wrong with the results and their log. A number may be missing because of it.
     problems: list[str]
     #: How the profile ended, or None without one.
     ending: Ending | None = None
@@ -222,7 +222,7 @@ def read_run(folder: Path) -> Run:
     cases: dict[str, Case] = {}
     log = folder / "report.jsonl"
     is_profile = (folder / "profile-selection.json").is_file()
-    profile, ending = read_profile(folder if is_profile else folder / "profile", problems)
+    profile, ending = read_profile(folder if is_profile else folder / "profile")
     if not is_profile:
         if not log.is_file():
             problems.append(NO_LOG)

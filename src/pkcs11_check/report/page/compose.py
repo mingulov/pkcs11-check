@@ -86,6 +86,8 @@ def not_complete(run: Run) -> list[str]:
     limit = only_a_time_limit_is_open(run.results)
     if run.results["summary"].get("incomplete") and not found and not limit:
         found.append("the run stopped before its end")
+    if run.ending and run.ending.problem:
+        found.append(run.ending.problem)
     return found + run.problems
 
 
