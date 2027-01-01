@@ -300,6 +300,10 @@ def test_another_parameter_opens_with_what_it_wrapped() -> None:
     assert seen == [param]
 
 
+#: A module of a version before 3.2; for a newer one see test_answers_of_the_standard.py.
+_OLDER = SimpleNamespace(raw=SimpleNamespace(C_GetInfo=lambda _info: 0))
+
+
 @pytest.mark.parametrize("name", ["AES_GCM", "AES_CCM"])
 @pytest.mark.parametrize("rv", [CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD])
 def test_a_module_may_take_the_structure_of_older_versions(name: str, rv: int) -> None:
@@ -317,7 +321,7 @@ def test_a_module_may_take_the_structure_of_older_versions(name: str, rv: int) -
         return b"wrapped"
 
     compliance.clear_notes()
-    used, blob = test_mech_wrap._wrap_with(entry, param, wrap)
+    used, blob = test_mech_wrap._wrap_with(_OLDER, entry, param, wrap)
     assert blob == b"wrapped" and used.params is sent[1] and len(sent) == 2
     assert [name in item.description for item in compliance.get_notes()] == [True]
     size = "ulNonceLen" if name == "AES_CCM" else "ulIvLen"
@@ -350,6 +354,6 @@ def test_the_first_refusal_of_the_structure_counts(name: str, rv: int, calls: in
 
     compliance.clear_notes()
     with pytest.raises(CkrAssertionError) as refused:
-        test_mech_wrap._wrap_with(entry, param, refuse)
+        test_mech_wrap._wrap_with(_OLDER, entry, param, refuse)
     assert refused.value is raised[0] and len(raised) == calls
     assert not compliance.get_notes()

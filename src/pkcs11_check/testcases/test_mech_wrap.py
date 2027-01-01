@@ -27,7 +27,6 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as
-from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import (
@@ -114,6 +113,7 @@ from pkcs11_check.testcases._named_length import output_after_a_query
 from pkcs11_check.testcases._oaep import with_usable_param
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
 from pkcs11_check.testcases._wrap_keys import open_with_ccm_length
+from pkcs11_check.testcases._wrap_structures import record_older_structure
 from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -431,7 +431,7 @@ def _structure_before_3_2(param: PackedMechanism | None) -> PackedMechanism | No
 
 
 def _wrap_with(
-    entry: MechEntry, param: Any, wrap: Callable[[Any], bytes]
+    rs: Any, entry: MechEntry, param: Any, wrap: Callable[[Any], bytes]
 ) -> tuple[PackedMechanism | None, bytes]:
     """``wrap`` with ``param``, or with the structure of older versions after a refusal of it."""
     try:
@@ -447,11 +447,8 @@ def _wrap_with(
         if not refuses_the_request(exc.rv):
             raise  # the token is broken, whatever it said before
         raise first from None
-    note(
-        f"C_WrapKey with {entry.mech_name} refuses the parameter structure for wrapping and takes "
-        "the one for encryption, as in older versions of the standard",
-        ComplianceLevel.STANDARD,
-    )
+    what = "refuses the parameter structure for wrapping and takes the one for encryption"
+    record_older_structure(rs, first, "C_WrapKey", f"CKM_{entry.mech_name}", what)
     return older, blob
 
 
@@ -848,9 +845,9 @@ class TestMechWrapRoundtrip:
                 original_value = original_candidate
             ciphertext = cipher.encrypt(rs, target_key, plaintext)
 
-            # Wrap the target key
             try:
                 mech_param, wrapped_blob = _wrap_with(
+                    rs,
                     entry,
                     mech_param,
                     lambda param: wrap_key(

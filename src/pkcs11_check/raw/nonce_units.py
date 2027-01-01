@@ -3,7 +3,7 @@
 The standard counts it in bits: "length of nonce in bits (is 64 for original, 96 for IETF ... and
 192 for xchacha20/xsalsa20 variant)". Many modules count bytes, as for all other lengths, and
 refuse 96. Their results still need a judge. So a recipe asks in bits first, and after a clean
-refusal in bytes. ``test_length_of_the_nonce_counts_bits`` reports such a module.
+refusal in bytes. Each test that went this way is a deviation, whatever its end result.
 """
 
 from __future__ import annotations
@@ -69,22 +69,26 @@ def start_cipher(raw: Any, function: str, session: int, mechanism: Any, key: int
             # Beyond the length the module may have met something else, such as a device error.
             return rv if second in WRONG_LENGTH_RVS else second
         _module_counts_bytes, rv = True, second
-    _note_the_unit(mechanism)
+    _record_the_unit(mechanism, function, bits)
     return rv
 
 
-def _note_the_unit(mechanism: Any) -> None:
-    """Say once in each test that it did not use the form of the standard."""
-    from pkcs11_check.compliance import ComplianceLevel, get_notes, note
+def _record_the_unit(mechanism: Any, function: str, bits: int) -> None:
+    """The form of the standard was refused, so a test that went on this way is a deviation."""
+    from pkcs11_check.classification import record_wrong_step
 
     from .metadata_std import MECHANISM_NAMES
 
     name = MECHANISM_NAMES.get(int(mechanism.ck.mechanism), "the mechanism")
-    description = f"{name}: the module takes the length of the nonce in bytes, not in bits"
-    if any(each.description == description for each in get_notes()):
-        return
-    note(
-        description,
-        ComplianceLevel.STANDARD,
-        reference="PKCS#11 v3.2, CK_SALSA20_CHACHA20_POLY1305_PARAMS",
+    record_wrong_step(
+        "honest_deviation",
+        kind="metadata",
+        label=f"{name}: length of the nonce",
+        operation=function,
+        mechanism=name,
+        expected=f"{bits} bits",
+        actual=f"{bits // 8} bytes",
+        summary=f"{name} takes the length of the nonce in bytes, not in bits; "
+        "the test went on with bytes",
+        spec_ref="PKCS#11 v3.2, CK_SALSA20_CHACHA20_POLY1305_PARAMS",
     )

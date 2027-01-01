@@ -376,7 +376,7 @@ def _genuine_signature(rs: Any, key: int, mechanism: CKM, data: bytes, width: in
     try:
         signature = sign_single(rs.raw, rs.sh, key, mechanism, data)
     except CkrAssertionError as refused:  # the refusal to sign has its own tests
-        record_replaced(refused, "a genuine signature to cut short", "zeros")
+        record_replaced(rs, refused, "a genuine signature to cut short", "zeros")
         return bytes(width)
     return signature if len(signature) == width else bytes(width)
 

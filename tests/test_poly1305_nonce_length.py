@@ -28,8 +28,9 @@ from tests.test_unnamed_refusals import outcome
 
 
 @pytest.fixture(autouse=True)
-def _no_notes_of_others() -> None:
+def _nothing_of_others() -> None:
     clear_notes()
+    classification.clear()
 
 
 class _Module:
@@ -96,17 +97,26 @@ def test_a_module_that_counts_bytes_gets_bytes(recipe: Any, data: Any, refusal: 
     result = recipe(module, 1, 2, CKM_CHACHA20_POLY1305, data, mech_param=parameter)
     assert (result, module.asked) == (b"text", [96, 12])
     assert parameter.params.ulNonceLen == 96  # the caller's own structure stays as it was
-    assert "in bytes" in get_notes()[-1].description
+    (record,) = classification.get_records()
+    assert (record.reason, record.outcome, record.operation) == (
+        "honest_deviation",
+        "xfail",
+        "C_DecryptInit" if "decrypt" in recipe.__name__ else "C_EncryptInit",
+    )
+    assert "in bytes" in str(record.summary)
     recipe(module, 1, 2, CKM_CHACHA20_POLY1305, data, mech_param=parameter)
     assert module.asked == [96, 12, 12]  # known by now
-    assert sum("in bytes" in each.description for each in get_notes()) == 1
+    assert len(classification.get_records()) == 1  # said once in each test
+    classification.clear()
+    recipe(module, 1, 2, CKM_CHACHA20_POLY1305, data, mech_param=parameter)
+    assert len(classification.get_records()) == 1  # and in each test
 
 
 def test_a_module_that_counts_bits_is_asked_once() -> None:
     module = _Module(8)
     recipes.encrypt_single(module, 1, 2, CKM_CHACHA20_POLY1305, b"text", mech_param=_parameter())
     assert module.asked == [96]
-    assert not get_notes()
+    assert not get_notes() and not classification.get_records()
 
 
 @pytest.mark.parametrize(
@@ -124,7 +134,7 @@ def test_other_refusals_stay(unit: int, size: int, refusal: int, asked: list[int
             module, 1, 2, CKM_CHACHA20_POLY1305, b"text", mech_param=_parameter(size)
         )
     assert (refused.value.rv, module.asked) == (int(refusal), asked)
-    assert not get_notes()
+    assert not get_notes() and not classification.get_records()
 
 
 @pytest.mark.parametrize("answer", [CKR_DEVICE_ERROR, 0x7777], ids=str)
@@ -136,7 +146,7 @@ def test_an_answer_beyond_the_length_counts(answer: int, monkeypatch: pytest.Mon
             module, 1, 2, CKM_CHACHA20_POLY1305, b"text", mech_param=_parameter()
         )
     assert refused.value.rv == int(answer)
-    assert not get_notes()
+    assert not get_notes() and not classification.get_records()
 
     monkeypatch.setattr(known, "_import_key", lambda *_: 5)
     monkeypatch.setattr(known, "destroy_quietly", lambda *_: None)

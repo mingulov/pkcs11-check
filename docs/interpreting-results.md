@@ -188,9 +188,21 @@ The same goes for three more things that a token does not offer:
 
 **Read the reasoned buckets, not the raw xfail total:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 
-## Nonce length of ChaCha20-Poly1305 in bytes
+## A right end result after a wrong step
 
-PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bits. Many modules count bytes and refuse 96. The tests ask with bits first. After a refusal they ask with bytes and stay with the unit that works, so the cipher itself is tested. It is one deviation, of `test_length_of_the_nonce_counts_bits`, and each test that used bytes has a note. A module that takes the 96 as bytes and reads them all, although only 12 are there, fails in that test.
+Some tests need several steps. If the module answers one of them against the standard, the test
+tries another way and still checks the end result. Such a test is a deviation (`xfailed` in the
+files), also when the end result is right: a program that follows the standard would stop at that
+step. The report names the step, and all tests with the same step are one cause. Examples:
+
+- The nonce of ChaCha20-Poly1305 in bytes. `ulNonceLen` is the "length of nonce in bits". Many
+  modules count bytes and refuse 96. The tests then send 12, and check the ciphertext as usual.
+- A module that says it follows v3.2, but refuses `CK_GCM_WRAP_PARAMS` or `CK_CCM_WRAP_PARAMS` and
+  wants the older structure.
+- A refused clean-up: the module does not destroy an object that it made for the test.
+- A refused request for genuine data, such as a tag to cut short, that the token offers.
+
+If the standard allows the answer or leaves it open, the test passes and has a note.
 
 ## Draft of PKCS #11 3.3
 

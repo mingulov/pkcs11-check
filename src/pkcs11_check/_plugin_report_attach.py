@@ -425,13 +425,14 @@ def _attach_check_evidence_to_report(item: pytest.Item, report: Any) -> None:
 
 
 def _attach_refused_cleanups_to_report(item: pytest.Item, report: Any) -> None:
-    """Attach the clean-ups that the module refused in this phase. The outcome stays."""
-    from pkcs11_check.refused_cleanups import PROPERTY, take_refused_cleanups
+    """Attach the clean-ups that the module refused. A wrong refusal is a deviation."""
+    from pkcs11_check.refused_cleanups import PROPERTY, record_wrong_ones, take_refused_cleanups
 
     refused = take_refused_cleanups()
     user_properties = getattr(report, "user_properties", None)
     if refused is not None and _is_testcase_item(item) and isinstance(user_properties, list):
         user_properties.append((PROPERTY, refused))
+        record_wrong_ones(refused["refused"])
 
 
 def _report_is_fail_or_xfail(report: Any) -> bool:

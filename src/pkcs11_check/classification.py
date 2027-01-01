@@ -648,6 +648,17 @@ def _code_of(refused: BaseException | None, actual: object) -> tuple[int, str | 
     return None
 
 
+def record_wrong_step(
+    reason: str, *, label: str, operation: str | None, actual: object, **more: Any
+) -> None:
+    """A step that a test needed on its way got a wrong answer, and the test goes on without it.
+
+    The test is then a deviation, also if its end result is right. Said once in each test.
+    """
+    if not any((each.label, each.operation) == (label, operation) for each in get_records()):
+        record_as(reason, label=label, operation=operation, actual=actual, **more)
+
+
 def record_as(
     reason: str,
     *,

@@ -1,9 +1,9 @@
 """Record the clean-ups that the module refused.
 
-A test destroys the objects that it made, and drops the answer: a refusal must not change what
-the test found out. It must not get lost either, because the object stays, and the module may
-refuse what it has to allow. `raw.recipes.destroy_quietly` records each refusal here. The
-records never change an outcome and need no provider call.
+A test destroys the objects that it made, and goes on after a refusal. That must not get lost,
+because the object stays, and the module may refuse what it has to allow.
+`raw.recipes.destroy_quietly` records each refusal here, without a call of the module. If the
+refusal is wrong, a test that passed is a deviation. It never hides a failure.
 
 The plugin moves the records of one phase of a test into its report as the property
 ``PROPERTY``, with one entry for each kind of refusal::
@@ -107,6 +107,24 @@ def needs_a_look(entry: Mapping[str, Any]) -> bool:
         if rv in (CKR_DEVICE_ERROR, CKR_DEVICE_MEMORY, CKR_DEVICE_REMOVED) or is_undefined_ckr(rv):
             return True
     return entry.get("known") is True and not entry.get("asked_for")
+
+
+def record_wrong_ones(refused: Iterable[Mapping[str, Any]]) -> None:
+    """Record each answer of the module that `needs_a_look` as a deviation of this test."""
+    from pkcs11_check.classification import record_wrong_step
+
+    for entry in refused:
+        if entry.get("rv") is not None and needs_a_look(entry):
+            record_wrong_step(
+                "honest_deviation",
+                kind="lifecycle",
+                label=f"clean-up: {entry['name']}",
+                operation=entry["operation"],
+                inherit_mechanism=False,
+                expected="CKR_OK",
+                actual=entry["rv"],
+                summary=f"{describe(entry)} for an object that the test had made",
+            )
 
 
 def describe(entry: Mapping[str, Any]) -> str:

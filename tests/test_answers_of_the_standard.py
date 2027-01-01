@@ -12,6 +12,7 @@ import pytest
 from _pytest.outcomes import Failed, Skipped, XFailed
 
 from pkcs11_check import classification as C  # noqa: N812 - existing convention
+from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_EC_PARAMS,
@@ -26,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKK_DES3,
     CKM_AES_GCM,
     CKM_RSA_PKCS_OAEP,
+    CKR_BUFFER_TOO_SMALL,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DEVICE_ERROR,
     CKR_DOMAIN_PARAMS_INVALID,
@@ -52,6 +54,8 @@ from pkcs11_check.testcases import (
     test_oaep_parameter_fidelity,
     test_pss_parameter_fidelity,
 )
+from pkcs11_check.testcases._genuine_data import record_replaced
+from pkcs11_check.testcases._wrap_structures import record_older_structure
 from pkcs11_check.testcases.ckr import test_ckr_keygen, test_ckr_raw_buffer
 from pkcs11_check.testcases.conftest import skip_if_use_not_offered
 from pkcs11_check.testcases.security import test_api_security, test_handle_reuse
@@ -406,3 +410,47 @@ def test_the_answer_to_a_form_that_the_token_does_not_have(
     else:
         assert signatures._outcome(test, rs) == expected
     assert forms == ([] if expected == "skip" else [4, 2])
+
+
+@pytest.mark.parametrize(
+    ("flags", "function", "mechanism", "rv", "deviates"),
+    [
+        (CKF_ENCRYPT, "C_Encrypt", CKM_AES_GCM, CKR_BUFFER_TOO_SMALL, True),
+        (CKF_ENCRYPT, "C_EncryptInit", CKM_AES_GCM, CKR_MECHANISM_INVALID, True),
+        (CKF_DECRYPT, "C_EncryptInit", CKM_AES_GCM, CKR_MECHANISM_INVALID, False),
+        (0, "C_CreateObject", None, CKR_TEMPLATE_INCONSISTENT, False),
+        (CKF_DECRYPT, "C_EncryptInit", CKM_AES_GCM, CKR_GENERAL_ERROR, True),
+    ],
+)
+def test_a_refused_step_is_a_deviation_if_the_token_offers_it(
+    flags: int, function: str, mechanism: int | None, rv: int, deviates: bool
+) -> None:
+    """The test goes on with other data, and its right end does not hide the step."""
+    clear_notes()
+    refused = CkrAssertionError("refused", int(rv))
+    refused.called, refused.mechanism = function, mechanism
+    record_replaced(_token({"AES_GCM": int(flags)}), refused, "a genuine tag", "other bytes")
+    assert [record.reason for record in C.get_records()] == ["not_operational"] * deviates
+    assert len(get_notes()) == (not deviates)
+
+
+@pytest.mark.parametrize(
+    ("version", "deviates"), [((3, 2), True), ((3, 1), False), ((2, 40), False), (None, False)]
+)
+def test_the_wrap_structure_of_3_2_is_asked_of_a_module_of_3_2(
+    version: tuple[int, int] | None, deviates: bool
+) -> None:
+    """Before 3.2 the structure for encryption was the right one for a wrap as well."""
+
+    def info(pointer: Any) -> int:
+        if version is None:
+            return int(CKR_GENERAL_ERROR)
+        pointer._obj.cryptokiVersion.major, pointer._obj.cryptokiVersion.minor = version
+        return int(CKR_OK)
+
+    clear_notes()
+    rs = SimpleNamespace(raw=SimpleNamespace(C_GetInfo=info), sh=1)
+    refused = CkrAssertionError("refused", int(CKR_MECHANISM_PARAM_INVALID))
+    record_older_structure(rs, refused, "C_WrapKey", "CKM_AES_GCM", "refuses the new one")
+    assert [record.reason for record in C.get_records()] == ["honest_deviation"] * deviates
+    assert len(get_notes()) == (not deviates)

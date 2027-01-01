@@ -12,7 +12,7 @@ from typing import Any, cast
 
 import pytest
 
-from pkcs11_check import _plugin_report_attach, refused_cleanups
+from pkcs11_check import _plugin_report_attach, classification, refused_cleanups
 from pkcs11_check.core import _report_records, _run_units, _unit_details
 from pkcs11_check.core.quality_audit import build_quality_audit
 from pkcs11_check.raw import known_state, recipes
@@ -174,8 +174,33 @@ def test_the_plugin_moves_the_record_into_the_report_of_its_phase(
     ]
     for report in reports:
         _plugin_report_attach._attach_refused_cleanups_to_report(cast(Any, None), report)
-        assert report.outcome == "passed"
     assert [len(report.user_properties) for report in reports] == [int(testcase), 0]
+
+
+@pytest.mark.parametrize(
+    ("answer", "given", "deviates"),
+    [
+        (ck.CKR_ACTION_PROHIBITED, {"known": True}, True),
+        (ck.CKR_OBJECT_HANDLE_INVALID, {"known": True}, True),
+        (ck.CKR_DEVICE_ERROR, {"known": False}, True),
+        (ck.CKR_ACTION_PROHIBITED, {"known": False}, False),  # it can be right
+        (AttributeError("no function"), {"known": True}, False),  # no answer of the module
+    ],
+)
+def test_a_wrong_refusal_makes_a_passed_test_a_deviation(
+    answer: Any, given: dict[str, bool], deviates: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The result was right, but the module does not destroy what it made for the test."""
+    monkeypatch.setattr(_plugin_report_attach, "_is_testcase_item", lambda _item: True)
+    classification.clear()
+    _destroy(answer, **given)
+    report = SimpleNamespace(when="call", outcome="passed", user_properties=[], nodeid="x")
+    _plugin_report_attach._attach_refused_cleanups_to_report(cast(Any, None), report)
+    records = classification.get_records()
+    assert [(each.outcome, each.operation) for each in records] == (
+        [("xfail", "C_DestroyObject")] if deviates else []
+    )
+    classification.clear()
 
 
 def _line(name: str, *entries: dict[str, Any], outcome: str = "passed", **more: Any) -> Any:
@@ -309,7 +334,7 @@ def test_clean():
 """
 
 
-def test_a_real_run_keeps_the_outcomes(tmp_path: Path) -> None:
+def test_a_real_run_shows_a_wrong_refusal(tmp_path: Path) -> None:
     """The whole way: the recipe, the plugin, the saved report and the quality report."""
     suite = tmp_path / "testcases"
     suite.mkdir()
@@ -336,11 +361,15 @@ def test_a_real_run_keeps_the_outcomes(tmp_path: Path) -> None:
     log = tmp_path / "report.jsonl"
     lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     outcomes = {
-        line["nodeid"].rpartition("::")[2]: line["outcome"]
+        line["nodeid"].rpartition("::")[2]: (line["outcome"], "wasxfail" in line)
         for line in lines
         if line.get("when") == "call"
     }
-    assert outcomes == {"test_passes": "passed", "test_fails": "failed", "test_clean": "passed"}
+    assert outcomes == {
+        "test_passes": ("skipped", True),  # a deviation: the object stays
+        "test_fails": ("failed", False),
+        "test_clean": ("passed", False),
+    }
     records = _report_records.extract_quality_report_records_from_jsonl(log)
     audit = build_quality_audit(results={}, report_log_records=records)
     told = [each["nodeid"].rpartition("::")[2] for each in audit["refused_cleanups"]]
