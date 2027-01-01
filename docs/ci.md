@@ -180,7 +180,9 @@ Without `--expected` the page says that only the given reports were looked at. T
 `incomplete` and fails if
 
 - a build is missing, is there twice, or nobody expected it;
-- the jobs did not end with `success`;
+- the jobs did not end with `success`, and no report here explains it. If all reports are there and
+  whole, and one of them is red itself, then the failed job is that one: the comparison fails, but
+  it is complete;
 - a report is damaged, has no `report.jsonl`, or is of an incomplete run.
 
 What is there is compared all the same. With one of these two options, builds that cannot be

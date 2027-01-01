@@ -366,6 +366,32 @@ def test_a_build_that_had_failed_fails_the_comparison(tmp_path: Path, policy: An
     assert "b: when its report was made, the result was: CI FAIL · 4 regressions" in page
 
 
+@pytest.mark.parametrize(
+    ("red", "expected", "jobs", "advice"),
+    [
+        (True, ["a", "b"], "failure", ""),
+        (False, ["a", "b"], "failure", "the log of the job that failed"),
+        (True, ["a", "b"], "cancelled", "the log of the job that failed"),
+        (True, None, "failure", "the log of the job that failed"),
+        (True, ["a", "b", "c"], "failure", "the jobs of the builds that are not here"),
+    ],
+)
+def test_a_failed_job_is_explained_by_a_report_that_is_red_itself(
+    tmp_path: Path, red: bool, expected: list[str] | None, jobs: str, advice: str
+) -> None:
+    folders = [_build(tmp_path / name, name, one=OK) for name in "ab"]
+    if red:
+        notes = json.loads((folders[1] / "ci.json").read_text(encoding="utf-8"))
+        notes |= {"result": "fail", "headline": "CI FAIL · 1 test crashed"}
+        (folders[1] / "ci.json").write_text(json.dumps(notes), encoding="utf-8")
+    found, page = _compared(tmp_path, folders, expected=expected, jobs_result=jobs)
+    assert found["result"] == "fail"
+    assert found["incomplete"] is bool(advice)
+    assert ("the jobs of the builds ended with" in page) is bool(advice)
+    assert ("INCOMPLETE" in found["headline"]) is bool(advice)
+    assert advice in page
+
+
 @pytest.mark.parametrize("junk", [7, {"a": []}, [None]])
 def test_a_function_that_is_no_name_does_not_stop_the_comparison(
     tmp_path: Path, junk: object

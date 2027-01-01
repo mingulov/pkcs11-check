@@ -18,6 +18,7 @@ _POLICIES: tuple[FindingsPolicy, ...] = ("auto", "true", "false")
 #: ``show`` is in the heading and does not block; ``note`` is only in the text below it.
 _LEVELS: dict[str, tuple[Level, Level, Level]] = {
     "incomplete": ("fail", "fail", "fail"),
+    "jobs": ("fail", "fail", "fail"),
     "build-incomplete": ("fail", "fail", "fail"),
     "build-failed": ("fail", "fail", "fail"),
     "build-result": ("fail", "fail", "fail"),
@@ -108,6 +109,8 @@ class BuildsEvidence:
     unnamed: bool = False
     #: Why nobody knows all builds, and what is missing in a build that is there.
     gaps: tuple[str, ...] = ()
+    #: How the jobs of the builds ended, if no report explains it.
+    jobs: str = ""
     incomplete: tuple[str, ...] = ()
     #: The builds that do not pass on their own.
     failed: tuple[str, ...] = ()
@@ -273,7 +276,7 @@ def decide_builds(given: BuildsEvidence, policy: FindingsPolicy) -> Verdict:
     # These are the reasons why a build failed, and the heading has its name once.
     reasons = ("build-incomplete", "build-result")
     told = [one for one in points if one.level != "note" and one.kind not in reasons]
-    incomplete = bool(given.gaps or given.incomplete)
+    incomplete = bool(given.gaps or given.jobs or given.incomplete)
     about = [f"{given.complete} of {given.wanted} builds complete"]
     if not incomplete and not given.failures and not given.failed:
         about.append("only known failures" if given.accepted else "no test failures")
@@ -283,6 +286,8 @@ def decide_builds(given: BuildsEvidence, policy: FindingsPolicy) -> Verdict:
 def _found_in_builds(given: BuildsEvidence) -> Iterator[tuple[str, str]]:
     for text in given.gaps:
         yield "incomplete", text
+    if given.jobs:
+        yield "jobs", given.jobs
     for text in given.incomplete:
         yield "build-incomplete", text
     if given.failed:

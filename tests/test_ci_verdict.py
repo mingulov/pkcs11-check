@@ -280,6 +280,11 @@ _BUILD_ROWS: list[tuple[dict[str, Any], tuple[str, str, str], str]] = [
         "CI FAIL · INCOMPLETE · 1 of 2 builds complete · no report of b",
     ),
     (
+        {"jobs": "the jobs of the builds ended with failure"},
+        ("fail",) * 3,
+        "CI FAIL · INCOMPLETE · 2 of 2 builds complete · the jobs of the builds ended with failure",
+    ),
+    (
         {"incomplete": ("b: its token is gone",), "failed": ("b",), "complete": 1},
         ("fail",) * 3,
         "CI FAIL · INCOMPLETE · 1 of 2 builds complete · 1 build failed: b",
@@ -331,4 +336,6 @@ def test_what_is_found_in_several_builds(
     found = [decide_builds(replace(_BUILDS, **more), policy) for policy in POLICIES]
     assert found[0].headline == headline
     assert ["review" if one.review else one.result for one in found] == [*wanted]
-    assert all(one.incomplete == bool(more.keys() & {"gaps", "incomplete"}) for one in found)
+    assert all(
+        one.incomplete == bool(more.keys() & {"gaps", "jobs", "incomplete"}) for one in found
+    )

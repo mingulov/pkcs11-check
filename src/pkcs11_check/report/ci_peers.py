@@ -54,6 +54,7 @@ _AROUND = ("interface", "access", "tests that can spoil a token")
 #: What to do about the first point of a kind.
 _NEXT = {
     "incomplete": "Look at the jobs of the builds that are not here, and compare again.",
+    "jobs": "Look at the log of the job that failed or did not run. No report here explains it.",
     "build-incomplete": "Look at the report of each build that is not complete.",
     "build-failed": "Look at the report of each failed build first.",
     "builds-not-compared": "Test all builds with the same pkcs11-check and the same tests.",
@@ -137,13 +138,11 @@ def _look(folder: Path, request: CiRequest) -> tuple[Seen, Module | None]:
         return unreadable(exc, request), None
 
 
-def _gaps(ids: list[str], expected: list[str] | None, jobs_result: str | None) -> list[str]:
+def _gaps(ids: list[str], expected: list[str] | None) -> list[str]:
     """Why nobody knows whether these are all builds."""
     found = [] if ids or expected else ["no report was given"]
     if twice := _twice(ids):
         found.append(f"several reports have the ID {', '.join(twice)}")
-    if jobs_result is not None and jobs_result != "success":
-        found.append(f"the jobs of the builds ended with {jobs_result or 'an unknown result'}")
     if expected is None:
         return found
     if absent := sorted({*expected} - {*ids}):
@@ -171,22 +170,29 @@ def _evidence(
     other, around = _conditions(builds)
     given = [one.seen.evidence for one in builds]
     failures = [number for one in given if (number := one.old_failures + one.changed)]
+    gaps = _gaps([*ids.elements()], expected)
+    incomplete = [f"{one.name}: {one.gap}" for one in builds if one.gap]
+    own = [
+        f"{one.name}: when its report was made, the result was: {one.seen.evidence.own}"
+        for one in builds
+        if one.seen.evidence.own and not one.gap
+    ]
+    # A red report makes its job red. That explains it, if all reports are there and whole.
+    explained = jobs_result == "failure" and expected is not None and not gaps + incomplete and own
+    jobs = f"the jobs of the builds ended with {jobs_result or 'an unknown result'}"
     return BuildsEvidence(
         wanted=(Counter(expected or ()) | ids).total(),
         unnamed=expected is None,
         complete=sum(expected is None or one.id in expected for one in good),
-        gaps=tuple(_gaps([*ids.elements()], expected, jobs_result)),
-        incomplete=tuple(f"{one.name}: {one.gap}" for one in builds if one.gap),
+        gaps=tuple(gaps),
+        jobs="" if jobs_result in (None, "success") or explained else jobs,
+        incomplete=tuple(incomplete),
         failed=tuple(
             one.name
             for one in builds
             if one.gap or one.seen.evidence.own or one.seen.verdict.result != "pass"
         ),
-        own=tuple(
-            f"{one.name}: when its report was made, the result was: {one.seen.evidence.own}"
-            for one in builds
-            if one.seen.evidence.own and not one.gap
-        ),
+        own=tuple(own),
         failures=sum(failures),
         failing=len(failures),
         accepted=any(one.seen.run and one.seen.run.number("failed") for one in builds),
