@@ -26,7 +26,7 @@ def test_catalog_census_total() -> None:
     summary = _ckr_coverage_summary()
     assert summary["total_specs"] == 870
     assert summary["tested"] == 0
-    assert summary["untestable"] == 129
+    assert summary["untestable"] == 128
     assert summary["untested"] == 741
 
 

@@ -284,7 +284,8 @@ class TwoTokenModule:
         value = found.attributes.get(int(wanted[0].type), b"")
         if wanted[0].type == ck.CKA_CLASS and not value:
             value = bytes(ck.CK_ULONG(int(ck.CKO_SECRET_KEY)))
-        ctypes.memmove(wanted[0].pValue, value, len(value))
+        if wanted[0].pValue:
+            ctypes.memmove(wanted[0].pValue, value, len(value))
         wanted[0].ulValueLen = len(value)
         return 0
 
@@ -416,7 +417,10 @@ class TwoTokenModule:
             return int(ck.CKR_OPERATION_NOT_INITIALIZED)
         count._obj.value = bool(active[0])
         if active[0]:
-            room._obj.value = active[0].pop()
+            if hasattr(room, "_obj"):
+                room._obj.value = active[0].pop()
+            else:  # an array, for several handles
+                room[0] = active[0].pop()
         return 0
 
     def C_FindObjectsFinal(self, sh: int) -> int:  # noqa: N802
