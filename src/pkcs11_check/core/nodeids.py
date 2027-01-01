@@ -34,6 +34,13 @@ from typing import Any, NoReturn
 from pkcs11_check.core.time_factor import stretched
 
 
+def get_testcases_root() -> Path:
+    """Return the resolved path to the packaged testcases root directory."""
+    import pkcs11_check.testcases
+
+    return Path(pkcs11_check.testcases.__file__).resolve().parent
+
+
 def normalize_nodeid(nodeid: str) -> str:
     """Return ``nodeid`` with backslashes in the file-path portion replaced by ``/``.
 

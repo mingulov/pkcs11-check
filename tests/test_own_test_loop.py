@@ -382,10 +382,7 @@ def _stable_text(text: str) -> str:
 
 
 #: Lines of a stack that say how a test was started, and not what it did.
-_BELOW = (
-    r'  File "[^"]*(?:pluggy|_pytest|_test_loop|runpy|pytest\b'
-    r'|check.plugin\.py", line \d+ in pytest_runtestloop)'
-)
+_BELOW = r'  File "[^"]*(?:pluggy|_pytest|_test_loop|_plugin_loop|runpy|pytest)\b'
 
 
 def _stack_of_test(text: str) -> str:

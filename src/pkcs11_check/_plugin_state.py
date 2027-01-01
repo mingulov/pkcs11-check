@@ -15,10 +15,13 @@ from typing import Any, ClassVar
 
 import pytest
 
+from pkcs11_check.core.nodeids import get_testcases_root
 from pkcs11_check.core.preflight import (
     CapabilityManifest,
 )
-from pkcs11_check.core.test_selection import get_testcases_root
+
+#: Set in each process that runs the tests of one file for a run.
+UNIT_CHILD_ENV = "PKCS11_CHECK_UNIT_CHILD"
 
 _MANIFEST_KEY: pytest.StashKey[CapabilityManifest | None] = pytest.StashKey()
 
