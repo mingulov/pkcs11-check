@@ -6452,13 +6452,15 @@ def test_qc4c_undefined_creation_rv_fails_metadata(malformation: str) -> None:
 
 
 @pytest.mark.parametrize("malformation", _QC4C_MALS)
-def test_qc4c_admitted_sign_refused_xfails(malformation: str) -> None:
-    """Clean refusal of the downstream sign path xfails as defense-in-depth held."""
+def test_qc4c_admitted_sign_refused(malformation: str) -> None:
+    """The refusal of the wrong key is right. A code without a reason is a deviation."""
     fake = _PolicyFake(sign_script=[_KEY_TYPE_INCONSISTENT])
+    _qc4c(_rs(fake), malformation)
+    assert C.get_records() == []
+    _assert_cleaned_up(fake)
+    fake = _PolicyFake(sign_script=[_FUNCTION_FAILED])
     assert_xfails(_qc4c, _rs(fake), malformation)
-    record = _assert_xfail_record("honest_deviation")
-    assert "defense in depth" in (record.summary or "").lower(), record.summary
-    assert record.actual_ckr == ckr_name(_KEY_TYPE_INCONSISTENT), record.summary
+    assert _assert_xfail_record("honest_deviation").actual_ckr == ckr_name(_FUNCTION_FAILED)
     _assert_cleaned_up(fake)
 
 
@@ -6546,12 +6548,10 @@ def test_qc4c_wrong_algo_missing_mechanism_skips() -> None:
     assert_skips(_qc4c_wrong_algo, _rs(fake, mechs=mechs), "SHA256_RSA_PKCS")
 
 
-def test_qc4c_wrong_algo_init_refused_xfails_held() -> None:
+def test_qc4c_wrong_algo_init_refused_passes() -> None:
     fake = _PolicyFake(sign_init_script=[_KEY_TYPE_INCONSISTENT])
-    assert_xfails(_qc4c_wrong_algo, _rs_wrong_algo(fake), "SHA256_RSA_PKCS")
-    record = _assert_xfail_record("honest_deviation")
-    assert record.actual_ckr == ckr_name(_KEY_TYPE_INCONSISTENT), record.summary
-    assert "held at init" in (record.summary or ""), record.summary
+    _qc4c_wrong_algo(_rs_wrong_algo(fake), "SHA256_RSA_PKCS")
+    assert C.get_records() == []
     _assert_cleaned_up(fake)
 
 
