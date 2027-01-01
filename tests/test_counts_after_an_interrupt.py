@@ -11,11 +11,15 @@ from typer.testing import CliRunner
 
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
-from pkcs11_check.core import file_runner
+from pkcs11_check.core import file_runner, preflight
 from pkcs11_check.core._durability_io import COUNTERS_DIR_ENV
 from pkcs11_check.core.call_counters import RUN_ID_ENV
 from tests.test_cli import _ok_preflight
+from tests.test_shard_planner import HEX_RUNTIME
+from tests.test_shard_planner import _planner_env as _planner_env
 from tests.test_unfinished_run import _run
+from tests.test_vector_shard_cli import arithmetic as arithmetic
+from tests.test_vector_shard_cli import make_plan
 
 COUNTS = """
 import os
@@ -92,27 +96,40 @@ def _record(worker: str, calls: int) -> dict[str, Any]:
     }
 
 
-def test_calls_of_the_start_check_are_counted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def interrupted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The start check makes 5 calls. Then Ctrl-C comes when the tests have made 7."""
+    real = test_cmd.run_preflight_subprocess
+
     def start_check(module: Path, **options: Any) -> Any:
         lines = [{"$report_type": "SessionStart"}, _record("a", 5)]
         options["counters"].evidence_path.write_text(
             "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
         )
-        return _ok_preflight(module, **options)
+        return real(module, **options)
 
-    def interrupted(*_args: Any, report_config: Any, **_options: Any) -> int:
+    def tests(*_args: Any, report_config: Any, **_options: Any) -> int:
         report_config.jsonl_path.write_text(json.dumps(_record("b", 7)) + "\n", encoding="utf-8")
         counters = {"call_counters": {"total_calls": 7, "complete": True}}
         report_config.output_path.write_text(json.dumps(counters), encoding="utf-8")
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", start_check)
-    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", interrupted)
+    for owner in (test_cmd, preflight):
+        monkeypatch.setattr(owner, "run_preflight_subprocess", start_check)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", tests)
+
+
+@pytest.fixture
+def answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
     monkeypatch.setattr(
         test_cmd, "discover_pytest_units", lambda _targets, root, **_options: [str(root / "a.py")]
     )
+
+
+def test_calls_of_the_start_check_are_counted(
+    tmp_path: Path, answers: None, interrupted: None
+) -> None:
     module = tmp_path / "module.so"
     module.touch()
     options = {
@@ -126,3 +143,26 @@ def test_calls_of_the_start_check_are_counted(
     done = CliRunner().invoke(app, ["test", *words, "--ignore-disabled-tests"])
     assert done.exit_code == 2, done.output
     assert _counters(tmp_path)["total_calls"] == 12
+
+
+def test_calls_of_the_start_check_of_a_part_are_counted(
+    arithmetic: dict[str, Path], request: pytest.FixtureRequest
+) -> None:
+    root = arithmetic["root"]
+    assert make_plan(arithmetic, "--isolation", "file", k=1).exit_code == 0
+    request.getfixturevalue("interrupted")
+    options = {
+        "module": arithmetic["module"],
+        "shard-plan": root / "plan",
+        "shard-index": 0,
+        "shard-attempt-id": "first",
+        "shard-resource-id": "synthetic",
+        "runtime-equivalence-sha256": HEX_RUNTIME,
+        "isolation": "file",
+        "output": "json",
+        "output-file": root / "out" / "results.json",
+    }
+    words = [word for name, value in options.items() for word in (f"--{name}", str(value))]
+    done = CliRunner().invoke(app, ["test", *words])
+    assert done.exit_code == 2, done.output
+    assert _counters(root / "out")["total_calls"] == 12

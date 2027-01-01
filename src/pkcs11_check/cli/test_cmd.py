@@ -4286,42 +4286,42 @@ def _run_planned_shard(
             pytest_args = append_closed_policy_args(
                 pytest_args, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
             )
-            runner_rc = run_isolated_pytest_units(
-                units,
-                pytest_args,
-                deselect_by_file=deselect_by_file,
-                baseline_fingerprint=baseline_fingerprint,
-                timeout=180,
-                unit_test_counts=Counter(str(root / n.partition("::")[0]) for n in assigned),
-                state_file=state_file,
-                policy_file=None,
-                report_config=report_config,
-                resume=resume,
-                stop_on_failure=False,
-                console=console,
-                granularity=cast("Any", granularity),
-                max_crashes_per_file=10,
-                counters_barrier_plan=barrier_plan,
-                shard_binding=binding2,
-                on_state_accepted=guard_own_result if guard_result_late else None,
-                **(
-                    {
-                        "workers": worker_set.run_workers(
-                            pytest_args,
-                            _worker_recheck(
-                                module_resolved, plan.requested_interface, 120, census_counters
-                            ),
-                        )
-                    }
-                    if worker_set is not None and several_workers
-                    else {}
-                ),
-            )
-            # Fold counted-preflight evidence into the merged report and
-            # refresh call_counters, exactly as legacy CLI does (tier-2
-            # R6 I2): without this the census records sit only in the
-            # evidence file and planned-mode counters undercount.
-            _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+            try:
+                runner_rc = run_isolated_pytest_units(
+                    units,
+                    pytest_args,
+                    deselect_by_file=deselect_by_file,
+                    baseline_fingerprint=baseline_fingerprint,
+                    timeout=180,
+                    unit_test_counts=Counter(str(root / n.partition("::")[0]) for n in assigned),
+                    state_file=state_file,
+                    policy_file=None,
+                    report_config=report_config,
+                    resume=resume,
+                    stop_on_failure=False,
+                    console=console,
+                    granularity=cast("Any", granularity),
+                    max_crashes_per_file=10,
+                    counters_barrier_plan=barrier_plan,
+                    shard_binding=binding2,
+                    on_state_accepted=guard_own_result if guard_result_late else None,
+                    **(
+                        {
+                            "workers": worker_set.run_workers(
+                                pytest_args,
+                                _worker_recheck(
+                                    module_resolved, plan.requested_interface, 120, census_counters
+                                ),
+                            )
+                        }
+                        if worker_set is not None and several_workers
+                        else {}
+                    ),
+                )
+            finally:
+                # The start check called the module too. After Ctrl-C as well: without this the
+                # counters would claim to be complete.
+                _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
             run_selection = _effective_run_selection(
                 marker=selection.marker,
                 skip_slow=selection.skip_slow,
