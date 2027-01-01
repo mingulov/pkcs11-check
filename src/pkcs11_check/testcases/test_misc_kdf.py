@@ -2487,8 +2487,7 @@ def _record_accepted_downgrade(*, label: str, mechanism: str, note: str) -> Clas
 
     Section 6.43 makes the derived key as protected as its sources, whatever the template says,
     and section 4.1.1 point 5 says that such a template "should fail". So a module that takes
-    it and protects the key deviates from a recommendation only. A key with less protection is
-    a failure of its own, found by the checks of its flags. ``note`` says what these found.
+    it deviates from a recommendation only, if the key is protected: ``note`` says that.
     """
     return record_as(
         "honest_deviation",
@@ -2498,6 +2497,7 @@ def _record_accepted_downgrade(*, label: str, mechanism: str, note: str) -> Clas
         mechanism=mechanism,
         expected=CKR_TEMPLATE_INCONSISTENT,
         actual=CKR_OK,
+        params={"case": label},
         spec_ref=f"{_DERIVE_SPEC} · {mechanism}; §4.1.1 point 5",
         summary=f"{label}: downgrade request accepted ({note})",
     )

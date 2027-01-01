@@ -23,6 +23,7 @@ from pkcs11_check.classification import (
     fail_as,
     raise_strongest,
     record_as,
+    set_params,
 )
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
@@ -544,6 +545,7 @@ class TestDuplicateAttributes:
         rs = p11_raw_session
         skip_unless_create_object_supported(rs)
         label = "C_CreateObject with two values for CKA_SENSITIVE"
+        set_params({"attribute": "CKA_SENSITIVE"})
         base = (
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),
