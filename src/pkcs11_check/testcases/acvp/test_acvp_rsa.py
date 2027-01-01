@@ -58,6 +58,7 @@ from pkcs11_check.testcases._operability import (
     refused_staging,
     xfail_vacuous_reject,
 )
+from pkcs11_check.testcases._optional_values import optional_choice, pss_choice
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._rsa_pss_operability import pss_combo_operability
 from pkcs11_check.testcases._signature_policy import (
@@ -287,9 +288,10 @@ class TestRsaPss:
 
             mech_param = mech_pss(mech_int, hash_mech=hash_mech, mgf=mgf, salt_len=salt_len)
             try:
-                sig = sign_single(
-                    rs.raw, rs.sh, priv_key, mech_int, vec["message"], mech_param=mech_param
-                )
+                with optional_choice(pss_choice(rs, mech_int, hash_mech, mgf, salt_len)):
+                    sig = sign_single(
+                        rs.raw, rs.sh, priv_key, mech_int, vec["message"], mech_param=mech_param
+                    )
             except AssertionError as exc:
                 _xfail_rsa_siggen_runtime_reject(exc, mech_name)
 
@@ -495,15 +497,16 @@ class TestRsaSigVer:
                 _skip_rsa_public_import_reject(exc, mech_name=mech_name)
             mech_param = mech_pss(mech_int, hash_mech=hash_mech, mgf=mgf, salt_len=salt_len)
             try:
-                verified = verify_single(
-                    rs.raw,
-                    rs.sh,
-                    pub_key,
-                    mech_int,
-                    vec["message"],
-                    vec["signature"],
-                    mech_param=mech_param,
-                )
+                with optional_choice(pss_choice(rs, mech_int, hash_mech, mgf, salt_len)):
+                    verified = verify_single(
+                        rs.raw,
+                        rs.sh,
+                        pub_key,
+                        mech_int,
+                        vec["message"],
+                        vec["signature"],
+                        mech_param=mech_param,
+                    )
             except AssertionError as exc:
                 if expected_pass:
                     judge_refused_genuine(

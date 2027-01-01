@@ -59,6 +59,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._generated_key import import_refused
 from pkcs11_check.testcases._genuine_data import may_be_refused
+from pkcs11_check.testcases._optional_values import optional_choice
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_secret_key_negotiated,
@@ -96,23 +97,6 @@ _REFUSALS = (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-
-
-@contextmanager
-def optional_choice(choice: str | None) -> Iterator[None]:
-    """A skip if the request inside is refused because of a value that a token need not take.
-
-    ``choice`` names this value of the parameter, of a mechanism that other tests use with a
-    value that each token must take. No module can announce it, and for
-    CKR_MECHANISM_PARAM_INVALID the standard says: "Which parameter values are supported by a
-    given mechanism can vary from token to token."
-    """
-    try:
-        yield
-    except CkrAssertionError as exc:
-        if choice is not None and exc.rv == CKR_MECHANISM_PARAM_INVALID and not exc.accepted_before:
-            pytest.skip(f"the token does not take {choice}: CKR_MECHANISM_PARAM_INVALID")
-        raise
 
 
 def hash_choice(name: str, mechanism: Any) -> str | None:

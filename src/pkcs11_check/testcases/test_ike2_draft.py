@@ -44,9 +44,9 @@ from pkcs11_check.testcases._known_answers import (
     derived_key_attrs,
     hash_choice,
     import_base_key,
-    optional_choice,
     value_of,
 )
+from pkcs11_check.testcases._optional_values import optional_choice
 from pkcs11_check.testcases.conftest import classify_negative_rv
 
 pytestmark = pytest.mark.keymgmt

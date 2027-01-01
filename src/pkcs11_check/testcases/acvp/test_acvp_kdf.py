@@ -38,6 +38,7 @@ from pkcs11_check.testcases._known_answers import (
     HMAC_OF,
     check_derivation,
     derived_key_attrs,
+    hash_choice,
     import_base_key,
     without_an_answer,
 )
@@ -237,7 +238,9 @@ def test_sp800_108(p11_module_session: Any, vector: KdfVector) -> None:
         pytest.skip(f"{mechanism} not supported")
     base = import_base_key(rs, vector.key, PRF_OF[vector.prf][1])
     try:
-        with without_an_answer(f"{mechanism} with {vector.prf}, counter {vector.layout}"):
+        choice = hash_choice(vector.prf.removeprefix("HMAC-"), mechanism)
+        label = f"{mechanism} with {vector.prf}, counter {vector.layout}"
+        with without_an_answer(label, choice=choice):
             check_derivation(
                 rs,
                 lambda: derive_key(

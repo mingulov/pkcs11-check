@@ -309,7 +309,8 @@ def test_finished_mac(p11_module_session: Any, name: str, function: str, side: i
     label = b"server finished" if side == 1 else b"client finished"
     key = import_base_key(rs, secret, signs=True)
     try:
-        with without_an_answer(f"CKM_{name} with the function of {function}"):
+        request = f"CKM_{name} with the function of {function}"
+        with without_an_answer(request, choice=None if function == "SHA-256" else request):
             mac = sign_single(
                 rs.raw,
                 rs.sh,

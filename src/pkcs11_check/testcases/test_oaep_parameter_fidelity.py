@@ -56,6 +56,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._operability import not_operational_reason
+from pkcs11_check.testcases._optional_values import oaep_choice, optional_choice
 from pkcs11_check.testcases._param_fidelity import (
     FidelityResult,
     classify_fidelity,
@@ -145,15 +146,16 @@ class TestOaepParameterFidelity:
                 mech_param = mech_oaep(
                     CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA256, mgf=mgf, source_data=_LABEL
                 )
-                return encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    pub_h,
-                    CKM_RSA_PKCS_OAEP,
-                    _PLAINTEXT,
-                    mech_param=mech_param,
-                    output_overhead=256,
-                )
+                with optional_choice(oaep_choice(CKM_SHA256, mgf)):
+                    return encrypt_single(
+                        rs.raw,
+                        rs.sh,
+                        pub_h,
+                        CKM_RSA_PKCS_OAEP,
+                        _PLAINTEXT,
+                        mech_param=mech_param,
+                        output_overhead=256,
+                    )
 
             asked_mgf = "sha1"
             try:

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw import types_std as ck
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.testcases import test_ec_known_answers as known
 from pkcs11_check.testcases import test_session_state_machine as state_machine
 from tests.test_forbidden_changes_that_happen import _CONFIG, Module, _fresh, _session, outcome
@@ -43,18 +43,19 @@ def _ecdh(monkeypatch: pytest.MonkeyPatch, kdf: int, refusal: CkrAssertionError)
 
 
 @pytest.mark.parametrize("kdf", [ck.CKD_SHA1_KDF, ck.CKD_SHA3_256_KDF_SP800])
+@pytest.mark.parametrize("code", [ck.CKR_MECHANISM_PARAM_INVALID, ck.CKR_ARGUMENTS_BAD])
 def test_a_function_that_the_module_does_not_take_is_a_skip(
-    monkeypatch: pytest.MonkeyPatch, kdf: int
+    monkeypatch: pytest.MonkeyPatch, kdf: int, code: int
 ) -> None:
     """Which values of a parameter are supported can vary from token to token (v3.2, 5.1.6)."""
     with pytest.raises(pytest.skip.Exception, match=str(kdf)) as skipped:
-        _ecdh(monkeypatch, kdf, _refused(ck.CKR_MECHANISM_PARAM_INVALID, "C_DeriveKey"))
-    assert "CKR_MECHANISM_PARAM_INVALID" in str(skipped.value)
+        _ecdh(monkeypatch, kdf, _refused(code, "C_DeriveKey"))
+    assert ckr_name(code) in str(skipped.value)
 
 
 @pytest.mark.parametrize(
     "code",
-    [ck.CKR_MECHANISM_INVALID, ck.CKR_FUNCTION_FAILED, ck.CKR_ARGUMENTS_BAD, ck.CKR_GENERAL_ERROR],
+    [ck.CKR_MECHANISM_INVALID, ck.CKR_FUNCTION_FAILED, ck.CKR_GENERAL_ERROR],
 )
 def test_another_code_for_a_function_stays_an_expected_failure(
     monkeypatch: pytest.MonkeyPatch, code: int
@@ -91,13 +92,8 @@ def _binary_curve(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
     known.test_cofactor_ecdh_on_a_curve_with_the_cofactor_2(SESSION, None, ROW)
 
 
-def test_a_binary_curve_that_the_module_does_not_have(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(pytest.skip.Exception, match="CKR_CURVE_NOT_SUPPORTED"):
-        _binary_curve(monkeypatch, ck.CKR_CURVE_NOT_SUPPORTED)
-
-
-@pytest.mark.parametrize("code", [ck.CKR_ATTRIBUTE_VALUE_INVALID, ck.CKR_TEMPLATE_INCONSISTENT])
-def test_another_code_for_a_curve_is_left_to_the_common_rule(
+@pytest.mark.parametrize("code", [ck.CKR_CURVE_NOT_SUPPORTED, ck.CKR_ATTRIBUTE_VALUE_INVALID])
+def test_a_refused_curve_is_left_to_the_common_rule(
     monkeypatch: pytest.MonkeyPatch, code: int
 ) -> None:
     with pytest.raises(CkrAssertionError):

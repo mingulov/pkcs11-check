@@ -48,6 +48,7 @@ from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._local_verify import rsa_pss_local_recover_mgf
 from pkcs11_check.testcases._operability import not_operational_reason
+from pkcs11_check.testcases._optional_values import optional_choice, pss_choice
 from pkcs11_check.testcases._param_fidelity import (
     FidelityResult,
     classify_fidelity,
@@ -111,10 +112,12 @@ class TestPssParameterFidelity:
             mech_param = mech_pss(
                 CKM_SHA256_RSA_PKCS_PSS, hash_mech=CKM_SHA256, mgf=CKG_MGF1_SHA256, salt_len=8
             )
+            choice = pss_choice(rs, CKM_SHA256_RSA_PKCS_PSS, CKM_SHA256, CKG_MGF1_SHA256, 8)
             try:
-                sig = sign_single(
-                    rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS_PSS, _MSG, mech_param=mech_param
-                )
+                with optional_choice(choice):
+                    sig = sign_single(
+                        rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS_PSS, _MSG, mech_param=mech_param
+                    )
             except AssertionError as exc:
                 _xfail_pss_param_refused(exc, label)
             pubkey = read_rsa_public_key_or_xfail(rs, pub, label=label)
@@ -155,10 +158,12 @@ class TestPssParameterFidelity:
             mech_param = mech_pss(
                 CKM_SHA256_RSA_PKCS_PSS, hash_mech=CKM_SHA256, mgf=CKG_MGF1_SHA1, salt_len=32
             )
+            choice = pss_choice(rs, CKM_SHA256_RSA_PKCS_PSS, CKM_SHA256, CKG_MGF1_SHA1, 32)
             try:
-                sig = sign_single(
-                    rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS_PSS, _MSG, mech_param=mech_param
-                )
+                with optional_choice(choice):
+                    sig = sign_single(
+                        rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS_PSS, _MSG, mech_param=mech_param
+                    )
             except AssertionError as exc:
                 _xfail_pss_param_refused(exc, label)
             pubkey = read_rsa_public_key_or_xfail(rs, pub, label=label)

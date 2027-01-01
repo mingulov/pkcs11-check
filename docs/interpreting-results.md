@@ -184,11 +184,10 @@ A test of something that the token does not offer is a skip, and its reason name
 - A key size outside the range of `C_GetMechanismInfo`. If a token announces `CKM_SHA256_RSA_PKCS` for 2048 to 2048 bits and refuses a key of 3072 bits, the skip names the range. An import names no mechanism: then it is the one that the test names, or no mechanism for such keys may announce the size. A refused size within the range stays a deviation (`not_operational`).
 - An elliptic curve. The range counts the bits of its field, and a curve over a binary field needs `CKF_EC_F_2M`. No flag can announce a single curve, so a refused curve within the range is a skip too. The code for it has to be right: `test_code_for_a_refused_curve` asks for each curve once and wants `CKR_CURVE_NOT_SUPPORTED`. Another code is one deviation for each curve, and not one for each vector. It stays a deviation if the token makes keys on this curve, if it took the key and refuses to use it, or if it answers `CKR_GENERAL_ERROR` or `CKR_DEVICE_ERROR`.
 
-The same goes for three more things that a token does not offer:
+The same goes for two more things that a token does not offer:
 
-- a type of key. If a token lists no mechanism for DSA keys and cleanly refuses to import one, the test is a skip that names the type.
-- a key derivation function of `CKM_ECDH1_DERIVE` other than `CKD_NULL`, if the token refuses it with `CKR_MECHANISM_PARAM_INVALID`. The standard says that the supported values of a parameter vary from token to token. Any other code stays a deviation.
-- a nonce of ChaCha20 or ChaCha20-Poly1305 that has not the usual 96 bits, but the 64 bits of the original or the 192 bits of XChaCha20, if `C_EncryptInit` refuses it with `CKR_MECHANISM_PARAM_INVALID`.
+- A type of key. If a token lists no mechanism for DSA keys and cleanly refuses to import one, the test is a skip that names the type.
+- A value of a mechanism parameter. The standard says: "Which parameter values are supported by a given mechanism can vary from token to token" (v3.2, section 5.1.6). Examples are RSA-PSS with a mask function of another hash or an unusual salt, RSA-OAEP with a hash other than SHA-1 and SHA-256, a key derivation function other than `CKD_NULL`, another function or very many iterations for PBKDF2, and a nonce of ChaCha20 that has not the usual 96 bits. The skip names the value and the code, which has to be `CKR_MECHANISM_PARAM_INVALID` or `CKR_ARGUMENTS_BAD`. Any other code stays a deviation, and so does a refusal of a value that worked before in the run. A value that the token announces has to work: a token with `CKM_SHA256_RSA_PKCS_PSS` takes SHA-256 with MGF1-SHA256 and a salt of 32 bytes.
 
 **Read the reasoned buckets, not the raw number of deviations:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 

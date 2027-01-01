@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._key_forms import gen_secret_key
+from pkcs11_check.testcases._optional_values import optional_choice, pbkdf2_choice
 from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify, xfail_if_known_ckr
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
@@ -205,19 +206,20 @@ def test_pbkdf2(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> No
 
     dk_actual: Any = None
     try:
-        derived = _generate_key_with_mech(
-            rs.raw,
-            rs.sh,
-            pbkdf2_param,
-            {
-                CKA_CLASS: CKO_SECRET_KEY,
-                CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                CKA_VALUE_LEN: dk_len,
-                CKA_SENSITIVE: False,
-                CKA_EXTRACTABLE: True,
-                CKA_TOKEN: False,
-            },
-        )
+        with optional_choice(pbkdf2_choice(prf, iterations)):
+            derived = _generate_key_with_mech(
+                rs.raw,
+                rs.sh,
+                pbkdf2_param,
+                {
+                    CKA_CLASS: CKO_SECRET_KEY,
+                    CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                    CKA_VALUE_LEN: dk_len,
+                    CKA_SENSITIVE: False,
+                    CKA_EXTRACTABLE: True,
+                    CKA_TOKEN: False,
+                },
+            )
         attrs = read_attributes(rs.raw, rs.sh, derived, [CKA_VALUE])
         dk_actual = attr_or_record(
             attrs,
