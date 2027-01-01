@@ -41,8 +41,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if _accepted(config):
         return
     root = Path(__file__).parent.resolve()
+    held: dict[Path, bool] = {}  # for each file: a whole suite has a hundred thousand tests
     for item in items:
-        if Path(item.path).resolve().is_relative_to(root):
+        if item.path not in held:
+            held[item.path] = item.path.resolve().is_relative_to(root)
+        if held[item.path]:
             item.add_marker(pytest.mark.skip(reason=_HOLD))
 
 

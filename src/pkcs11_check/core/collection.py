@@ -20,11 +20,13 @@ from typing import Any, TypeGuard
 
 import pytest
 
+from pkcs11_check.core import short_process
 from pkcs11_check.core.cache_paths import drop_unused, mark_used, secure_cache_dir
 from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.collection_errors import collection_failure_message
 from pkcs11_check.core.nodeids import (
     AmbiguousCollectionError,
+    ResolvedPaths,
     item_nodeid,
     literal_pytest_target,
     normalize_nodeid,
@@ -1403,11 +1405,10 @@ def _refuse_ambiguous_items(items: list[CollectedPytestItem]) -> None:
     # an exact collision still outranks a head-only one.
     heads: dict[str, set[str]] = {}
     owners: dict[str, set[str]] | None = None
-    resolved_paths: dict[str, str] = {}
+    resolved_paths = ResolvedPaths()
     for index, item in enumerate(items):
         nodeid = normalize_nodeid(item.nodeid)
-        if (resolved := resolved_paths.get(item.file_path, "")) == "":
-            resolved = resolved_paths[item.file_path] = str(Path(item.file_path).resolve())
+        resolved = resolved_paths[item.file_path]
         files = heads.setdefault(nodeid.partition("::")[0], set())
         if owners is None and files and resolved not in files:
             owners = {}
@@ -1890,12 +1891,9 @@ class _CollectionPlugin:
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         self._finish_observed = True
         self._final_items = len(session.items)
+        resolved_paths = ResolvedPaths()
         for item in session.items:
-            item_path = getattr(item, "path", None)
-            if item_path is None:
-                file_path = Path(item.nodeid.split("::", 1)[0]).resolve()
-            else:
-                file_path = Path(item_path).resolve()
+            item_path = getattr(item, "path", None) or item.nodeid.split("::", 1)[0]
             markers = sorted({marker.name for marker in item.iter_markers()})
             if "independent_vector" in markers:
                 from pkcs11_check.core.vector_dispatch import INVALID_VECTOR, valid_vector_item
@@ -1909,7 +1907,7 @@ class _CollectionPlugin:
             self.items.append(
                 CollectedPytestItem(
                     nodeid=item_nodeid(item),
-                    file_path=str(file_path),
+                    file_path=resolved_paths[item_path],
                     markers=markers,
                 )
             )
@@ -1977,4 +1975,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    short_process.run(main)

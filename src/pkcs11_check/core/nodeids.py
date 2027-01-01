@@ -41,6 +41,18 @@ def get_testcases_root() -> Path:
     return Path(pkcs11_check.testcases.__file__).resolve().parent
 
 
+class ResolvedPaths(dict[str | Path, str]):
+    """The resolved path of each file, looked up once.
+
+    A look-up asks the system about each part of a path, and the tests of a file all have the
+    same one.
+    """
+
+    def __missing__(self, path: str | Path) -> str:
+        resolved = self[path] = str(Path(path).resolve())
+        return resolved
+
+
 def normalize_nodeid(nodeid: str) -> str:
     """Return ``nodeid`` with backslashes in the file-path portion replaced by ``/``.
 
