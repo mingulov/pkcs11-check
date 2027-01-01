@@ -149,7 +149,7 @@ def test_invoked_mechanism_params_absent_is_silent() -> None:
 
 def test_report_has_automated_check_caveat() -> None:
     """The report must caveat that it is an automated check: it can miss real issues
-    AND over-report, and large fail/xfail counts are usually one behavior repeated
+    AND over-report, and large numbers of failures or deviations are usually one behavior repeated
     across many vectors, not that many distinct defects. Asks the reader to verify."""
     out = render_provider("p", [_group()])
     low = out.lower()

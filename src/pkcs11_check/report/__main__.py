@@ -728,7 +728,7 @@ def _write_index(
         "",
         "# conformance index",
         "",
-        "| provider | failed | xfailed | crashed | failed without a reason code |",
+        "| provider | failed | deviations | crashed | failed without a reason code |",
         "|---|---|---|---|---|",
     ]
     for provider in sorted(provider_groups):
