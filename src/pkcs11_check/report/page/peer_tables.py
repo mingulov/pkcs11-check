@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from pkcs11_check.core.deviations import outcome_word
 from pkcs11_check.report.page.causes import DEAD, Cause
 from pkcs11_check.report.page.compose import call_text
-from pkcs11_check.report.page.mechanisms import by_family
+from pkcs11_check.report.page.families import by_family
 from pkcs11_check.report.page.peers import Answer, Common, Comparison, Row
 from pkcs11_check.report.page.text import (
     Section,
@@ -108,7 +109,8 @@ def _reason(cause: Cause) -> str:
 
 def _answer(answer: Answer) -> str:
     why = _why(answer)
-    return f"{answer.word}: {why}" if why else answer.word
+    word = outcome_word(answer.word)
+    return f"{word}: {why}" if why else word
 
 
 def lines_of(rows: Sequence[Row]) -> list[str]:
@@ -159,7 +161,7 @@ def _letters(row: Row) -> dict[object, str]:
     """The word of each answer. Two different answers with one word get a letter each."""
     keys: dict[str, list[object]] = {}
     for answer in row.answers.values():
-        if answer.key not in (ones := keys.setdefault(answer.word, [])):
+        if answer.key not in (ones := keys.setdefault(outcome_word(answer.word), [])):
             ones.append(answer.key)
     return {
         key: word if len(ones) == 1 else f"{word} {_LETTERS[at]}"

@@ -4,32 +4,18 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
+from pkcs11_check.core.deviations import WORD
 from pkcs11_check.raw.draft33 import DRAFT_MECHANISMS
 from pkcs11_check.report.page.causes import facts_of
 from pkcs11_check.report.page.facts import Mechanism, flag_text, number_of, origin
+from pkcs11_check.report.page.families import by_family
 from pkcs11_check.report.page.measured import OPERATIONS
 from pkcs11_check.report.page.run import BAD, Run, as_dict, as_list
-from pkcs11_check.report.page.text import code, folded, joined, plain, short, slim_table
+from pkcs11_check.report.page.text import code, count, folded, joined, plain, short, slim_table
 
-#: The first family that fits counts, so the special ones stand above the general ones.
-_FAMILIES = (
-    ("Post-quantum", r"ML_KEM|ML_DSA|SLH_DSA|^HSS|XMSS|COMP_|FRODO"),
-    ("AES", r"^AES"),
-    ("RSA", r"RSA"),
-    ("Elliptic curves", r"ECDSA|EDDSA|ECDH|ECMQV|^EC_|XEDDSA|X3DH|X2RATCHET"),
-    ("ChaCha20 and Salsa20", r"CHACHA|SALSA|POLY1305"),
-    ("Camellia, ARIA and SEED", r"CAMELLIA|^ARIA|^SEED"),
-    ("DES and 3DES", r"^C?DES|^CDMF|_DES\d?_"),
-    ("DSA and Diffie-Hellman", r"^DSA|^DH_|X9_42|^KEA"),
-    ("GOST", r"GOST|KUZNECHIK|MAGMA"),
-    ("Key derivation", r"HKDF|KDF|PBK|PBE|PBA|DERIVE|CONCATENATE|EXTRACT|^XOR|TLS|SSL|WTLS|IKE"),
-    ("MACs", r"HMAC|CMAC|KMAC|_MAC"),
-    ("Digests", r"^SHA|^MD\d|^RIPEMD|^BLAKE|^SHAKE|^FASTHASH"),
-)
-_OTHERS = {"vendor": "Of the vendor", "unknown": "Unknown numbers", "standard": "Other"}
 MARKS = {
     "right": "✅",
     "partly": "☑️",
@@ -46,26 +32,6 @@ LEGEND = (
 TESTS_LEGEND = "**tests**: how the tests ended that used it"
 #: More mechanisms than any real module has. A list above it is cut, and the page says so.
 _MOST = 1000
-
-
-def family_of(name: str) -> str:
-    """The family of a mechanism. A number of the draft is in the family of its draft name."""
-    number, where = number_of(name), origin(name)
-    if where == "draft" and number is not None:
-        name = DRAFT_MECHANISMS[number]
-    elif where != "standard":
-        return _OTHERS[where]
-    words = short(name)
-    return next((title for title, rule in _FAMILIES if re.search(rule, words)), _OTHERS["standard"])
-
-
-def by_family(names: Iterable[str]) -> dict[str, list[str]]:
-    order = [title for title, _ in _FAMILIES]
-    order += [_OTHERS[key] for key in ("standard", "vendor", "unknown")]
-    found: dict[str, list[str]] = {title: [] for title in order}
-    for name in names:
-        found[family_of(name)].append(name)
-    return {title: ones for title, ones in found.items() if ones}
 
 
 def state_of(measured: Mapping[str, Any] | None) -> str:
@@ -90,7 +56,7 @@ def title_of(name: str) -> str:
 
 
 def test_results(run: Run) -> dict[str, str]:
-    """For each mechanism: its failed and xfailed tests, or whether the tests used it."""
+    """For each mechanism: its failures and deviations, or whether the tests used it."""
     bad: dict[str, int] = {}
     known: dict[str, int] = {}
     for case in run.cases.values():
@@ -110,7 +76,7 @@ def test_results(run: Run) -> dict[str, str]:
     for name in {*bad, *known}:
         parts = (
             f"❌ {bad[name]} failed" if name in bad else "",
-            f"{known[name]} xfailed" if name in known else "",
+            count(known[name], WORD) if name in known else "",
         )
         found[name] = joined(*parts)
     return found
@@ -152,7 +118,7 @@ def _family_title(family: str, ones: list[Mechanism], tests: Mapping[str, str], 
         for operation in one.operations.values():
             state = state_of(operation)
             total[state] = total.get(state, 0) + 1
-    failed = sum(1 for one in ones if "failed" in tests.get(one.name, "").replace("xfailed", ""))
+    failed = sum(1 for one in ones if "failed" in tests.get(one.name, ""))
     return joined(
         f"<b>{family}</b>",
         str(len(ones)),

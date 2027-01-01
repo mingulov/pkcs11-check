@@ -484,6 +484,7 @@ _NOT_REVIEWED = "not reviewed yet"
 _TO_BEGIN_WITH = """\
 # The failed tests of one run, for --known-failures.
 # Write into each `note` why the failure is accepted. Delete those that are not.
+# A deviation (xfailed) can be in the list too, in the same form. It is not written here.
 version = 1
 """
 

@@ -67,12 +67,12 @@ def test_the_first_line_has_the_numbers_of_the_results(tmp_path: Path) -> None:
     text = _page(run_folder(tmp_path / "run", tests), name="Example 1.4")
     lines = text.split("\n")
     assert lines[0] == "## Example 1.4"
-    assert lines[2] == "1 passed · 1 failed · 1 xfailed · 1 skipped"
+    assert lines[2] == "1 passed · 1 failed · 1 deviation · 1 skipped"
 
 
 def test_a_run_without_failures_has_no_problems(tmp_path: Path) -> None:
     text = _page(run_folder(tmp_path / "run", {"test_a": OK}))
-    assert "0 failed · 0 xfailed" in text
+    assert "0 failed · 0 deviations" in text
     assert "### Problems" not in text and "Not complete" not in text
 
 
@@ -400,8 +400,8 @@ WRONG = finding("fail", "AES_GCM is wrong", mechanism="CKM_AES_GCM")
     ("old", "new", "way"),
     [
         (OK, ("failed", WRONG), "passed → failed"),
-        (OK, ("xfailed", REFUSED), "passed → xfailed"),
-        (("xfailed", REFUSED), ("failed", WRONG), "xfailed → failed"),
+        (OK, ("xfailed", REFUSED), "passed → deviation"),
+        (("xfailed", REFUSED), ("failed", WRONG), "deviation → failed"),
         (("failed", WRONG), ("crashed", "C_Encrypt did not return"), "failed → crashed"),
     ],
 )
@@ -421,7 +421,7 @@ def test_worse_one_way_is_better_the_other_way(
     ("old", "new", "totals"),
     [
         (("skipped", "no"), ("failed", WRONG), "1 worse · 0 better"),
-        (("skipped", "no"), ("xfailed", REFUSED), "0 worse · 0 better"),
+        (("skipped", "no"), ("xfailed", REFUSED), "1 worse · 0 better"),
         (("skipped", "no"), OK, "0 worse · 0 better"),
         (("failed", WRONG), ("skipped", "no"), "0 worse · 0 better"),
     ],
@@ -615,7 +615,7 @@ def test_the_short_form_fits_into_release_notes(tmp_path: Path) -> None:
     now = read_run(run_folder(tmp_path / "new", tests))
     before = read_run(run_folder(tmp_path / "old", dict.fromkeys(tests, OK)))
     text = short_page(now, before, name="Example", since="v1")
-    assert text.startswith("**Example**: 0 passed · 29 failed · 0 xfailed")
+    assert text.startswith("**Example**: 0 passed · 29 failed · 0 deviations")
     assert len(text.strip().split("\n")) <= 14
     assert "<details>" not in text and "- since v1: **" in text
 
@@ -756,7 +756,7 @@ def test_a_very_large_run_stays_below_the_limit_of_a_page(tmp_path: Path) -> Non
     }
     folder = run_folder(tmp_path / "run", tests, module=module_facts(mechanism_info=info))
     text = _page(folder)
-    assert "0 passed · 10000 failed · 10000 xfailed" in text
+    assert "0 passed · 10,000 failed · 10,000 deviations" in text
     assert len(text.encode()) < 1 << 20
     assert "and 4000 more mechanisms" in text
 

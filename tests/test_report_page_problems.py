@@ -29,7 +29,7 @@ def _run(folder: Path, **tests: tuple[str, Any]) -> Path:
         (
             ("xfailed", finding("xfail", "a little other")),
             "regression",
-            "**new**, xfailed before, now failed",
+            "**new**, a deviation before, now failed",
         ),
         (("skipped", "no CKM_X"), "new", "**new**, skipped before, now failed"),
         (None, "new", "**new**, not there before, now failed"),

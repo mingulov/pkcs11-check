@@ -79,7 +79,7 @@ def test_three_real_modules_side_by_side(tmp_path: Path) -> None:
     found, page = _compared(tmp_path, _real(tmp_path, "softhsm2", "nss", "kryoptic"))
     assert found["headline"] == (
         "CI PASS · REVIEW · 3 of 3 builds complete · 3 failures in 2 builds · "
-        "7 different results · 1 different measurement"
+        "7 different results · 1 different measurement · 5 deviations in 2 builds"
     )
     comparison = found["comparison"]
     assert comparison["tests"] == {"common": 9, "identical": 2, "different": 7}
@@ -115,10 +115,10 @@ def test_a_difference_names_the_mechanism_the_function_and_each_answer(tmp_path:
     (measured,) = [one for one in rows if one["source"] == "profile"]
     assert measured["mechanisms"] == ["CKM_AES_CBC"]
     assert _answers(measured) == {"kryoptic": "right", "nss": "right", "softhsm2": "wrong"}
-    assert "| `AES_CBC` · `C_EncryptUpdate` | passed | xfailed | passed |" in page
+    assert "| `AES_CBC` · `C_EncryptUpdate` | passed | deviation | passed |" in page
     assert "| `AES_CBC` · wrap · measured | right | right | wrong |" in page
     # The reason of each answer is below the table.
-    assert "**xfailed**: `C_EncryptUpdate` answered `CKR_DATA_LEN_RANGE`" in page
+    assert "**deviation**: `C_EncryptUpdate` answered `CKR_DATA_LEN_RANGE`" in page
 
 
 def test_what_a_module_does_not_offer_is_no_failure(tmp_path: Path) -> None:
@@ -177,7 +177,7 @@ def test_a_table_up_to_five_builds_and_then_groups_by_answer(tmp_path: Path) -> 
     passed = "| `AES_CBC` · `C_EncryptUpdate` | passed · 4 | kryoptic, one, softhsm2, two |"
     assert passed in page
     assert (
-        "|  | xfailed: `C_EncryptUpdate` answered `CKR_DATA_LEN_RANGE` · 2 | nss, nss-main |"
+        "|  | deviation: `C_EncryptUpdate` answered `CKR_DATA_LEN_RANGE` · 2 | nss, nss-main |"
         in page
     )
 
@@ -227,9 +227,9 @@ def test_rows_with_one_pattern_are_one_row_with_the_number_of_tests(tmp_path: Pa
     a = _build(tmp_path / "a", "a", **absent, **hidden, sign=OK, **{"sealed[w]": OK})
     b = _build(tmp_path / "b", "b", **there, **dict.fromkeys(hidden, OK), sign=WRONG)
     found, page = _compared(tmp_path, [a, b])
-    assert "| `ML_KEM` · `C_DecapsulateKey` · 3 tests | not offered | xfailed |" in page
+    assert "| `ML_KEM` · `C_DecapsulateKey` · 3 tests | not offered | deviation |" in page
     assert (
-        "**xfailed**: `C_DecapsulateKey` answered `CKR_KEY_HANDLE_INVALID`, or "
+        "**deviation**: `C_DecapsulateKey` answered `CKR_KEY_HANDLE_INVALID`, or "
         "`C_DecapsulateKey` answered `CKR_ARGUMENTS_BAD`" in page
     )
     assert "| `test_sealed` · 3 tests | not offered | passed |" in page
@@ -368,6 +368,16 @@ def test_what_the_user_said_about_a_build_is_on_the_page(tmp_path: Path) -> None
     publish(a, alone, CiRequest())
     text = (alone / "page.md").read_text(encoding="utf-8")
     assert " (given: Botan 3.9.0, botan)" in text and "debug" in text
+
+
+def test_the_deviations_of_each_build_are_a_column(tmp_path: Path) -> None:
+    small = ("xfailed", finding("xfail", "a small difference"))
+    a = _build(tmp_path / "a", "a", one=small, two=small)
+    b = _build(tmp_path / "b", "b", one=small, two=OK)
+    found, page = _compared(tmp_path, [a, b])
+    assert "no test failures · 1 different result · 3 deviations in 2 builds" in found["headline"]
+    assert "| Build | Result | Passed | Failed | Deviations |" in page
+    assert "| a | CI PASS · REVIEW · 2 deviations (1 cause) | 0 | 0 | 2 |" in page
 
 
 def test_the_result_of_a_build_is_beside_its_name(tmp_path: Path) -> None:
@@ -660,13 +670,16 @@ def test_differences_never_block(tmp_path: Path) -> None:
     ]
     found, page = _compared(tmp_path, folders, fail_on_findings="true", expected=["a", "b"])
     # Without a failure the first differences are what somebody has to see.
-    line = "- `C_Sign`: xfailed: `C_Sign` answered `CKR_HOST_MEMORY` in a; passed in b"
+    line = "- `C_Sign`: deviation: `C_Sign` answered `CKR_HOST_MEMORY` in a; passed in b"
     assert f"### Differences\n\n{line}\n" in page
     assert found["headline"] == (
-        "CI PASS · REVIEW · 2 of 2 builds complete · no test failures · 1 different result"
+        "CI PASS · REVIEW · 2 of 2 builds complete · no test failures · 1 different result · "
+        "1 deviation in 1 build"
     )
     found, _ = _compared(tmp_path, folders, fail_on_findings="false")
-    assert found["headline"].endswith("no test failures · 1 different result (not blocking)")
+    assert found["headline"].endswith(
+        "1 different result (not blocking) · 1 deviation in 1 build (not blocking)"
+    )
 
 
 def test_a_report_of_ci_goes_into_the_comparison(tmp_path: Path) -> None:
@@ -675,7 +688,8 @@ def test_a_report_of_ci_goes_into_the_comparison(tmp_path: Path) -> None:
         publish(run, run, CiRequest(variant_id=name, facts={"profile": "full"}))
     found, _ = _compared(tmp_path, runs, expected=["openssl", "botan"], jobs_result="success")
     assert found["headline"] == (
-        "CI PASS · REVIEW · 2 of 2 builds complete · 4 failures in 2 builds"
+        "CI PASS · REVIEW · 2 of 2 builds complete · 4 failures in 2 builds · "
+        "6 deviations in 2 builds"
     )
     assert found["comparison"]["profiles"]["measured"] == ["botan", "openssl"]
 

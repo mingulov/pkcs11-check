@@ -9,7 +9,9 @@ from typing import Any
 
 from pkcs11_check.raw import types_std
 from pkcs11_check.report.page.crash import Death, death_of, symbol_of
+from pkcs11_check.report.page.families import MIXED, family_of
 from pkcs11_check.report.page.run import BAD, Case, as_dict, text_of
+from pkcs11_check.report.page.text import short
 from pkcs11_check.report.sanitize import text_pattern
 
 _FUNCTION = re.compile(r"\bC_[A-Z][A-Za-z]+\b")
@@ -23,6 +25,8 @@ _FIRST_WORD = re.compile(r"[A-Z][A-Z0-9_]+(?=[: ])")
 _NAMES = re.compile(r"\b[A-Z][A-Z0-9]*(?:[_-][A-Z0-9]+)+\b")
 # Words before the message that say nothing about the module.
 _ERROR_CLASS = re.compile(r"^(?:[\w.]*\.)?(?:\w*Error|Failed|Exception): (?=\S)")
+#: What a key is, as a test records it. One fault can show with each curve and each size.
+_KEYS = {"curve": "", "parameter_set": "", "mlkem": "ML-KEM-", "mldsa": "ML-DSA-"}
 #: The severities, the worst one first. Another word is not one.
 _RANKS = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 
@@ -60,6 +64,10 @@ class Cause:
     outcome: str
     tests: list[Case] = field(default_factory=list)
     mechanisms: dict[str, None] = field(default_factory=dict)
+    #: The curves and the parameter sets of the keys.
+    keys: dict[str, None] = field(default_factory=dict)
+    #: The texts of the tests by their pattern. ``text`` is the one that most of them have.
+    told: dict[str, list[str]] = field(default_factory=dict)
     death: Death | None = None
     #: How the process ended, of the test or a helper that it watched. See :func:`ending_of`.
     ending: str = ""
@@ -138,9 +146,22 @@ def facts_of(case: Case) -> Facts:
     return Facts(function, answer, mechanism, text)
 
 
-def _pattern(facts: Facts) -> str:
-    """The text without what changes from test to test: numbers and the mechanism."""
-    text = _MECHANISM.sub("CKM", facts.text)
+def _keys_of(finding: dict[str, Any]) -> dict[str, str]:
+    """The name of a curve or parameter set, and the value in the record."""
+    params = as_dict(finding.get("params"))
+    given = {key: str(params[key]) for key in _KEYS if params.get(key)}
+    return {_KEYS[key] + value: value for key, value in given.items()}
+
+
+def _pattern(facts: Facts, finding: dict[str, Any]) -> str:
+    """The text without what changes from test to test: numbers, mechanism, vector and key."""
+    text = facts.text
+    if vector := _name(finding.get("vector_id")):
+        text = text.replace(vector, "vector")
+    for name, value in _keys_of(finding).items():
+        either = f"{re.escape(name)}|{re.escape(value)}"
+        text = re.sub(rf"(?<![a-z0-9])(?:{either})(?![a-z0-9])", "key", text, flags=re.I)
+    text = _MECHANISM.sub("CKM", text)
     if facts.mechanism:
         text = re.sub(rf"\b{re.escape(facts.mechanism.removeprefix('CKM_'))}\b", "CKM", text)
     return text_pattern(text)
@@ -151,11 +172,26 @@ def without_names(text: str) -> str:
     return _NAMES.sub("…", text)
 
 
+def _family(reason: str, facts: Facts) -> str:
+    """The family of mechanisms, if the fault is in the mechanism.
+
+    One that is offered and does not work is a fault of its own, also if another one gets the same
+    code from the same function. A wrong code is a fault of the function.
+    """
+    absent = facts.answer == "CKR_FUNCTION_NOT_SUPPORTED"
+    alone = reason == "not_operational" and facts.mechanism and not absent
+    if not alone:
+        return ""
+    family = family_of(str(facts.mechanism))
+    return short(str(facts.mechanism)).partition("_")[0] if family in MIXED else family
+
+
 def causes(cases: Iterable[Case], outcomes: Iterable[str] = BAD) -> list[Cause]:
     """The causes of the tests with one of ``outcomes``, the most serious one first.
 
-    Each test is in exactly one cause. A refusal is one cause for each function and code. All
-    else is one for each text, because "accepted" or "wrong" alone does not say what is wrong.
+    Each test is in exactly one cause. A refusal is one cause for each function and code, and for
+    each family of mechanisms that is offered and does not work. All else is one for each text,
+    because "accepted" or "wrong" alone does not say what is wrong.
     """
     wanted = frozenset(outcomes)
     found: dict[Key, Cause] = {}
@@ -167,11 +203,11 @@ def causes(cases: Iterable[Case], outcomes: Iterable[str] = BAD) -> list[Cause]:
         refused = facts.answer not in (None, "CKR_OK") and facts.function is not None
         if case.outcome in DEAD:
             place = symbol_of(facts.death.places) if facts.death else ""
-            key: Key = (case.outcome, facts.function or _pattern(facts), place)
-        elif refused:
-            key = (reason, str(facts.function), str(facts.answer))
+            key: Key = (case.outcome, facts.function or _pattern(facts, finding), place)
+        elif refused:  # The code says what is wrong, and the texts say with which requests.
+            key = (reason, str(facts.function), str(facts.answer), _family(reason, facts))
         else:
-            key = (reason, facts.function or "", _pattern(facts))
+            key = (reason, facts.function or "", _pattern(facts, finding))
         cause = found.get(key)
         if cause is None:
             severity = str(finding.get("severity"))
@@ -191,4 +227,10 @@ def causes(cases: Iterable[Case], outcomes: Iterable[str] = BAD) -> list[Cause]:
         cause.tests.append(case)
         if facts.mechanism:
             cause.mechanisms[facts.mechanism] = None
+        cause.keys |= dict.fromkeys(_keys_of(finding))
+        if refused:
+            cause.told.setdefault(_pattern(facts, finding), []).append(facts.text)
+    for cause in found.values():
+        if cause.told:
+            cause.text = max(cause.told.values(), key=len)[0]
     return sorted(found.values(), key=lambda one: one.rank)

@@ -86,7 +86,7 @@ def joined(*parts: object) -> str:
 
 
 def count(number: int, one: str, many: str = "") -> str:
-    return f"{number} {one if number == 1 else many or one + 's'}"
+    return f"{number:,} {one if number == 1 else many or one + 's'}"
 
 
 def names(ones: Iterable[str], most: int = _MANY) -> str:

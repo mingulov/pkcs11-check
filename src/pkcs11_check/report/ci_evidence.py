@@ -24,6 +24,7 @@ from pkcs11_check.report.ci_compare import (
 from pkcs11_check.report.ci_files import saved_notes
 from pkcs11_check.report.ci_request import CiRequest, Phase
 from pkcs11_check.report.ci_verdict import Evidence, Side, Verdict, decide
+from pkcs11_check.report.page.causes import causes
 from pkcs11_check.report.page.compose import numbers
 from pkcs11_check.report.page.facts import selection_text
 from pkcs11_check.report.page.problems import RAN, Problem, problems_of
@@ -178,6 +179,14 @@ def _got_worse(notes: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(str(as_dict(one).get("test")) for one in rows)
 
 
+def _causes(run: Run, named: Mapping[str, list[str]]) -> dict[str, int]:
+    """How many causes the tests of each kind have."""
+    return {
+        kind: len(causes([run.cases[name] for name in names], {"failed", "xfailed"}))
+        for kind, names in named.items()
+    }
+
+
 def _judge(
     report: Report,
     phases: tuple[Phase, ...],
@@ -223,6 +232,18 @@ def _judge(
     watchers = sum(name in watched for name in other) + unnamed_watchers
     other = [name for name in other if name not in watched]
     new = [name for name in other if worse and worse.earlier.get(name) in ("", "skipped")]
+    xfailed = [case.name for case in run.cases.values() if case.outcome == "xfailed"]
+    unnamed_deviations = max(0, run.number("xfailed") - len(xfailed))
+    deviations = [name for name in xfailed if counts(name)]
+    deviations = [name for name in deviations if name not in {*regressions, *changed}]
+    deviates = worse.deviates if worse else frozenset()
+    new_deviations = [name for name in deviations if name in deviates]
+    named = {
+        "new-failure": new,
+        "old-failure": [name for name in other if name not in new],
+        "new-deviation": new_deviations,
+        "old-deviation": [name for name in deviations if name not in deviates],
+    }
     ending = run.ending if profile else None
     gaps = gaps_of(report, phases, profile=profile)
     # A saved report can be only the numbers. A run that has just ended has to have its log.
@@ -244,6 +265,9 @@ def _judge(
         gone=worse.gone if worse else (),
         new_failures=len(new),
         old_failures=len(other) - len(new) + nameless - unnamed_watchers,
+        new_deviations=len(new_deviations),
+        old_deviations=len(deviations) - len(new_deviations) + unnamed_deviations,
+        causes=_causes(run, named) if not nameless + unnamed_deviations else {},
         limits=baseline.limits if baseline else (),
         unsure=baseline.unsure if baseline else (),
         has_list=request.known_failures is not None and not unusable,
@@ -253,7 +277,7 @@ def _judge(
         baseline=Side(baseline.name, baseline.reason) if baseline else None,
         since=Side(since.name, since.reason) if since else None,
     )
-    lost = worse.lost - accepted if worse else frozenset()
+    lost = (worse.lost | worse.deviates) - accepted if worse else frozenset()
     return Seen(
         report.facts,
         phases,

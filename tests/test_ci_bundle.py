@@ -22,6 +22,7 @@ from tests._saved_runs import SAVED, outcome_of, saved_run
 
 DONE = (Phase("options", "passed"), Phase("test", "passed", 12.0))
 OK = ("passed", None)
+SMALL = ("xfailed", finding("xfail", "a small difference"))
 WRONG = ("failed", refused("C_Sign", "CKR_GENERAL_ERROR", "CKM_ECDSA"))
 SHA = "31ab40c6d2f5a0b1c2d3e4f5a6b7c8d9e0f1a2b3"
 
@@ -73,7 +74,7 @@ def test_a_crash_fails_and_keeps_the_other_findings(tmp_path: Path, policy: str)
 def test_a_crash_that_the_baseline_has_too_still_fails(tmp_path: Path) -> None:
     baseline = Reference(SAVED / "crash", "main")
     made = _made(saved_run(tmp_path / "run", "crash"), baseline=baseline)
-    assert made.kinds == ["crash", "compared-partly", "old-failure"]
+    assert made.kinds == ["crash", "compared-partly", "old-failure", "old-deviation"]
     assert [one["state"] for one in made.ci["findings"]] == ["old", "old"]
 
 
@@ -145,7 +146,7 @@ def test_the_same_run_has_no_regression(tmp_path: Path) -> None:
     assert made.decision == ci_bundle.Decision(
         "pass",
         'CI PASS · no regression against main · -k "test_ec_import_coherence or test_slot": '
-        "10 passed, 0 failed, 0 xfailed",
+        "10 passed, 0 failed, 0 deviations",
         0,
     )
     assert made.outputs["regressions"] == "0" and made.outputs["baseline-status"] == "compared"
@@ -318,6 +319,92 @@ def test_a_failure_is_judged_by_what_it_was(
     assert (found["state"], found["before"]) == (state, "" if before is None else before[0])
 
 
+@pytest.mark.parametrize(
+    ("before", "kind", "state", "was"),
+    [
+        (
+            OK,
+            "regression",
+            "regression",
+            "passed before",
+        ),
+        (
+            WRONG,
+            "new-deviation",
+            "new",
+            "failed before",
+        ),
+        (
+            ("skipped", "no CKM_ECDSA"),
+            "new-deviation",
+            "new",
+            "skipped before",
+        ),
+        (
+            None,
+            "new-deviation",
+            "new",
+            "not there before",
+        ),
+        (SMALL, "old-deviation", "", ""),
+    ],
+)
+def test_a_deviation_is_judged_by_what_it_was(
+    tmp_path: Path, before: Any, kind: str, state: str, was: str
+) -> None:
+    """An xfail is no pass: each is to look at, and a new one is named like a new failure."""
+    old = _run(tmp_path / "old", b=OK, **({"a": before} if before else {}))
+    run = _run(tmp_path / "run", b=OK, a=SMALL)
+    made = _saved(tmp_path, run, baseline=Reference(old, "main"))
+    assert made.kinds == [kind]
+    assert made.decision.result == ("fail" if kind == "regression" else "pass")
+    assert made.ci["review"] is (kind != "regression")
+    assert [one["state"] for one in made.ci["findings"]] == ([state] if state else [])
+    mark = f"**new**, {was}, now a deviation: differs from the standard"
+    assert (mark in made.summary) is bool(state)
+    assert "no longer" not in made.page and "fixed" not in made.page
+
+
+@pytest.mark.parametrize("policy", ["auto", "true", "false"])
+def test_deviations_are_never_a_clean_pass(tmp_path: Path, policy: str) -> None:
+    tests = {f"a{number}": SMALL for number in range(3)}
+    run = _run(tmp_path / "run", b=OK, **tests)
+    made = _saved(tmp_path, run, fail_on_findings=policy)
+    more = " (not blocking)" if policy == "false" else ""
+    assert made.decision.headline == f"CI PASS · REVIEW · 3 deviations (1 cause){more}"
+    assert made.outputs["headline"] == f"CI PASS - REVIEW - 3 deviations (1 cause){more}"
+    assert made.outputs["review"] == "true" and made.outputs["xfailed"] == "3"
+    assert made.decision.exit_code == 0 and made.ci["review"] is True
+    line = (
+        "**Deviations from the standard: 1 cause for 3 tests** · "
+        "differs from the standard: 1 cause for 3 tests<br>"
+        "The largest: a small difference (3 tests)\n"
+    )
+    for text in (made.page, made.summary):
+        above = text.partition("<details>")[0]
+        assert line in above
+        assert "xfail" not in text and "expected" not in text
+
+
+def test_a_listed_deviation_is_no_news(tmp_path: Path) -> None:
+    listed = tmp_path / "known.toml"
+    listed.write_text(
+        'version = 1\n[[case]]\nnodeid = "testcases/test_example.py::test_a"\n'
+        'note = "see the issue"\nreason = "honest_deviation"\noperation = "C_Sign"\n',
+        encoding="utf-8",
+    )
+    classification.clear()
+    classification.record_as("honest_deviation", operation="C_Sign", summary="small")
+    (recorded,) = classification.serialize(classification.get_records())
+    classification.clear()
+    run = _run(tmp_path / "run", a=("xfailed", recorded), b=OK)
+    with_sessions(run)
+    made = _saved(tmp_path, run, known_failures=listed)
+    assert made.decision.headline.startswith("CI PASS · full suite")
+    assert made.outputs["review"] == "false"
+    assert "- as listed (1): `test_example.py" in made.page
+
+
 def test_a_name_with_another_sign_is_another_test(tmp_path: Path) -> None:
     old = run_folder(tmp_path / "old", {r"test_a[x\y]": OK, "test_b": OK})
     run = run_folder(tmp_path / "run", {"test_a[x/y]": WRONG, "test_b": OK})
@@ -384,8 +471,12 @@ expected_ckr = ["CKR_OPERATION_ACTIVE"]
 @pytest.mark.parametrize(
     ("answer", "decision", "kinds"),
     [
-        ("CKR_OK", "expected", ["crash", "not-listed"]),
-        ("CKR_CANCEL", "changed", ["crash", "known-failure-changed", "not-listed"]),
+        ("CKR_OK", "expected", ["crash", "not-listed", "old-deviation"]),
+        (
+            "CKR_CANCEL",
+            "changed",
+            ["crash", "known-failure-changed", "not-listed", "old-deviation"],
+        ),
     ],
 )
 def test_the_list_says_what_became_of_each_failure(
@@ -396,7 +487,9 @@ def test_the_list_says_what_became_of_each_failure(
     made = _made(saved_run(tmp_path / "run", "crash"), known_failures=listed)
     assert made.kinds == kinds
     assert made.ci["known_failures"][0]["decision"] == decision
-    assert "Known failures (1)" in made.page and f"- {decision} (1): `test_call" in made.page
+    assert "In the list of known failures (1)" in made.page
+    said = decision.replace("expected", "as listed")
+    assert f"- {said} (1): `test_call" in made.page
 
 
 def test_a_baseline_does_not_switch_the_list_off(tmp_path: Path) -> None:
@@ -429,10 +522,10 @@ def test_an_accepted_failure_is_no_regression(tmp_path: Path) -> None:
     with_sessions(run)
     made = _saved(tmp_path, run, baseline=Reference(old, "main"), known_failures=listed)
     assert made.decision.headline.startswith("CI PASS · no regression against main · ")
-    assert made.decision.headline.endswith("xfailed, only known failures")
+    assert made.decision.headline.endswith("0 deviations, only known failures")
     assert made.outputs["regressions"] == "0" and made.outputs["failed"] == "1"
     assert made.ci["known_failures"][0]["decision"] == "expected"
-    assert made.ci["findings"] == [] and "- expected (1): `test_example.py" in made.page
+    assert made.ci["findings"] == [] and "- as listed (1): `test_example.py" in made.page
 
 
 @pytest.mark.parametrize("with_baseline", [False, True])

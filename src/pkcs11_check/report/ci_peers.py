@@ -45,6 +45,8 @@ from pkcs11_check.report.page.text import (
 #: How many reasons, and how many findings, are above the folded parts.
 _REASONS = 20
 _FIRST = 3
+#: The numbers of a build in the list.
+_NUMBERS = {"passed": "Passed", "failed": "Failed", "xfailed": "Deviations"}
 #: How many causes are in the list of all problems.
 _MOST = 200
 #: What has to be the same, or the results of two builds do not belong together.
@@ -60,6 +62,7 @@ _NEXT = {
     "builds-not-compared": "Test all builds with the same pkcs11-check and the same tests.",
     "not-compared": "Test all builds with the same pkcs11-check and the same tests.",
     "build-failures": "Look at the problems, and then at the differences.",
+    "build-deviations": "Look at the deviations in the report of each build.",
     "different": "Look at each difference: is one of the builds wrong, or may both answers be?",
 }
 
@@ -171,6 +174,7 @@ def _evidence(
     given = [one.seen.evidence for one in builds]
     numbers = [one.old_failures + one.changed + one.watchers for one in given]
     failures = [number for number in numbers if number]
+    deviations = [one.old_deviations for one in given if one.old_deviations]
     gaps = _gaps([*ids.elements()], expected)
     incomplete = [f"{one.name}: {one.gap}" for one in builds if one.gap]
     own = [
@@ -197,6 +201,8 @@ def _evidence(
         failures=sum(failures),
         failing=len(failures),
         accepted=any(one.seen.run and one.seen.run.number("failed") for one in builds),
+        deviations=sum(deviations),
+        deviating=len(deviations),
         different=compared.different,
         measurements=compared.measurements,
         not_compared=other,
@@ -284,12 +290,12 @@ def _lead(compared: Comparison, verdict: Verdict, number: int) -> list[str]:
         )
     if compared.builds:
         same = compared.common - compared.different
-        part = f", {compared.not_run} of them not run by each build" if compared.not_run else ""
+        part = f", {compared.not_run:,} of them not run by each build" if compared.not_run else ""
         facts.append(
             joined(
                 count(compared.common, "common test"),
-                f"{same} with the same result",
-                f"{compared.different} different{part}",
+                f"{same:,} with the same result",
+                f"{compared.different:,} different{part}",
                 only("the tests", compared.builds),
             )
         )
@@ -363,7 +369,7 @@ def _list_of(builds: Sequence[Build], absent: Sequence[str]) -> Section:
     lines = []
     for one in builds:
         run, facts, module = one.seen.run, one.seen.facts, one.module
-        numbers = [str(run.number(key)) for key in ("passed", "failed")] if run else ["", ""]
+        numbers = [str(run.number(key)) if run else "" for key in _NUMBERS]
         lines.append(
             [
                 joined(plain(one.name), plain(facts.get("build") or "")),
@@ -375,9 +381,11 @@ def _list_of(builds: Sequence[Build], absent: Sequence[str]) -> Section:
                 plain(library_text(", ".join(module.crypto) if module else "", facts)),
             ]
         )
-    lines += [[plain(name), "no report", "", "", "no", "", "", ""] for name in absent]
+    lines += [
+        [plain(name), "no report", *[""] * len(_NUMBERS), "no", "", "", ""] for name in absent
+    ]
     # A narrow screen shows the first columns.
-    head = ["Build", "Result", "Passed", "Failed", "Complete", "Revision", "Version"]
+    head = ["Build", "Result", *_NUMBERS.values(), "Complete", "Revision", "Version"]
     table = slim_table([*head, "Crypto library"], lines) if lines else []
     return Section(f"Builds ({len(lines)})", table)
 

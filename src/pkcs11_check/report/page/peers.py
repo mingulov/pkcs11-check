@@ -13,8 +13,9 @@ from pkcs11_check.core.quality_audit import classify_skip_reason
 from pkcs11_check.raw import types_std
 from pkcs11_check.report.page.causes import Cause, causes, ending_of, without_names
 from pkcs11_check.report.page.facts import Mechanism, module_of, rows
+from pkcs11_check.report.page.families import by_family, family_of
 from pkcs11_check.report.page.measured import OPERATIONS
-from pkcs11_check.report.page.mechanisms import by_family, family_of, state_of
+from pkcs11_check.report.page.mechanisms import state_of
 from pkcs11_check.report.page.run import Case, Run, as_dict, as_list, with_skipped_files
 from pkcs11_check.report.page.text import plain, short
 from pkcs11_check.report.sanitize import text_pattern

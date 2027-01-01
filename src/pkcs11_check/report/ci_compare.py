@@ -57,6 +57,8 @@ class Worse:
     earlier: Mapping[str, str] = field(default_factory=dict)
     #: Tests that passed before and are skipped or xfailed now.
     lost: frozenset[str] = frozenset()
+    #: Tests that are xfailed now and did not pass and were not xfailed before.
+    deviates: frozenset[str] = frozenset()
     #: Passed tests less in files where no test has a name.
     unnamed: int = 0
     #: Tests and files of the older report that have no result now, and how many tests it are.
@@ -253,9 +255,13 @@ def _worse(now: Run, old: Run) -> Worse:
     unnamed = total(one for one in cases.no_longer_passing if not one.named)
     lost = frozenset(one.name for one in cases.no_longer_passing if one.named)
     vanished, number = _vanished(found, old)
+    # One that failed before is not repaired: the module still does not do what it should.
+    still = (one for one in cases.no_longer_failing if one.after == "xfailed")
+    deviates = {one.name: one.before for one in (*cases.newly_xfailed, *still)}
     return Worse(
-        earlier=earlier | dict.fromkeys(lost, "passed"),
+        earlier=earlier | deviates | dict.fromkeys(lost, "passed"),
         lost=lost,
+        deviates=frozenset(deviates),
         unnamed=unnamed + _failed_files(found, now),
         vanished=vanished,
         vanished_tests=number,

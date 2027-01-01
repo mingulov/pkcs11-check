@@ -37,7 +37,7 @@ _PART_RE = re.compile(
     """,
     re.VERBOSE,
 )
-_CASE_RE = re.compile(r"^tc\d+")
+_CASE_RE = re.compile(r"\b(tc|line)\d+")
 _LIST_RE = re.compile(r"\#(?:,\s*\#)+")
 # "file.py:12: in test_x", the start of a traceback.
 _PLACE_RE = re.compile(r".+:\d+: in \S+$")
@@ -47,15 +47,15 @@ def text_pattern(text: str) -> str:
     """Return ``text`` without its values: texts with the same pattern say the same.
 
     A number that stands alone is a value (a size, a handle, a place in a list), and so are
-    bytes, three or more bytes in hex and the number of a test case (``tc12``). A number in a
-    name is not: ``AES-128`` and ``SHA3_256`` stay. ``0x`` with eight digits stays too, because
-    a return code without a name is written like that.
+    bytes, three or more bytes in hex and the number of a test case (``tc12``, ``line12``). A
+    number in a name is not: ``AES-128`` and ``SHA3_256`` stay. ``0x`` with eight digits stays
+    too, because a return code without a name is written like that.
     """
 
     def part(match: re.Match[str]) -> str:
         if match["code"]:
             return match[0]
-        return _CASE_RE.sub("tc#", match[0]) if match["name"] else "#"
+        return _CASE_RE.sub(r"\1#", match[0]) if match["name"] else "#"
 
     return _LIST_RE.sub("#", _PART_RE.sub(part, text))
 
