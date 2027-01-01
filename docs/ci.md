@@ -115,12 +115,12 @@ libraries that the system loads together with the module.
 | Every test was skipped | review | review | review |
 | The baseline cannot be compared | review | review | review |
 | The same with `--require-baseline` | fail | fail | fail |
-| A measurement of the profile got an unexpected answer | shown | shown | shown |
-| The report of `--since` cannot be compared | shown | shown | shown |
+| A measurement of the profile got an unexpected answer | on the page | on the page | on the page |
+| The report of `--since` cannot be compared | on the page | on the page | on the page |
 | One of several builds had failed when its report was made | fail | fail | fail |
 
 `review` and `shown` do not block. In both cases the heading says `REVIEW`, and `outputs.txt` has
-`review=true`.
+`review=true`. What is only "on the page" changes neither.
 
 A test that was skipped, was not there or failed before, and is a deviation now, is a new deviation.
 The page names it as such. It is not called repaired if it failed before.
