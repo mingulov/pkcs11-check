@@ -437,6 +437,8 @@ _BELOW = r'  File "[^"]*(?:pluggy|_pytest|_test_loop|_plugin_loop|runpy|pytest)\
 def _stack_of_test(text: str) -> str:
     """Without the functions that run the tests: these are other ones in each loop."""
     text = re.sub(_BELOW + r".*\n(?:    .*\n)*", "", _stable_text(text))
+    # Python 3.14 also writes the functions of the interpreter, which say nothing about the test.
+    text = re.sub(r"Current thread's C stack trace .*\n(?:  .*\n)*", "", text)
     return re.sub(r"~* (Stack of \S+) \(\d+\) ~*", r"~ \1 (N) ~", text)
 
 
