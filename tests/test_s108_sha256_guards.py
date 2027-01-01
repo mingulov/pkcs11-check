@@ -245,10 +245,12 @@ def test_digest_init_site_is_guarded(relpath: str, funcname: str, callname: str)
 #:   errors judged by the caller, never a bare verdict.
 #: - digest parameter fuzz: require_mechanism sends the valid request only
 #:   if the token has the mechanism, and skips otherwise.
+#: - dual functions: the only caller skips without SHA-256 before it makes the call.
 _MECH_SIMPLE_ALLOWLIST = {
     ("ckr/test_ckr_priority.py", "test_destroyed_handle_with_wrong_mechanism"),
     ("test_misc_kdf.py", "_digest_child_staged"),
     ("test_mechanism_fuzz.py", "test_sha256_with_param"),
+    ("test_dual_function.py", "_dual_run"),
     # These give the digest mechanism to another function, which must refuse it on every token
     # (tests/test_wrong_use_without_sha256.py).
     ("ckr/test_ckr_codes.py", "test_ckr_mechanism_invalid"),
