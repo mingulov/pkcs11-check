@@ -2723,11 +2723,15 @@ class TestPublicSessionRestrictions:
 
         s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
-            attrs = {CKA_CLASS: CKO_DATA, CKA_VALUE: b"pub-created", CKA_LABEL: label}
+            data: dict[Any, Any] = {
+                CKA_CLASS: CKO_DATA,
+                CKA_VALUE: b"pub-created",
+                CKA_LABEL: label,
+            }
             try:
                 with data_object_needed():
                     created = create_object(
-                        rs.raw, s1, {**attrs, CKA_TOKEN: True, CKA_PRIVATE: False}
+                        rs.raw, s1, {**data, CKA_TOKEN: True, CKA_PRIVATE: False}
                     )
             except CkrAssertionError as exc:
                 xfail_if_known_ckr(

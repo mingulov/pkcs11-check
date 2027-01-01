@@ -115,10 +115,11 @@ def new_label() -> bytes:
 def data_object_needed() -> Iterator[None]:
     """For a test that needs a data object and is about something else: a refusal is a skip.
 
-    PKCS#11 asks no token to keep data objects. Some keep none that is private or a token
-    object. test_data_objects.py and test_public_session_private_creation.py create both kinds
-    with a valid template, and there the refusal counts. An object like one that the module made
-    before is no kind that it lacks.
+    "If a call to C_CreateObject cannot support the precise template supplied to it, it will
+    fail" (PKCS#11 v3.2, 5.7.1). Some modules keep no data object that is private or on the
+    token. test_data_objects.py and test_public_session_private_creation.py create both kinds,
+    and there the refusal counts. An object like one that the module made before is no kind that
+    it lacks.
     """
     try:
         yield

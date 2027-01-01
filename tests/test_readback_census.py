@@ -183,29 +183,30 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # merge of the new starts, dates and additional keys with the newer functions
 # Curves and values that a token does not take, with one test that judges the code.
 # fix(tests): a refused C_VerifyInit does not count as a refused MAC
+# merge of prepare/0.5.2
 _PINNED = CensusDigest(
-    total=3638,
-    candidate_total=2959,
+    total=3643,
+    candidate_total=2964,
     file_total=463,
     statuses=(
         ("explicit_mechanism_grouping", 866),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 679),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1691),
+        ("unresolved", 1696),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6943),
+        ("explicit_mechanism_grouping", 6944),
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2692),
         ("safe_mechanism_free_readback", 4312),
-        ("unresolved", 5975),
+        ("unresolved", 5980),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="0e661a9d4e97a236b33695a83eaff75cf5570dfd7d54a2f3dca32d95d00e5aaa",
-    candidate_digest="6af9682de3d65a1202772bd373ca8ef46187a08da9e9fcdc8175de30873167c1",
+    digest="710f2d42a8e17f684a8a2e33766f63e7f0e766f89486d24549774258b4453ef3",
+    candidate_digest="afd788f3147be8921ea1f61f4227c23ec01659bb631cb8d4b3cc4bc407387158",
     direct_emitter_census=(
         ("assert_correct", 403),
         ("classify", 628),

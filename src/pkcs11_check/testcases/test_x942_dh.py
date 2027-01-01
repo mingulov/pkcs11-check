@@ -14,7 +14,6 @@ Uses the raw PKCS#11 API via pkcs11_check.raw.
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import uuid
 from collections.abc import Callable, Mapping
 from ctypes import byref
@@ -100,6 +99,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases import _x942_kdf
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._domain_parameters import check_generated_parameters
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
@@ -694,36 +694,23 @@ def _x942_shared_secret() -> bytes:
     return pow(public, private, prime).to_bytes(len(X942_PRIME_2048), "big")
 
 
-def _sha1_concatenation(secret: bytes, other_info: bytes, length: int) -> bytes:
-    """The key of CKD_SHA1_KDF_CONCATENATE: SHA-1 over secret, counter from 1 and other data.
-
-    ANSI X9.42 is not public. NIST publishes values for it (ACVP, kdf-components ansix9.42), and
-    this gives all of them.
-    """
-    blocks = (
-        hashlib.sha1(secret + count.to_bytes(4, "big") + other_info, usedforsecurity=False)
-        for count in range(1, length // 20 + 2)
-    )
-    return b"".join(block.digest() for block in blocks)[:length]
-
-
 def _aes_ecb(key: bytes, plaintext: bytes) -> bytes:
     block = Cipher(algorithms.AES(key), modes.ECB()).encryptor()  # nosec B305
     return block.update(plaintext)
 
 
-def _fail_if_not_the_concatenation(plaintext: bytes, ciphertext: bytes) -> None:
-    """Fail if the derived key encrypts in another way than the key of ANSI X9.42."""
-    expected = _aes_ecb(_sha1_concatenation(_x942_shared_secret(), _OTHER_INFO, 16), plaintext)
+def _fail_if_not_the_key(kdf: str, right: bytes, plaintext: bytes, ciphertext: bytes) -> None:
+    """Fail if the derived key encrypts in another way than ``right``, the key of ANSI X9.42."""
+    expected = _aes_ecb(right, plaintext)
     if ciphertext != expected:
         fail_as(
             "wrong_result",
             kind="crypto",
-            label="CKM_X9_42_DH_DERIVE: CKD_SHA1_KDF_CONCATENATE",
+            label=f"CKM_X9_42_DH_DERIVE: {kdf}",
             operation="C_DeriveKey",
             mechanism="CKM_X9_42_DH_DERIVE",
-            summary="C_DeriveKey accepted CKD_SHA1_KDF_CONCATENATE and gave a key that is not the "
-            f"key of ANSI X9.42: it encrypts to {ciphertext.hex()}, expected {expected.hex()}",
+            summary=f"C_DeriveKey accepted {kdf} and gave a key that is not the key of ANSI X9.42: "
+            f"it encrypts to {ciphertext.hex()}, expected {expected.hex()}",
         )
 
 
@@ -2146,7 +2133,8 @@ class TestX942DHDerive:
             plaintext = b"x9.42 concat kdf"
             ciphertext = encrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, plaintext)
             _fail_if_kdf_left_out("CKD_SHA1_KDF_CONCATENATE", plaintext, ciphertext)
-            _fail_if_not_the_concatenation(plaintext, ciphertext)
+            right = _x942_kdf.concatenation(_x942_shared_secret(), _OTHER_INFO, 16)
+            _fail_if_not_the_key("CKD_SHA1_KDF_CONCATENATE", right, plaintext, ciphertext)
             assert_correct(
                 actual=decrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, ciphertext),
                 expected=plaintext,
@@ -2194,7 +2182,7 @@ class TestX942DHDerive:
                     mech_param=_build_x942_derive_mech(
                         _X942_RFC5114_BOB_PUBLIC,
                         CKD_SHA1_KDF_ASN1,
-                        other_info=b"\x04\x03der",
+                        other_info=_x942_kdf.asn1_other_info(16),
                     ),
                 ),
                 "CKM_X9_42_DH_DERIVE CKD_SHA1_KDF_ASN1 with DER OtherInfo",
@@ -2203,6 +2191,8 @@ class TestX942DHDerive:
             plaintext = b"x9.42 asn1 kdf.."
             ciphertext = encrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, plaintext)
             _fail_if_kdf_left_out("CKD_SHA1_KDF_ASN1", plaintext, ciphertext)
+            right = _x942_kdf.asn1(_x942_shared_secret(), 16)
+            _fail_if_not_the_key("CKD_SHA1_KDF_ASN1", right, plaintext, ciphertext)
             assert_correct(
                 actual=decrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, ciphertext),
                 expected=plaintext,
@@ -2766,7 +2756,7 @@ class TestX942DHHybridDerive:
                 alice_pub2_value,
             ) = alice
             _bob_pub1, bob_priv1, _bob_pub2, bob_priv2, bob_pub1_value, bob_pub2_value = bob
-            other_info = b"\x04\x03der"
+            other_info = _x942_kdf.asn1_other_info(_X942_EXTENDED_SECRET_LEN)
 
             alice_secret = _x942_derive_generic_secret(
                 rs,
@@ -3138,7 +3128,7 @@ class TestX942MQVDerive:
                 alice_pub2_value,
             ) = alice
             _bob_pub1, bob_priv1, bob_pub2, bob_priv2, bob_pub1_value, bob_pub2_value = bob
-            other_info = b"\x04\x03der"
+            other_info = _x942_kdf.asn1_other_info(_X942_EXTENDED_SECRET_LEN)
 
             alice_secret = _x942_derive_generic_secret(
                 rs,

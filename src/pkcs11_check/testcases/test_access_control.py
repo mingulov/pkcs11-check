@@ -242,9 +242,9 @@ class TestPrivateAttribute:
 
         # Create a non-private data object (logged in)
         skip_if_data_objects_unsupported(rs)
-        attrs = {CKA_CLASS: CKO_DATA, CKA_LABEL: label, CKA_VALUE: b"public-data"}
+        data: dict[Any, Any] = {CKA_CLASS: CKO_DATA, CKA_LABEL: label, CKA_VALUE: b"public-data"}
         with data_object_needed():
-            obj_h = create_object(rs.raw, rs.sh, {**attrs, CKA_TOKEN: True, CKA_PRIVATE: False})
+            obj_h = create_object(rs.raw, rs.sh, {**data, CKA_TOKEN: True, CKA_PRIVATE: False})
 
         try:
             # Open R/O session WITHOUT login - non-private object should be visible

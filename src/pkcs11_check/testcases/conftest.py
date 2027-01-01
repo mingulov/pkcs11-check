@@ -314,8 +314,8 @@ HMAC_OP_RUNTIME_REJECT_RVS = (
 
 # CKO_DATA C_CreateObject rejection codes returned by modules that do not
 # implement free-form data-object storage (architectural absence — network/HSM
-# tokens accept only key/certificate objects). PKCS#11 asks no token to store
-# objects of every class. A test that needs one is skipped, see
+# tokens accept only key/certificate objects). Section 5.7.1 lets C_CreateObject
+# refuse a template that it cannot support. A test that needs one is skipped, see
 # skip_if_data_objects_unsupported and _own_objects.data_object_needed.
 CKO_DATA_NOT_SUPPORTED_RVS: tuple[int, ...] = (
     CKR_ARGUMENTS_BAD,

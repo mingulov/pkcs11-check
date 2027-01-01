@@ -376,9 +376,9 @@ class TestConcurrentDataObjects:
         skip_if_data_objects_unsupported(rs)
         label = new_object_label().encode()
 
-        attrs = {CKA_CLASS: CKO_DATA, CKA_LABEL: label, CKA_VALUE: b"shared-data"}
+        data: dict[Any, Any] = {CKA_CLASS: CKO_DATA, CKA_LABEL: label, CKA_VALUE: b"shared-data"}
         with data_object_needed():
-            obj = create_object(rs.raw, rs.sh, {**attrs, CKA_TOKEN: True})
+            obj = create_object(rs.raw, rs.sh, {**data, CKA_TOKEN: True})
 
         with _removed_on_failure(rs, obj):
             sh2 = _open_second_session(rs)

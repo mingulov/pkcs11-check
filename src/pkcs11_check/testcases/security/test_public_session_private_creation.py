@@ -718,11 +718,13 @@ class TestPublicSessionPrivateCreation:
 
         try:
             # Setup on the logged-in fixture session: public data object.
-            attrs = {CKA_CLASS: CKO_DATA, CKA_LABEL: label, CKA_VALUE: b"public-copy-source"}
+            data: dict[Any, Any] = {
+                CKA_CLASS: CKO_DATA,
+                CKA_LABEL: label,
+                CKA_VALUE: b"public-copy-source",
+            }
             with data_object_needed():
-                source = create_object(
-                    rs.raw, rs.sh, {**attrs, CKA_TOKEN: True, CKA_PRIVATE: False}
-                )
+                source = create_object(rs.raw, rs.sh, {**data, CKA_TOKEN: True, CKA_PRIVATE: False})
             with _search_judged(rs, source, {CKA_LABEL: label, CKA_CLASS: CKO_DATA}):
                 # Establish a genuinely public session.
                 public_sh, pin_bytes = _establish_public_session(rs, p11_config)
