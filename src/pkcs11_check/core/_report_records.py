@@ -98,9 +98,11 @@ from pkcs11_check.core.report_log import (
 )
 from pkcs11_check.core.report_log import (
     NOT_PARSED,
+    can_contain,
     logical_test_vote,
     marker_attempt_scope,
     outcome_is_higher,
+    parse_report_log_line,
     records_of_types,
 )
 from pkcs11_check.core.report_log import (
@@ -680,11 +682,20 @@ def _write_static_skip_report_record_cache(
     )
 
 
+def _record_of(record: Mapping[str, Any], raw: bytes) -> Mapping[str, Any]:
+    """The record of a line, also if it was not made before."""
+    return (parse_report_log_line(raw) or {}) if record is NOT_PARSED else record
+
+
 def _line_of(record: Mapping[str, Any], raw: bytes = b"") -> bytes:
-    """The line for a record: for a test report the one it was read from, which is the same."""
-    if record is NOT_PARSED:
+    """The line for a record: for a test report without a fault the one it was read from.
+
+    Only if that is a plain line for every reader: some also end a line at a carriage return, or
+    at a letter that is not ASCII.
+    """
+    if record is NOT_PARSED and raw.isascii() and b"\r" not in raw:
         return raw if raw.endswith(b"\n") else raw + b"\n"
-    return json.dumps(record).encode() + b"\n"
+    return json.dumps(_record_of(record, raw)).encode() + b"\n"
 
 
 def _write_unit_report_record_cache_from_jsonl_paths(
@@ -884,8 +895,8 @@ def _iter_unit_report_lines(
     unit: str,
     inline_records_by_unit: Mapping[str, Sequence[Mapping[str, Any]]],
 ) -> Iterator[tuple[bytes, Mapping[str, Any]]]:
-    """Like `_iter_unit_report_record_source`, with the line of each record. The test reports of a
-    shard are not parsed: their record is ``NOT_PARSED``.
+    """Like `_iter_unit_report_record_source`, with the line of each record. For the test reports of
+    a shard the record is ``NOT_PARSED``.
     """
     some = False
     if (shard := _report_record_cache_path(state_file, unit)).exists():
@@ -1371,12 +1382,14 @@ def _write_report_jsonl_from_record_sources(
                         if provenance_seen or provenance_record is not None:
                             continue
                         provenance_seen = True
-                    if collection_keys:
-                        whole = json.loads(raw) if record is NOT_PARSED else record
-                        if json.dumps(whole, sort_keys=True, separators=(",", ":")) in (
-                            collection_keys
-                        ):
-                            continue
+                    if (
+                        collection_keys
+                        and json.dumps(
+                            _record_of(record, raw), sort_keys=True, separators=(",", ":")
+                        )
+                        in collection_keys
+                    ):
+                        continue
                     if not source_started:
                         if record.get("$report_type") != _ISOLATED_UNIT_REPORT_TYPE:
                             out_fh.write(json.dumps(_isolated_unit_report(unit, 0)) + "\n")
@@ -1523,7 +1536,7 @@ _UNCLASSIFIED_REASON = "unclassified"
 
 
 def _has_classifications(line: bytes) -> bool:
-    return b'"pkcs11_classification"' in line
+    return can_contain(line, "pkcs11_classification")
 
 
 def extract_quality_report_evidence_from_jsonl(

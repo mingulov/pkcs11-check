@@ -61,7 +61,15 @@ def _with_entry(name: str, entry: dict[str, Any]) -> dict[str, Any]:
     return _ours(name, user_properties=[["pkcs11_call_counters", entry]], when="teardown")
 
 
-@pytest.mark.parametrize("record", [_ours(), _of_pytest(), _ours('t.py::t["$report_type"]\\')])
+@pytest.mark.parametrize(
+    "record",
+    [
+        _ours(),
+        _of_pytest(),
+        _ours('t.py::t["$report_type"]\\'),
+        {"inner": {"$report_type": "SessionStart"}, "$report_type": "TestReport"},
+    ],
+)
 def test_a_test_report_is_known_by_its_line(record: dict[str, Any]) -> None:
     assert is_test_report_line(_line(record))
     assert is_test_report_line(_line(record).rstrip(b"\n"))
@@ -74,7 +82,6 @@ def test_a_test_report_is_known_by_its_line(record: dict[str, Any]) -> None:
         _line({"nodeid": "", "$report_type": "CollectReport"}),
         # A record that only contains one.
         _line({"nodeid": "x", "inner": _ours()}),
-        _line({"inner": _ours(), "$report_type": "TestReport"}),
         # What a write leaves that broke off, with the next record behind it.
         _line(_ours())[:40] + _line(_ours()),
         _line(_of_pytest())[:20] + _line(_of_pytest()),

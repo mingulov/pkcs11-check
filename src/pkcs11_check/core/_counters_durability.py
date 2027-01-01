@@ -82,6 +82,7 @@ from pkcs11_check.core.counters_schema import (
 from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.report_log import (
     REPORT_TYPE_KEY,
+    can_contain,
     is_test_report_line,
     parse_report_log_line,
     without_test_reports,
@@ -866,8 +867,11 @@ def _entries_and_claims_of_tests(
     """What the tests in a log have: the entries of :func:`_committed_from_jsonl_lines`, and the
     claims of the entries in :func:`_claimed_receipts_from_jsonl_lines`, in one pass.
     """
-    name = TEST_ENTRY_PROPERTY.encode()
-    relevant = [line for line in lines if name in line or not is_test_report_line(line)]
+    relevant = [
+        line
+        for line in lines
+        if can_contain(line, TEST_ENTRY_PROPERTY) or not is_test_report_line(line)
+    ]
     entries: set[tuple[str, str]] = set()
     claims: dict[str, set[tuple[str, int]]] = {}
     for uuid, nodeid, entry in _iter_valid_test_entries(relevant):

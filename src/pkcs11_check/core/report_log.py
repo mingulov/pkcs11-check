@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -102,6 +103,20 @@ class SessionCompletionTracker:
         return self._exitstatuses[0] if self._exitstatuses else None
 
 
+@cache
+def _quick_readers() -> tuple[Callable[[bytes], Any], Callable[[bytes], dict[str, Any]]]:
+    """Two readers of a whole line: one makes its record, the other one only the type of it.
+
+    Both refuse every line that ``json.loads`` refuses, and some more. A process that only writes
+    records does not need them.
+    """
+    from pydantic_core import SchemaValidator, core_schema, from_json
+
+    kind = core_schema.typed_dict_field(core_schema.any_schema(), required=False)
+    only_type = core_schema.typed_dict_schema({REPORT_TYPE_KEY: kind}, extra_behavior="ignore")
+    return from_json, SchemaValidator(only_type).validate_json
+
+
 def parse_report_log_line(raw: bytes) -> dict[str, Any] | None:
     """Parse one raw JSONL line; None when blank/undecodable/unparseable/non-dict.
 
@@ -113,39 +128,39 @@ def parse_report_log_line(raw: bytes) -> dict[str, Any] | None:
     a record.
     """
     try:
-        line = raw.decode("utf-8").strip()
-    except UnicodeDecodeError:
-        return None
-    if not line:
-        return None
-    try:
-        obj = json.loads(line)
-    except (RecursionError, ValueError):
-        return None
+        obj = _quick_readers()[0](raw)
+    except ValueError:
+        # Most often nobody can read it. What ``json.loads`` can read is a record all the same.
+        try:
+            line = raw.decode("utf-8").strip()
+            obj = json.loads(line) if line else None
+        except (RecursionError, ValueError):
+            return None
     return obj if isinstance(obj, dict) else None
 
 
-#: How the line of a test report begins and ends, with the name of the test at the end as the
-#: plugin writes it, or at the start as pytest does. In a text inside of a record a quote has a
-#: backslash before it, and after an inner object there would be one more brace.
-_STARTS_WITH_PLACE = b'{"location": ['
-_STARTS_WITH_NAME = b'{"nodeid": "'
-_TEST_REPORT_ENDS = (b'"$report_type": "TestReport"}\n', b'"$report_type": "TestReport"}')
-
-#: Stands for a test report that the reader did not parse. Never change it.
+#: Stands for a test report whose record was not made. Never change it.
 NOT_PARSED: dict[str, Any] = {"$report_type": "TestReport"}
+
+#: How JSON can write the letters of a name in another way.
+_ESCAPED = b"\\u00"
 
 
 def is_test_report_line(raw: bytes) -> bool:
-    """Whether a line is a test report as pytest-reportlog writes it, found out without parsing.
+    """Whether a line is a test report without a fault, without making its record.
 
-    Nearly all lines of a large log are. False only says that nobody knows without parsing. Two
-    records in one line, as a write leaves them that broke off, are not one.
+    The parser still reads the line to its end: making the record is most of the work. Nearly all
+    lines of a large log are test reports. False only says: parse it.
     """
-    if not raw.endswith(_TEST_REPORT_ENDS):
+    try:
+        return _quick_readers()[1](raw).get(REPORT_TYPE_KEY) == TEST_REPORT_TYPE
+    except ValueError:
         return False
-    start = _STARTS_WITH_PLACE if raw.startswith(_STARTS_WITH_PLACE) else _STARTS_WITH_NAME
-    return raw.startswith(start) and raw.find(start, 1) < 0
+
+
+def can_contain(line: bytes, name: str) -> bool:
+    """Whether the record of a line can have this name as a key or a text."""
+    return name.encode() in line or _ESCAPED in line
 
 
 def without_test_reports(lines: Iterable[bytes]) -> list[bytes]:
@@ -156,7 +171,7 @@ def without_test_reports(lines: Iterable[bytes]) -> list[bytes]:
 def iter_report_log_lines(
     path: Path, *, on_invalid: Callable[[], None] | None = None
 ) -> Iterator[tuple[bytes, dict[str, Any]]]:
-    """Each record with its line, without parsing a test report: that has ``NOT_PARSED``.
+    """Each record with its line; for a test report without a fault the record is ``NOT_PARSED``.
 
     For a reader that hands the test reports on as they are.
     """
@@ -193,9 +208,9 @@ def iter_report_log_records(
     (e.g. the evidence CLI's exit-2 mapping) aborts the iteration with it.
     Both default to None, which keeps the historical behavior verbatim.
 
-    ``needs`` is asked about the line of each test report. If it says no, the record is
-    ``NOT_PARSED``: most readers need only few of the reports, and to parse all of them is most of
-    the work with a large log.
+    ``needs`` is asked about each line. If it says no and the line is a test report without a
+    fault, the record is ``NOT_PARSED``: most readers need only few of the reports, and to make
+    the records of all is most of the work with a large log.
     """
     # Opened in binary mode and decoded per line (rather than text mode) so a
     # concatenated raw report input with invalid UTF-8 on one line (e.g. a corrupted
@@ -218,7 +233,7 @@ def iter_report_log_records(
         for raw_bytes in fh:
             if on_bytes is not None:
                 on_bytes(raw_bytes)
-            if needs is not None and is_test_report_line(raw_bytes) and not needs(raw_bytes):
+            if needs is not None and not needs(raw_bytes) and is_test_report_line(raw_bytes):
                 yield NOT_PARSED
                 continue
             if not raw_bytes.strip():
@@ -234,10 +249,6 @@ def iter_report_log_records(
                     on_invalid()
                 continue
             yield record
-
-
-#: How JSON can write the letters of a name in another way.
-_ESCAPED = b"\\u00"
 
 
 def records_of_types(

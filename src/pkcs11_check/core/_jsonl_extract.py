@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -217,6 +216,7 @@ from pkcs11_check.core.report_log import (
 )
 from pkcs11_check.core.report_log import (
     NOT_PARSED,
+    can_contain,
     parse_report_log_line,
 )
 from pkcs11_check.core.report_log import (
@@ -385,7 +385,7 @@ def _no_test_report(_line: bytes) -> bool:
 
 
 def _has_a_claim(line: bytes) -> bool:
-    return b'"pkcs11_claimed_op"' in line
+    return can_contain(line, "pkcs11_claimed_op")
 
 
 def extract_coverage_from_jsonl(
@@ -1242,39 +1242,36 @@ def _loss_source(
 #: Pid, number of calls, counters, worker, receipts and isolation.
 _EntryOfTest = tuple[int, int, dict[str, Any], str | None, frozenset[tuple[str, int]], str]
 
-#: An entry without receipts as the plugin writes it: the pid and the round.
-_PLAIN_ENTRY = re.compile(
-    rb'\["pkcs11_call_counters", \{"pid": (\d+), "worker_uuid": "[0-9a-f]{32}", '
-    rb'"isolation": "[\w-]*", "run_id": "([^"\\]+)", "total_calls": \d+, "by_module": \{'
-)
-_PLACE_OF_ENTRY = "place of entry"
+
+class _PlaceOfEntry(dict[str, Any]):
+    """A test report that only says where its line is, and for which process and round it counts."""
+
+    def __init__(self, place: int, pid: int, run: str) -> None:
+        super().__init__(NOT_PARSED)
+        self.place, self.pid, self.run = place, pid, run
+
+
+def _has_counters(line: bytes) -> bool:
+    return can_contain(line, CALL_COUNTERS_PROPERTY)
 
 
 def _records_with_places_of_entries(jsonl_path: Path) -> Iterator[dict[str, Any]]:
-    """The records of a log. A test report with a plain entry only says where its line is."""
-    end = 0
-    place: tuple[int, int, str] | None = None
+    """The records of a log. Of a test report with counters and no receipts only the place stays."""
+    place = end = 0
 
     def count(line: bytes) -> None:
-        nonlocal end
-        end += len(line)
+        nonlocal place, end
+        place, end = end, end + len(line)
 
-    def needs(line: bytes) -> bool:
-        nonlocal place
-        place = None
-        if b'"pkcs11_call_counters"' not in line:
-            return False
-        entry = _PLAIN_ENTRY.search(line)
-        if entry is None or b'"receipts": ' in line:
-            return True
-        place = end - len(line), int(entry[1]), entry[2].decode()
-        return False
-
-    for record in _iter_report_log_records(jsonl_path, on_bytes=count, needs=needs):
-        if record is NOT_PARSED and place is not None:
-            yield {**record, _PLACE_OF_ENTRY: place}
-        else:
-            yield record
+    for record in _iter_report_log_records(jsonl_path, on_bytes=count, needs=_has_counters):
+        if record is not NOT_PARSED and record.get("$report_type") == "TestReport":
+            entry = _user_property(record, CALL_COUNTERS_PROPERTY)
+            if isinstance(entry, dict) and "receipts" not in entry:
+                pid, run = _as_nonneg_int(entry.get("pid")), _parse_round(entry)
+                if pid is not None and run is not None:
+                    yield _PlaceOfEntry(place, pid, run)
+                    continue
+        yield record
 
 
 def _entry_at(jsonl_path: Path, place: int) -> _EntryOfTest | None:
@@ -1801,11 +1798,10 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         if report_type != "TestReport":
             continue
         reported.add(current)
-        if _PLACE_OF_ENTRY in rec:
-            place, entry_pid, entry_run = rec[_PLACE_OF_ENTRY]
-            if (group_key := (entry_run, *current)) not in groups:
+        if isinstance(rec, _PlaceOfEntry):
+            if (group_key := (rec.run, *current)) not in groups:
                 only_entries.add(group_key)
-            _group(group_key).pending.append((entry_pid, place))
+            _group(group_key).pending.append((rec.pid, rec.place))
             continue
         # I1: the shared _user_property iterates the container blindly, so a
         # non-list container (e.g. user_properties: 1) would raise TypeError
