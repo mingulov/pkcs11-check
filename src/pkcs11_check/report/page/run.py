@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -189,6 +189,8 @@ def _disagreement(results: dict[str, Any], log: dict[str, Case]) -> str:
     ):
         numbers = {key: unit[key] for key in RESULT_OUTCOME_KEYS if type(unit.get(key)) is int}
         (summary if unit is results["summary"] else files).update(numbers)
+    if summary.total() and not results["units"]:
+        return "results.json has tests, but no test file"
     if files:  # An older version did not count the tests of each file.
         for key in RESULT_OUTCOME_KEYS:
             if summary[key] != files[key]:
@@ -235,6 +237,26 @@ def read_run(folder: Path) -> Run:
                 problems.append(why)
         _add_from_results(results, cases)
     return Run(folder, results, cases, profile, problems, ending)
+
+
+def with_skipped_files(run: Run, before: Run) -> Run:
+    """Name the tests of a file that was skipped before it started, as in an older run.
+
+    The run has only their number. Without names nobody sees that these passed before.
+    """
+    names: dict[str, list[str]] = {}
+    for name in before.cases:
+        names.setdefault(name.partition("::")[0], []).append(name)
+    cases = dict(run.cases)
+    for unit in map(as_dict, run.results["units"]):
+        known = names.get(normalize_target(str(unit.get("target"))), [])
+        number = as_dict(unit.get("counts")).get("skipped", 0)
+        if unit.get("file_skip") is True and len(known) <= number:
+            reason = next(iter(as_dict(unit.get("skip_reasons"))), "")
+            cases |= {
+                name: Case(name, "skipped", text=reason) for name in known if name not in cases
+            }
+    return replace(run, cases=cases)
 
 
 def text_of(case: Case) -> str:

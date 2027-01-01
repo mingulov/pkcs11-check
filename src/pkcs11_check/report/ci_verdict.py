@@ -31,6 +31,7 @@ _LEVELS: dict[str, tuple[Level, Level, Level]] = {
     "nothing-tested": ("review", "review", "review"),
     "old-failure": ("review", "fail", "show"),
     "measurement": ("note", "note", "note"),
+    "compared-partly": ("note", "note", "note"),
     "since-not-compared": ("note", "note", "note"),
 }
 _IN_HEADING = 3
@@ -59,6 +60,8 @@ class Evidence:
     errors: int = 0
     #: Helper processes that crashed or hung while a test watched them.
     helpers: int = 0
+    #: Measurements of the profile that crashed or got no answer.
+    profile_crashes: int = 0
     regressions: int = 0
     gone: tuple[str, ...] = ()
     new_failures: int = 0
@@ -66,6 +69,8 @@ class Evidence:
     old_failures: int = 0
     #: Tests of the baseline that the run does not have.
     vanished: int = 0
+    #: Why something can be worse that the comparison does not show.
+    limits: tuple[str, ...] = ()
     has_list: bool = False
     list_problem: str = ""
     changed: int = 0
@@ -107,6 +112,7 @@ def _found(given: Evidence, *, require_baseline: bool) -> Iterator[tuple[str, st
         (given.timeout, "test without an answer", "tests without an answer"),
         (given.errors, "error around a test", "errors around tests"),
         (given.helpers, "crash in a helper process", "crashes in helper processes"),
+        (given.profile_crashes, "crash in the profile", "crashes in the profile"),
     ):
         if number:
             yield "crash", count(number, one, many)
@@ -131,9 +137,13 @@ def _found(given: Evidence, *, require_baseline: bool) -> Iterator[tuple[str, st
         kind = "baseline-required" if require_baseline else "not-compared"
         yield kind, f"NOT COMPARED with {before}: {given.baseline.reason}"
     yield from _failures(given, before)
+    # A baseline that is required has to cover each test that it has.
     if given.vanished:
         what = count(given.vanished, "test")
-        yield "tests-gone", f"{what} of {before} {'is' if given.vanished == 1 else 'are'} gone"
+        kind = "baseline-required" if require_baseline else "tests-gone"
+        yield kind, f"{what} of {before} {'is' if given.vanished == 1 else 'are'} gone"
+    for text in given.limits:
+        yield ("baseline-required" if require_baseline else "compared-partly"), text
     if not given.ran:
         yield "nothing-tested", "nothing was tested, every test was skipped"
     if given.measurements:

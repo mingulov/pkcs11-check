@@ -9,13 +9,13 @@ from pkcs11_check.report.page.causes import Cause, causes
 from pkcs11_check.report.page.run import BAD, Case, Run
 
 #: What a test was before -> how the page says it. It ran then, so now it got worse.
-_RAN = {
-    "passed": "**new**, passed before",
-    "xpassed": "**new**, passed before",
-    "xfailed": "**new**, xfailed before",
-    "unknown": "**new**, the result before is not known",
+RAN = {
+    "passed": "passed before",
+    "xpassed": "passed before",
+    "xfailed": "xfailed before",
+    "unknown": "did not fail before",
 }
-_OTHERS = {"skipped": "**new**, skipped before", "": "**new**, not there before"}
+_OTHERS = {"skipped": "skipped before", "": "not there before"}
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,8 @@ class Problem:
     def mark(self) -> str:
         if not self.state:
             return ""
-        return {**_RAN, **_OTHERS}.get(self.before, "failed before too")
+        words = {**RAN, **_OTHERS}.get(self.before)
+        return f"**new**, {words}" if words else "failed before too"
 
     @property
     def place(self) -> tuple[bool, int, tuple[int, int, int]]:
@@ -70,4 +71,4 @@ def problems_of(
 def _state(was: str | None) -> str:
     if was is None:
         return ""
-    return "regression" if was in _RAN else "new" if was in _OTHERS else "old"
+    return "regression" if was in RAN else "new" if was in _OTHERS else "old"

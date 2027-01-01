@@ -53,12 +53,17 @@ def plain(text: object) -> str:
     return re.sub(r"([\\`*_\[\]<>|#~&@])", r"\\\1", _line(text))
 
 
-def said(text: object) -> str:
-    """The words of a finding, without folders and without long values."""
+def without_folders(text: object) -> str:
+    """The words of a finding as one line, without folders and without long values."""
     line = sanitize_line(str(text))[: 4 * _LONGEST]
     for folders, instead in _FOLDERS:
         line = folders.sub(instead, line)
-    return plain(line)
+    return line
+
+
+def said(text: object) -> str:
+    """The same words for a page."""
+    return plain(without_folders(text))
 
 
 def code(text: object) -> str:

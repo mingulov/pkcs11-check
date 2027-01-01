@@ -98,13 +98,18 @@ def run_folder(
     entries = [
         {"nodeid": f"{FILE}::{name}", "outcome": outcome, "longrepr": given}
         for name, (outcome, given) in tests.items()
-        if outcome in ("crashed", "timeout", "error")
+        if outcome not in ("passed", "skipped")
     ]
+    own: dict[str, Any] = {"target": FILE, "tests": entries}
+    if "summary" not in more:
+        own["counts"] = {key: total[key] for key in _KEYS if total[key]}
     results = {
         "tool": "pkcs11-check",
         "kind": "test-run",
-        "summary": {key: total[key] for key in _KEYS} | dict(more.pop("summary", {})),
-        "units": [{"target": FILE, "tests": entries}, *units],
+        "summary": {key: total[key] for key in _KEYS}
+        | {"total": total.total(), "incomplete": False}
+        | dict(more.pop("summary", {})),
+        "units": [own, *units],
         "provenance": {
             "framework": {"version": version},
             "platform": {"machine": "x86_64", "os": {"id": "fedora", "version_id": "44"}},

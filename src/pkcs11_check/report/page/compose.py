@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.quality_audit import classify_skip_reason
@@ -23,7 +23,7 @@ from pkcs11_check.report.page.mechanisms import (
     title_of,
 )
 from pkcs11_check.report.page.problems import Problem, problems_of
-from pkcs11_check.report.page.run import BAD, Run, as_dict, files_of
+from pkcs11_check.report.page.run import BAD, Run, as_dict, files_of, with_skipped_files
 from pkcs11_check.report.page.text import (
     Section,
     code,
@@ -71,8 +71,17 @@ def numbers(run: Run) -> str:
     return joined(*parts)
 
 
-def not_complete(run: Run) -> list[str]:
-    """Why a number on the page can be too small."""
+def profile_gaps(run: Run) -> list[str]:
+    """Why the profile does not have each measurement that was planned."""
+    if run.ending is None:
+        return []
+    missing = count(run.ending.missing, "measurement")
+    gap = f"{missing} of the profile without a result" if run.ending.missing else ""
+    return [text for text in (gap, run.ending.problem) if text]
+
+
+def tests_gaps(run: Run) -> list[str]:
+    """Why a number of the tests can be too small."""
     found = list(missing_results(run.results))
     for lost in run.lost_workers:
         files = files_of(lost)
@@ -80,15 +89,16 @@ def not_complete(run: Run) -> list[str]:
         named = ", ".join(files[:_TESTS]) + (", …" if len(files) > _TESTS else "")
         text = f"worker {lost.get('id')}: {lost.get('reason') or 'its token is gone'}"
         found.append(f"{text}, {what} not confirmed ({named})" if files else text)
-    if run.ending and run.ending.missing:
-        found.append(f"{count(run.ending.missing, 'measurement')} of the profile without a result")
     # After a time limit alone each test has a result, and the page shows the one that hung.
     limit = only_a_time_limit_is_open(run.results)
     if run.results["summary"].get("incomplete") and not found and not limit:
         found.append("the run stopped before its end")
-    if run.ending and run.ending.problem:
-        found.append(run.ending.problem)
     return found + run.problems
+
+
+def not_complete(run: Run) -> list[str]:
+    """Why a number on the page can be too small."""
+    return tests_gaps(run) + profile_gaps(run)
 
 
 def _call(cause: Cause) -> str:
@@ -124,7 +134,7 @@ def cause_line(cause: Cause, *, mark: str = "", repeat: bool = False) -> str:
     return "<br>".join(parts)
 
 
-def _only_measured(module: Module, found: list[Problem]) -> list[str]:
+def _only_measured(module: Module, found: Sequence[Problem]) -> list[str]:
     """Wrong results of the profile for mechanisms that no failed test names."""
     known = {name for one in found for name in one.cause.mechanisms}
     return [
@@ -135,7 +145,7 @@ def _only_measured(module: Module, found: list[Problem]) -> list[str]:
     ]
 
 
-def _problem_section(found: list[Problem], measured: list[str]) -> Section:
+def _problem_section(found: Sequence[Problem], measured: list[str], *, rest: bool) -> Section:
     tests = sum(len(one.cause.tests) for one in found)
     title = f": {count(len(found), 'cause')} for {count(tests, 'test')}" if found else ""
     out = [cause_line(one.cause, mark=one.mark, repeat=True) for one in found[:_OPEN]]
@@ -149,7 +159,7 @@ def _problem_section(found: list[Problem], measured: list[str]) -> Section:
         lines.append(f"- … and {count(len(found) - _MOST, 'more cause')}")
     out += folded(count(len(found) - _OPEN, "more cause"), lines)
     out += folded("The tests of each cause", _tests_of([one.cause for one in found]))
-    return Section(f"Problems{title}", out)
+    return Section(f"{'Other problems' if rest else 'Problems'}{title}", out)
 
 
 def _tests_of(found: list[Cause]) -> list[str]:
@@ -338,6 +348,7 @@ def _memory_line(run: Run) -> str:
 
 def short_page(run: Run, before: Run | None = None, *, name: str = "", since: str = "") -> str:
     """About ten lines without anything to open, for a README or the notes of a release."""
+    run = with_skipped_files(run, before) if before else run
     module = module_of(run)
     facts = dict(rows(module))
     found = causes(run.cases.values(), BAD)
@@ -384,16 +395,19 @@ def _mechanism_section(run: Run, module: Module, old: Module | None) -> Section:
 
 
 def sections(
-    run: Run, found: list[Problem], before: Run | None = None, since: str = ""
+    run: Run, found: Sequence[Problem], before: Run | None = None, since: str = "", shown: int = 0
 ) -> list[Section]:
-    """Everything below the numbers. ``since`` is the name of the older run ``before``."""
+    """Everything below the numbers. ``since`` is the name of the older run ``before``.
+
+    The reader has already seen the first ``shown`` problems.
+    """
     module = module_of(run)
     old = module_of(before) if before else None
     choices = as_dict((run.profile or {}).get("choices"))
     memory = _memory_line(run) if run.cases else ""
     return [
         *([since_section(run, before, since)] if before else []),
-        _problem_section(found, _only_measured(module, found)),
+        _problem_section(found[shown:], _only_measured(module, found), rest=shown > 0),
         _module_section(module, old, since),
         _mechanism_section(run, module, old),
         _xfailed(run),
@@ -409,6 +423,7 @@ def sections(
 
 def page(run: Run, before: Run | None = None, *, name: str = "", since: str = "") -> str:
     """The whole page as Markdown."""
+    run = with_skipped_files(run, before) if before else run
     file_name = str(module_of(run).file.get("basename") or "MODULE")
     earlier = {one.name: one.outcome for one in before.cases.values()} if before else None
     out = [f"## {plain(name or file_name)}", "", numbers(run)]

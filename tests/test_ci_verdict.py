@@ -101,6 +101,18 @@ ROWS: list[tuple[str, dict[str, Any], tuple[str, str, str], str]] = [
         "CI PASS · REVIEW · 4 tests of main@31ab40c are gone",
     ),
     (
+        "the comparison has gaps",
+        {"baseline": COMPARED, "limits": ("main@31ab40c: it stopped before its end",)},
+        ("pass", "pass", "pass"),
+        "CI PASS · no regression against main@31ab40c",
+    ),
+    (
+        "a crash in the profile",
+        {"profile_crashes": 1},
+        ("fail",) * 3,
+        "CI FAIL · 1 crash in the profile",
+    ),
+    (
         "the profile was asked for and cut off",
         {"missing": ("profile: 12 measurements without a result",)},
         ("fail", "fail", "fail"),
@@ -208,6 +220,17 @@ def test_the_worst_comes_first_and_the_rest_is_listed() -> None:
         "old-failure",
     ]
     assert [point.level for point in verdict.points] == ["fail"] * 4 + ["review"] * 3
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("gap", [{"vanished": 1}, {"limits": ("no report.jsonl",)}])
+def test_a_required_baseline_has_to_cover_everything(
+    policy: FindingsPolicy, gap: dict[str, Any]
+) -> None:
+    given = replace(CLEAN, baseline=COMPARED, **gap)
+    assert decide(given, policy).result == "pass"
+    verdict = decide(given, policy, require_baseline=True)
+    assert [(one.kind, one.level) for one in verdict.points] == [("baseline-required", "fail")]
 
 
 def test_a_setup_error_says_nothing_else() -> None:

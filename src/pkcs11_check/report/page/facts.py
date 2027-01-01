@@ -211,7 +211,7 @@ def selection_text(run: Run) -> str:
     """The same in words, with the options of the command."""
     chosen = selection_of(run)
     parts = [
-        f"{option} {code(chosen[key])}"
+        f'{option} "{chosen[key]}"'
         for key, option in (("marker", "-m"), ("keyword", "-k"))
         if key in chosen
     ]

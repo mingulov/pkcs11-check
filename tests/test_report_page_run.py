@@ -96,7 +96,7 @@ def test_a_profile_that_was_cut_off_counts_what_is_missing(tmp_path: Path) -> No
     _cut(profile, 8)
     run = read_run(profile.parent)
     assert run.ending == Ending(missing=1)
-    assert not_complete(run)[0] == "1 measurement of the profile without a result"
+    assert not_complete(run)[-1] == "1 measurement of the profile without a result"
 
 
 def test_a_profile_with_a_damaged_log_is_a_problem(tmp_path: Path) -> None:
@@ -116,7 +116,7 @@ def test_a_profile_without_a_plan_that_fits_may_have_gaps(
     (profile / "profile-selection.json").unlink()
     if plan is not None:
         (profile / "profile-selection.json").write_bytes(plan)
-    gap = not_complete(read_run(profile.parent))[0]
+    gap = not_complete(read_run(profile.parent))[-1]
     assert gap.startswith("the profile may have gaps, its plan cannot be used (")
 
 
