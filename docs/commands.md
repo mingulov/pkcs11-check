@@ -555,8 +555,10 @@ manifest as a whole. Neither the text nor JSON status verifies bytes.
 
 For a **dedicated** public-data directory, see [read-only snapshot
 verification](ci-sharding.md#data-only-lookup-and-verification).
-`fetch-data --snapshot-key` computes a portable lookup key from bundled
-pins. `fetch-data --verify-snapshot --data-dir DIR` rechecks extracted
+`fetch-data --snapshot-key` prints a portable lookup key from bundled
+pins, alone on one line. If it cannot, it exits with 2 and the output is
+empty. Both commands take the names of several sources, such as
+`"cctv wycheproof"`. `fetch-data --verify-snapshot --data-dir DIR` rechecks extracted
 bytes without a download. For a restore add `--expect-receipt HEX`
 from a trusted parent. An older unstamped directory can still be current
 for fetch yet not qualify for transfer. On a miss prepare into a new empty

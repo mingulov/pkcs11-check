@@ -560,13 +560,17 @@ prepare a new plan rather than mixing attempts.
 ### Data-only lookup and verification
 
 ```sh
-# Both commands are read-only and emit JSON.
+# Both commands are read-only. The first prints the key alone on one line, the second JSON.
 pkcs11-check fetch-data --snapshot-key
 pkcs11-check fetch-data --verify-snapshot --data-dir "$RESTORED" \
   --expect-receipt "$TRUSTED_EXACT_SHA256"
 ```
 
-1. **Look up** the dedicated full-data snapshot by `cache_key` from
+Both take a choice of sources too, such as `fetch-data --snapshot-key
+"cctv wycheproof"`. The key is another one then, and a folder with more or
+fewer sources is a miss.
+
+1. **Look up** the dedicated snapshot by this key, which is made from
    the bundled public pins. It binds extraction schema, source names,
    repositories, commits and dates, archive digests and include-selection
    digests. It is not proof of contents. No prior timing or private provider

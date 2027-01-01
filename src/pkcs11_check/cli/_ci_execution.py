@@ -123,7 +123,9 @@ class RunOptions:
     @property
     def sources(self) -> list[str]:
         """The names of --fetch-data, separated by spaces or commas."""
-        return list(dict.fromkeys((self.fetch_data or "").replace(",", " ").split()))
+        from pkcs11_check.cli.fetch_cmd import split_sources
+
+        return split_sources(self.fetch_data or "")
 
 
 def open_log(output: Path) -> BinaryIO:
