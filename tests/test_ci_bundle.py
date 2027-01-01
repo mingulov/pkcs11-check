@@ -596,7 +596,7 @@ def test_the_heading_says_what_was_tested_and_how(tmp_path: Path) -> None:
         baseline=Reference(SAVED / "with-ecdsa", "main@1234567"),
         since=Reference(SAVED / "with-ecdsa", "v2.7.0"),
     )
-    head = made.summary.partition("10 passed")[0]
+    head = made.summary.partition("\n10 passed")[0]
     for text in (
         "**linux-openssl** · `31ab40c` (merge) · compared with main\\@1234567",
         "compared with v2.7.0 · Debug",
