@@ -137,6 +137,19 @@ def test_numbers_in_a_reason_are_no_difference(tmp_path: Path) -> None:
     assert found["headline"].startswith("CI PASS · REVIEW · 2 of 2 builds complete · 4 failures in")
 
 
+def test_a_few_bytes_in_a_reason_are_no_difference(tmp_path: Path) -> None:
+    """A check value of a new key is another one in each build, and the fault is the same."""
+    said = "CKA_CHECK_VALUE of the key: it begins with {}, not with {}"
+    values = [("9da327", "744bd9"), ("0a11ff", "abcdef")]
+    builds = [
+        _build(tmp_path / name, name, one=("failed", finding("fail", said.format(*pair))))
+        for name, pair in zip("ab", values, strict=True)
+    ]
+    found, page = _compared(tmp_path, builds)
+    assert found["comparison"]["tests"]["different"] == 0
+    assert "### Problems" in page and page.count("CKA\\_CHECK\\_VALUE") == 1
+
+
 @pytest.mark.parametrize("number", [3, 9])
 def test_the_order_of_the_reports_changes_nothing(tmp_path: Path, number: int) -> None:
     folders = _real(tmp_path, "softhsm2", "nss", "nss-main", "kryoptic")[:number]

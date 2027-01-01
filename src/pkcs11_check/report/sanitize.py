@@ -29,7 +29,8 @@ _VECTOR_SUFFIX_RE = re.compile(r";\s*vector:\s*(.+)$", re.DOTALL)
 # What a text consists of, for :func:`text_pattern`. The first three are always values.
 _PART_RE = re.compile(
     r"""
-    (?P<value> \bb'(?:\\.|[^'\\])*' | \bb"(?:\\.|[^"\\])*" | \b[0-9a-fA-F]{16,}\b )
+    (?P<value> \bb'(?:\\.|[^'\\])*' | \bb"(?:\\.|[^"\\])*" | \b[0-9a-fA-F]{16,}\b
+        | \b(?:[0-9a-f]{2}){3,}\b )
     | (?P<code> 0x[0-9a-fA-F]{8}\b )
     | (?P<name> [A-Za-z_]\w*(?:[-/.]\w+)* )
     | (?P<number> 0x[0-9a-fA-F]+ | \d+(?:\.\d+)* )
@@ -46,9 +47,9 @@ def text_pattern(text: str) -> str:
     """Return ``text`` without its values: texts with the same pattern say the same.
 
     A number that stands alone is a value (a size, a handle, a place in a list), and so are
-    bytes, a long hex string and the number of a test case (``tc12``). A number in a name is
-    not: ``AES-128`` and ``SHA3_256`` stay. A hex number of eight digits stays too, because a
-    return code without a name is written like that.
+    bytes, three or more bytes in hex and the number of a test case (``tc12``). A number in a
+    name is not: ``AES-128`` and ``SHA3_256`` stay. ``0x`` with eight digits stays too, because
+    a return code without a name is written like that.
     """
 
     def part(match: re.Match[str]) -> str:
