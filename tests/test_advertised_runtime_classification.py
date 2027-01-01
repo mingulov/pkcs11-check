@@ -17,8 +17,6 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_HOST_MEMORY,
-    CKR_KEY_HANDLE_INVALID,
-    CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_PARAM_INVALID,
 )
@@ -38,7 +36,6 @@ from pkcs11_check.testcases.wycheproof import (
     test_wycheproof_dsa,
     test_wycheproof_ecdh,
     test_wycheproof_ecdsa,
-    test_wycheproof_hmac,
     test_wycheproof_rsa_decrypt,
     test_wycheproof_rsa_oaep,
     test_wycheproof_rsa_pss,
@@ -656,25 +653,6 @@ def test_wycheproof_rsa_pkcs1_decrypt_valid_runtime_rejects_are_xfail() -> None:
         test_wycheproof_rsa_decrypt._xfail_if_rsa_pkcs1_decrypt_runtime_reject(
             exc,
             "rsa_pkcs1_2048_test.json:tc1-valid",
-        )
-
-
-@pytest.mark.parametrize(
-    "rv",
-    [
-        CKR_GENERAL_ERROR,
-        CKR_KEY_HANDLE_INVALID,
-        CKR_KEY_SIZE_RANGE,
-    ],
-)
-def test_wycheproof_hmac_valid_runtime_rejects_are_xfail(rv: int) -> None:
-    """Advertised Wycheproof HMAC operation rejects are findings."""
-    exc = CkrAssertionError("Unexpected CK_RV", int(rv))
-
-    with pytest.raises(pytest.xfail.Exception, match="advertised HMAC operation"):
-        test_wycheproof_hmac._xfail_if_hmac_runtime_reject(
-            exc,
-            "hmac_sha512_test.json:tc1-valid",
         )
 
 

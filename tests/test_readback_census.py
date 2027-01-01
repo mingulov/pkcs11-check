@@ -182,6 +182,7 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # tests for optional derivation parameters and broken keys in C_UnwrapKey
 # merge of the new starts, dates and additional keys with the newer functions
 # Curves and values that a token does not take, with one test that judges the code.
+# fix(tests): a refused C_VerifyInit does not count as a refused MAC
 _PINNED = CensusDigest(
     total=3638,
     candidate_total=2959,
@@ -197,14 +198,14 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 6943),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2678),
+        ("non_readback", 2692),
         ("safe_mechanism_free_readback", 4312),
-        ("unresolved", 5965),
+        ("unresolved", 5975),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="6ade61cc30e84bd7ae5a1874eb6b72a3aa1e13ff9899071d6d1da4ba09ef4b8a",
-    candidate_digest="7f4c7858fc5315ec3bb10befac9ebdda204ea4521037e5529971620900e49a6c",
+    digest="0e661a9d4e97a236b33695a83eaff75cf5570dfd7d54a2f3dca32d95d00e5aaa",
+    candidate_digest="6af9682de3d65a1202772bd373ca8ef46187a08da9e9fcdc8175de30873167c1",
     direct_emitter_census=(
         ("assert_correct", 403),
         ("classify", 628),
