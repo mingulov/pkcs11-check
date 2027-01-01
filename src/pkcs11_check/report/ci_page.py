@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator, Sequence
 
 from pkcs11_check.report.ci_compare import NO_NAME
@@ -17,6 +18,7 @@ from pkcs11_check.report.page.text import Section, code, count, joined, plain, t
 _FULL_LIMIT = (1 << 20) - 4096
 _FOLDED_LIMIT = 48 << 10
 _FIRST = 3
+_WORD = re.compile(r"`([^`]+)`|[^\s`]+")
 #: How many names of tests are in a list.
 _NAMES = 100
 _LEVELS: dict[Level, str] = {
@@ -98,11 +100,14 @@ def _heading(seen: Seen) -> list[str]:
         *(f"compared with {plain(one.name)}" for one in older if not one.reason),
         plain(facts.get("build") or ""),
     ]
-    out = [f"# {plain(seen.verdict.headline)}", "", joined(*build)]
     if seen.run is None:
-        module = facts.get("module")
-        return [*out[:-1], joined(out[-1], code(module) if module else ""), ""]
-    return [*out, "", *_scope(seen, seen.run), "", numbers(seen.run), ""]
+        build.append(code(facts.get("module") or ""))
+    out = [f"# {plain(seen.verdict.headline)}", ""]
+    if about := joined(*build):
+        out += [about, ""]
+    if seen.run is None:
+        return out
+    return [*out, *_scope(seen, seen.run), "", numbers(seen.run), ""]
 
 
 def _scope(seen: Seen, run: Run) -> Iterator[str]:
@@ -135,13 +140,18 @@ def _reasons(seen: Seen) -> list[str]:
     return [f"- {_LEVELS[one.level]}: {plain(one.text)}" for one in seen.verdict.points]
 
 
+def _advice(hint: str) -> str:
+    """The words of a hint. What stands between two backticks is a command."""
+    return _WORD.sub(lambda one: code(one[1]) if one[1] else plain(one[0]), hint)
+
+
 def _next_step(seen: Seen) -> list[str]:
     kinds = [one.kind for one in seen.verdict.points]
     first = next((kind for kind in kinds if kind in _NEXT or kind in _FAILED), "")
     step = _NEXT.get(first, _REPEAT if first else "")
     hint = next((one.hint for one in seen.phases if one.status != "passed" and one.hint), "")
     if hint and (seen.run is None or first == "incomplete"):
-        step = plain(hint)
+        step = _advice(hint)
     return ["", f"**What to do:** {step}"] if step else []
 
 

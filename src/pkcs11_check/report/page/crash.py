@@ -27,7 +27,7 @@ _OURS = re.compile(r"ctypes|libffi|_cffi|python", re.IGNORECASE)
 _SYSTEM = re.compile(r"libc[.-]|libpthread|ld-musl|libsystem_|ntdll|kernelbase", re.IGNORECASE)
 # What the interpreter says about itself.
 _STACK = re.compile(
-    r'\s*(?:Binary file "|File ".*", line \d+|<truncated rest|Extension modules:|Current thread'
+    r'\s*(?:Binary file "|File "|<truncated rest|Extension modules:|Current thread'
     r"|Thread 0x|#\d+ 0x|=+$|=+ .* =+$|note: run with "
     # What pytest says before a test.
     r"|collected \d|platform |rootdir: |plugins: |configfile: |\S*testcases/)"

@@ -80,6 +80,18 @@ def test_a_test_without_an_answer_fails_and_nothing_is_missing(tmp_path: Path) -
     assert made.decision.headline == "CI FAIL · 1 test without an answer"
     assert made.ci["incomplete"] is False and made.ci["usable_as_baseline"] is True
     assert "no answer in time in `C_GetSessionInfo`" in made.summary
+    assert "threading.py" not in made.summary, "the end of a stack that was cut off is no word"
+
+
+def test_a_hint_shows_its_command_and_a_run_without_a_name_has_no_gap(tmp_path: Path) -> None:
+    hint = "Check --match. `pkcs11-check list-tests` shows them, and P11TEST_PIN is set."
+    output = tmp_path / "out"
+    output.mkdir()
+    phases = (Phase("options", "passed"), Phase("test", "failed", 1, "no test", hint))
+    made = _made(output, phases=phases)
+    step = r"Check --match. `pkcs11-check list-tests` shows them, and P11TEST\_PIN is set."
+    assert f"**What to do:** {step}" in made.summary
+    assert "\n\n\n\n" not in _made(saved_run(tmp_path / "run", "with-ecdsa")).summary
 
 
 def test_a_run_that_was_stopped_is_incomplete(tmp_path: Path) -> None:
