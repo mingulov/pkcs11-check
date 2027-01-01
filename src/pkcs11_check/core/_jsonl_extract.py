@@ -1455,9 +1455,9 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         return pids.setdefault(key, _CountersPid())
 
     def _fold(run: str, block: dict[str, Any]) -> None:
-        merge_module_first(merged, block)
+        merge_module_first(merged, block, is_sum=True)
         round_merged = merged_by_round.setdefault(run, {"total_calls": 0, "by_module": {}})
-        merge_module_first(round_merged, block)
+        merge_module_first(round_merged, block, is_sum=True)
 
     def _union_receipts(run: str, keys: frozenset[tuple[str, int]]) -> None:
         receipts_all.update(keys)
