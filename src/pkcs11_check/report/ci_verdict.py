@@ -43,6 +43,7 @@ _LEVELS: dict[str, tuple[Level, Level, Level]] = {
     "different": ("review", "review", "show"),
     "build-deviations": ("review", "review", "show"),
     "measurement": ("note", "note", "note"),
+    "not-run": ("note", "note", "note"),
     "unknown": ("note", "note", "note"),
     "own-result": ("note", "note", "note"),
     "since-not-compared": ("note", "note", "note"),
@@ -137,7 +138,9 @@ class BuildsEvidence:
     #: The deviations of all builds, and how many builds have one.
     deviations: int = 0
     deviating: int = 0
+    #: The tests with different results where they ran, and those that not each build ran.
     different: int = 0
+    not_run: int = 0
     measurements: int = 0
     #: Why their tests were not compared, and whether somebody has named the builds.
     not_compared: str = ""
@@ -332,6 +335,8 @@ def _found_in_builds(given: BuildsEvidence) -> Iterator[tuple[str, str]]:
         yield "build-deviations", f"{count(given.deviations, 'deviation')} in {where}"
     if given.different:
         yield "different", count(given.different, "different result")
+    if given.not_run:
+        yield "not-run", f"{count(given.not_run, 'test')} that not each build ran"
     if given.measurements:
         yield "different", count(given.measurements, "different measurement")
     for text in given.conditions:

@@ -78,6 +78,11 @@ class Row:
         return all(one.word not in _NOT_RUN for one in self.answers.values())
 
     @property
+    def disagrees(self) -> bool:
+        """Whether the builds that did it have different answers."""
+        return len({one.key for one in self.answers.values() if one.word not in _NOT_RUN}) > 1
+
+    @property
     def place(self) -> tuple[bool, bool, int, int, str, tuple[str, ...]]:
         """A crash, then what each build ran; the worst answer first, then the most tests."""
         worst = min(_place(one.word) for one in self.answers.values())
@@ -129,9 +134,14 @@ class Comparison:
 
     @property
     def not_run(self) -> int:
-        """The different tests that some build does not support or skipped."""
+        """The tests that some build does not support or skipped, and the others agree about."""
         rows_of_tests = (one for one in self.differences if one.source == "tests")
-        return sum(len(one.tests) for one in rows_of_tests if not one.ran)
+        return sum(len(one.tests) for one in rows_of_tests if not one.disagrees)
+
+    @property
+    def contrary(self) -> int:
+        """The tests with different results in the builds that ran them."""
+        return self.different - self.not_run
 
     @property
     def measurements(self) -> int:

@@ -79,7 +79,7 @@ def test_three_real_modules_side_by_side(tmp_path: Path) -> None:
     found, page = _compared(tmp_path, _real(tmp_path, "softhsm2", "nss", "kryoptic"))
     assert found["headline"] == (
         "CI PASS · REVIEW · 3 of 3 builds complete · 3 failures in 2 builds · "
-        "7 different results · 1 different measurement · 5 deviations in 2 builds"
+        "5 different results · 1 different measurement · 5 deviations in 2 builds"
     )
     comparison = found["comparison"]
     assert comparison["tests"] == {"common": 9, "identical": 2, "different": 7}
@@ -93,7 +93,7 @@ def test_three_real_modules_side_by_side(tmp_path: Path) -> None:
     ]
     assert comparison["mechanisms"]["exercised"] == ["CKM_AES_CBC", "CKM_ECDSA"]
     assert "5 mechanisms advertised by all · 2 exercised successfully by all" in page
-    assert "9 common tests · 2 with the same result · 7 different" in page
+    assert "9 common tests · 2 with the same result · 5 with different results" in page
 
 
 def test_a_difference_names_the_mechanism_the_function_and_each_answer(tmp_path: Path) -> None:
@@ -238,8 +238,33 @@ def test_rows_with_one_pattern_are_one_row_with_the_number_of_tests(tmp_path: Pa
     assert [one["answer"] for one in answer["others"]] == ["CKR_ARGUMENTS_BAD"]
     # What both builds ran says more than what one of them does not have.
     assert [len(one["tests"]) for one in found["comparison"]["differences"]] == [1, 3, 3]
-    assert "7 different, 6 of them not run by each build" in page
+    assert "1 with different results · 6 that not each build ran" in page
+    assert " · 1 different result · " in found["headline"]
+    assert "6 tests that not each build ran" in _texts(found)
     assert found["comparison"]["not_run_by_each"] == 6
+
+
+def test_a_test_that_differs_where_it_ran_counts_also_if_one_build_skipped_it(
+    tmp_path: Path,
+) -> None:
+    gone = ("skipped", "CKM_ECDSA not supported")
+    a = _build(tmp_path / "a", "a", one=gone, two=gone, same=OK)
+    b = _build(tmp_path / "b", "b", one=OK, two=OK, same=OK)
+    c = _build(tmp_path / "c", "c", one=WRONG, two=OK, same=OK)
+    found, page = _compared(tmp_path, [a, b, c])
+    assert "3 common tests · 1 with the same result · 1 with different results · 1 that" in page
+    assert " · 1 different result" in found["headline"]
+    assert found["comparison"]["tests"] == {"common": 3, "identical": 1, "different": 2}
+    assert found["comparison"]["not_run_by_each"] == 1
+
+
+def test_tests_that_not_each_build_ran_are_no_different_results(tmp_path: Path) -> None:
+    a = _build(tmp_path / "a", "a", one=("skipped", "CKM_ECDSA not supported"), two=OK)
+    b = _build(tmp_path / "b", "b", one=OK, two=OK)
+    found, page = _compared(tmp_path, [a, b])
+    assert "different" not in found["headline"]
+    assert "1 test that not each build ran" in _texts(found)
+    assert "1 that not each build ran" in page
 
 
 def test_a_build_with_the_same_answer_as_another_one_is_in_the_pattern(tmp_path: Path) -> None:

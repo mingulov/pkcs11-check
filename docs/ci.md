@@ -233,7 +233,8 @@ compared fail too.
 
 In `ci.json`, `builds` has the result of each build, and `comparison` has `tests`,
 `not_run_by_each`, `mechanisms`, `profiles`, `differences`, `only_some`, `offered_by` and `facts`.
-`not_run_by_each` is how many of the different tests some build does not support or skipped. What nobody knows is `null`. The
+`not_run_by_each` is how many of the different tests are only different because some build does not
+support or skipped them. The heading counts the others. What nobody knows is `null`. The
 numbers in `outputs.txt` are the sums of all builds.
 
 ## Changes from pkcs11-check-action v1
