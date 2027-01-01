@@ -179,32 +179,33 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The texts for people say deviation.
 # The newer functions of v3.2 in the tables of misused keys, with their handles and buffers.
 # tests for the counter of a HOTP key
+# tests for optional derivation parameters and broken keys in C_UnwrapKey
 _PINNED = CensusDigest(
-    total=3595,
-    candidate_total=2922,
-    file_total=453,
+    total=3600,
+    candidate_total=2927,
+    file_total=454,
     statuses=(
         ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 673),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1651),
+        ("unresolved", 1656),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6943),
+        ("explicit_mechanism_grouping", 6944),
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2660),
         ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5848),
+        ("unresolved", 5859),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="59d6fad4c045c7f8cb053b892df0f658d5bad9c5dff4665a5944644f274aebe9",
-    candidate_digest="850d6664b22895d97c6ee00bd4d128f93a0c5908247a23eb2736c0ecdac631ef",
+    digest="25672f181be8c705022b412438eef55c3f6ec693ef4fb028c206969da6d5c531",
+    candidate_digest="c984c497bf373b9671a90b0692eace7aaed0e585cd488c879b0e7c91e9dd8b7b",
     direct_emitter_census=(
         ("assert_correct", 402),
-        ("classify", 623),
+        ("classify", 628),
         ("fail_as", 812),
         ("record_as", 583),
         ("xfail_as", 551),

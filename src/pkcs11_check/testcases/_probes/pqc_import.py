@@ -1,4 +1,4 @@
-"""Probe: ``C_CreateObject`` of a post-quantum key with bad key material.
+"""Probe: a post-quantum key with bad key material, in C_CreateObject or C_UnwrapKey.
 
 The child only measures. It prints one ``FACT:{json}`` line per step, so that what was
 seen before a crash still reaches the parent.
@@ -11,9 +11,15 @@ seen before a crash still reaches the parent.
 * ``seed_bytes``: the length of the ``CKA_SEED`` read back.
 * ``seed`` / ``value``: which key the read-back ``CKA_SEED`` and ``CKA_VALUE`` belong to
   (``A``, ``B``, ``other``, ``empty``, or null when it cannot be read).
-* ``use`` / ``use_rv``: which key the accepted object behaves as, or the CKR that refused it.
+* ``use`` / ``use_rv``: which key the accepted object behaves as, or the CKR that refused it,
+  with ``use_function``.
 
-Both also print ``wrong_output``: ``[function, length]`` of a signature or ciphertext whose
+``"unwrap"`` does the same with C_UnwrapKey. ``kek`` is the AES key, ``ways`` are pairs of a
+right and a bad key, each with its wrapped form, and the first pair counts whose right key the
+token takes: ``way``. ``kek_rv`` is the refusal of the AES key. ``value`` can be ``given``, for a
+bad value that reads back as it was.
+
+All also print ``wrong_output``: ``[function, length]`` of a signature or ciphertext whose
 length is not the one of the parameter set. What the module says to it later is no answer
 about the key. ``too_small`` is the function that answered CKR_BUFFER_TOO_SMALL. No buffer here is
 shorter than the length that the module reported for it.
@@ -32,11 +38,14 @@ of another length than the parameter set of the template):
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
+import io
 import json
 from collections.abc import Callable
 from typing import Any
 
+from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import (
     create_object,
     decapsulate_key,
@@ -44,6 +53,7 @@ from pkcs11_check.raw.recipes import (
     encapsulate_key,
     import_pqc_public_key,
     sign_single,
+    unwrap_key,
     verify_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -61,6 +71,7 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
+    CKA_UNWRAP,
     CKA_VALUE,
     CKA_VALUE_LEN,
     CKA_VERIFY,
@@ -183,10 +194,22 @@ def _import_private(ctx: ProbeContext, extra: dict[str, Any], parts: dict[str, A
         CKA_PARAMETER_SET: extra["parameter_set"],
         _USAGE[family]: True,
     }
+    assert ctx.sh is not None
+    if "wrapped" in parts:
+        del template[CKA_PARAMETER_SET]  # The wrapped key has it.
+        mechanism, iv = extra["mechanism"], bytes.fromhex(extra["iv"])
+        return unwrap_key(
+            ctx.raw,
+            ctx.sh,
+            extra["kek_handle"],
+            bytes.fromhex(parts["wrapped"]),
+            mechanism,
+            attrs=template,
+            mech_param=mech_bytes(mechanism, iv) if iv else None,
+        )
     for name, attribute in (("seed", CKA_SEED), ("value", CKA_VALUE)):
         if parts.get(name) is not None:
             template[attribute] = bytes.fromhex(parts[name])
-    assert ctx.sh is not None
     return create_object(ctx.raw, ctx.sh, template)
 
 
@@ -255,21 +278,55 @@ def _whose(
     for owner in ("a", "b"):
         if found.hex() == extra[owner][name]:
             return owner.upper(), len(found)
-    return "other", len(found)
+    given = name == "value" and found.hex() == extra["template"]["value"]
+    return "given" if given else "other", len(found)
+
+
+def _run_unwrap(ctx: ProbeContext, extra: dict[str, Any]) -> None:
+    assert ctx.sh is not None, "probe requires a session (Level.LOGIN)"
+    template: dict[int, Any] = {
+        CKA_CLASS: CKO_SECRET_KEY,
+        CKA_KEY_TYPE: CKK_AES,
+        CKA_TOKEN: False,
+        CKA_VALUE: bytes.fromhex(extra["kek"]),
+        CKA_UNWRAP: True,
+    }
+    try:
+        kek = create_object(ctx.raw, ctx.sh, template)
+    except CkrAssertionError as exc:
+        _fact(kek_rv=int(exc.rv))
+        return
+    try:
+        _try_ways(ctx, {**extra, "kek_handle": kek}, extra["ways"])
+    finally:
+        destroy_quietly(ctx.raw, ctx.sh, kek)
 
 
 def _run_seed_import(ctx: ProbeContext, extra: dict[str, Any]) -> None:
+    control_parts = dict(extra["a"])
+    if extra["template"].get("value") is None:
+        control_parts["value"] = None
+    _try_ways(ctx, extra, [(control_parts, extra["template"])])
+
+
+def _try_ways(
+    ctx: ProbeContext, extra: dict[str, Any], ways: list[tuple[dict[str, Any], dict[str, Any]]]
+) -> None:
+    """Import a right key and then the bad one, in the first way in which the right one works."""
     raw, sh = ctx.raw, ctx.sh
     assert sh is not None, "probe requires a session (Level.LOGIN)"
     owned: list[int] = []
     try:
-        control_parts = dict(extra["a"])
-        if extra["template"].get("value") is None:
-            control_parts["value"] = None
-        try:
-            control = _import_private(ctx, extra, control_parts)
-        except CkrAssertionError as exc:
-            _fact(control_rv=int(exc.rv))
+        for number, (right, bad) in enumerate(ways):
+            try:
+                control = _import_private(ctx, extra, right)
+            except CkrAssertionError as exc:
+                _fact(control_rv=int(exc.rv))
+                continue
+            extra = {**extra, "template": bad}
+            _fact(way=number)
+            break
+        else:
             return
         owned.append(control)
         _fact(control_rv=int(CKR_OK))
@@ -292,7 +349,7 @@ def _run_seed_import(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         try:
             _fact(use=_behaves_as(ctx, extra, key, challenges))
         except CkrAssertionError as exc:
-            _fact(use_rv=_refused_use(extra, exc))
+            _fact(use_rv=_refused_use(extra, exc), use_function=exc.called or exc.operation)
     finally:
         for handle in owned:
             destroy_quietly(raw, sh, handle)
@@ -444,8 +501,25 @@ def _run_value_import(ctx: ProbeContext, extra: dict[str, Any]) -> None:
 
 _DISPATCH: dict[str, Callable[[ProbeContext, dict[str, Any]], None]] = {
     "seed_import": _run_seed_import,
+    "unwrap": _run_unwrap,
     "value_import": _run_value_import,
 }
+
+
+def measure(raw: Any, sh: int, slot_id: int, extra: dict[str, Any]) -> dict[str, Any]:
+    """The same in this process, for a test without a child. All facts together."""
+    ctx, out = ProbeContext(raw, sh, slot_id, lambda: None, ""), io.StringIO()
+    with contextlib.redirect_stdout(out):
+        _main(ctx, extra)
+    return facts_in(out.getvalue())
+
+
+def facts_in(stdout: str) -> dict[str, Any]:
+    facts: dict[str, Any] = {}
+    for line in stdout.splitlines():
+        if line.startswith("FACT:"):
+            facts.update(json.loads(line.removeprefix("FACT:")))
+    return facts
 
 
 def _main(ctx: ProbeContext, extra: dict[str, Any]) -> None:

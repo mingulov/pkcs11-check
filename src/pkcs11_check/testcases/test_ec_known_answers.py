@@ -7,6 +7,7 @@ come from NIST ACVP (KAS-ECC-CDH-Component), and the signatures too (ECDSA-SigVe
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from typing import Any
 
@@ -47,6 +48,10 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKD_BLAKE2B_160_KDF,
+    CKD_BLAKE2B_256_KDF,
+    CKD_BLAKE2B_384_KDF,
+    CKD_BLAKE2B_512_KDF,
     CKD_NULL,
     CKD_SHA1_KDF,
     CKD_SHA1_KDF_SP800,
@@ -147,7 +152,7 @@ _SMALL_COFACTOR_CURVES = {
     "B-163": bytes.fromhex("06052b8104000f"),
 }
 
-_Kdf = Callable[[hashes.HashAlgorithm, int, bytes, bytes], bytes]
+_Kdf = Callable[[Any, int, bytes, bytes], bytes]
 
 
 def _x963(hash_alg: hashes.HashAlgorithm, size: int, info: bytes, secret: bytes) -> bytes:
@@ -160,7 +165,27 @@ def _sp800_56a(hash_alg: hashes.HashAlgorithm, size: int, info: bytes, secret: b
     return ConcatKDFHash(hash_alg, size, info).derive(secret)
 
 
-KDFS: tuple[tuple[int, _Kdf, hashes.HashAlgorithm], ...] = (
+def _blake2b(bits: int) -> _Kdf:
+    """The same function of SP 800-56A with BLAKE2b, which `cryptography` has for 512 bits only."""
+
+    def derive(_hash: Any, size: int, info: bytes, secret: bytes) -> bytes:
+        blocks = range(1, size * 8 // bits + 2)
+        parts = (number.to_bytes(4, "big") + secret + info for number in blocks)
+        made = (hashlib.blake2b(part, digest_size=bits // 8).digest() for part in parts)
+        return b"".join(made)[:size]
+
+    return derive
+
+
+#: PKCS#11 v3.2, CK_ECDH1_DERIVE_PARAMS: these are not among the functions with shared data, and
+#: "Otherwise, pSharedData must be NULL".
+WITHOUT_SHARED_DATA = {
+    CKD_BLAKE2B_160_KDF: _blake2b(160),
+    CKD_BLAKE2B_256_KDF: _blake2b(256),
+    CKD_BLAKE2B_384_KDF: _blake2b(384),
+    CKD_BLAKE2B_512_KDF: _blake2b(512),
+}
+KDFS: tuple[tuple[int, _Kdf, hashes.HashAlgorithm | None], ...] = (
     (CKD_SHA1_KDF, _x963, hashes.SHA1()),  # nosec B303
     (CKD_SHA224_KDF, _x963, hashes.SHA224()),
     (CKD_SHA256_KDF, _x963, hashes.SHA256()),
@@ -179,6 +204,7 @@ KDFS: tuple[tuple[int, _Kdf, hashes.HashAlgorithm], ...] = (
     (CKD_SHA3_256_KDF_SP800, _sp800_56a, hashes.SHA3_256()),
     (CKD_SHA3_384_KDF_SP800, _sp800_56a, hashes.SHA3_384()),
     (CKD_SHA3_512_KDF_SP800, _sp800_56a, hashes.SHA3_512()),
+    *((kdf, function, None) for kdf, function in WITHOUT_SHARED_DATA.items()),
 )
 
 ECDSA_OF = {
@@ -318,17 +344,19 @@ def test_ecdh_with_a_key_derivation_function(
     p11_interface_version: str,
     kdf: int,
     function: _Kdf,
-    hash_alg: hashes.HashAlgorithm,
+    hash_alg: hashes.HashAlgorithm | None,
 ) -> None:
     """The key is longer than each of the hashes, so the counter of the function counts.
 
-    v2.40 allows shared data only with SHA-1. Later versions allow it with each function.
+    v2.40 allows shared data only with SHA-1. Later versions allow it with each function but
+    those with BLAKE2b.
     """
     rs = p11_module_session
     if not rs.has_mechanism("ECDH1_DERIVE"):
         pytest.skip("CKM_ECDH1_DERIVE not supported")
     own, peer, secret = RFC5903["secp256r1"]
     takes_data = p11_interface_version != "2.40" or kdf == CKD_SHA1_KDF
+    takes_data = takes_data and kdf not in WITHOUT_SHARED_DATA
     info = b"shared information" if takes_data else None
     _check_ecdh(
         rs,
@@ -338,7 +366,7 @@ def test_ecdh_with_a_key_derivation_function(
         private=bytes.fromhex(own),
         peer=public_point("secp256r1", peer),
         expected=function(hash_alg, 72, info or b"", bytes.fromhex(secret)),
-        source=f"{RFC} and the key derivation of `cryptography`",
+        source=f"{RFC} and the key derivation in software",
         vector_id=str(kdf),
         kdf=kdf,
         info=info,
