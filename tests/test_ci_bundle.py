@@ -14,7 +14,9 @@ from markdown_it import MarkdownIt
 from pkcs11_check import classification
 from pkcs11_check.report import ci_bundle
 from pkcs11_check.report.ci_bundle import finish, publish
+from pkcs11_check.report.ci_page import short
 from pkcs11_check.report.ci_request import CiRequest, Phase, Reference
+from pkcs11_check.report.page.text import Section
 from tests._run_folders import finding, refused, run_folder
 from tests._saved_runs import SAVED, outcome_of, saved_run
 
@@ -497,6 +499,13 @@ def test_a_large_run_has_a_short_summary(tmp_path: Path) -> None:
     shutil.rmtree(tmp_path / "report")
     made = _saved(tmp_path, run, summary="full")
     assert made.summary == made.page
+
+
+def test_a_long_part_leaves_room_for_the_first_line_of_the_next(tmp_path: Path) -> None:
+    long = Section("one", ["its first line", "x" * ((48 << 10) - 120)])
+    text = short(["# result"], [long, Section("two", ["another first line", "y" * 200])], ["end"])
+    assert "its first line" in text and "another first line" in text
+    assert text.startswith("# result") and text.endswith("end") and len(text) < 48 << 10
 
 
 def test_the_heading_says_what_was_tested_and_how(tmp_path: Path) -> None:

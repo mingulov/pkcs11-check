@@ -61,18 +61,22 @@ def whole(lines: list[str], parts: Iterable[Section], end: list[str]) -> str:
 
 def short(lines: list[str], parts: Iterable[Section], end: list[str]) -> str:
     """With each part folded, as far as there is room. Of a long one only the first line stays."""
-    lines = list(lines)
-    for part in parts:
-        for text in (
-            part.text(closed=True),
-            Section(part.title, [part.lines[0], "", "The rest is in `page.md`."]).text(closed=True)
-            if part.lines
-            else [],
-        ):
-            if _size([*lines, *text]) <= _FOLDED_LIMIT:
-                lines += text
-                break
-    return "\n".join([*lines, *end])
+    given = [part for part in parts if part.lines]
+    cut = "The rest is in `page.md`."
+    brief = [Section(one.title, [one.lines[0], "", cut]).text(closed=True) for one in given]
+    # Each part gets its first line before one of them gets more, or a long one hides the next.
+    room = _FOLDED_LIMIT - _size(lines) - sum(map(_size, brief))
+    shown = []
+    for part, first in zip(given, brief, strict=True):
+        text = part.text(closed=True)
+        more = _size(text) - _size(first)
+        if more <= max(room, 0):
+            room -= more
+            first = text
+        shown.append(first)
+    while shown and room < 0:
+        room += _size(shown.pop())
+    return "\n".join([*lines, *(line for text in shown for line in text), *end])
 
 
 def _size(lines: Sequence[str]) -> int:
