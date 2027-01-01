@@ -46,14 +46,14 @@ _LOGGED_IN = (CKS_RO_USER_FUNCTIONS, CKS_RW_USER_FUNCTIONS, CKS_RW_SO_FUNCTIONS)
 _GUIDE = "PKCS#11 Usage Guide v3.2"
 
 
-def _run(p11_config: Any, probe: str, context: str, **extra: Any) -> tuple[dict[str, Any], str]:
+def _stored_objects(p11_config: Any, context: str, **extra: Any) -> dict[str, Any]:
     child = run_probe(
-        probe,
+        "stored_objects",
         {"module_path": str(p11_config.module), "slot_id": p11_config.slot, **extra},
         pin=pin_from_config(p11_config),
         interface=getattr(p11_config, "interface", "auto"),
     )
-    return result_of(child, context), child.stdout
+    return result_of(child, context)
 
 
 _NAMES = {
@@ -132,7 +132,7 @@ class TestTokenObjectsAfterFinalize:
         context = "token objects after C_Finalize"
         with TaggedObjects(p11_config) as left:
             tag = {"tag": left.tag}
-            first, _ = _run(p11_config, "stored_objects", context, make=True, clean=False, **tag)
+            first = _stored_objects(p11_config, context, make=True, clean=False, **tag)
             expected, before = first["expected"], first["before"]
             if not any(expected.values()):
                 left.all_removed = True
@@ -141,7 +141,7 @@ class TestTokenObjectsAfterFinalize:
                 skip_refused(rv, text, label="an object on the token", operation=function)
             if before["found"] != expected:
                 pytest.skip(f"the process that made the objects found {before['found']} of them")
-            second, _ = _run(p11_config, "stored_objects", context, make=False, clean=True, **tag)
+            second = _stored_objects(p11_config, context, make=False, clean=True, **tag)
             left.all_removed = second["clean"]
         for what, function, rv in first["refused"]:
             note(
@@ -285,10 +285,16 @@ class TestForkedProcess:
         the first one, so CKR_CRYPTOKI_ALREADY_INITIALIZED is a right answer too if C_Finalize and
         C_Initialize then work.
         """
-        done, text = _run(p11_config, "forked_child", "C_Initialize after fork()")
+        answer = run_probe(
+            "forked_child",
+            {"module_path": str(p11_config.module), "slot_id": p11_config.slot},
+            pin=pin_from_config(p11_config),
+            interface=getattr(p11_config, "interface", "auto"),
+        )
+        done = result_of(answer, "C_Initialize after fork()")
         if done["before"]["digest"] is False:
             pytest.skip("a digest is wrong before fork() already")
-        lines = [each for each in text.splitlines() if each.startswith("CHILD:")]
+        lines = [each for each in answer.stdout.splitlines() if each.startswith("CHILD:")]
         seen = json.loads(lines[-1].removeprefix("CHILD:")) if lines else {"step": "fork"}
         _judge_first(done, "already" in seen)
         how, value = done["child"]

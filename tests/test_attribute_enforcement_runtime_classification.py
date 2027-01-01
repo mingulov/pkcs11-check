@@ -862,12 +862,14 @@ def test_optional_absence_escape_hatch_is_scoped_to_kcv() -> None:
                 # standard can know them.
                 assert ast.unparse(call.args[1]) == "attribute"
                 continue
-            # B4: the CKA_ALLOWED_MECHANISMS hatch is reverted — Table 26
-            # carries no optionality footnote for that row, and absence of
-            # MUST-specify markers governs creation templates, not readback.
-            # Only the approved KCV source may use the hatch; anything else
-            # fails here.
-            assert source == approved_source
+            # A key that was made without CKA_ALLOWED_MECHANISMS has no list to compare with
+            # (issue 675). The token's own claim about the list that it was given stays strict.
+            assert source == testcase_root / "ckr" / "_object_policy.py"
+            assert attr_name == "CKA_ALLOWED_MECHANISMS"
+            owner = parents[call]
+            while not isinstance(owner, ast.FunctionDef):
+                owner = parents[owner]
+            assert owner.name == "read_peer_claim"
     assert guarded_calls
 
 

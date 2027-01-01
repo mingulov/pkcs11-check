@@ -181,6 +181,7 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # sites. No unsafe state.
 # Additional keys of SP 800-108.
 # Additional keys of SP 800-108.
+# A probe of its own for each name in the tests of a new start.
 _PINNED = CensusDigest(
     total=3607,
     candidate_total=2924,
@@ -198,12 +199,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2684),
         ("safe_mechanism_free_readback", 4312),
-        ("unresolved", 5907),
+        ("unresolved", 5908),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="9a4dc88f4c2536dba590f45d952ab582775cbab0b0680bfd26ef30d9fd8bcde3",
-    candidate_digest="15406c7611839179217f91f9172439bed3af3e2fcd01f414ae04ba9148260f70",
+    digest="f879cea0aa5b83f80f31bba1abdfaa7b703a7d3da9cad42874bf1a31d83a08c5",
+    candidate_digest="ccb194e6602a4038fd6887f13e0579d5005dd1da9c255ad7ef7f2826beb3ccd4",
     direct_emitter_census=(
         ("assert_correct", 402),
         ("classify", 625),
