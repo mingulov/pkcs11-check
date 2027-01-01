@@ -11,3 +11,13 @@ src/pkcs11_check/testcases/test_mech_encrypt.py::TestMechEncryptLengthQuery::tes
 # call returns CKR_BUFFER_TOO_SMALL.
 src/pkcs11_check/testcases/test_mech_sign.py::TestMechSignRoundtrip::test_roundtrip[TLS_MAC]
 src/pkcs11_check/testcases/test_mech_sign.py::TestMechSignRoundtrip::test_tampered_data_fails_verify[TLS_MAC]
+# A length query or a call with a small buffer of the dual functions still gives data to the
+# second operation, or names a length that is too small. The length queries for decryption crash.
+src/pkcs11_check/testcases/test_dual_function.py::test_a_call_without_output_passes_nothing_on[C_DigestEncryptUpdate-length-query]
+src/pkcs11_check/testcases/test_dual_function.py::test_a_call_without_output_passes_nothing_on[C_DigestEncryptUpdate-small-buffer]
+src/pkcs11_check/testcases/test_dual_function.py::test_a_call_without_output_passes_nothing_on[C_DecryptDigestUpdate-length-query]
+src/pkcs11_check/testcases/test_dual_function.py::test_a_call_without_output_passes_nothing_on[C_DecryptDigestUpdate-small-buffer]
+src/pkcs11_check/testcases/test_dual_function.py::test_a_call_without_output_passes_nothing_on[C_SignEncryptUpdate-length-query]
+src/pkcs11_check/testcases/test_dual_function.py::test_a_call_without_output_passes_nothing_on[C_SignEncryptUpdate-small-buffer]
+src/pkcs11_check/testcases/test_dual_function.py::test_a_call_without_output_passes_nothing_on[C_DecryptVerifyUpdate-length-query]
+src/pkcs11_check/testcases/test_dual_function.py::test_a_call_without_output_passes_nothing_on[C_DecryptVerifyUpdate-small-buffer]
