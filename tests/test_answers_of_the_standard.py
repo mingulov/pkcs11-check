@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_GENERAL_ERROR,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
@@ -40,6 +41,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_UNWRAPPING_KEY_HANDLE_INVALID,
     CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
 from pkcs11_check.testcases import (
@@ -54,6 +56,7 @@ from pkcs11_check.testcases import (
     test_oaep_parameter_fidelity,
     test_pss_parameter_fidelity,
 )
+from pkcs11_check.testcases._error_tuples import not_permitted_rvs
 from pkcs11_check.testcases._genuine_data import record_replaced
 from pkcs11_check.testcases._wrap_structures import record_older_structure
 from pkcs11_check.testcases.ckr import test_ckr_keygen, test_ckr_raw_buffer
@@ -454,3 +457,22 @@ def test_the_wrap_structure_of_3_2_is_asked_of_a_module_of_3_2(
     record_older_structure(rs, refused, "C_WrapKey", "CKM_AES_GCM", "refuses the new one")
     assert [record.reason for record in C.get_records()] == ["honest_deviation"] * deviates
     assert len(get_notes()) == (not deviates)
+
+
+@pytest.mark.parametrize(
+    ("function", "listed"),
+    [
+        ("C_SignInit", None),
+        ("C_WrapKey", CKR_WRAPPING_KEY_HANDLE_INVALID),
+        ("C_WrapKeyAuthenticated", CKR_WRAPPING_KEY_HANDLE_INVALID),
+        ("C_UnwrapKey", CKR_UNWRAPPING_KEY_HANDLE_INVALID),
+        ("C_UnwrapKeyAuthenticated", CKR_UNWRAPPING_KEY_HANDLE_INVALID),
+        ("C_DeriveKey", CKR_KEY_HANDLE_INVALID),
+    ],
+)
+def test_a_code_outside_the_list_is_not_the_only_right_one(
+    function: str, listed: int | None
+) -> None:
+    """Five lists lack CKR_KEY_FUNCTION_NOT_PERMITTED, so a code that they have is right too."""
+    wanted = (CKR_KEY_FUNCTION_NOT_PERMITTED, *([listed] if listed else []))
+    assert not_permitted_rvs(function) == wanted

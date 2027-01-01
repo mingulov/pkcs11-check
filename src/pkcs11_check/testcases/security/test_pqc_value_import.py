@@ -17,7 +17,6 @@ one size cannot be told apart by length.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import pytest
@@ -38,6 +37,7 @@ from pkcs11_check.testcases._pqc_import_policy import (
     fail_if_output_is_wrong,
     skip_if_import_refused,
 )
+from pkcs11_check.testcases._probes.pqc_import import facts_in
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.acvp._mldsa_helpers import load_mldsa_keygen_vectors
@@ -88,14 +88,6 @@ def _other_set(param_set: str) -> str:
     return family[(family.index(param_set) + 1) % len(family)]
 
 
-def _facts(stdout: str) -> dict[str, Any]:
-    facts: dict[str, Any] = {}
-    for line in stdout.splitlines():
-        if line.startswith("FACT:"):
-            facts.update(json.loads(line.removeprefix("FACT:")))
-    return facts
-
-
 @pytest.mark.parametrize("probe", _PROBES)
 @pytest.mark.parametrize("object_class", _CLASSES)
 @pytest.mark.parametrize("param_set", list(_KEYS))
@@ -142,7 +134,7 @@ def test_pqc_bad_value_import(
         context=label,
         observation=result.observation,
     )
-    _judge(_facts(result.stdout), label, param_set, object_class, labelled, probe)
+    _judge(facts_in(result.stdout), label, param_set, object_class, labelled, probe)
 
 
 def _judge(

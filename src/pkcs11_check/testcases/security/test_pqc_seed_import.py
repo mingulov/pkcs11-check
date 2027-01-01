@@ -20,22 +20,23 @@ together.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import pytest
 
 from pkcs11_check.classification import classify, set_params
-from pkcs11_check.raw.rv import ckr_name, refusal_name
 from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._pqc_import_policy import (
-    fail_if_output_is_wrong,
+    behaviour_of,
+    control_works,
+    fail_if_parts_disagree,
     skip_if_import_refused,
 )
+from pkcs11_check.testcases._probes.pqc_import import facts_in
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.acvp._mldsa_helpers import load_mldsa_keygen_vectors
@@ -81,14 +82,6 @@ def _template(probe: str, a: dict[str, str], b: dict[str, str]) -> dict[str, str
     return {"seed": seed, "value": a["value"] if shape == "pair" else None}
 
 
-def _facts(stdout: str) -> dict[str, Any]:
-    facts: dict[str, Any] = {}
-    for line in stdout.splitlines():
-        if line.startswith("FACT:"):
-            facts.update(json.loads(line.removeprefix("FACT:")))
-    return facts
-
-
 @pytest.mark.parametrize("probe", _PROBES)
 @pytest.mark.parametrize("param_set", list(_KEY_PAIRS))
 def test_pqc_bad_seed_import(
@@ -127,7 +120,7 @@ def test_pqc_bad_seed_import(
         context=label,
         observation=result.observation,
     )
-    _judge(_facts(result.stdout), label, param_set, template)
+    _judge(facts_in(result.stdout), label, param_set, template)
 
 
 def _judge(
@@ -157,31 +150,8 @@ def _judge(
             actual=control_rv,
             **where,
         )
-    fail_if_output_is_wrong(facts, label=label, mechanism=mechanism)
-    if "control_use_rv" in facts:
-        # The key itself was accepted, so this is no answer of C_CreateObject.
-        default = "C_DecapsulateKey" if family == "ML-KEM" else "C_Verify"
-        function = facts.get("control_use_function") or default
-        classify(
-            "not_operational",
-            summary=(
-                f"{label}: the import of a consistent key worked, but {function} with it returned "
-                f"{refusal_name(facts['control_use_rv'])}"
-            ),
-            actual=facts["control_use_rv"],
-            **{**where, "operation": function},
-        )
-    if "control_use" not in facts:
-        classify("probe_incomplete", summary=f"{label}: no control result", **where)
+    if not control_works(facts, family, where):
         return
-    if facts["control_use"] != "A":
-        classify(
-            "wrong_result",
-            kind="crypto",
-            summary=f"{label}: the imported consistent key behaves as {facts['control_use']}",
-            **where,
-        )
-
     import_rv = facts.get("import_rv")
     if import_rv is None:
         classify("probe_incomplete", summary=f"{label}: no import result", **where)
@@ -200,37 +170,16 @@ def _judge(
             actual="CKR_OK",
             **where,
         )
-    seed, value, use = facts.get("seed"), facts.get("value"), facts.get("use")
-    if use == "neither":
+    seed, value = facts.get("seed"), facts.get("value")
+    if facts.get("use") == "neither":
         classify(
             "wrong_result",
             kind="crypto",
             summary=f"{label}: accepted, and the key matches neither public key",
             **where,
         )
-    behaviour = use or (f"unusable ({ckr_name(facts['use_rv'])})" if "use_rv" in facts else None)
-    # A read-back seed must derive the key of this object, and a read-back value must be it.
-    other_keys = {name for name in (value, use) if name in ("A", "B") and name != seed}
-    wrong_seed = seed not in (None, "empty") and (seed not in ("A", "B") or bool(other_keys))
-    wrong_value = value in ("A", "B") and use in ("A", "B") and value != use
-    if wrong_seed or wrong_value:
-        classify(
-            "self_contradiction",
-            kind="metadata",
-            summary=(
-                f"{label}: accepted; CKA_SEED reads back as {seed} "
-                f"({facts.get('seed_bytes')} bytes), CKA_VALUE as {value}, "
-                f"the key behaves as {behaviour or 'not known'}"
-            ),
-            **where,
-        )
-    if value == "other":
-        classify(
-            "self_contradiction",
-            kind="metadata",
-            summary=f"{label}: accepted; CKA_VALUE reads back altered",
-            **where,
-        )
+    fail_if_parts_disagree(facts, where)
+    behaviour = behaviour_of(facts)
     if behaviour is None:
         classify("probe_incomplete", summary=f"{label}: no result of the use", **where)
         return

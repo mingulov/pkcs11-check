@@ -52,6 +52,10 @@ _REASONS = {
         "pin",
         ("test_set_pin_wrong_old",),
     ),
+    "ckr/test_ckr_session.py::TestOpenSessionErrors": (
+        "so_login",
+        ("test_read_only_beside_the_security_officer",),
+    ),
     "security/test_crypto_weakness.py::TestPinTimingSideChannel": (
         "pin",
         ("test_pin_timing_side_channel",),

@@ -518,6 +518,10 @@ class Signer:
         key: SigningKey = self._once(kind, lambda: _make_key(self.rs, family, scheme))
         return key
 
+    def own_key(self, scheme: Scheme) -> SigningKey:
+        """A new key like that of `key`, for a test that destroys it."""
+        return _make_key(self.rs, _FAMILY_OF[scheme.mechanism], scheme)
+
     def pair_that_must_not_sign(self, family: str) -> SigningKey:
         """A key pair of ``family`` without CKA_SIGN and CKA_VERIFY."""
         kind = f"{family} without CKA_SIGN and CKA_VERIFY"

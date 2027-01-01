@@ -42,19 +42,20 @@ def _ecdh(monkeypatch: pytest.MonkeyPatch, kdf: int, refusal: CkrAssertionError)
     known.test_ecdh_with_a_key_derivation_function(SESSION, None, "3.2", kdf, function, hash_alg)
 
 
+@pytest.mark.parametrize("code", [ck.CKR_MECHANISM_PARAM_INVALID, ck.CKR_ARGUMENTS_BAD])
 @pytest.mark.parametrize("kdf", [ck.CKD_SHA1_KDF, ck.CKD_SHA3_256_KDF_SP800])
 def test_a_function_that_the_module_does_not_take_is_a_skip(
-    monkeypatch: pytest.MonkeyPatch, kdf: int
+    monkeypatch: pytest.MonkeyPatch, kdf: int, code: int
 ) -> None:
     """Which values of a parameter are supported can vary from token to token (v3.2, 5.1.6)."""
     with pytest.raises(pytest.skip.Exception, match=str(kdf)) as skipped:
-        _ecdh(monkeypatch, kdf, _refused(ck.CKR_MECHANISM_PARAM_INVALID, "C_DeriveKey"))
-    assert "CKR_MECHANISM_PARAM_INVALID" in str(skipped.value)
+        _ecdh(monkeypatch, kdf, _refused(code, "C_DeriveKey"))
+    assert str(code) in str(skipped.value)
 
 
 @pytest.mark.parametrize(
     "code",
-    [ck.CKR_MECHANISM_INVALID, ck.CKR_FUNCTION_FAILED, ck.CKR_ARGUMENTS_BAD, ck.CKR_GENERAL_ERROR],
+    [ck.CKR_MECHANISM_INVALID, ck.CKR_FUNCTION_FAILED, ck.CKR_GENERAL_ERROR],
 )
 def test_another_code_for_a_function_stays_an_expected_failure(
     monkeypatch: pytest.MonkeyPatch, code: int

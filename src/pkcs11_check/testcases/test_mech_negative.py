@@ -120,6 +120,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._error_tuples import not_permitted_rvs
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_forms import gen_keypair, gen_secret_key
@@ -2018,7 +2019,7 @@ class TestMissingPermission:
             rv = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, target_key)
             if rv == CKR_OK:
                 classify_policy_enforcement(claimed=True, violated=True, label=label)
-            classify_negative_rv(rv, (CKR_KEY_FUNCTION_NOT_PERMITTED,), label=label)
+            classify_negative_rv(rv, not_permitted_rvs("C_WrapKey"), label=label)
         finally:
             destroy_quietly(rs.raw, rs.sh, wrapping_key)
             destroy_quietly(rs.raw, rs.sh, target_key)
@@ -2126,11 +2127,7 @@ class TestMissingPermission:
                 unwrap_exc = caught
             if unwrap_exc is None:
                 classify_policy_enforcement(claimed=True, violated=True, label=label)
-            reject_or_classify(
-                unwrap_exc,
-                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
-                label=label,
-            )
+            reject_or_classify(unwrap_exc, not_permitted_rvs("C_UnwrapKey"), label=label)
         finally:
             if unwrapped_key != 0:
                 destroy_quietly(rs.raw, rs.sh, unwrapped_key)
@@ -2170,7 +2167,7 @@ class TestMissingPermission:
                 classify_policy_enforcement(claimed=True, violated=True, label=label)
             reject_or_classify(
                 derive_exc,
-                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                not_permitted_rvs("C_DeriveKey"),
                 label=label,
             )
         finally:
@@ -2326,7 +2323,7 @@ class TestMissingPermission:
                 fail_if_made_differently(rs, wrapping_key, CKA_WRAP, False, "C_GenerateKey")
             classify_refusal(
                 rv,
-                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                not_permitted_rvs("C_WrapKey"),
                 label="C_WrapKey with CKA_WRAP=False",
                 operation="C_WrapKey",
             )
@@ -2381,7 +2378,7 @@ class TestMissingPermission:
                 fail_if_made_differently(rs, base_key, CKA_DERIVE, False, "C_GenerateKey")
             classify_refusal(
                 rv2,
-                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                not_permitted_rvs("C_DeriveKey"),
                 label="C_DeriveKey with CKA_DERIVE=False",
                 operation="C_DeriveKey",
                 mechanism="CKM_SHA256_KEY_DERIVATION",

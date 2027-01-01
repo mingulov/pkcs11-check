@@ -177,40 +177,39 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Key pairs in the negative tests, DSA and DH pairs of known domains, announced key sizes, messages
 # with a wrong parameter, and older parameters for a wrap add their own sites. No unsafe state.
 # The texts for people say deviation.
-# Dates, clocks, certificates in several processes, copies, derived keys and key pairs add their own
-# sites. No unsafe state.
-# Additional keys of SP 800-108.
-# Additional keys of SP 800-108.
-# A probe of its own for each name in the tests of a new start.
+# The newer functions of v3.2 in the tables of misused keys, with their handles and buffers.
+# tests for the counter of a HOTP key
+# tests for optional derivation parameters and broken keys in C_UnwrapKey
+# merge of the new starts, dates and additional keys with the newer functions
 _PINNED = CensusDigest(
-    total=3607,
-    candidate_total=2924,
-    file_total=460,
+    total=3643,
+    candidate_total=2962,
+    file_total=463,
     statuses=(
         ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 683),
+        ("non_readback", 681),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1653),
+        ("unresolved", 1691),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6945),
+        ("explicit_mechanism_grouping", 6946),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2684),
+        ("non_readback", 2679),
         ("safe_mechanism_free_readback", 4312),
-        ("unresolved", 5908),
+        ("unresolved", 5965),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="f879cea0aa5b83f80f31bba1abdfaa7b703a7d3da9cad42874bf1a31d83a08c5",
-    candidate_digest="ccb194e6602a4038fd6887f13e0579d5005dd1da9c255ad7ef7f2826beb3ccd4",
+    digest="f2e4fb0ea5343ef23cf0ecd9e99136ef236cdde0e61475f4dda19abc06067a53",
+    candidate_digest="e1ad87e51b8c5dd42ff8a207a504335051e1ecb7c08c3d9636b866bccc2f8b28",
     direct_emitter_census=(
-        ("assert_correct", 402),
-        ("classify", 625),
-        ("fail_as", 822),
+        ("assert_correct", 403),
+        ("classify", 630),
+        ("fail_as", 826),
         ("record_as", 593),
-        ("xfail_as", 553),
+        ("xfail_as", 555),
     ),
 )
 

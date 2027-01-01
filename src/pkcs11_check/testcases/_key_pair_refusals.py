@@ -75,15 +75,19 @@ from pkcs11_check.raw.types_std import (
     CKM_X9_42_DH_DERIVE,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
-    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
+    CKR_SIGNATURE_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
     CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
+from pkcs11_check.testcases import _verify_signature_operation as verify_signature
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._dh_fixture import GROUP14_BOB_PUBLIC
+from pkcs11_check.testcases._error_tuples import not_permitted_rvs
 from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
 from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
@@ -106,6 +110,7 @@ from pkcs11_check.testcases.conftest import (
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
     gen_keypair_for_mech,
+    generate_key_from_recipe,
     make_mech_param_or_skip,
 )
 
@@ -128,6 +133,7 @@ class _Use(NamedTuple):
 _USES = {
     "C_SignInit": _Use(KeyUse.SIGN, 1, then="C_Sign"),
     "C_VerifyInit": _Use(KeyUse.SIGN, 0, then="C_Verify"),
+    verify_signature.START: _Use(KeyUse.SIGN, 0, then="C_VerifySignature"),
     "C_SignRecoverInit": _Use(KeyUse.RECOVER, 1, then="C_SignRecover"),
     "C_VerifyRecoverInit": _Use(KeyUse.RECOVER, 0, then="C_VerifyRecover"),
     "C_EncryptInit": _Use(KeyUse.DECRYPT, 0, then="C_Encrypt"),
@@ -149,6 +155,7 @@ _USES = {
 #: What makes the input of these functions, with the other half of the pair.
 _MADE_BY = {
     "C_VerifyInit": "C_SignInit",
+    verify_signature.START: "C_SignInit",
     "C_MessageVerifyInit": "C_SignInit",
     "C_VerifyRecoverInit": "C_SignRecoverInit",
     "C_DecryptInit": "C_EncryptInit",
@@ -210,11 +217,16 @@ def _mechanism(entry: MechEntry) -> PackedMechanism:
 class Case:
     """One function with one mechanism, and the keys of the test."""
 
+    #: The module that does not have C_VerifySignatureInit, which `TestVerifySignature` tells.
+    _without: object = None
+
     def __init__(self, rs: Any, entry: MechEntry, function: str) -> None:
         self.rs, self.entry, self.function = rs, entry, function
         self.use, self.name = _USES[function], f"CKM_{entry.mech_name}"
         self.handles: list[int] = []
         self.wrapped = b""
+        #: What C_VerifySignatureInit takes with the key. The others get it after the start.
+        self.signature = bytes(256)
         self.key = 0
 
     def __enter__(self) -> Case:
@@ -222,6 +234,8 @@ class Case:
             if name and not has_function(self.rs, name):
                 flag = FLAG_OF_FUNCTION[self.function]
                 skip_without_function(self.rs, name, self.entry.mech_id, flag)
+        if self.function == verify_signature.START and Case._without is self.rs.raw:
+            pytest.skip(f"{self.function} is not supported by this module")
         self.mechanism = _mechanism(self.entry)
         return self
 
@@ -230,10 +244,18 @@ class Case:
             destroy_quietly(self.rs.raw, self.rs.sh, handle)
 
     def pair(self, *, permitted: bool = True) -> tuple[int, int]:
-        """A pair for the mechanism. Only the half that the function takes may be forbidden."""
+        """A pair for the mechanism. Only the half that the function takes may be forbidden.
+
+        Both halves are the same secret key if the mechanism has one.
+        """
         config = self.entry.config
         assert config is not None
         uses = [dict.fromkeys(half, True) for half in self.use.needs.value]
+        if config.keygen_recipe.style in _SECRET_STYLES:
+            attrs = {**uses[0], **uses[1], self.use.permission: permitted, CKA_TOKEN: False}
+            key, _ = generate_key_from_recipe(self.rs, self.entry, config, extra_attrs=attrs)
+            self.handles.append(key)
+            return key, key
 
         def make() -> tuple[int, int]:
             return gen_keypair_for_mech(
@@ -304,6 +326,12 @@ class Case:
             return start_message(rs.raw, rs.sh, self.function, self.mechanism, key)
         if self.use.then:
             self.key = key
+            if self.function == verify_signature.START:
+                rv = verify_signature.start(rs.raw, rs.sh, self.mechanism, key, self.signature)
+                if rv == CKR_FUNCTION_NOT_SUPPORTED:
+                    Case._without = rs.raw
+                    pytest.skip(f"{self.function} is not supported by this module")
+                return rv
             if self.function in ("C_EncryptInit", "C_DecryptInit"):
                 return start_cipher(rs.raw, self.function, rs.sh, self.mechanism, key)
             return int(getattr(rs.raw, self.function)(rs.sh, self.mechanism.byref(), key))
@@ -344,7 +372,9 @@ class Case:
         signed = (c_ubyte * len(given)).from_buffer_copy(given)
         name = self.use.then
         arguments: list[Any] = [data, len(text), out, byref(size)]
-        if "Verify" in name and "Recover" not in name:
+        if name == "C_VerifySignature":
+            arguments = [data, len(text)]
+        elif "Verify" in name and "Recover" not in name:
             arguments = [data, len(text), signed, len(given)]
         elif given:
             arguments = [signed, len(given), out, byref(size)]
@@ -402,6 +432,11 @@ class Case:
             return b""
         return other.made
 
+    def sign_with(self, private: int) -> None:
+        """Make the signature that C_VerifySignatureInit takes, if the module makes one."""
+        if self.function == verify_signature.START:
+            self.signature = self.made_by(private) or self.signature
+
     # -- the judgement
 
     def judge(
@@ -430,6 +465,7 @@ class Case:
         pair = self.pair()
         if self.function == "C_UnwrapKey":
             self.wrap_with(pair[0])
+        self.sign_with(pair[1])
         rv = self.start(pair[self.use.half])
         judge_valid_start(self.rs, rv, self.function, int(self.entry.mech_id))
         self.end()
@@ -448,8 +484,11 @@ def refuses_another_type(rs: Any, entry: MechEntry, function: str) -> None:
         key = case.key_of_another_type()
         expected: tuple[int, ...] = (case.use.wrong_type,)
         if told_attribute(rs.raw, rs.sh, key, case.use.permission) is not True:
-            expected = (*expected, int(CKR_KEY_FUNCTION_NOT_PERMITTED))
+            expected = (*expected, *not_permitted_rvs(function))
         rv = case.start(key)
+        if rv in (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE):
+            case.sign_with(case.pair()[1])  # nothing but the key may be wrong
+            rv = case.start(key)
         late = None
         if rv == CKR_OK and case.use.then:
             late = case.work(bytes(256) if function in _MADE_BY else b"")
@@ -471,18 +510,21 @@ def refuses_without_permission(rs: Any, entry: MechEntry, function: str) -> None
         claim_false_or_xfail(rs, key, case.use.permission, label)
         if function == "C_UnwrapKey":
             case.wrap_with(partner)
+        case.sign_with(partner)
         rv, late = case.start(key), None
         if rv == CKR_OK and case.use.then:
             late = case.work(bytes(256) if function in _MADE_BY else b"")
             case.end()
             # A genuine input shows whether the module really does the work.
-            if function in _MADE_BY and late != CKR_OK and (given := case.made_by(partner)):
+            if function == verify_signature.START:
+                pass  # it had the genuine signature already
+            elif function in _MADE_BY and late != CKR_OK and (given := case.made_by(partner)):
                 if case.start(key) == CKR_OK:
                     late = case.work(given)
                     case.end()
         if CKR_OK == rv and not late:
             classify_policy_enforcement(claimed=True, violated=True, label=label)
-        case.judge(rv, late, (int(CKR_KEY_FUNCTION_NOT_PERMITTED),), label)
+        case.judge(rv, late, not_permitted_rvs(function), label)
 
 
 def also_with_key_pairs[**P](

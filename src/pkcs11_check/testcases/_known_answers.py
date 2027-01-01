@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -99,19 +100,28 @@ _REFUSALS = (
 
 
 @contextmanager
-def optional_choice(choice: str | None) -> Iterator[None]:
+def optional_choice(choice: str | None, *, is_mechanism: bool = False) -> Iterator[None]:
     """A skip if the request inside is refused because of a value that a token need not take.
 
     ``choice`` names this value of the parameter, of a mechanism that other tests use with a
     value that each token must take. No module can announce it, and for
     CKR_MECHANISM_PARAM_INVALID the standard says: "Which parameter values are supported by a
-    given mechanism can vary from token to token."
+    given mechanism can vary from token to token." Some tokens say CKR_ARGUMENTS_BAD, "a rather
+    generic error code", and mean the same.
+
+    ``is_mechanism``: the value is a mechanism itself, such as a hash. CKR_MECHANISM_INVALID fits
+    too then, "if an unknown mechanism was specified", although the outer mechanism worked before.
     """
+    refusals = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
     try:
         yield
     except CkrAssertionError as exc:
-        if choice is not None and exc.rv == CKR_MECHANISM_PARAM_INVALID and not exc.accepted_before:
-            pytest.skip(f"the token does not take {choice}: CKR_MECHANISM_PARAM_INVALID")
+        if is_mechanism and exc.rv == CKR_MECHANISM_INVALID:
+            refused = not exc.contradicts
+        else:
+            refused = exc.rv in refusals and not exc.accepted_before
+        if choice is not None and refused:
+            pytest.skip(f"the token does not take {choice}: {ckr_name(exc.rv)}")
         raise
 
 
@@ -180,6 +190,17 @@ def nonce_choice(mechanism: int, bits: int) -> str | None:
     module with the mechanism should take the one of the IETF, the others are extras.
     """
     return None if bits == 96 else f"a nonce of {bits} bits for {ckm_name(mechanism)}"
+
+
+def prf_plus(name: str, key: bytes, data: bytes, length: int) -> bytes:
+    """RFC 7296, section 2.13, with the HMAC of the hash ``name``."""
+    output = block = b""
+    number = 1
+    while len(output) < length:
+        block = hmac.digest(key, block + data + bytes([number]), name)
+        output += block
+        number += 1
+    return output[:length]
 
 
 def acvp_selection(name: str) -> list[dict[str, Any]]:
