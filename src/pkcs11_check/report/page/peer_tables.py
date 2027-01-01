@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from pkcs11_check.report.page.causes import DEAD
+from pkcs11_check.report.page.causes import DEAD, Cause
 from pkcs11_check.report.page.compose import call_text
 from pkcs11_check.report.page.mechanisms import by_family
 from pkcs11_check.report.page.peers import Answer, Common, Comparison, Row
@@ -27,6 +27,8 @@ _LONGEST_NAME = 20
 #: How many rows of a family, and mechanisms of a set of builds, are on the page.
 _ROWS = 100
 _MECHANISMS = 40
+#: How many reasons an answer has if the tests of a row have several.
+_REASONS = 3
 _BAD = ("crashed", "no answer", "error", "failed", "wrong")
 _LETTERS = "ABCDE"
 
@@ -88,10 +90,16 @@ def title_of(row: Row) -> str:
 
 
 def _why(answer: Answer) -> str:
-    """What is behind the word: a call with its code says more than the text of the test."""
-    cause = answer.cause
-    if cause is None:
+    """What is behind the word, for all tests of the row."""
+    if answer.cause is None:
         return names(answer.codes)
+    told = [*dict.fromkeys(_reason(one) for one in (answer.cause, *answer.others))]
+    more = f", or {count(len(told) - _REASONS, 'other reason')}" if len(told) > _REASONS else ""
+    return ", or ".join(told[:_REASONS]) + more
+
+
+def _reason(cause: Cause) -> str:
+    """A call with its code says more than the text of the test."""
     refused = cause.function and cause.answer not in (None, "CKR_OK")
     if cause.ending and cause.outcome not in DEAD:
         return f"{call_text(cause)}: {said(cause.text)}"

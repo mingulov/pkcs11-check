@@ -210,6 +210,49 @@ def test_another_reason_of_a_skip_is_a_difference(tmp_path: Path) -> None:
     ]
 
 
+def _about(text: str, **more: Any) -> tuple[str, dict[str, Any]]:
+    call = {"function": "C_DecapsulateKey", "mechanism": "CKM_ML_KEM"} | more
+    return "xfailed", finding("xfail", text, call=call)
+
+
+def test_rows_with_one_pattern_are_one_row_with_the_number_of_tests(tmp_path: Path) -> None:
+    """Forty rows that looked the same hid the few that said something."""
+    codes = ("CKR_ARGUMENTS_BAD", "CKR_KEY_HANDLE_INVALID", "CKR_KEY_HANDLE_INVALID")
+    absent = {f"kem{n}": ("skipped", f"CKM_ML_KEM not supported, {n}") for n in "abc"}
+    there = {
+        f"kem{n}": _about("refused", answer=code) for n, code in zip("abc", codes, strict=True)
+    }
+    # These have no mechanism. Each says in other words that the other build has none of it.
+    hidden = {f"sealed[{n}]": ("skipped", f"{n}: no {n} mechanism advertised") for n in "xyz"}
+    a = _build(tmp_path / "a", "a", **absent, **hidden, sign=OK, **{"sealed[w]": OK})
+    b = _build(tmp_path / "b", "b", **there, **dict.fromkeys(hidden, OK), sign=WRONG)
+    found, page = _compared(tmp_path, [a, b])
+    assert "| `ML_KEM` · `C_DecapsulateKey` · 3 tests | not offered | xfailed |" in page
+    assert (
+        "**xfailed**: `C_DecapsulateKey` answered `CKR_KEY_HANDLE_INVALID`, or "
+        "`C_DecapsulateKey` answered `CKR_ARGUMENTS_BAD`" in page
+    )
+    assert "| `test_sealed` · 3 tests | not offered | passed |" in page
+    (_, answer) = _row(found, "test_kema")["answers"]
+    assert answer["answer"] == "CKR_KEY_HANDLE_INVALID"
+    assert [one["answer"] for one in answer["others"]] == ["CKR_ARGUMENTS_BAD"]
+    # What both builds ran says more than what one of them does not have.
+    assert [len(one["tests"]) for one in found["comparison"]["differences"]] == [1, 3, 3]
+    assert "7 different, 6 of them not run by each build" in page
+    assert found["comparison"]["not_run_by_each"] == 6
+
+
+def test_a_build_with_the_same_answer_as_another_one_is_in_the_pattern(tmp_path: Path) -> None:
+    """In one test the two builds failed alike, and in the other one not."""
+    other = ("failed", refused("C_Sign", "CKR_HOST_MEMORY"))
+    a = _build(tmp_path / "a", "a", one=WRONG, two=WRONG)
+    b = _build(tmp_path / "b", "b", one=WRONG, two=other)
+    c = _build(tmp_path / "c", "c", one=OK, two=OK)
+    _, page = _compared(tmp_path, [a, b, c])
+    assert "| `C_Sign` | failed | failed | passed |" in page
+    assert "| `C_Sign` | failed A | failed B | passed |" in page
+
+
 def test_tests_that_only_some_builds_have_are_numbers(tmp_path: Path) -> None:
     found, page = _compared(tmp_path, _real(tmp_path, "softhsm2", "nss", "kryoptic"))
     only = {tuple(one["builds"]): one["tests"] for one in found["comparison"]["only_some"]}

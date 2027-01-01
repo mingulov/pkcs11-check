@@ -22,6 +22,8 @@ from pkcs11_check.report.sanitize import text_pattern
 Source = Literal["tests", "profile", "module"]
 #: Nobody can say what such a build does.
 NOT_MEASURED, NOT_OFFERED, NOT_KNOWN = "not measured", "not offered", "not known"
+_UNKNOWN = {NOT_MEASURED, NOT_OFFERED, NOT_KNOWN}
+_NOT_RUN = {*_UNKNOWN, "skipped"}
 #: The results of a test by their words, the worst one first.
 _WORST = ("crashed", "no answer", "error", "wrong", "failed", "xfailed", "refused")
 _WORDS = {"timeout": "no answer"}
@@ -48,6 +50,8 @@ class Answer:
     word: str
     cause: Cause | None = None
     codes: tuple[str, ...] = ()
+    #: The causes of the other tests of the row, each once. ``cause`` is the most frequent one.
+    others: tuple[Cause, ...] = ()
 
     @property
     def key(self) -> Hashable:
@@ -68,11 +72,16 @@ class Row:
     tests: tuple[str, ...] = ()
 
     @property
-    def place(self) -> tuple[int, int, str, tuple[str, ...]]:
-        """The worst answer first, then the most tests."""
-        words = {one.word for one in self.answers.values()}
-        worst = next((at for at, word in enumerate(_WORST) if word in words), len(_WORST))
-        return worst, -len(self.tests), self.what, self.mechanisms
+    def ran(self) -> bool:
+        """Whether each build did it: what one of them does not have says less."""
+        return all(one.word not in _NOT_RUN for one in self.answers.values())
+
+    @property
+    def place(self) -> tuple[bool, bool, int, int, str, tuple[str, ...]]:
+        """A crash, then what each build ran; the worst answer first, then the most tests."""
+        worst = min(_place(one.word) for one in self.answers.values())
+        dead = worst <= _WORST.index("no answer")
+        return not dead, not self.ran, worst, -len(self.tests), self.what, self.mechanisms
 
 
 @dataclass(frozen=True)
@@ -118,6 +127,12 @@ class Comparison:
         return [one.name for one in self.shared if one.exercised] if self.proven else None
 
     @property
+    def not_run(self) -> int:
+        """The different tests that some build does not support or skipped."""
+        rows_of_tests = (one for one in self.differences if one.source == "tests")
+        return sum(len(one.tests) for one in rows_of_tests if not one.ran)
+
+    @property
     def measurements(self) -> int:
         """Measurements with different results, each mechanism for itself."""
         return sum(len(one.mechanisms) for one in self.differences if one.source == "profile")
@@ -136,7 +151,8 @@ def compare_runs(runs: Mapping[str, Run], *, same_tests: bool) -> Comparison:
     different = [name for name in common if not _same([cases[name] for cases in given.values()])]
     compared = measured if same_tests and len(measured) > 1 else ()
     views = {name: offers.get(name, {}) for name in runs}
-    lines = [*_test_rows(given, different, [*runs]), *_measured_rows(views, compared)]
+    of_tests = _together(_test_rows(given, different, [*runs]))
+    lines = [*of_tests, *_measured_rows(views, compared)]
     # What works in all of them needs the calls of the tests, or a profile, of each build.
     counted = bool(given) and given.keys() >= offers.keys() and all(map(_has_calls, given.values()))
     profiled = bool(compared) and {*compared} >= offers.keys()
@@ -247,6 +263,46 @@ def _test_rows(
         yield Row("tests", family, answers, tuple(sorted(names)), what, tuple(tests))
 
 
+def _together(found: Iterable[Row]) -> Iterator[Row]:
+    """One row for all with the same pattern of answers, also if the reasons are others."""
+    groups: dict[Hashable, list[Row]] = {}
+    for row in found:
+        about = row.mechanisms if row.ran else row.family
+        groups.setdefault((about, row.what, _pattern(row)), []).append(row)
+    for alike in groups.values():
+        number: Counter[Hashable] = Counter()
+        for one in alike:
+            number[_what_they_did(one)] += len(one.tests)
+        alike.sort(key=lambda one: -number[_what_they_did(one)])
+        first = alike[0]
+        yield replace(
+            first,
+            answers={name: _with_others(name, alike) for name in first.answers},
+            mechanisms=tuple(sorted({name for one in alike for name in one.mechanisms})),
+            tests=tuple(sorted(name for one in alike for name in one.tests)),
+        )
+
+
+def _what_they_did(row: Row) -> Hashable:
+    """The answers of the builds that ran the test. Why the others did not says less."""
+    return tuple(one.key for one in row.answers.values() if one.word not in _NOT_RUN)
+
+
+def _pattern(row: Row) -> tuple[tuple[str, int], ...]:
+    """The word of each build, and the first build that did the same for the same reason."""
+    keys = [one.key for one in row.answers.values()]
+    return tuple(
+        (one.word, 0 if one.word in _NOT_RUN else keys.index(one.key))
+        for one in row.answers.values()
+    )
+
+
+def _with_others(build: str, rows_alike: Sequence[Row]) -> Answer:
+    first = rows_alike[0].answers[build]
+    known = {one.answers[build].key: one.answers[build].cause for one in rows_alike}
+    return replace(first, others=tuple(filter(None, [*known.values()][1:])))
+
+
 def _place(word: str) -> int:
     return _WORST.index(word) if word in _WORST else len(_WORST)
 
@@ -259,7 +315,10 @@ def _mechanism(name: str, told: Sequence[Cause], cases: Iterable[Case]) -> str:
     if (given := _PARAMETER.search(name)) and hasattr(types_std, f"CKM_{given[1]}"):
         return _one_name(f"CKM_{given[1]}")
     for case in cases:
-        used = {number for number, flag in case.used if "GENERATE" not in flag}
+        # A key or a digest is often only what a test needs on its way.
+        used = {
+            number for number, flag in case.used if "GENERATE" not in flag and flag != "CKF_DIGEST"
+        }
         if len(used) == 1 and (names := standard_names(used.pop())):
             return names[0]
     return ""
@@ -380,9 +439,6 @@ def _grouped(
             groups.setdefault(key, (family, what, answers, []))[3].append(mechanism)
     for family, what, answers, names in groups.values():
         yield Row(source, family, answers, tuple(filter(None, names)), what)
-
-
-_UNKNOWN = {NOT_MEASURED, NOT_OFFERED, NOT_KNOWN}
 
 
 def _per_build(

@@ -281,11 +281,12 @@ def _lead(compared: Comparison, verdict: Verdict, number: int) -> list[str]:
         facts.append(joined(capabilities(compared), only("the mechanisms", compared.listed)))
     if compared.builds:
         same = compared.common - compared.different
+        part = f", {compared.not_run} of them not run by each build" if compared.not_run else ""
         facts.append(
             joined(
                 count(compared.common, "common test"),
                 f"{same} with the same result",
-                f"{compared.different} different",
+                f"{compared.different} different{part}",
                 only("the tests", compared.builds),
             )
         )
@@ -412,6 +413,7 @@ def _comparison_record(compared: Comparison) -> dict[str, Any]:
         "tests": {"common": common, "identical": common - different, "different": different}
         if compared.builds
         else None,
+        "not_run_by_each": compared.not_run if compared.builds else None,
         "mechanisms": {
             "of": list(compared.listed),
             "advertised": [one.name for one in compared.shared],
@@ -448,12 +450,17 @@ def _row_record(row: Row) -> dict[str, Any]:
 
 
 def _answer_record(answer: Answer) -> dict[str, Any]:
-    cause, found = answer.cause, {"result": unmarked(answer.word)}
-    if cause is None:
+    found: dict[str, Any] = {"result": unmarked(answer.word)}
+    if answer.cause is None:
         return {**found, "answers": list(answer.codes)} if answer.codes else found
+    others = {"others": [_cause_record(one) for one in answer.others]} if answer.others else {}
+    return found | _cause_record(answer.cause) | others
+
+
+def _cause_record(cause: Cause) -> dict[str, str]:
     told = {
         "function": cause.function,
         "answer": cause.answer,
         "text": without_folders(cause.text),
     }
-    return {**found, **{key: text for key, text in told.items() if text}}
+    return {key: text for key, text in told.items() if text}
