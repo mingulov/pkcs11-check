@@ -17,7 +17,7 @@ from pkcs11_check.report.page.compose import (
     sections,
     since_section,
 )
-from pkcs11_check.report.page.facts import module_of, rows, selection_text
+from pkcs11_check.report.page.facts import library_text, module_of, rows, selection_text
 from pkcs11_check.report.page.run import Run, as_dict
 from pkcs11_check.report.page.text import Section, code, count, joined, plain, table
 
@@ -144,7 +144,7 @@ def _scope(seen: Seen, run: Run) -> Iterator[str]:
     facts, module = seen.facts, module_of(run)
     about = dict(rows(module))
     name = module.file.get("basename") or facts.get("module") or "MODULE"
-    library = about.get("Crypto library") or plain(facts.get("crypto_backend") or "")
+    library = plain(library_text(", ".join(module.crypto), facts))
     yield joined(code(name), about.get("Library"), library, plain(module.system)) + "<br>"
     absent = [name for name, revision in module.data.items() if not revision]
     workers = as_dict(run.results["run"]).get("workers") or facts.get("workers")

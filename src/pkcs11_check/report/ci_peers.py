@@ -17,7 +17,7 @@ from pkcs11_check.report.ci_request import CiRequest, FindingsPolicy, SummaryFor
 from pkcs11_check.report.ci_verdict import BuildsEvidence, Verdict, decide_builds
 from pkcs11_check.report.page.causes import Cause, causes
 from pkcs11_check.report.page.compose import cause_line
-from pkcs11_check.report.page.facts import Module, module_of
+from pkcs11_check.report.page.facts import Module, library_text, module_of
 from pkcs11_check.report.page.peer_tables import (
     answers_of,
     builds_text,
@@ -169,7 +169,8 @@ def _evidence(
     good = [one for one in builds if not one.gap and ids[one.id] == 1]
     other, around = _conditions(builds)
     given = [one.seen.evidence for one in builds]
-    failures = [number for one in given if (number := one.old_failures + one.changed)]
+    numbers = [one.old_failures + one.changed + one.watchers for one in given]
+    failures = [number for number in numbers if number]
     gaps = _gaps([*ids.elements()], expected)
     incomplete = [f"{one.name}: {one.gap}" for one in builds if one.gap]
     own = [
@@ -278,7 +279,9 @@ def _lead(compared: Comparison, verdict: Verdict, number: int) -> list[str]:
 
     facts = []
     if len(compared.listed) > 1:
-        facts.append(joined(capabilities(compared), only("the mechanisms", compared.listed)))
+        facts.append(
+            joined(capabilities(compared, number), only("the mechanisms", compared.listed))
+        )
     if compared.builds:
         same = compared.common - compared.different
         part = f", {compared.not_run} of them not run by each build" if compared.not_run else ""
@@ -361,27 +364,27 @@ def _list_of(builds: Sequence[Build], absent: Sequence[str]) -> Section:
     for one in builds:
         run, facts, module = one.seen.run, one.seen.facts, one.module
         numbers = [str(run.number(key)) for key in ("passed", "failed")] if run else ["", ""]
-        library = ", ".join(module.crypto) if module else facts.get("crypto_backend")
         lines.append(
             [
-                plain(one.name),
-                code(str(facts.get("sha") or "")[:7]),
-                plain((module.library["version"] if module else "") or ""),
-                plain(library or ""),
+                joined(plain(one.name), plain(facts.get("build") or "")),
+                plain(one.seen.verdict.headline),
                 *numbers,
                 "no" if one.gap else "yes",
-                plain(one.seen.verdict.headline),
+                code(str(facts.get("sha") or "")[:7]),
+                plain((module.library["version"] if module else "") or ""),
+                plain(library_text(", ".join(module.crypto) if module else "", facts)),
             ]
         )
-    lines += [[plain(name), *[""] * 5, "no", "no report"] for name in absent]
-    head = ["Build", "Revision", "Version", "Crypto library", "Passed", "Failed", "Complete"]
-    table = slim_table([*head, "Result"], lines) if lines else []
+    lines += [[plain(name), "no report", "", "", "no", "", "", ""] for name in absent]
+    # A narrow screen shows the first columns.
+    head = ["Build", "Result", "Passed", "Failed", "Complete", "Revision", "Version"]
+    table = slim_table([*head, "Crypto library"], lines) if lines else []
     return Section(f"Builds ({len(lines)})", table)
 
 
 def _sections(compared: Comparison, problems: Sequence[Shared], number: int) -> Iterator[Section]:
     yield from difference_sections(compared)
-    yield common_section(compared)
+    yield common_section(compared, number)
     yield offers_section(compared)
     yield from fact_sections(compared)
     yield only_section(compared.only_some, compared.builds)

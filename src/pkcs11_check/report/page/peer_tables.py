@@ -213,8 +213,8 @@ def _who(builds: Sequence[str], all_of_them: Sequence[str], where: str = "") -> 
     return f"only {where}{builds_text(builds)}"
 
 
-def common_section(compared: Comparison) -> Section:
-    """What an application can use with each build, and what shows that it works."""
+def common_section(compared: Comparison, number: int) -> Section:
+    """What an application can use with each of ``number`` builds, and what shows that it works."""
     rows = [
         [
             code(short(one.name)),
@@ -226,9 +226,10 @@ def common_section(compared: Comparison) -> Section:
         for one in compared.shared
     ]
     head = ["mechanism", "key size", "each build offers", "right in each build", "seen with"]
-    lead = f"{capabilities(compared)}. Other parameters, keys or devices can behave differently."
+    others = "Other parameters, keys or devices can behave differently."
+    lead = f"{capabilities(compared, number)}. {others}"
     return Section(
-        f"What all builds have in common ({len(rows)})",
+        f"What {_all(compared, number, ' builds')} have in common ({len(rows)})",
         [lead, "", *table(head, rows)] if rows else [],
         True,
     )
@@ -246,14 +247,21 @@ def _seen_with(one: Common) -> str:
     return ", ".join([*numbers, plain(", ".join(one.inputs[:_ROWS]))] if one.inputs else numbers)
 
 
-def capabilities(compared: Comparison) -> str:
+def _all(compared: Comparison, number: int, builds: str = "") -> str:
+    """Nobody can say "all" if one of the ``number`` builds has no list of mechanisms."""
+    known = len(compared.listed)
+    return f"all{builds}" if known == number else f"these {known}{builds}"
+
+
+def capabilities(compared: Comparison, number: int) -> str:
     """Two numbers for the author of an application."""
+    who = _all(compared, number)
     exercised = compared.exercised
     return joined(
-        f"{count(len(compared.shared), 'mechanism')} advertised by all",
-        "nobody knows how many work in all"
+        f"{count(len(compared.shared), 'mechanism')} advertised by {who}",
+        f"nobody knows how many work in {who}"
         if exercised is None
-        else f"{len(exercised)} exercised successfully by all",
+        else f"{len(exercised)} exercised successfully by {who}",
     )
 
 

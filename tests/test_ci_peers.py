@@ -330,6 +330,52 @@ def test_a_build_that_is_missing_or_twice_fails(
     assert found["headline"].startswith(f"CI FAIL · INCOMPLETE · {complete} builds complete · ")
 
 
+def test_without_a_build_nobody_knows_what_all_have_in_common(tmp_path: Path) -> None:
+    folders = _real(tmp_path, "softhsm2", "nss")
+    for folder, name in zip(folders, "ab", strict=True):
+        _note(folder, name)
+    _, page = _compared(tmp_path, folders, expected=["a", "b"])
+    assert "What all builds have in common (" in page
+    _, page = _compared(tmp_path, folders, expected=["a", "b", "c"])
+    assert "What these 2 builds have in common (" in page and "advertised by these 2" in page
+    assert "What all builds" not in page and "by all" not in page
+
+
+def test_a_crash_of_a_helper_process_is_counted_once(tmp_path: Path) -> None:
+    """Alone it is no failure besides. Beside other builds the sum is the one of the column."""
+    dead = helper_died("unload: module crashed with signal 11")
+    a = _note(run_folder(tmp_path / "a", {"test_a": dead, "test_b": WRONG, "test_c": OK}), "a")
+    found, page = _compared(tmp_path, [a])
+    (build,) = found["builds"]
+    assert build["headline"] == "CI FAIL · 1 crash in a helper process · 1 failure"
+    assert "2 failures in 1 build" in page
+    a = _note(run_folder(tmp_path / "b", {"test_a": dead, "test_c": OK}), "b")
+    (build,) = _compared(tmp_path, [a])[0]["builds"]
+    assert build["headline"] == "CI FAIL · 1 crash in a helper process"
+
+
+def test_what_the_user_said_about_a_build_is_on_the_page(tmp_path: Path) -> None:
+    """A module can tell the name of its crypto library without its version."""
+    given = {"crypto_backend": "Botan 3.9.0", "backend_family": "botan", "build": "debug"}
+    a, b = _real(tmp_path, "softhsm2", "nss")
+    _note(a, "a", **given)
+    _note(b, "b")
+    _, page = _compared(tmp_path, [a, b])
+    (row,) = [line for line in page.split("\n") if line.startswith("| a · debug | ")]
+    assert " (given: Botan 3.9.0, botan) |" in row
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    publish(a, alone, CiRequest())
+    text = (alone / "page.md").read_text(encoding="utf-8")
+    assert " (given: Botan 3.9.0, botan)" in text and "debug" in text
+
+
+def test_the_result_of_a_build_is_beside_its_name(tmp_path: Path) -> None:
+    """A narrow screen shows only the first columns."""
+    _, page = _compared(tmp_path, [_build(tmp_path / "a", "a", one=OK)])
+    assert "| Build | Result |" in page
+
+
 def test_two_reports_with_one_id_are_both_compared(tmp_path: Path) -> None:
     folders = [
         _build(tmp_path / "x", "a", one=OK, two=OK),

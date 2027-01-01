@@ -75,6 +75,8 @@ class Evidence:
     errors: int = 0
     #: Helper processes that crashed or hung while a test watched them.
     helpers: int = 0
+    #: The failed tests that watched them and are in no other number.
+    watchers: int = 0
     #: Measurements of the profile that crashed or got no answer.
     profile_crashes: int = 0
     regressions: int = 0

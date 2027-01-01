@@ -215,9 +215,14 @@ def _judge(
     changed = {name for name in failed if name in decided and name not in accepted}
     changed |= {name for name, decision in decided.items() if decision == "changed"}
     other = [name for name in failed if counts(name) and name not in {*regressions, *changed}]
-    new = [name for name in other if worse and worse.earlier.get(name) in ("", "skipped")]
     helpers = child_subprocess_findings(run.results["units"])
     unnamed_helpers = max(0, run.number("child_crash", "child_timeout") - len(helpers))
+    # These are crashes already, and no failures besides.
+    watched = {normalize_target(name) for name, _ in helpers}
+    unnamed_watchers = min(nameless, unnamed_helpers)
+    watchers = sum(name in watched for name in other) + unnamed_watchers
+    other = [name for name in other if name not in watched]
+    new = [name for name in other if worse and worse.earlier.get(name) in ("", "skipped")]
     ending = run.ending if profile else None
     gaps = gaps_of(report, phases, profile=profile)
     # A saved report can be only the numbers. A run that has just ended has to have its log.
@@ -233,11 +238,12 @@ def _judge(
         errors=run.number("error"),
         helpers=sum(normalize_target(name) not in accepted for name, _ in helpers)
         + unnamed_helpers,
+        watchers=watchers,
         profile_crashes=ending.crashed + ending.timeout if ending else 0,
         regressions=len(regressions) + (worse.unnamed if worse else 0),
         gone=worse.gone if worse else (),
         new_failures=len(new),
-        old_failures=len(other) - len(new) + nameless,
+        old_failures=len(other) - len(new) + nameless - unnamed_watchers,
         limits=baseline.limits if baseline else (),
         unsure=baseline.unsure if baseline else (),
         has_list=request.known_failures is not None and not unusable,
