@@ -102,15 +102,28 @@ ROWS: list[tuple[str, dict[str, Any], tuple[str, str, str], str]] = [
     ),
     (
         "tests are gone",
-        {"baseline": COMPARED, "vanished": 4},
+        {"baseline": COMPARED, "limits": ("4 of its tests are gone",)},
         ("review", "review", "pass"),
-        "CI PASS · REVIEW · 4 tests of main@31ab40c are gone",
+        "CI PASS · REVIEW · compared in part with main@31ab40c: 4 of its tests are gone",
     ),
     (
         "the comparison has gaps",
-        {"baseline": COMPARED, "limits": ("main@31ab40c: it stopped before its end",)},
+        {"baseline": COMPARED, "limits": ("main: it stopped before its end", "no log")},
+        ("review", "review", "pass"),
+        "CI PASS · REVIEW · compared in part with main@31ab40c: main: it stopped before its end, "
+        "and 1 more reason",
+    ),
+    (
+        "a condition is unknown that has no effect on the result",
+        {"baseline": COMPARED, "unsure": ("nobody knows whether these are the same: build",)},
         ("pass", "pass", "pass"),
         "CI PASS · no regression against main@31ab40c",
+    ),
+    (
+        "only the numbers of a saved report are left, and it had failed",
+        {"no_log": "report.jsonl is missing", "own": "CI FAIL · 1 regression"},
+        ("pass", "pass", "pass"),
+        "CI PASS",
     ),
     (
         "a crash in the profile",
@@ -209,7 +222,7 @@ def test_the_worst_comes_first_and_the_rest_is_listed() -> None:
         regressions=2,
         new_failures=1,
         old_failures=5,
-        vanished=7,
+        limits=("7 of its tests are gone",),
     )
     verdict = decide(given, "auto")
     assert verdict.headline == (
@@ -222,14 +235,14 @@ def test_the_worst_comes_first_and_the_rest_is_listed() -> None:
         "crash",
         "regression",
         "new-failure",
-        "tests-gone",
+        "compared-partly",
         "old-failure",
     ]
     assert [point.level for point in verdict.points] == ["fail"] * 4 + ["review"] * 3
 
 
 @pytest.mark.parametrize("policy", POLICIES)
-@pytest.mark.parametrize("gap", [{"vanished": 1}, {"limits": ("no report.jsonl",)}])
+@pytest.mark.parametrize("gap", [{"unsure": ("the build",)}, {"limits": ("no log",)}])
 def test_a_required_baseline_has_to_cover_everything(
     policy: FindingsPolicy, gap: dict[str, Any]
 ) -> None:
@@ -269,6 +282,11 @@ _BUILD_ROWS: list[tuple[dict[str, Any], tuple[str, str, str], str]] = [
         {"failed": ("a", "b")},
         ("fail",) * 3,
         "CI FAIL · 2 of 2 builds complete · 2 builds failed: a, b",
+    ),
+    (
+        {"failed": ("a",), "own": ("a: when its report was made, the result was: CI FAIL",)},
+        ("fail",) * 3,
+        "CI FAIL · 2 of 2 builds complete · 1 build failed: a",
     ),
     (
         {"failures": 3, "failing": 1},

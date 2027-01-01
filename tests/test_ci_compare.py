@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -142,8 +143,69 @@ def test_what_only_one_side_says_is_marked_and_not_refused(tmp_path: Path) -> No
     """A report of an older version or of `pkcs11-check test` has no ci.json."""
     facts = {"variant_id": "linux", "interface": "auto", "access": "pin"}
     found = _compared(tmp_path, {}, {"facts": facts})
+    assert (found.reason, found.limits) == ("", ())
+    assert found.unsure == ("nobody knows whether these are the same: build, interface, access",)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "limit"),
+    [
+        ({"module": _file("")}, {}, "these are the same: module file"),
+        ({"module": _library("")}, {}, "these are the same: crypto library"),
+        ({"version": ""}, {}, "these are the same: pkcs11-check"),
+        ({"version": ""}, {"version": ""}, "these are the same: pkcs11-check"),
+        ({}, {"module": module_facts(mechanism_info={})}, "whether a mechanism is gone"),
+        ({"module": module_facts(mechanism_info={})}, {}, "whether a mechanism is gone"),
+    ],
+)
+def test_what_a_comparison_needs_and_nobody_knows_makes_it_one_of_a_part(
+    tmp_path: Path, old: dict[str, Any], new: dict[str, Any], limit: str
+) -> None:
+    found = _compared(tmp_path, old, new)
     assert found.reason == ""
-    assert found.limits == ("nobody knows whether these are the same: build, interface, access",)
+    (said,) = found.limits
+    assert said.startswith("nobody knows") and limit in said
+
+
+@pytest.mark.parametrize(
+    ("notes", "says"),
+    [
+        ("{", "main: ci.json is damaged"),
+        ('{"schema": "pkcs11-check/ci/9"}', "main: ci.json has another format"),
+        (
+            '{"schema": "pkcs11-check/ci/1", "phases": [{"name": "run", "status": "interrupted", '
+            '"message": "it did not end"}]}',
+            "main: run: it did not end",
+        ),
+    ],
+)
+def test_a_baseline_without_a_whole_run_is_compared_in_part(
+    tmp_path: Path, notes: str, says: str
+) -> None:
+    old = saved_run(tmp_path / "old", "with-ecdsa")
+    (old / "ci.json").write_text(notes, encoding="utf-8")
+    (tmp_path / "out").mkdir()
+    request = CiRequest(baseline=Reference(old, "main"))
+    made = publish(SAVED / "with-ecdsa", tmp_path / "out", request)
+    assert made.headline == f"CI PASS · REVIEW · compared in part with main: {says}"
+    made = publish(SAVED / "with-ecdsa", tmp_path / "out", replace(request, require_baseline=True))
+    assert made.headline == f"CI FAIL · compared in part with main: {says}"
+
+
+def test_a_baseline_that_was_stopped_is_compared_in_part(tmp_path: Path) -> None:
+    """It has half of the tests, and who says "no regression" would be wrong."""
+    (tmp_path / "out").mkdir()
+    request = CiRequest(baseline=Reference(SAVED / "stopped", "main"))
+    run = saved_run(
+        tmp_path / "run",
+        "stopped",
+        results=lambda data: (
+            data["summary"].update(incomplete=False),
+            data.update(unfinished_tests=[], unfinished_units=0),
+        ),
+    )
+    headline = publish(run, tmp_path / "out", request).headline
+    assert "compared in part with main" in headline and "no regression" not in headline
 
 
 @pytest.mark.parametrize(
@@ -231,9 +293,9 @@ def test_a_baseline_with_a_crash_or_a_lost_file_is_compared_as_far_as_it_goes(
     found = compare(now, Reference(SAVED / "lost-token", "main"))
     assert found.reason == ""
     assert found.limits[0].startswith("main: worker w2: another token is in its place")
-    crash = open_report(SAVED / "crash")
-    found = compare(crash, Reference(SAVED / "crash", "main"))
-    assert (found.reason, found.limits) == ("", ())
+    found = compare(open_report(SAVED / "crash"), Reference(SAVED / "crash", "main"))
+    unknown = "nobody knows whether a mechanism is gone, because a list is missing"
+    assert (found.reason, found.limits) == ("", (unknown,))
 
 
 def test_a_baseline_of_numbers_alone_is_compared_by_numbers(tmp_path: Path) -> None:

@@ -25,9 +25,8 @@ from pkcs11_check.core.expected_failures import load_policy
 from pkcs11_check.core.pkcs11_uri import URIError, parse_pkcs11_uri
 from pkcs11_check.core.time_factor import ENV as TIME_FACTOR_ENV
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget, read_worker_config
-from pkcs11_check.report.ci_request import Phase
+from pkcs11_check.report.ci_request import LOG_FILE, Phase
 
-LOG_FILE = "log.txt"
 _PINS = tuple(f"P11TEST_{name.upper()}" for name in SECRET_SETTINGS)
 #: How the system finds the module and its libraries, and how the module finds its token.
 _LOADER = (

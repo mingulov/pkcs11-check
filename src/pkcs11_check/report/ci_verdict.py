@@ -20,6 +20,7 @@ _LEVELS: dict[str, tuple[Level, Level, Level]] = {
     "incomplete": ("fail", "fail", "fail"),
     "build-incomplete": ("fail", "fail", "fail"),
     "build-failed": ("fail", "fail", "fail"),
+    "build-result": ("fail", "fail", "fail"),
     "builds-not-compared": ("fail", "fail", "fail"),
     "crash": ("fail", "fail", "fail"),
     "regression": ("fail", "fail", "show"),
@@ -30,14 +31,15 @@ _LEVELS: dict[str, tuple[Level, Level, Level]] = {
     "baseline-required": ("fail", "fail", "fail"),
     "new-failure": ("review", "fail", "show"),
     "not-compared": ("review", "review", "review"),
-    "tests-gone": ("review", "review", "show"),
+    "compared-partly": ("review", "review", "show"),
     "nothing-tested": ("review", "review", "review"),
     "old-failure": ("review", "fail", "show"),
     # Each build has its own result under these choices, so here they do not block again.
     "build-failures": ("review", "review", "show"),
     "different": ("review", "review", "show"),
     "measurement": ("note", "note", "note"),
-    "compared-partly": ("note", "note", "note"),
+    "unknown": ("note", "note", "note"),
+    "own-result": ("note", "note", "note"),
     "since-not-compared": ("note", "note", "note"),
     "other-conditions": ("note", "note", "note"),
 }
@@ -60,6 +62,9 @@ class Evidence:
     error: str = ""
     #: Each part of the run that has no result.
     missing: tuple[str, ...] = ()
+    #: That a saved report has only its numbers, and the result that it got when it was made.
+    no_log: str = ""
+    own: str = ""
     #: Tests that did run, with any result.
     ran: int = 0
     crashed: int = 0
@@ -74,10 +79,9 @@ class Evidence:
     new_failures: int = 0
     #: Failures of the baseline too, or all failures if there is no comparison.
     old_failures: int = 0
-    #: Tests of the baseline that the run does not have.
-    vanished: int = 0
-    #: Why something can be worse that the comparison does not show.
+    #: Why only a part was compared, and what can be different without a sign of it.
     limits: tuple[str, ...] = ()
+    unsure: tuple[str, ...] = ()
     has_list: bool = False
     list_problem: str = ""
     changed: int = 0
@@ -103,6 +107,8 @@ class BuildsEvidence:
     incomplete: tuple[str, ...] = ()
     #: The builds that do not pass on their own.
     failed: tuple[str, ...] = ()
+    #: The result that each of them got when it was made, if that is the reason.
+    own: tuple[str, ...] = ()
     #: The failed tests of all builds, and how many builds have one. ``accepted``: whether the
     #: list of known failures has others.
     failures: int = 0
@@ -169,13 +175,20 @@ def _found(given: Evidence, *, require_baseline: bool) -> Iterator[tuple[str, st
         kind = "baseline-required" if require_baseline else "not-compared"
         yield kind, f"NOT COMPARED with {before}: {given.baseline.reason}"
     yield from _failures(given, before)
-    # A baseline that is required has to cover each test that it has.
-    if given.vanished:
-        what = count(given.vanished, "test")
-        kind = "baseline-required" if require_baseline else "tests-gone"
-        yield kind, f"{what} of {before} {'is' if given.vanished == 1 else 'are'} gone"
-    for text in given.limits:
-        yield ("baseline-required" if require_baseline else "compared-partly"), text
+    # A baseline that is required has to cover everything.
+    if given.limits:
+        kind = "baseline-required" if require_baseline else "compared-partly"
+        first, *rest = given.limits
+        more = f", and {count(len(rest), 'more reason')}" if rest else ""
+        yield kind, f"compared in part with {before}: {first}{more}"
+        for text in rest:
+            yield "unknown", text
+    for text in given.unsure:
+        yield ("baseline-required" if require_baseline else "unknown"), text
+    if given.no_log:
+        yield "unknown", given.no_log
+    if given.own:
+        yield "own-result", f"when it was made, its result was: {given.own}"
     if not given.ran:
         yield "nothing-tested", "nothing was tested, every test was skipped"
     if given.measurements:
@@ -245,8 +258,9 @@ def decide(given: Evidence, policy: FindingsPolicy, *, require_baseline: bool = 
 def decide_builds(given: BuildsEvidence, policy: FindingsPolicy) -> Verdict:
     """The same for several builds. A difference between them never blocks."""
     points = _points(_found_in_builds(given), policy)
-    # A build that is not complete is one that failed, and the heading has its name once.
-    told = [one for one in points if one.level != "note" and one.kind != "build-incomplete"]
+    # These are the reasons why a build failed, and the heading has its name once.
+    reasons = ("build-incomplete", "build-result")
+    told = [one for one in points if one.level != "note" and one.kind not in reasons]
     incomplete = bool(given.gaps or given.incomplete)
     about = [f"{given.complete} of {given.wanted} builds complete"]
     if not incomplete and not given.failures and not given.failed:
@@ -262,6 +276,8 @@ def _found_in_builds(given: BuildsEvidence) -> Iterator[tuple[str, str]]:
     if given.failed:
         what = f"{count(len(given.failed), 'build')} failed"
         yield "build-failed", f"{what}: {', '.join(given.failed)}"
+    for text in given.own:
+        yield "build-result", text
     if given.not_compared:
         kind = "builds-not-compared" if given.must_compare else "not-compared"
         yield kind, f"NOT COMPARED: {given.not_compared}"

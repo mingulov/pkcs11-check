@@ -117,7 +117,7 @@ def _older(older: Older | None) -> dict[str, Any]:
         "name": older.name,
         "sha": older.sha,
         "reason": older.reason,
-        "limits": list(older.limits),
+        "limits": [*older.limits, *older.unsure],
     }
 
 

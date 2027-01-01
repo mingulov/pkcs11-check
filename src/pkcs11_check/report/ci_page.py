@@ -37,7 +37,8 @@ _NEXT = {
     "known-failure-changed": "Look at the changed failures, and correct them or the list.",
     "new-failure": f"{_REPEAT} A failure that you accept belongs into the list of known failures.",
     "not-compared": "Make a report of the baseline under the same conditions to see regressions.",
-    "tests-gone": "Look whether these tests are gone on purpose.",
+    "compared-partly": "Look whether what is missing is gone on purpose. A whole report of `ci` "
+    "has all that a comparison needs.",
     "nothing-tested": "Look at the reasons below: most need a PIN, test vectors or a mechanism.",
 }
 

@@ -8,6 +8,8 @@ from typing import Literal
 
 FindingsPolicy = Literal["auto", "true", "false"]
 SummaryForm = Literal["folded", "full", "false"]
+#: What `ci` keeps of the output of its phases. No other command writes it.
+LOG_FILE = "log.txt"
 PhaseStatus = Literal["passed", "failed", "skipped", "interrupted"]
 
 

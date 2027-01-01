@@ -30,7 +30,6 @@ from pkcs11_check.report.page.peer_tables import (
     only_section,
 )
 from pkcs11_check.report.page.peers import Answer, Comparison, Row, compare_runs
-from pkcs11_check.report.page.run import NO_LOG
 from pkcs11_check.report.page.text import (
     Section,
     code,
@@ -76,11 +75,10 @@ class Build:
     @property
     def gap(self) -> str:
         """Why it is not complete."""
-        evidence, run = self.seen.evidence, self.seen.run
-        missing = list(evidence.missing)
-        # Alone such a report can be used. Here nobody knows which of its tests passed.
-        missing += [NO_LOG] if run and NO_LOG in run.problems and NO_LOG not in missing else []
-        return evidence.error or ", ".join(missing)
+        evidence = self.seen.evidence
+        # Alone a report without its log can be used. Here nobody knows which of its tests passed.
+        missing = (*evidence.missing, evidence.no_log)
+        return evidence.error or ", ".join(one for one in missing if one)
 
 
 def compare_builds(
@@ -178,7 +176,16 @@ def _evidence(
         complete=sum(expected is None or one.id in expected for one in good),
         gaps=tuple(_gaps([*ids.elements()], expected, jobs_result)),
         incomplete=tuple(f"{one.name}: {one.gap}" for one in builds if one.gap),
-        failed=tuple(one.name for one in builds if one.gap or one.seen.verdict.result != "pass"),
+        failed=tuple(
+            one.name
+            for one in builds
+            if one.gap or one.seen.evidence.own or one.seen.verdict.result != "pass"
+        ),
+        own=tuple(
+            f"{one.name}: when its report was made, the result was: {one.seen.evidence.own}"
+            for one in builds
+            if one.seen.evidence.own and not one.gap
+        ),
         failures=sum(failures),
         failing=len(failures),
         accepted=any(one.seen.run and one.seen.run.number("failed") for one in builds),

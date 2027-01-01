@@ -6,10 +6,10 @@ What a change is decides ``core/compare_results.py``, for this page as for ``com
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from pkcs11_check.core._compare_cases import total
 from pkcs11_check.core.compare_results import (
@@ -20,9 +20,9 @@ from pkcs11_check.core.compare_results import (
     shape_problem,
 )
 from pkcs11_check.report.ci_files import saved_notes
-from pkcs11_check.report.ci_request import Reference
+from pkcs11_check.report.ci_request import Phase, PhaseStatus, Reference
 from pkcs11_check.report.page.changes import gone_of
-from pkcs11_check.report.page.compose import tests_gaps
+from pkcs11_check.report.page.compose import profile_gaps, tests_gaps
 from pkcs11_check.report.page.facts import library_names, module_of, selection_of, selection_text
 from pkcs11_check.report.page.run import BAD, NO_LOG, Run, as_dict, as_list, read_run
 
@@ -31,6 +31,8 @@ _FILE_VERSION = re.compile(r"(?<=\.so)(?:\.\d+)+$|(?:\.\d+)+(?=\.dylib$)")
 #: The name that a build has if nobody gave it one. It says nothing about the build.
 NO_NAME = "default"
 _SHORTEST_SHA = 7
+#: Conditions that each report has.
+_KNOWN = ("module file", "pkcs11-check")
 #: How much of a condition is in a reason. A list of test files can be long.
 _LONGEST = 60
 
@@ -42,6 +44,8 @@ class Report:
     run: Run
     facts: Mapping[str, Any] = field(default_factory=dict)
     notes: Mapping[str, Any] = field(default_factory=dict)
+    #: Why its ``ci.json`` cannot be used.
+    damage: str = ""
 
 
 @dataclass(frozen=True)
@@ -69,8 +73,10 @@ class Older:
     report: Report | None = None
     #: Why it was not compared.
     reason: str = ""
-    #: Why something can be worse that the comparison does not show.
+    #: Why only a part was compared.
     limits: tuple[str, ...] = ()
+    #: What can be different without a sign of it.
+    unsure: tuple[str, ...] = ()
     worse: Worse = Worse()
 
 
@@ -90,8 +96,43 @@ def open_report(folder: Path) -> Report:
         # The folder is one of this machine, and the reader knows which report it is.
         words = str(exc).replace(str(path), "results.json").replace(str(folder), "the folder")
         raise ValueError(words) from exc
-    notes = saved_notes(folder, run.results)
-    return Report(run, as_dict(notes.get("facts")), notes)
+    notes, damage = saved_notes(folder, run.results)
+    return Report(run, as_dict(notes.get("facts")), notes, damage)
+
+
+def saved_phases(notes: Mapping[str, Any]) -> tuple[Phase, ...]:
+    """The phases in a ``ci.json``."""
+    found = []
+    for one in map(as_dict, as_list(notes.get("phases"))):
+        if one.get("status") in get_args(PhaseStatus):
+            words = (str(one.get(key) or "") for key in ("message", "hint"))
+            seconds = one.get("seconds")
+            time = float(seconds) if isinstance(seconds, (int, float)) else 0.0
+            found.append(Phase(str(one.get("name")), one["status"], time, *words))
+    return tuple(found)
+
+
+def unfinished(phases: Sequence[Phase]) -> list[str]:
+    """The phases that did not get to their end, and why."""
+    return [_words(one) for one in phases if one.status in ("failed", "interrupted")]
+
+
+def _words(phase: Phase) -> str:
+    return f"{phase.name}: {phase.message or phase.status}"
+
+
+def gaps_of(report: Report, phases: Sequence[Phase], *, profile: bool = False) -> list[str]:
+    """Each part of a run that has no result. ``profile``: whether it has to have one."""
+    run = report.run
+    found = unfinished(phases) + ([report.damage] if report.damage else []) + tests_gaps(run)
+    if profile:
+        found += [
+            _words(one) for one in phases if one.name == "profile" and one.status == "skipped"
+        ]
+        found += profile_gaps(run)
+        if run.ending is None and not any("profile: " in one for one in found):
+            found.append("profile: it left no results")
+    return found
 
 
 def compare(now: Report, wanted: Reference, *, only_shown: bool = False) -> Older:
@@ -118,13 +159,32 @@ def compare(now: Report, wanted: Reference, *, only_shown: bool = False) -> Olde
     reasons += [one for one in old.run.problems if one != NO_LOG]
     if reasons:
         return Older(name, sha, old, reason=", ".join(reasons))
+    if only_shown:
+        return Older(name, sha, old)
     unknown = [what for what in must_be_same if bool(given[what]) != bool(earlier[what])]
-    limits = [f"nobody knows whether these are the same: {', '.join(unknown)}"] if unknown else []
-    limits += [f"{name}: {gap}" for gap in tests_gaps(old.run) if gap != NO_LOG]
+    # Each run knows these two, so one without them is not as `test` has made it.
+    unknown += [what for what in _KNOWN if not given[what] and not earlier[what]]
+    parts = [what for what in unknown if what in (*_KNOWN, "crypto library")]
+    others = [what for what in unknown if what not in parts]
+    worse = _worse(now.run, old.run)
+    limits = _nobody_knows(parts) + _limits(now, old, name)
+    if (number := worse.vanished_tests) > 0:
+        limits.insert(0, f"{number} of its tests {'is' if number == 1 else 'are'} gone")
+    return Older(name, sha, old, "", tuple(limits), tuple(_nobody_knows(others)), worse)
+
+
+def _nobody_knows(unknown: list[str]) -> list[str]:
+    return [f"nobody knows whether these are the same: {', '.join(unknown)}"] if unknown else []
+
+
+def _limits(now: Report, old: Report, name: str) -> list[str]:
+    """What one of both does not have, so that nobody can compare it."""
+    found = [f"{name}: {gap}" for gap in gaps_of(old, saved_phases(old.notes)) if gap != NO_LOG]
     if NO_LOG in (*old.run.problems, *now.run.problems):
-        limits.append("a report.jsonl is missing, so most passed tests have no name")
-    worse = Worse() if only_shown else _worse(now.run, old.run)
-    return Older(name, sha, old, limits=tuple(limits), worse=worse)
+        found.append("a report.jsonl is missing, so most passed tests have no name")
+    if not (module_of(now.run).mechanisms and module_of(old.run).mechanisms):
+        found.append("nobody knows whether a mechanism is gone, because a list is missing")
+    return found
 
 
 def _brief(text: str) -> str:

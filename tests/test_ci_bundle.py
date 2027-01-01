@@ -73,7 +73,7 @@ def test_a_crash_fails_and_keeps_the_other_findings(tmp_path: Path, policy: str)
 def test_a_crash_that_the_baseline_has_too_still_fails(tmp_path: Path) -> None:
     baseline = Reference(SAVED / "crash", "main")
     made = _made(saved_run(tmp_path / "run", "crash"), baseline=baseline)
-    assert made.decision.headline == "CI FAIL · 1 test crashed · 3 failures, all in main too"
+    assert made.kinds == ["crash", "compared-partly", "old-failure"]
     assert [one["state"] for one in made.ci["findings"]] == ["old", "old"]
 
 
@@ -270,6 +270,17 @@ def test_only_a_saved_report_may_be_without_its_log(
     (run / "report.jsonl").unlink()
     made = _made(run) if live else _saved(tmp_path, run)
     assert made.decision.result == result and made.ci["incomplete"] is live
+    assert "report.jsonl is missing, so the page has only the numbers" in made.summary
+
+
+def test_without_a_log_the_comparison_is_one_of_a_part(tmp_path: Path) -> None:
+    run = saved_run(tmp_path / "run", "with-ecdsa")
+    (run / "report.jsonl").unlink()
+    made = _saved(tmp_path, run, baseline=Reference(SAVED / "with-ecdsa", "main"))
+    assert made.decision.headline == (
+        "CI PASS · REVIEW · compared in part with main: a report.jsonl is missing, so most passed "
+        "tests have no name"
+    )
 
 
 # Failures, with and without a baseline.
@@ -306,7 +317,7 @@ def test_a_name_with_another_sign_is_another_test(tmp_path: Path) -> None:
     old = run_folder(tmp_path / "old", {r"test_a[x\y]": OK, "test_b": OK})
     run = run_folder(tmp_path / "run", {"test_a[x/y]": WRONG, "test_b": OK})
     made = _saved(tmp_path, run, baseline=Reference(old, "main"))
-    assert made.kinds == ["new-failure", "tests-gone"]
+    assert made.kinds == ["new-failure", "compared-partly"]
 
 
 def test_the_regression_comes_first_with_before_after_and_command(tmp_path: Path) -> None:
@@ -334,11 +345,13 @@ def test_tests_that_are_gone_are_said_and_block_a_required_baseline(tmp_path: Pa
     old = _run(tmp_path / "old", a=OK, b=OK)
     run = _run(tmp_path / "run", b=OK)
     made = _saved(tmp_path, run, baseline=Reference(old, "main"))
-    assert made.decision.headline == "CI PASS · REVIEW · 1 test of main is gone"
+    gone = "compared in part with main: 1 of its tests is gone"
+    assert made.decision.headline == f"CI PASS · REVIEW · {gone}"
+    assert made.outputs["headline"] == f"CI PASS - REVIEW - {gone}"
     assert "`test_example.py::test_a`" in made.page
     shutil.rmtree(tmp_path / "report")
     made = _saved(tmp_path, run, baseline=Reference(old, "main"), require_baseline=True)
-    assert made.decision.headline == "CI FAIL · 1 test of main is gone"
+    assert made.decision.headline == f"CI FAIL · {gone}"
 
 
 def test_all_skipped_is_something_to_look_at(tmp_path: Path) -> None:
@@ -604,7 +617,38 @@ def test_ci_json_of_another_run_is_not_used(tmp_path: Path) -> None:
     _made(other, variant_id="other", facts={"sha": SHA})
     run = saved_run(tmp_path / "run", "with-ecdsa")
     shutil.copy(other / "ci.json", run)
-    assert _saved(tmp_path, run).ci["facts"] == {"variant_id": "default"}
+    made = _saved(tmp_path, run)
+    assert made.ci["facts"] == {"variant_id": "default"}
+    assert made.decision.headline == "CI FAIL · INCOMPLETE · ci.json is from another run"
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "says"),
+    [
+        ("ci.json", '{"schema": "pkcs11-check/ci/1",', "ci.json is damaged"),
+        ("ci.json", "[]", "ci.json is damaged"),
+        ("ci.json", '{"schema": "pkcs11-check/ci/9"}', "ci.json has another format"),
+        ("log.txt", "== test\n", "ci.json is missing, and log.txt shows that there was one"),
+    ],
+)
+def test_a_report_of_ci_without_its_whole_decision_is_incomplete(
+    tmp_path: Path, name: str, text: str, says: str
+) -> None:
+    run = saved_run(tmp_path / "run", "with-ecdsa")
+    (run / name).write_text(text, encoding="utf-8")
+    made = _saved(tmp_path, run, fail_on_findings="false")
+    assert made.decision.headline == f"CI FAIL · INCOMPLETE · {says}"
+    assert made.outputs["passed"] == "10" and made.outputs["usable-as-baseline"] == "false"
+
+
+def test_the_result_that_a_report_had_is_told(tmp_path: Path) -> None:
+    """It had a baseline then. Now it has none, and passes."""
+    run = saved_run(tmp_path / "run", "without-ecdsa")
+    first = _made(run, baseline=Reference(SAVED / "with-ecdsa", "main"))
+    assert first.decision.result == "fail"
+    again = _saved(tmp_path, run)
+    assert again.decision.result == "pass" and again.kinds == ["own-result"]
+    assert "its result was: CI FAIL · 4 regressions against main" in again.summary
 
 
 def test_a_failed_test_of_a_real_run_is_a_regression(tmp_path: Path) -> None:
