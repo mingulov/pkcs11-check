@@ -67,6 +67,11 @@ def test_a_handle_that_is_the_whole_parameter_names_an_object() -> None:
     assert not may_name_an_object(mech_ulong(ck.CKM_EXTRACT_KEY_FROM_KEY, 9).ck)
 
 
+def test_no_handle_is_another_request_than_a_handle() -> None:
+    none, one = (mech_ulong(ck.CKM_CONCATENATE_BASE_AND_KEY, each) for each in (0, 9))
+    assert none.choices() != one.choices()
+
+
 def test_a_wrong_address_or_length_is_not_read() -> None:
     """A test may give both on purpose."""
     mech = mech_ulong(ck.CKM_CONCATENATE_BASE_AND_KEY, 9)

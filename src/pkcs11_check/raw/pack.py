@@ -180,7 +180,7 @@ def may_name_an_object(mechanism: Any) -> bool:
         return True  # it was not packed here
     storage = getattr(mechanism, "_storage", None)
     if mechanism.mechanism in _ONLY_A_HANDLE and isinstance(storage, ctypes.Array):
-        return any(storage)
+        return any(bytes(storage))
     parts = (storage, *mechanism._owned)
     return any(
         kind is CK_OBJECT_HANDLE and _HANDLE_FIELD.match(name) and getattr(part, name)
@@ -256,7 +256,7 @@ class PackedMechanism:
         storage = self.storage
         if isinstance(storage, ctypes.Array) and ctypes.sizeof(storage) == ctypes.sizeof(CK_ULONG):
             is_handle = self.ck.mechanism in _ONLY_A_HANDLE
-            return (any(storage) if is_handle and not name_objects else bytes(storage),)
+            return (any(bytes(storage)) if is_handle and not name_objects else bytes(storage),)
         parts = [self.params, *(each for each in self._keepalive if each is not self.params)]
         described = (_numbers(each, name_objects=name_objects) for each in parts)
         return tuple(each for each in described if each)
