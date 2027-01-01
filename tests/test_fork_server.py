@@ -232,20 +232,30 @@ def test_the_group_of_a_copy_ends_with_its_helpers(
     )
     assert process.stdout is not None
     helper = int(process.stdout.readline())
+    _, *parent_group_and_session = _about_running(helper).split()
+    assert parent_group_and_session == [str(process.pid)] * 3
     os.killpg(process.pid, signal.SIGKILL)
     assert process.wait(20) == -signal.SIGKILL
+    assert _still_runs(helper) == ""
+
+
+def _still_runs(pid: int) -> str:
+    """Wait for the end of a process. If it does not end: its state, parent, group and session."""
     deadline = time.monotonic() + 20
-    while _runs(helper) and time.monotonic() < deadline:
+    while about := _about_running(pid):
+        if time.monotonic() > deadline:
+            return about
         time.sleep(0.01)
-    assert not _runs(helper)
+    return ""
 
 
-def _runs(pid: int) -> bool:
+def _about_running(pid: int) -> str:
+    """Nothing if it has ended. Then its state is Z, and X while somebody takes its exit code."""
     try:
-        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[0]
+        about = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()
     except (FileNotFoundError, ProcessLookupError):
-        return False
-    return state != "Z"
+        return ""
+    return "" if about[0] in ("Z", "X") else " ".join(about[:4])
 
 
 def test_ctrl_c_and_other_signals_do_what_they_do_in_a_program(
@@ -380,7 +390,7 @@ def test_a_command_runs_once_also_if_the_server_does_not_answer(
     monkeypatch.setattr(fork_server, "_ANSWER_S", 0.2)
     os.kill(server.process, signal.SIGSTOP)
     assert _run(server, command, env=env)[0] == 0
-    assert server.failed and not _runs(server.process)  # so it cannot fork later
+    assert server.failed and not _about_running(server.process)  # so it cannot fork later
     assert runs.read_text(encoding="utf-8") == "1\n1\n"
 
 
@@ -548,10 +558,7 @@ def test_the_server_ends_with_the_one_that_asks(env: dict[str, str], tmp_path: P
     asked = subprocess.run(
         [sys.executable, "-c", code], env=env, capture_output=True, encoding="utf-8", check=False
     )
-    deadline = time.monotonic() + 20
-    while _runs(int(asked.stdout)) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not _runs(int(asked.stdout))
+    assert _still_runs(int(asked.stdout)) == ""
 
 
 def test_the_first_processes_of_a_run_are_programs(env: dict[str, str]) -> None:
