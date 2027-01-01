@@ -473,21 +473,26 @@ class TestClassicCallDuringMessages:
         case = next((c for c in cases if rs.has_mechanism_flag(c.name, way.flag)), None)
         if case is None:
             pytest.skip(f"no AES-GCM or AES-CCM with CKF_MESSAGE_{way.name.upper()}")
-        with _ready(rs, case, way, FIRST) as (operation, (first,)), operation.started():
-            answer = operation.one(first)
-            operation.must_be_right(answer, first, f"{way.name}ed message before the classic calls")
-            after = way.init
-            if state != "started":
-                answer = operation.one(first, room=1)
-                after = f"{way.message} with a buffer that is too small"
-                if not _record_if_fits(answer.rv, way.message, case.name):
-                    return
+        with _ready(rs, case, way, FIRST) as (operation, (first,)):
+            operation.start()
             try:
-                _require_no_classic_operation(rs, way.name.capitalize(), case.name, after)
-            finally:
-                # A message that waits for a larger buffer may keep the operation from ending.
                 answer = operation.one(first)
-            operation.must_be_right(answer, first, f"{way.name}ed message after the classic calls")
+                what = f"{way.name}ed message before the classic calls"
+                operation.must_be_right(answer, first, what)
+                after = way.init
+                if state != "started":
+                    answer = operation.one(first, room=1)
+                    after = f"{way.message} with a buffer that is too small"
+                    if not _record_if_fits(answer.rv, way.message, case.name):
+                        return
+                _require_no_classic_operation(rs, way.name.capitalize(), case.name, after)
+                if state == "started":
+                    # After a buffer that was too small, another test asks for the next message.
+                    answer = operation.one(first)
+                    what = f"{way.name}ed message after the classic calls"
+                    operation.must_be_right(answer, first, what)
+            finally:
+                end_message(rs.raw, rs.sh, way.final)
 
     @pytest.mark.parametrize(
         ("name", "state"),
