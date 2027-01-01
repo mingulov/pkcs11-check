@@ -292,6 +292,8 @@ those by hand).
 | Variable | Meaning |
 |---|---|
 | `PKCS11_CHECK_NO_COLLECTION_CACHE=1` | Bypass the collection cache. First thing to try if test collection behaves oddly. |
+| `PKCS11_CHECK_FORK=0` | Start every test and helper process as a new program. By default, on Linux, they begin as copies of a process that has done its imports, which takes less time. |
+| `PKCS11_CHECK_LOOP=0` | Let pytest's own loop run the tests. By default a shorter one does it if it knows this version of pytest and all plugins that are loaded. The results are the same. |
 | `PKCS11_CHECK_RV_TRACE` | Switch the probe subprocesses read for the CK_RV trace. Distinct from `P11TEST_RV_TRACE`, which is the `rv_trace` setting above. |
 | `PKCS11_CHECK_RV_TRACE_COMPACT` | Ring-buffer window size the probe subprocesses read. |
 | `PKCS11_CHECK_DATA_DIR` | Override the vector-data directory (default: repo `data/` in dev checkouts, else `~/.local/share/pkcs11-check/data/`). |
@@ -312,8 +314,10 @@ itself): `PKCS11_CHECK_BUILD_PROVENANCE`,
 `PKCS11_CHECK_COUNTERS_UNIT`, `PKCS11_CHECK_DATA_DIR`,
 `PKCS11_CHECK_DESELECT_FILE`, `PKCS11_CHECK_DISABLE_COLLECTION_PROBES`,
 `PKCS11_CHECK_FINGERPRINT_ENV_KEYS`, `PKCS11_CHECK_FINGERPRINT_ENV_PREFIXES`,
+`PKCS11_CHECK_FORK`,
 `PKCS11_CHECK_FRAMEWORK_VERSION`, `PKCS11_CHECK_ISOLATION`,
-`PKCS11_CHECK_KEEP_PROBE_PARAMS`, `PKCS11_CHECK_MAX_MODULE_OUTPUT_BYTES`,
+`PKCS11_CHECK_KEEP_PROBE_PARAMS`, `PKCS11_CHECK_LOOP`,
+`PKCS11_CHECK_MAX_MODULE_OUTPUT_BYTES`,
 `PKCS11_CHECK_MODULE_ISSUES`, `PKCS11_CHECK_NO_COLLECTION_CACHE`,
 `PKCS11_CHECK_PIN_FOLDER`,
 `PKCS11_CHECK_PREFLIGHT_EVIDENCE`, `PKCS11_CHECK_RUN_ID`,
