@@ -93,6 +93,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._asked_attributes import fail_if_other
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import not_permitted_rvs
 from pkcs11_check.testcases._key_material_ivs import IVS_OF_BOTH_SIDES, record_missing_ivs
 from pkcs11_check.testcases._left_keys import judge_refused_key_material
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -2124,7 +2125,7 @@ def _judge_neg(out: str, attribute: int, *, function: str, mechanism: str) -> No
         )
     classify_negative_rv(
         rv,
-        (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+        not_permitted_rvs(function),
         label=label,
         kind="policy",
         operation=function,

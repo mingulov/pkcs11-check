@@ -60,7 +60,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_UNEXTRACTABLE,
     CKR_MECHANISM_INVALID,
@@ -69,6 +68,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently, fail_if_other
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import not_permitted_rvs
 from pkcs11_check.testcases._generated_iv import (
     CCM,
     GCM,
@@ -661,7 +661,7 @@ class TestRulesForTheKeys:
 def _judge_permission(rv: int, function: str, permission: str, case: AeadCase) -> None:
     classify_refusal(
         rv,
-        (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+        not_permitted_rvs(function),
         label=f"{function} with {permission}=FALSE",
         kind="policy",
         operation=function,

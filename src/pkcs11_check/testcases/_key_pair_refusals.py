@@ -75,7 +75,6 @@ from pkcs11_check.raw.types_std import (
     CKM_X9_42_DH_DERIVE,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
-    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
@@ -84,6 +83,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._dh_fixture import GROUP14_BOB_PUBLIC
+from pkcs11_check.testcases._error_tuples import not_permitted_rvs
 from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
 from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
@@ -448,7 +448,7 @@ def refuses_another_type(rs: Any, entry: MechEntry, function: str) -> None:
         key = case.key_of_another_type()
         expected: tuple[int, ...] = (case.use.wrong_type,)
         if told_attribute(rs.raw, rs.sh, key, case.use.permission) is not True:
-            expected = (*expected, int(CKR_KEY_FUNCTION_NOT_PERMITTED))
+            expected = (*expected, *not_permitted_rvs(function))
         rv = case.start(key)
         late = None
         if rv == CKR_OK and case.use.then:
@@ -482,7 +482,7 @@ def refuses_without_permission(rs: Any, entry: MechEntry, function: str) -> None
                     case.end()
         if CKR_OK == rv and not late:
             classify_policy_enforcement(claimed=True, violated=True, label=label)
-        case.judge(rv, late, (int(CKR_KEY_FUNCTION_NOT_PERMITTED),), label)
+        case.judge(rv, late, not_permitted_rvs(function), label)
 
 
 def also_with_key_pairs[**P](
