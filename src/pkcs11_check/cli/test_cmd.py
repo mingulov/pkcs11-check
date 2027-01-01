@@ -39,6 +39,7 @@ from pkcs11_check.cli._choices import (
 )
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._first_failure import NoteTests, StopAtFirstFailure, stopped_text
+from pkcs11_check.cli._handoff import Handoff
 from pkcs11_check.cli._resume import as_saved, choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli._second_token import SecondToken
 from pkcs11_check.cli._selection import (
@@ -125,7 +126,10 @@ from pkcs11_check.core.characterization.profile_auth import (
     native_profile_user,
     native_profile_user_args,
 )
-from pkcs11_check.core.characterization.profile_selection import native_profile_pytest_root_args
+from pkcs11_check.core.characterization.profile_selection import (
+    native_profile_pytest_root_args,
+    profile_pytest_args,
+)
 from pkcs11_check.core.child_progress import (
     PROGRESS_ENV,
     is_started_test,
@@ -272,36 +276,6 @@ from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 console = Console(stderr=True)
 # A log keeps each name in one line, so that it can be searched and copied.
 console.soft_wrap = not console.file.isatty()
-
-_CI_RECEIPT_WRITE_ENV = "PKCS11_CHECK_CI_RECEIPT_WRITE"
-_CI_RECEIPT_EXPECT_ENV = "PKCS11_CHECK_CI_RECEIPT"
-_CI_MODE_ENV = "PKCS11_CHECK_CI_MODE"
-
-
-def _ci_target_receipt(module: Path, manifest: CapabilityManifest, target_binding: str) -> None:
-    """Write or verify the private target receipt used by a CI profile phase."""
-    payload = {
-        "module": str(module.resolve()),
-        "slot": manifest.slot_index,
-        "selected_slot_id": manifest.selected_slot_id,
-        "target_identity": manifest.target_identity,
-        "target_binding": target_binding,
-    }
-    expected_path = os.environ.get(_CI_RECEIPT_EXPECT_ENV)
-    if expected_path:
-        try:
-            expected = json.loads(Path(expected_path).read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError) as exc:
-            raise ValueError("CI target receipt is unavailable or invalid") from exc
-        if not isinstance(expected, dict) or any(
-            expected.get(key) != value for key, value in payload.items()
-        ):
-            raise ValueError("CI profile target differs from the target confirmed by the test run")
-    write_path = os.environ.get(_CI_RECEIPT_WRITE_ENV)
-    if write_path:
-        destination = Path(write_path)
-        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        destination.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def _preflight_timeout_seconds(test_timeout: int) -> int:
@@ -6053,6 +6027,7 @@ def test_command(
         Path | None,
         typer.Option("--profile-disposable-receipt", hidden=True),
     ] = None,
+    handoff_file: Annotated[Path | None, typer.Option("--handoff", hidden=True)] = None,
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
@@ -6143,9 +6118,14 @@ def test_command(
 
         raise typer.Exit(_supervise.supervise(finish))
     # Refused here, before any module is loaded or artifact touched.
-    worker_set = open_worker_set(ctx, worker_config, workers, settings.other_slot)
-    # `profile` has no --resume.
-    resumable = (worker_set is None or not worker_set.parallel) and not is_profile_run()
+    handoff = Handoff(handoff_file)
+    worker_set = open_worker_set(
+        ctx, worker_config, workers, settings.other_slot, bind_slots=bool(handoff)
+    )
+    # `profile` and `ci` have no --resume.
+    resumable = not (
+        (worker_set is not None and worker_set.parallel) or is_profile_run() or handoff
+    )
     if worker_set is not None:
         # The first target takes the place of --slot or --uri.
         slot, target_uri = worker_set.first.slot or 0, worker_set.first.uri
@@ -6632,6 +6612,7 @@ def test_command(
         policy_file=policy_file if isolation == "auto" else None,
     ):
         console.print(f"[red]Error:[/red] {escape(mistake)}", soft_wrap=True)
+        handoff.refuse("selection", mistake)
         raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
     marker = _combine_marker(marker, skip_slow=skip_slow, only_slow=only_slow)
 
@@ -6661,6 +6642,7 @@ def test_command(
                 second = worker_set.seconds.get(worker_set.first.id)
         except WorkerConfigError as exc:
             console.print(f"[red]Error:[/red] {escape(str(exc))}")
+            handoff.refuse("workers", str(exc))
             raise typer.Exit(code=2) from None
         console.print(worker_set.summary())
     elif workers > 1:
@@ -7255,11 +7237,7 @@ def test_command(
         preflight_options: dict[str, Any] = {}
         if target_uri is not None:
             preflight_options["target_uri"] = target_uri
-        if (
-            second is not None
-            or (worker_set is not None and worker_set.parallel)
-            or os.environ.get(_CI_MODE_ENV) == "1"
-        ):
+        if second is not None or (worker_set is not None and worker_set.parallel) or handoff:
             preflight_options["identify"] = True
 
         def look_up(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
@@ -7308,65 +7286,48 @@ def test_command(
                     console.print(second.summary())
         except WorkerConfigError as exc:
             console.print(f"[red]Error:[/red] {escape(str(exc))}")
+            handoff.refuse("workers", str(exc))
             raise typer.Exit(code=2) from None
         except KeyboardInterrupt:
             # B6: an operator interrupt is an incomplete run, not a crash --
             # exit 2 (or 1 when durable findings already exist), never 130.
             console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
             raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
-        # URI and CI slot selections carry a binding for every process using the position.
+        # From here a URI selection is its slot position, plus a binding that every process using
+        # the position is given so that it can re-confirm the token. `ci` wants it for a slot too.
         target_binding: str | None = None
-        ci_mode = os.environ.get(_CI_MODE_ENV) == "1"
+        selector = target_uri
+        if selector is None and handoff:
+            selector = f"pkcs11:slot-id={manifest.selected_slot_id}"
         if (
-            target_uri is not None
+            selector is not None
             and manifest.target_identity is not None
             and manifest.selected_slot_id is not None
         ):
             slot = manifest.slot_index
-            if worker_set is None or not worker_set.parallel:
+            if target_uri is not None and (worker_set is None or not worker_set.parallel):
                 run_selection["slot_index"] = slot
             target_binding = encode_binding(
-                target_uri, module, slot, manifest.selected_slot_id, manifest.target_identity
-            )
-        elif (
-            ci_mode
-            and manifest.status == "ok"
-            and manifest.selected_slot_id is not None
-            and manifest.target_identity is not None
-        ):
-            target_binding = encode_binding(
-                f"pkcs11:slot-id={manifest.selected_slot_id}",
-                module,
-                manifest.slot_index,
-                manifest.selected_slot_id,
-                manifest.target_identity,
+                selector, module, slot, manifest.selected_slot_id, manifest.target_identity
             )
         bound: dict[str, Any] = {}
         if target_binding is not None:
             bound["target_binding"] = target_binding
-        if (
-            (target_uri is not None or ci_mode)
-            and target_binding is None
-            and manifest.status == "ok"
-        ):
-            selector = "--uri" if target_uri is not None else "The selected slot"
-            console.print(f"[red]Error:[/red] {selector} did not resolve to a confirmed token")
-            raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
-        if (
-            manifest.status == "ok"
-            and target_binding is not None
-            and (os.environ.get(_CI_RECEIPT_WRITE_ENV) or os.environ.get(_CI_RECEIPT_EXPECT_ENV))
-        ):
+        if manifest.status == "ok" and selector is not None:
             try:
-                _ci_target_receipt(module, manifest, target_binding)
+                if target_uri is not None and target_binding is None:
+                    raise ValueError("--uri did not resolve to a token; refusing to run")
+                handoff.confirm(module, manifest)
             except (OSError, ValueError) as exc:
                 console.print(f"[red]Error:[/red] {escape(str(exc))}")
+                handoff.refuse("identity" if target_binding is None else "target", str(exc))
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
         if manifest.status != "ok":
             console.print(
                 f"[red]Error:[/red] PKCS#11 preflight {manifest.status}: "
                 + str(manifest.error).removeprefix("IndexError: ")
             )
+            handoff.refuse_manifest(manifest, run_selection.get("failed_worker"))
             # B1: one prior-state load feeds both writers, so retain and
             # report always agree on merge-vs-fresh. The module gate refuses
             # a cross-provider merge (R2-F2): a proven mismatch reports the
@@ -7628,6 +7589,7 @@ def test_command(
                         console.print(f"[red]✗[/red] {second.target.id}:")
             except WorkerConfigError as exc:
                 console.print(f"[red]Error:[/red] {escape(str(exc))}")
+                handoff.refuse("workers", str(exc))
                 raise typer.Exit(code=2) from None
             except KeyboardInterrupt:
                 # B6: same incomplete-run contract as the preflight arm above.
@@ -7647,8 +7609,11 @@ def test_command(
             }
             if refusal is not None and login_slot != slot and not of_worker:
                 refusal = _second_token.refusal_text(refusal)
+            failed_worker = run_selection.get("failed_worker")
             if refusal is not None and not profile_user:
                 console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
+                what, _, _ = refusal.partition(" — ")
+                handoff.refuse(login_probe.status, what, failed_worker)
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
             if effective_pin and login_probe.status == "ok":
                 os.environ[changed_pins.ACCEPTED_ENV] = "1"
@@ -7661,6 +7626,8 @@ def test_command(
                     f"[red]✗[/red] login probe {login_probe.status} for slot {login_slot}"
                     f" ({escape(login_probe.detail)}) — refusing to run the suite"
                 )
+                what = f"login to slot {login_slot}: {login_probe.detail or login_probe.status}"
+                handoff.refuse(login_probe.status, what, failed_worker)
                 # Exit 1 claims something happened: the requested JSON report
                 # must exist (R19-1), mirroring the manifest-crash artifacts.
                 probe_returncode = (
@@ -7799,6 +7766,8 @@ def test_command(
                     f"for slot {slot}: {escape(login_probe.detail) or login_probe.status}."
                 )
                 console.print(f"{why} No profiling cases started.", soft_wrap=True)
+                what = f"login to slot {slot}: {login_probe.detail or login_probe.status}"
+                handoff.refuse(login_probe.status, what)
                 raise typer.Exit(2)
             if login_probe.status == "error":
                 # The detail can carry child stderr (provider bytes): escape
@@ -7860,6 +7829,9 @@ def test_command(
             profile_disposable_receipt=profile_disposable_receipt,
         )
         pytest_args.extend(native_profile_pytest_root_args())
+        if handoff and not is_profile_run():
+            # `ci` has only tests of ours. A project around the module has its own pytest settings.
+            pytest_args.extend(profile_pytest_args(Path(_TESTCASES_DIR)))
         pytest_args.extend(native_profile_user_args())
         if thread_safe:
             pytest_args.append("--p11-thread-safe")
@@ -8086,35 +8058,28 @@ def test_command(
                     if selected_count and not selection_plan.units:
                         # M3: tests matched but every unit was excluded
                         # (e.g. the disabled baseline) -- say so exactly.
-                        console.print(
-                            "[red]Error:[/red] "
-                            f"{selected_count} tests matched but all units were "
-                            "excluded (nothing to run)"
-                        )
+                        nothing = f"{selected_count} tests matched but all units were excluded"
                     elif selected_count and selection_plan.units:
                         # M3b: tests matched but the baseline excluded every
                         # matched node while a zero-match target file stayed
                         # scheduled -- running on would be vacuous.
-                        console.print(
-                            "[red]Error:[/red] "
-                            f"{selected_count} tests matched but every matched test "
-                            "was excluded (nothing to run)"
+                        nothing = (
+                            f"{selected_count} tests matched but every matched test was excluded"
                         )
                     else:
-                        console.print(
-                            "[red]Error:[/red] 0 tests matched the selection (nothing to run)"
-                        )
-                        if collection_skips:
-                            for skip in collection_skips[:10]:
-                                console.print(
-                                    f"  {escape(skip.nodeid)}: skipped at collection: "
-                                    f"{escape(skip.reason)}"
-                                )
-                            if len(collection_skips) > 10:
-                                console.print(
-                                    f"  ...and {len(collection_skips) - 10} more "
-                                    "skipped at collection"
-                                )
+                        nothing = "0 tests matched the selection"
+                    console.print(f"[red]Error:[/red] {nothing} (nothing to run)")
+                    handoff.refuse("selection", nothing)
+                    if not selected_count and collection_skips:
+                        for skip in collection_skips[:10]:
+                            console.print(
+                                f"  {escape(skip.nodeid)}: skipped at collection: "
+                                f"{escape(skip.reason)}"
+                            )
+                        if len(collection_skips) > 10:
+                            console.print(
+                                f"  ...and {len(collection_skips) - 10} more skipped at collection"
+                            )
                     empty_exit_code = _resume_exit_code(state_file, 2) if resume else 2
                     raise typer.Exit(code=empty_exit_code)
                 collection_phase = False

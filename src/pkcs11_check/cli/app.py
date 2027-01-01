@@ -32,7 +32,7 @@ class _Commands(LazyGroup):
             "ci",
             "pkcs11_check.cli.ci_cmd",
             "ci_command",
-            "Run a check and write a CI decision and report.",
+            "Check a module and write a report with one decision, for CI.",
         ),
         LazyCommand(
             "profile",

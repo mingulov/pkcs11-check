@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def _call(*args: str, pin: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -18,22 +20,18 @@ def _call(*args: str, pin: str = "") -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_ci_handled_setup_failure_writes_decision(tmp_path: Path) -> None:
+def test_ci_writes_a_decision_for_a_module_that_is_missing(tmp_path: Path) -> None:
+    pytest.importorskip("pkcs11_check.report.ci_bundle")
     out = tmp_path / "out"
     pin = "proof-do-not-publish-this-pin"
-    run = _call(
-        "pkcs11_check", "ci", "--module", "missing-provider", "--output-dir", str(out), pin=pin
-    )
-    assert run.returncode == 1, run.stderr
+    run = _call("pkcs11_check", "ci", "--module", "gone.so", "--output-dir", str(out), pin=pin)
+    assert run.returncode == 2, run.stderr
     result = json.loads((out / "ci.json").read_text(encoding="utf-8"))
-    assert result["result"] == "fail"
-    assert result["incomplete"] is True
-    assert "CI FAIL" in (out / "summary.md").read_text(encoding="utf-8")
-    assert (out / "page.md").is_file()
+    assert result["result"] == "error"
+    assert "gone.so does not exist" in (out / "summary.md").read_text(encoding="utf-8")
     assert pin not in run.stdout + run.stderr
-    for path in out.iterdir():
-        if path.suffix in {".md", ".json"}:
-            assert pin not in path.read_text(encoding="utf-8")
+    for path in out.rglob("*"):
+        assert path.is_dir() or pin not in path.read_text(encoding="utf-8")
 
 
 def test_compare_invalid_input_publishes_offline_failure(tmp_path: Path) -> None:

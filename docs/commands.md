@@ -861,11 +861,34 @@ pkcs11-check-report compare --output-dir reports/comparison \
 pkcs11-check-report compare --output-dir reports/peers reports/openssl reports/botan
 ```
 
-`ci` runs the tests and writes `ci.json`, `summary.md`, and `page.md` alongside
-available `results.json` and `report.jsonl`. `--profile full` asks for a full
-profile of the first target after a complete test run. A worker list replaces
-the shared slot options. The `ci` command requires at least N configured targets
-for `--workers N` when N is greater than one.
+`ci` works in phases: it checks the options, gets the test vectors of
+`--fetch-data`, runs the tests, and with `--profile full` measures the first
+token. It writes the decision into `ci.json`, `summary.md` and `page.md`, beside
+`results.json`, `report.jsonl` and `profile/`. The output of all phases is shown
+as it comes and kept in `log.txt`, without the PINs.
+
+- It runs in the folder where it is called. Relative paths and
+  `pkcs11_check.toml` work as with `test`.
+- `--fetch-data "wycheproof cctv"` takes several names, or `all`. The download
+  gets neither the PINs nor the settings of the module.
+- `--workers N` needs a `--worker-config` with at least N tokens. The list
+  replaces `--slot` and `--uri`.
+- `--profile full` needs complete tests and a token that is given by its slot.
+  It confirms first that this is still the token of the tests.
+- Each process confirms the token before it logs in. A token whose label and
+  serial number are no valid text cannot be confirmed, so `ci` refuses it; `test`
+  does not.
+- `--known-failures-starter` writes the failed tests into `known-failures.toml`,
+  as a first list for `--known-failures`.
+- After Ctrl-C or SIGTERM the running phase writes its results, and the decision
+  says that the run is incomplete. A second signal ends the phase at once. On
+  Windows this works for Ctrl-C only, because nothing can catch the end of a task.
+
+If no test ran, `ci` names the phase, the reason and what to do:
+
+```text
+== test: failed, PIN incorrect for slot 0. Check P11TEST_PIN, or pin_env of the worker. ...
+```
 
 The offline command uses saved evidence and is independent of provider setup.
 Without `--baseline`, two or more reports are peers. `--expected` takes a JSON
@@ -878,8 +901,9 @@ previously measured cases. Use a separate output directory for comparisons.
 for review without a comparable baseline. `true` also gates unaccepted ordinary
 failures. `false` reports findings without gating on them. Setup errors, crashes,
 timeouts and incomplete required measurements fail under every findings policy.
-A handled CI failure writes a decision and exits 1. An invalid invocation or
-unwritable destination exits 2.
+`ci` exits 0 for pass, 1 if something blocks, and 2 without a usable result, such as
+a wrong PIN. All three have a `ci.json`. Only an unknown option or an output folder
+that cannot be used has none.
 
 ## Profile a configured test module
 

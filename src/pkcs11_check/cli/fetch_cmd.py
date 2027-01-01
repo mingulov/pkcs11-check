@@ -83,6 +83,11 @@ def _load_manifest() -> dict[str, dict[str, object]]:
         return tomllib.load(f)
 
 
+def known_sources() -> tuple[str, ...]:
+    """Every name that `fetch-data` takes."""
+    return ("all", *_load_manifest(), profiles.NAME)
+
+
 def _manifest_sha256() -> str:
     """SHA-256 of the sources.toml bytes: the CI cache key (#132)."""
     return hashlib.sha256(SOURCES_TOML.read_bytes()).hexdigest()

@@ -19,6 +19,7 @@ import typer
 
 from pkcs11_check.cli import _supervise
 from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
+from pkcs11_check.cli._handoff import Handoff
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config_layers import load_config
 from pkcs11_check.core._secrets import secret_values
@@ -413,6 +414,7 @@ def profile_command(
         ),
     ] = None,
     uri: Annotated[str | None, typer.Option("--uri", help=URI_HELP)] = None,
+    handoff_file: Annotated[Path | None, typer.Option("--handoff", hidden=True)] = None,
 ) -> None:
     """Measure an authorized provider with the native runner. Report offline afterward."""
     deadline = budget_deadline(budget) if budget is not None else None
@@ -604,6 +606,7 @@ def profile_command(
                             if receipt is not None
                             else []
                         ),
+                        *Handoff(handoff_file).option(),
                         "--",
                         *native,
                     ]
