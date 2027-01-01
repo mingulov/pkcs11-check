@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from pkcs11_check.classification import classify, fail_as, record_as, xfail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import (
     attr_array,
@@ -1027,8 +1028,8 @@ class TestDerivePermission:
         if it is possible to derive other keys from the key." This binds the base key, and both
         keys of CKM_CONCATENATE_BASE_AND_KEY, which derives "from the concatenation of two
         existing secret keys" (6.43.3): a completed derivation is a failure. No sentence binds
-        the salt key of HKDF, which 6.62.3 does not call a key that is derived from, so there a
-        completed derivation is only a deviation.
+        the salt key of HKDF, which 6.62.3 does not call a key that is derived from, so there
+        the module may refuse it, and a completed derivation is only a note.
         """
         rs = p11_raw_session
         base_value, other_value = bytes(range(32)), bytes(range(0x80, 0xA0))
@@ -1157,18 +1158,13 @@ class TestDerivePermission:
                     mechanism=name,
                 )
             if use == "hkdf-salt-key":
-                xfail_as(
-                    "honest_deviation",
-                    kind="policy",
-                    label=label,
-                    operation="C_DeriveKey",
-                    mechanism=name,
-                    actual=CKR_OK,
-                    summary=(
-                        f"{label}: C_DeriveKey used the salt key; the standard requires "
-                        "CKA_DERIVE for the base key and does not name the salt key"
-                    ),
+                note(
+                    f"{label}: C_DeriveKey used the salt key. The standard asks for CKA_DERIVE of "
+                    "the base key, and does not name the salt key",
+                    ComplianceLevel.STANDARD,
+                    reference="PKCS#11 v3.2, sections 4.8.2 and 6.62.3",
                 )
+                return
             fail_as(
                 "self_contradiction",
                 kind="policy",

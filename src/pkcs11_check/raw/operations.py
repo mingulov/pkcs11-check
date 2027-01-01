@@ -43,11 +43,13 @@ from .types_std import (
     CKF_SIGN_RECOVER,
     CKF_VERIFY,
     CKF_VERIFY_RECOVER,
+    CKM_RSA_X_509,
     CKR_BUFFER_TOO_SMALL,
     CKR_OK,
 )
 
 _OK, _TOO_SMALL = int(CKR_OK), int(CKR_BUFFER_TOO_SMALL)
+_RAW_RSA = int(CKM_RSA_X_509)
 #: Names of an object. Everything else in a template can be the reason for a refusal.
 _ONLY_NAMES = frozenset({int(CKA_LABEL), int(CKA_ID)})
 
@@ -550,11 +552,15 @@ def work_of(name: str, args: tuple[Any, ...]) -> Work | None:
     operations = [each for each in running if each is not None]
     total = size + (max(each.total for each in operations) if does.adds else 0)
     parameter = None if does.parameter is None else args[does.parameter]
+    # Some modules cannot take no data at all: that says nothing about other data. Raw RSA needs
+    # zeros before a short block (v3.2, section 6.1.12), so there only the same length counts.
+    alike: int = size == 0 if does.lengths else total == 0
+    if any(each.start[1:2] == (_RAW_RSA,) for each in operations):
+        alike = total
     kind = (
         name,
         _asks_for_a_length(name, does, args),
-        # Some modules cannot take no data at all: that says nothing about other data.
-        size == 0 if does.lengths else total == 0,
+        alike,
         getattr(getattr(parameter, "_obj", None), "_numbers", None),
         *(each.start for each in operations),
     )

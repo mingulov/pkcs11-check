@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.raw.types_std import CKA_KEY_TYPE, CKA_VALUE, CKK_GENERIC_SECRET
+from pkcs11_check.raw.types_std import CKA_KEY_TYPE, CKA_VALUE, CKK_GENERIC_SECRET, CKK_SHA_1_HMAC
 from pkcs11_check.testcases import test_pbe as pbe
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
 
@@ -99,29 +100,27 @@ def test_false_like_key_type_is_present_structured_failure(monkeypatch: pytest.M
     assert all(item.reason != "unclassified" for item in C.get_records())
 
 
-def test_honest_generic_pba_key_type_preserves_provider_fact(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("made", [CKK_GENERIC_SECRET, CKK_SHA_1_HMAC])
+def test_the_pba_mechanism_makes_a_generic_secret_key(
+    monkeypatch: pytest.MonkeyPatch, made: int
 ) -> None:
-    monkeypatch.setattr(pbe, "_pbe_gen_key", lambda *_args, **_kwargs: (7, object()))
-    monkeypatch.setattr(
-        pbe,
-        "read_attributes",
-        lambda *_args, **_kwargs: {CKA_KEY_TYPE: CKK_GENERIC_SECRET},
-    )
+    asked: list[int] = []
+
+    def generate(_rs: Any, _mechanism: int, key_type: int, *_a: Any, **_k: Any) -> tuple[int, Any]:
+        asked.append(key_type)
+        return 7, object()
+
+    monkeypatch.setattr(pbe, "_pbe_gen_key", generate)
+    monkeypatch.setattr(pbe, "read_attributes", lambda *_args, **_kwargs: {CKA_KEY_TYPE: made})
     destroyed: list[int] = []
     monkeypatch.setattr(pbe, "destroy_quietly", lambda _raw, _sh, handle: destroyed.append(handle))
 
-    with pytest.raises(pytest.xfail.Exception):
+    with nullcontext() if made == CKK_GENERIC_SECRET else pytest.raises(pytest.fail.Exception):
         pbe.TestPBASHA1().test_generate_key(_rs("PBA_SHA1_WITH_SHA1_HMAC"))
 
-    assert destroyed == [7]
-    record = C.get_records()[0]
-    assert record.reason == "honest_deviation"
-    assert record.expected_ckr is None
-    assert record.actual_ckr is None
-    assert record.detail is not None
-    assert record.detail["attribute"]["actual"] == repr(CKK_GENERIC_SECRET)
-    assert all(item.reason != "unclassified" for item in C.get_records())
+    assert (asked, destroyed) == ([CKK_GENERIC_SECRET], [7])
+    wrong = [] if made == CKK_GENERIC_SECRET else ["wrong_result"]
+    assert [record.reason for record in C.get_records()] == wrong
 
 
 @pytest.mark.parametrize("value", [False, 0, b"", None], ids=["false", "zero", "empty", "none"])

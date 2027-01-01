@@ -138,7 +138,8 @@ SECURITY_POLICY_ERRORS = (
 )
 
 # The token has no room for one more object. That says nothing about the object, and the
-# standard sets no minimum for their number.
+# standard sets no minimum for their number. No memory is also an honest answer to a length of
+# many gigabytes: each function may give it (v3.2, sections 5.1.1 and 5.1.3).
 NO_ROOM_RVS = (
     CKR_DEVICE_MEMORY,
     CKR_HOST_MEMORY,

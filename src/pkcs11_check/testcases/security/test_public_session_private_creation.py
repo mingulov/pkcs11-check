@@ -41,8 +41,6 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     find_objects_exhaustive,
     find_objects_if_offered,
-    gen_secret_key,
-    import_secret_key,
     partition_proved_new,
     read_attributes,
     to_ubyte_buf,
@@ -79,7 +77,6 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
     CKM_ECDH1_DERIVE,
-    CKM_GENERIC_SECRET_KEY_GEN,
     CKM_HKDF_DERIVE,
     CKM_SHA256,
     CKO_DATA,
@@ -103,6 +100,7 @@ from pkcs11_check.testcases._ec_export import (
 )
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
+from pkcs11_check.testcases._hkdf_base import hkdf_base_function, make_hkdf_base
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
 from pkcs11_check.testcases._login_state import log_out, login_required, skip_if_open_to_all
 from pkcs11_check.testcases._object_labels import new_object_label
@@ -146,22 +144,6 @@ def _login_user_raw(raw: Any, sh: int, pin_bytes: bytes | None) -> None:
         from pkcs11_check.raw.rv import expect_rv
 
         expect_rv(rv, CKR_OK)
-
-
-def hkdf_base_function(rs: Any) -> str:
-    """The function with which `make_hkdf_base` makes the key."""
-    return "C_GenerateKey" if rs.has_mechanism("GENERIC_SECRET_KEY_GEN") else "C_CreateObject"
-
-
-def make_hkdf_base(rs: Any, attrs: Mapping[Any, Any]) -> int:
-    """A base key that HKDF with SHA-256 has to take: a generic secret of 32 bytes.
-
-    PKCS#11 v3.2 section 6.62.3 allows no AES key there, and only the length of the hash.
-    """
-    if hkdf_base_function(rs) == "C_CreateObject":
-        return import_secret_key(rs.raw, rs.sh, CKK_GENERIC_SECRET, bytes(range(32)), attrs)
-    wanted = {CKA_KEY_TYPE: CKK_GENERIC_SECRET, CKA_VALUE_LEN: 32, **attrs}
-    return gen_secret_key(rs.raw, rs.sh, CKM_GENERIC_SECRET_KEY_GEN, wanted)
 
 
 def _open_access_session_or_skip(rs: Any, flags: int) -> int:

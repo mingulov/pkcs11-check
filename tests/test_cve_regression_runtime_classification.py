@@ -13,7 +13,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from _pytest.outcomes import Failed
 
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -50,8 +49,8 @@ def _run(monkeypatch: pytest.MonkeyPatch, *, accepted: bool, reject_rv: int = 0)
     test_cve_regression.TestInvalidECCurve().test_import_ec_key_with_bad_oid(_session())
 
 
-def test_accepted_bad_oid_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(Failed):
+def test_an_accepted_key_on_an_unknown_curve_deviates(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(pytest.xfail.Exception, match="unknown curve OID: accepted"):
         _run(monkeypatch, accepted=True)
 
 

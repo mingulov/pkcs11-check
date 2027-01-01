@@ -1,18 +1,7 @@
-"""Regression test for catalog §F Timing tests: ECDSA timing-variance heuristic must be
-informational (xfail), not a hard fail.
+"""The times of 100 ECDSA signatures are a note: they prove no leak, and no correct module either.
 
-Timing-leak detection over 100 ECDSA P-256 signatures is environment-sensitive:
-OS scheduling jitter alone moves mean and standard deviation far apart on shared
-CI runners or under load, so the check looks at the middle half of the times.
-Real Minerva-class attacks (CVE-2019-13627, CVE-2023-6135) need thousands of
-signatures plus a bimodal-distribution statistical analysis -- a wide spread over
-100 ops is a *flag for further investigation*, not proof of a leak.
-
-Per the project classification model + the catalog F entry, this is
-PKCS11-CHECK: make non-gating / informational. The test should record
-the high-variance event (so it is not hidden) and ``xfail``, leaving a
-real leak to surface either via the dedicated multi-signature Minerva
-suites or via a manual rerun.
+They also vary with the load of the machine. Attacks such as Minerva (CVE-2019-13627,
+CVE-2023-6135) need thousands of signatures and a statistical analysis.
 """
 
 from __future__ import annotations
@@ -22,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import classification, compliance
 from pkcs11_check.testcases.security import test_cve_regression as tcr
 
 
@@ -82,7 +72,10 @@ def test_ecdsa_timing_of_a_correct_module_passes(monkeypatch: Any, elapsed: list
 
 
 @pytest.mark.parametrize("slow", [1e-3, 1e-1])
-def test_ecdsa_timing_that_varies_is_xfail_not_fail(monkeypatch: Any, slow: float) -> None:
-    """Two very different times must be classified as xfail (informational), not a hard fail."""
-    with pytest.raises(pytest.xfail.Exception):
-        _runs(monkeypatch, [1e-6, 1e-6, slow, 1e-6, slow] * 20)
+def test_ecdsa_timing_that_varies_is_a_note(monkeypatch: Any, slow: float) -> None:
+    compliance.clear_notes()
+    classification.clear()
+    _runs(monkeypatch, [1e-6, 1e-6, slow, 1e-6, slow] * 20)
+    (note,) = compliance.get_notes()
+    assert "timing spread" in note.description
+    assert classification.get_records() == []

@@ -1025,11 +1025,9 @@ class TestECDSATimingBasic:
             lower, usual, upper = statistics.quantiles(times, n=4)
             spread = (upper - lower) / usual if usual > 0 else 0
 
-            # This 100-sample heuristic is *informational only* -- a real Minerva-class
-            # leak (CVE-2019-13627, CVE-2023-6135) needs thousands of signatures +
-            # bimodal-distribution analysis. A wide spread here is a flag for further
-            # investigation, not proof of a leak, so it must not gate the suite
-            # (catalog §F Timing tests).
+            # A note and no deviation: the times of 100 signatures also vary with the load of the
+            # machine. A leak of this kind (CVE-2019-13627, CVE-2023-6135) shows only in
+            # thousands of signatures.
             if spread >= 1.0:
                 from pkcs11_check.compliance import ComplianceLevel, note
 
@@ -1042,16 +1040,6 @@ class TestECDSATimingBasic:
                     ComplianceLevel.NOT_RECOMMENDED,
                     reference="CVE-2019-13627 / CVE-2023-6135 (Minerva). The spread of "
                     "100 samples also depends on the environment.",
-                )
-                classify(
-                    "honest_deviation",
-                    kind="metadata",
-                    label="ECDSA timing variance (Minerva sanity)",
-                    operation="C_Sign",
-                    mechanism="CKM_ECDSA",
-                    summary=f"ECDSA timing spread {spread:.3f} of the median -- informational, "
-                    "varies with machine load; needs deeper Minerva analysis to confirm a leak",
-                    detail={"channel": "timing", "spread": round(spread, 3), "samples": 100},
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -1183,21 +1171,23 @@ class TestBoundaryLengthCrypto:
 class TestInvalidECCurve:
     """CVE-2021-3798 - missing EC curve validation (task 7b.15).
 
-    Import EC public key with invalid/unknown curve OID.
+    Import EC public key with an unknown curve OID. security/test_curve_oid_confusion.py has the
+    ones that are no DER.
     """
 
     def test_import_ec_key_with_bad_oid(self, p11_raw_session: Any) -> None:
-        """EC key with invalid curve OID must be rejected, not accepted."""
+        """The OID is well formed, but no curve has it.
+
+        "If an attempt to create [...] an EC key of an unsupported curve is made, the attempt
+        should fail with the error code CKR_CURVE_NOT_SUPPORTED" (v3.2, section 6.3). A key that is
+        only kept is a deviation. One that verifies a made-up signature is a failure.
+        """
         rs = p11_raw_session
         skip_unless_create_object_supported(rs)
         bad_oid = bytes([0x06, 0x05, 0xDE, 0xAD, 0xBE, 0xEF, 0x00])
         fake_point = b"\x04" + b"\x01" * 64  # Fake uncompressed point
 
-        # crypto-correctness: importing an EC public key with an invalid /
-        # unknown curve OID and a bogus point is a cryptographic correctness break
-        # (CVE-2021-3798 pattern). Acceptance -> fail; expected curve/param reject ->
-        # pass; another clean reject code -> xfail. No claim-check (crypto).
-        reject_exc: CkrAssertionError | None = None
+        label = "import EC public key with an unknown curve OID"
         try:
             obj = create_object(
                 rs.raw,
@@ -1212,22 +1202,23 @@ class TestInvalidECCurve:
                 },
             )
         except CkrAssertionError as exc:
-            reject_exc = exc
-        else:
-            try:  # a module that did not look at the curve may crash only here
-                use_key_on_no_curve(rs, obj, label="EC public key with invalid curve OID")
-            finally:
-                destroy_quietly(rs.raw, rs.sh, obj)
-
-        reject_or_classify(
-            reject_exc,
-            _INVALID_EC_CURVE_REJECT_RVS,
-            label="import EC public key with invalid curve OID",
+            reject_or_classify(exc, _INVALID_EC_CURVE_REJECT_RVS, label=label, kind="crypto")
+            well_formed = {**EC_PUBLIC_KEY, CKA_VERIFY: True, CKA_TOKEN: False}
+            require_import(rs, exc.rv, well_formed, "EC public key")
+            return
+        try:  # a module that did not look at the curve may crash only here
+            used = use_key_on_no_curve(rs, obj, label="EC public key with an unknown curve OID")
+        finally:
+            destroy_quietly(rs.raw, rs.sh, obj)
+        classify(
+            "honest_deviation",
             kind="crypto",
+            label=label,
+            operation="C_CreateObject",
+            expected=CKR_CURVE_NOT_SUPPORTED,
+            actual=CKR_OK,
+            summary=f"{label}: accepted; {used}",
         )
-        assert reject_exc is not None  # acceptance failed above
-        well_formed = {**EC_PUBLIC_KEY, CKA_VERIFY: True, CKA_TOKEN: False}
-        require_import(rs, reject_exc.rv, well_formed, "EC public key")
 
 
 class TestWrapUnsupportedMechanismRegression:

@@ -1066,7 +1066,7 @@ class TestDSARaw:
 
             classify_negative_rv(
                 rv,
-                (CKR_DATA_LEN_RANGE,),
+                (CKR_DATA_LEN_RANGE, CKR_SIGNATURE_INVALID),  # nobody signed these 7 bytes
                 label="CKM_DSA wrong-length verify digest",
             )
         finally:

@@ -20,6 +20,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import test_mech_negative as neg
 from pkcs11_check.testcases import test_remaining_gaps as gaps
 from pkcs11_check.testcases import test_session_edge_cases as edge
+from tests._replaced_read import replace_read
 
 
 class _Raw:
@@ -110,7 +111,7 @@ def _setup_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(neg, "_gen_claimed_false_secret_key", lambda *_a, **_k: 904)
     monkeypatch.setattr(neg, "_claim_false_or_xfail", lambda *_a, **_k: None)
     monkeypatch.setattr(neg, "make_mech_param_or_skip", lambda _e, **_k: None)
-    monkeypatch.setattr(gaps, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, gaps, lambda *_a, **_k: {})
 
 
 def _outcome(site: str, raw: _Raw) -> str:

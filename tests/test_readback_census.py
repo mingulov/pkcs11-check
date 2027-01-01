@@ -185,35 +185,36 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # fix(tests): a refused C_VerifyInit does not count as a refused MAC
 # merge of prepare/0.5.2
 # a test with a NULL pointer to no data
+# fix(verdicts): right answers to giant lengths, absent templates and an unknown curve
 _PINNED = CensusDigest(
-    total=3643,
-    candidate_total=2964,
+    total=3640,
+    candidate_total=2960,
     file_total=463,
     statuses=(
-        ("explicit_mechanism_grouping", 866),
+        ("explicit_mechanism_grouping", 864),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 679),
-        ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1696),
+        ("non_readback", 680),
+        ("safe_mechanism_free_readback", 345),
+        ("unresolved", 1695),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6946),
+        ("explicit_mechanism_grouping", 6944),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2691),
-        ("safe_mechanism_free_readback", 4312),
-        ("unresolved", 5980),
+        ("non_readback", 2692),
+        ("safe_mechanism_free_readback", 4282),
+        ("unresolved", 5978),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="a97f02b961cfa86df62427de8f2d396504adc919233348a19716e6a49ca47d7c",
-    candidate_digest="b6b4c7a32982878a47abcbb975a8d4b1904a00756a05755c5c6453999fd17039",
+    digest="c707245a0f661747dd97002f5490fb6c6c8bfd3d53d3505ea8cadf9df8d8a302",
+    candidate_digest="b172b21c2335c119340f8b0a91ecc834cef67da2086d7cd64a36a4e96e94c945",
     direct_emitter_census=(
         ("assert_correct", 403),
-        ("classify", 628),
+        ("classify", 627),
         ("fail_as", 826),
-        ("record_as", 590),
-        ("xfail_as", 554),
+        ("record_as", 589),
+        ("xfail_as", 553),
     ),
 )
 

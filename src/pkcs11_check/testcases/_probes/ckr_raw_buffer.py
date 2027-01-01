@@ -1345,8 +1345,8 @@ def _aes_cbc_pad_decrypt_final_buffer_too_small(ctx: ProbeContext) -> None:
                         ct_buf = (ctypes.c_ubyte * enc_len.value)(
                             *output_bytes("C_Encrypt", enc_buf, enc_len.value)
                         )
-                        update_buf = (ctypes.c_ubyte * len(plaintext))()
-                        update_len = CK_ULONG(len(plaintext))
+                        update_buf = (ctypes.c_ubyte * 64)()  # only the next one is small
+                        update_len = CK_ULONG(64)
                         rv = raw.C_DecryptUpdate(
                             sh,
                             ct_buf,

@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._probes.derive_value_len import CONTROL_LEN
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._sp800_108_keys import KDFS, SEGMENT
@@ -137,7 +138,7 @@ def test_derive_with_huge_value_len(
         )
     classify_negative_rv(
         int(target, 0),
-        _REFUSALS,
+        _REFUSALS if value_len == _TOO_LONG else (*_REFUSALS, *NO_ROOM_RVS),
         label=context,
         kind="crypto",
         operation="C_DeriveKey",

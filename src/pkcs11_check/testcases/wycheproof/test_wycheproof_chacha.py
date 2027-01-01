@@ -231,11 +231,11 @@ def test_chacha20_poly1305(p11_module_session: Any, vec_id: str, vec: dict[str, 
         note_unverified_plaintext(
             exc, msg_expected, mechanism="CKM_CHACHA20_POLY1305", function="C_Decrypt"
         )
-        expected_rvs = (
-            _CHACHA_NONCE_REJECT_RVS
-            if "InvalidNonceSize" in vec.get("flags", [])
-            else _CHACHA_TAG_REJECT_RVS
-        )
+        expected_rvs: tuple[int, ...] = _CHACHA_TAG_REJECT_RVS
+        if "InvalidNonceSize" in vec.get("flags", []):
+            # A nonce of 64 bits means the original cipher, and one of 192 bits XChaCha20 (v3.2,
+            # section 6.61.3). A module with these sizes gets to the tag, and it is wrong too.
+            expected_rvs = _CHACHA_NONCE_REJECT_RVS + (expected_rvs if len(iv) in (8, 24) else ())
         reject_or_classify(
             exc,
             expected_rvs,

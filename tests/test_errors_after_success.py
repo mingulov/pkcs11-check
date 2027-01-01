@@ -79,6 +79,20 @@ def _digest(size: int, mechanism: int = int(ck.CKM_SHA256)) -> Any:
     return lambda raw: recipes.digest_single(raw, 1, mechanism, bytes(size))
 
 
+@pytest.mark.parametrize(("now", "outcome"), [(256, "fail"), (20, "xfail")])
+def test_a_full_block_of_raw_rsa_says_nothing_about_a_short_one(now: int, outcome: str) -> None:
+    """A short block gets zeros before it (section 6.1.12), which the module may have to do."""
+    module = Module()
+    raw = _raw(module)
+
+    def sign(size: int) -> Any:
+        return lambda raw: recipes.sign_single(raw, 1, 5, int(ck.CKM_RSA_X_509), bytes(size))
+
+    assert _ends(raw, sign(256), int(ck.CKR_DEVICE_ERROR)) == "pass"
+    module.fails, module.code = "C_Sign", int(ck.CKR_DEVICE_ERROR)
+    assert _ends(raw, sign(now), module.code) == outcome
+
+
 @pytest.mark.parametrize("code", _NO_REASON, ids=hex)
 @pytest.mark.parametrize(
     ("worked", "now", "outcome"),

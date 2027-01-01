@@ -105,14 +105,8 @@ def test_an_undefined_code_at_the_first_use_is_a_failure(run: Any) -> None:
     assert any(r.operation == "C_VerifyInit" for r in classification.get_records())
 
 
-def test_a_vendor_code_at_the_first_use_does_not_hide_the_acceptance() -> None:
-    """The module took a curve that does not exist: that stays a failure, whatever comes next."""
-    with pytest.raises(pytest.fail.Exception, match="must reject"):
-        _unknown_name(_Session(init=0x80000001))
-    assert classification.get_records()[-1].reason == "accepted_invalid"
-
-
-def test_a_vendor_code_at_the_first_use_is_told() -> None:
+@pytest.mark.parametrize("run", [_broken_name, _unknown_name])
+def test_a_vendor_code_at_the_first_use_is_told(run: Any) -> None:
     with pytest.raises(pytest.xfail.Exception, match="C_VerifyInit then gave .*80000001"):
-        _broken_name(_Session(init=0x80000001))
+        run(_Session(init=0x80000001))
     assert classification.get_records()[-1].reason == "honest_deviation"

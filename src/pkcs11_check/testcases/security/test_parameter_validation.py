@@ -46,6 +46,7 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     encrypt_single,
+    find_objects,
     gen_keypair,
     output_of,
     read_attributes,
@@ -1868,25 +1869,23 @@ class TestAttributeWithoutValue:
         require_import(rs, rv, {**aes_key(rs), CKA_SENSITIVE: False}, "AES key")
 
     def test_search(self, p11_raw_session: Any) -> None:
-        """A search for a label that is not there may not run."""
+        """The module may refuse it, or start a search "which will match no objects" (5.7.7)."""
         rs = p11_raw_session
-        made = template(attr_bytes(CKA_LABEL, b"no label"))
+        key = gen_aes_key_or_xfail(rs, 256, attrs={CKA_LABEL: b"no value"})
+        made = template(attr_bytes(CKA_LABEL, b"no value"))
         make_attr_null_pointer(made, 0, 8)
-        rv = rs.raw.C_FindObjectsInit(rs.sh, made.ptr, made.count)
-        if rv == CKR_OK:
-            rs.raw.C_FindObjectsFinal(rs.sh)
-            xfail_as(
-                "honest_deviation",
-                kind="metadata",
-                label="C_FindObjectsInit with CKA_LABEL of NULL_PTR and a length",
-                operation="C_FindObjectsInit",
-                inherit_mechanism=False,
-                actual=rv,
-                summary="C_FindObjectsInit accepted CKA_LABEL of NULL_PTR and a length",
-            )
-        classify_negative_rv(
-            rv,
-            TEMPLATE_ERRORS,
-            label="C_FindObjectsInit with CKA_LABEL of NULL_PTR and a length",
-            operation="C_FindObjectsInit",
-        )
+        label = "C_FindObjectsInit with CKA_LABEL of NULL_PTR and a length"
+        try:
+            if find_objects(rs.raw, rs.sh, made):
+                xfail_as(
+                    "honest_deviation",
+                    kind="metadata",
+                    label=label,
+                    operation="C_FindObjects",
+                    inherit_mechanism=False,
+                    summary=f"{label} was accepted, and the search found objects",
+                )
+        except CkrAssertionError as exc:
+            classify_negative_rv(exc.rv, TEMPLATE_ERRORS, label=label, operation=exc.operation)
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)

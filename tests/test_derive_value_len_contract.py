@@ -50,7 +50,7 @@ _FITTING = (
     CKR_KEY_SIZE_RANGE,
     CKR_FUNCTION_FAILED,
 )
-_OTHER_STANDARD = (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY, CKR_DEVICE_ERROR)
+_NO_MEMORY = (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY)
 _UNDEFINED = 0x7FFF0001
 
 
@@ -256,8 +256,8 @@ def test_a_module_without_import_derives_from_a_generated_key(
 @pytest.mark.parametrize(
     ("refusal", "expected"),
     [
-        *((rv, "pass") for rv in _FITTING),
-        *((rv, "xfail") for rv in _OTHER_STANDARD),
+        *((rv, "pass") for rv in (*_FITTING, *_NO_MEMORY)),
+        (CKR_DEVICE_ERROR, "xfail"),
         (_UNDEFINED, "fail"),
     ],
 )
@@ -267,6 +267,13 @@ def test_the_refusal_code_is_judged(
     module = _Module(refusal=refusal)
     assert _run(monkeypatch, module, "HKDF_DERIVE", 1 << 31) == expected
     assert module.huge_seen
+
+
+@pytest.mark.parametrize("refusal", _NO_MEMORY)
+def test_there_is_memory_for_67_bytes(monkeypatch: pytest.MonkeyPatch, refusal: int) -> None:
+    """That is no answer to a length that is only longer than the result."""
+    module = _Module(refusal=refusal)
+    assert _run(monkeypatch, module, "SHA256_KEY_DERIVATION", subject._TOO_LONG) == "xfail"
 
 
 @pytest.mark.parametrize("mechanism", subject._MECHANISMS)

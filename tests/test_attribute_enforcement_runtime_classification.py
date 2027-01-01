@@ -872,6 +872,14 @@ def test_optional_absence_escape_hatch_is_scoped_to_kcv() -> None:
                 # standard can know them.
                 assert ast.unparse(call.args[1]) == "attribute"
                 continue
+            if source.name == "test_remaining_gaps.py":
+                # "If this attribute is not present on the unwrapping key then no additional
+                # attributes will be added" (v3.2, section 5.18.4; 5.18.3 and 5.18.5 alike).
+                owner = parents[call]
+                while not isinstance(owner, ast.FunctionDef):
+                    owner = parents[owner]
+                assert owner.name == "_read_template_of_a_key"
+                continue
             # A key that was made without CKA_ALLOWED_MECHANISMS has no list to compare with
             # (issue 675). The token's own claim about the list that it was given stays strict.
             assert source == testcase_root / "ckr" / "_object_policy.py"

@@ -1601,10 +1601,11 @@ def test_changed_input_sign_refusal_is_not_called_verify(
 
 
 @pytest.mark.parametrize("family", contract._FAMILIES, ids=lambda family: family.label)
+@pytest.mark.parametrize("refusal", [CKR_SIGNATURE_INVALID, CKR_DATA_LEN_RANGE])
 def test_changed_input_reaches_verify_with_exact_effect_and_cleanup(
-    family: contract._Family,
+    family: contract._Family, refusal: int
 ) -> None:
-    fake = _RawPqcFake()
+    fake = _RawPqcFake(refuse=("C_Verify", 2, int(refusal)))
     classification.clear()
     compliance.clear_notes()
     _must_complete(
@@ -1621,14 +1622,12 @@ def test_changed_input_reaches_verify_with_exact_effect_and_cleanup(
         "C_Verify",
         "C_VerifyInit",
         "C_Verify",
-        "C_DestroyObject",
-        "C_DestroyObject",
+        *(["C_DestroyObject"] * 2),
     ]
     assert [event["rv"] for event in fake.calls] == [
         *([int(CKR_OK)] * 6),
-        int(CKR_SIGNATURE_INVALID),
-        int(CKR_OK),
-        int(CKR_OK),
+        int(refusal),
+        *([int(CKR_OK)] * 2),
     ]
     verify_calls = [event for event in fake.calls if event["fn"] == "C_Verify"]
     assert [event["data"] for event in verify_calls] == [
@@ -1639,7 +1638,7 @@ def test_changed_input_reaches_verify_with_exact_effect_and_cleanup(
     notes = compliance.get_notes()
     assert len(notes) == 1
     assert "phase=C_Verify" in notes[0].description
-    assert "CKR_SIGNATURE_INVALID" in notes[0].description
+    assert ckr_name(int(refusal)) in notes[0].description
     assert "original_verified': True" in notes[0].description
     assert "changed_verified': False" in notes[0].description
     assert "unreached_phases': []" in notes[0].description

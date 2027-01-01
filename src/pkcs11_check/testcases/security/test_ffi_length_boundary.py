@@ -60,6 +60,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._message_operation import require_messages_in_parts
 from pkcs11_check.testcases._probes._ffi_length_message import (
@@ -224,7 +225,7 @@ def _classify_unhonorable_length_outcome(
       exonerate a provider crash or hang.
     - SETUP_XFAIL line present -> see `judge_unfinished_setup`.
     - CKR_OK -> fail (accepted_invalid: silent truncation of an un-honorable length).
-    - rv in reject_rvs -> pass.
+    - rv in reject_rvs, or no memory for such a length -> pass.
     - other clean code -> xfail (nonspec_reject).
     """
 
@@ -283,7 +284,6 @@ def _classify_unhonorable_length_outcome(
     judge_unfinished_setup(stdout, context=label_op)
     judge_refused_setup(stdout, context=label_op)
 
-    # rc == 0: parse TARGET_RV.
     rv = _parse_prefixed_int(stdout, "TARGET_RV:")
 
     # Parse output length if present (for evidence in the fail label).
@@ -301,7 +301,7 @@ def _classify_unhonorable_length_outcome(
             f"{label_op} returned CKR_OK — silent truncation of an"
             f" un-honorable 2^63 length{out_len_line}"
         )
-    classify_negative_rv(rv, reject_rvs, label=label, kind="crypto")
+    classify_negative_rv(rv, (*reject_rvs, *NO_ROOM_RVS), label=label, kind="crypto")
 
 
 @requires_64bit_ck_ulong

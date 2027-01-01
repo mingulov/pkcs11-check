@@ -426,9 +426,10 @@ def test_decrypt_final_probe_reports_provider_needed_and_fit() -> None:
     assert "NEEDED:" in source
     assert "RETRY_USABLE:" in source
     assert "OUTPUT_LENGTH_WITHIN_DECLARED:" in source
-    # Exactly one fixed plaintext-sized allocation remains: the Update output
-    # buffer. The Final retry itself must be sized from the provider length.
-    assert source.count("CK_ULONG(len(plaintext))") == 1
+    # C_DecryptUpdate may ask for room for all blocks (section 5.2), so only C_DecryptFinal gets
+    # a small buffer. Its second call must have the length that the module asked for.
+    assert "update_len = CK_ULONG(64)" in source
+    assert "CK_ULONG(len(plaintext))" not in source
 
 
 # --- Helper rule: a named retry reference must be measured ---

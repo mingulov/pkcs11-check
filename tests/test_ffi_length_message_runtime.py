@@ -315,7 +315,7 @@ def test_multipart_hostile_sign_without_its_flag_asks_the_module(
 @pytest.mark.parametrize(
     ("label", "rv", "outcome", "text"),
     [
-        ("C_Encrypt(n)", 0x31, "xfail", None),
+        ("C_Encrypt(n)", 0x30, "xfail", None),
         ("C_Encrypt(n)", 0x0, "fail", "silent truncation"),
         ("C_DecryptMessageBegin(n)", 0x54, "skip", None),
         ("C_Encrypt(n)", 0x54, "xfail", None),

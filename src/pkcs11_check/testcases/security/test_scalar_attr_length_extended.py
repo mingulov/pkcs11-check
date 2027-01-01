@@ -94,12 +94,13 @@ from pkcs11_check.testcases._ec_export import (
     read_conventional_ec_point_or_xfail,
     select_ecdh_point_form,
 )
-from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
+from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS, TEMPLATE_ERRORS
+from pkcs11_check.testcases._hkdf_base import make_hkdf_base
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._probes.free_memory import free_memory
 from pkcs11_check.testcases._probes.honeypot import HoneypotUnavailable, demand_zero_region
-from pkcs11_check.testcases._usable_sizes import AES, RSA, gen_aes_key, normal_size
+from pkcs11_check.testcases._usable_sizes import AES, RSA, normal_size
 from pkcs11_check.testcases._well_formed import (
     DATA_OBJECT,
     RSA_PUBLIC_KEY,
@@ -126,6 +127,8 @@ pytestmark = pytest.mark.security
 # moderate overlong (CK_ULONG-sized for bool, sizeof+1 for ulong) used by
 # the existing make_bool_attr_overlong / make_ulong_attr_with_length helpers.
 _WILD_OVERSIZED_LENGTH = 0xFFFFFFFF
+#: TEMPLATE_ERRORS, or that there is no memory to copy a value of this length.
+_WILD_OVERSIZED_RVS = (*TEMPLATE_ERRORS, *NO_ROOM_RVS)
 #: The zeros of the caller take no memory, but each copy that the module makes does. A call with
 #: such a modulus took 21 GB in one module.
 _MEMORY_FOR_COPIES = 24 << 30
@@ -377,7 +380,7 @@ class TestRsaPublicKeyAttrOverlong:
         )
         classify_negative_rv(
             rv,
-            TEMPLATE_ERRORS,
+            _WILD_OVERSIZED_RVS,
             label=(f"C_CreateObject with wildly oversized CKA_{attr_name.upper()} bytes attribute"),
         )
         require_import(rs, rv, RSA_PUBLIC_KEY, "RSA public key")
@@ -410,13 +413,7 @@ class TestDeriveKeyAttrLengthMismatch:
         rs = p11_raw_session
         if not rs.has_mechanism("HKDF_DERIVE"):
             pytest.skip("CKM_HKDF_DERIVE not advertised")
-        # Setup: derive base AES-256 key on the fixture session.
-        base_key = gen_aes_key(
-            rs.raw,
-            rs.sh,
-            bits=256,
-            attrs={CKA_DERIVE: True, CKA_TOKEN: False},
-        )
+        base_key = make_hkdf_base(rs, {CKA_DERIVE: True, CKA_TOKEN: False})
         try:
             out_tmpl = template(
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
@@ -477,7 +474,7 @@ class TestWildOversizedAttrInCreate:
         )
         classify_negative_rv(
             rv,
-            TEMPLATE_ERRORS,
+            _WILD_OVERSIZED_RVS,
             label="C_CreateObject with wildly oversized CKA_ENCRYPT bool attribute",
         )
         require_import(rs, rv, DATA_OBJECT, "data object")
@@ -505,7 +502,7 @@ class TestWildOversizedAttrInCreate:
         )
         classify_negative_rv(
             rv,
-            TEMPLATE_ERRORS,
+            _WILD_OVERSIZED_RVS,
             label="C_CreateObject with wildly oversized CKA_VALUE_LEN ulong attribute",
         )
         require_import(rs, rv, {**aes_key(rs), CKA_SENSITIVE: False}, "AES key")
@@ -886,12 +883,12 @@ class TestRsaPrivatePartOversize:
             asked="C_CreateObject of an RSA private key with a much too large length for "
             f"CKA_{attr_name.upper()}",
         )
-        if rv not in TEMPLATE_ERRORS:
+        if rv not in _WILD_OVERSIZED_RVS:
             bits = int.from_bytes(k["n"]).bit_length()
             skip_if_never_offered(rs, rv, SizeAsked("C_CreateObject", None, CKK_RSA, bits))
         classify_negative_rv(
             rv,
-            TEMPLATE_ERRORS,
+            _WILD_OVERSIZED_RVS,
             label=(
                 f"C_CreateObject(RSA private key) with wildly oversized"
                 f" CKA_{attr_name.upper()} ulValueLen"

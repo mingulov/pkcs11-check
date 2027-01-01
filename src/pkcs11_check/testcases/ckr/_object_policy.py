@@ -5071,9 +5071,11 @@ def _create_aes_secret_control(attempt: dict[Any, Any], label: str) -> dict[Any,
     value material, same usage premise (ENCRYPT or VERIFY, whichever the
     attempt carries), coherent SECRET/AES identity. An AES-material
     cell gets this AES control, never an RSA/EC one (a module can
-    support RSA import yet lack AES import).
+    support RSA import yet lack AES import). An AES key has no
+    parameter set (v3.2, section 6.10.2, table 105).
     """
     control = dict(attempt)
+    control.pop(CKA_PARAMETER_SET, None)
     control.update(
         {
             CKA_CLASS: int(CKO_SECRET_KEY),
@@ -5223,8 +5225,6 @@ def _create_pqc_templates(
                 CKA_VERIFY: True,
                 CKA_TOKEN: False,
                 CKA_LABEL: label,
-                # R4-F9: the selector stays supplied so the swap is the
-                # only malformation (the control supplies it too).
                 CKA_PARAMETER_SET: family.param_set,
             },
             (public, int(CKK_AES)),

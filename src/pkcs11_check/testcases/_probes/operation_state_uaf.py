@@ -346,7 +346,8 @@ def _aes_uaf(ctx: ProbeContext, extra: dict[str, Any], op: str) -> None:
     print(f"{op_upper}_RV:0x{op_rv:08x}")
     # Without a plaintext the answer to the length query is 0, and the tag is still to check.
     if op_rv == CKR_OK and (out_len.value > 0 or wrong_tag):
-        out_len.value = max(out_len.value, 16)
+        # Room for a tag too: another test judges the answer to the question for the length.
+        out_len.value = max(out_len.value, 32)
         out_buf = (ctypes.c_ubyte * out_len.value)()
         op_rv2 = c_op(sh, data, 16, out_buf, ctypes.byref(out_len))
         print(f"{op_upper}_RV2:0x{op_rv2:08x}")
