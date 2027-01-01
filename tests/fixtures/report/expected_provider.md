@@ -50,7 +50,7 @@ This report is produced by an automated suite and is not hand-verified: it can b
 
 - no advertised-capability gaps observed
 
-## deviations (xfail) (3 records)
+## deviations (3 records)
 
 [1] not_operational -> the module advertises it, but it does not work
 
@@ -67,5 +67,5 @@ This report is produced by an automated suite and is not hand-verified: it can b
 ## appendix
 
 - compliance: 1 sanctioned refusals (CKR_OPERATION_NOT_VALIDATED)
-- 1 failures and expected failures without a reason code (unclassified)
+- 1 failures and deviations without a reason code (unclassified)
 - full detail (raw stdout/stderr, full traces, full hex): see <provider>.jsonl

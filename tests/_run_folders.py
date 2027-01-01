@@ -29,6 +29,12 @@ def refused(function: str, answer: str, mechanism: str | None = None) -> dict[st
     return finding("fail", text, reason="unclassified", call=call)
 
 
+def helper_died(text: str, kind: str = "signal") -> tuple[str, dict[str, Any]]:
+    """A test that failed because a process that it had started crashed or did not answer."""
+    detail = {"termination": {"kind": kind}}
+    return "failed", finding("fail", text, reason="crash", detail=detail)
+
+
 def _record(name: str, outcome: str, given: Any) -> dict[str, Any]:
     record: dict[str, Any] = {
         "$report_type": "TestReport",
@@ -136,6 +142,7 @@ def with_sessions(run: Path) -> None:
     rows: list[dict[str, Any]] = [{"$report_type": "SessionStart"}]
     for row in map(json.loads, log.read_text(encoding="utf-8").splitlines()):
         other = {**row, "outcome": "passed", "longrepr": None, "user_properties": []}
+        other.pop("wasxfail", None)
         rows += [{**other, "when": "setup"}, row, {**other, "when": "teardown"}]
     rows.append({"$report_type": "SessionFinish", "exitstatus": 1})
     log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")

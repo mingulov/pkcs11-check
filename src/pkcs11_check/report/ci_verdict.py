@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Literal
 
 from pkcs11_check.report.ci_request import FindingsPolicy
@@ -18,6 +18,7 @@ _POLICIES: tuple[FindingsPolicy, ...] = ("auto", "true", "false")
 #: ``show`` is in the heading and does not block; ``note`` is only in the text below it.
 _LEVELS: dict[str, tuple[Level, Level, Level]] = {
     "incomplete": ("fail", "fail", "fail"),
+    "jobs": ("fail", "fail", "fail"),
     "build-incomplete": ("fail", "fail", "fail"),
     "build-failed": ("fail", "fail", "fail"),
     "build-result": ("fail", "fail", "fail"),
@@ -34,9 +35,13 @@ _LEVELS: dict[str, tuple[Level, Level, Level]] = {
     "compared-partly": ("review", "review", "show"),
     "nothing-tested": ("review", "review", "review"),
     "old-failure": ("review", "fail", "show"),
+    # A deviation is a difference from the standard, which somebody has to look at.
+    "new-deviation": ("review", "review", "show"),
+    "old-deviation": ("review", "review", "show"),
     # Each build has its own result under these choices, so here they do not block again.
     "build-failures": ("review", "review", "show"),
     "different": ("review", "review", "show"),
+    "build-deviations": ("review", "review", "show"),
     "measurement": ("note", "note", "note"),
     "unknown": ("note", "note", "note"),
     "own-result": ("note", "note", "note"),
@@ -44,6 +49,8 @@ _LEVELS: dict[str, tuple[Level, Level, Level]] = {
     "other-conditions": ("note", "note", "note"),
 }
 _IN_HEADING = 3
+#: These are in the heading also behind the first ones: else nobody would see the number.
+_ALWAYS_IN_HEADING = {"new-deviation", "old-deviation", "build-deviations"}
 
 
 @dataclass(frozen=True)
@@ -56,7 +63,7 @@ class Side:
 
 @dataclass(frozen=True)
 class Evidence:
-    """What was found in one run. Known failures of the user's list are in no number."""
+    """What was found in one run. What the user's list of known failures has is in no number."""
 
     #: What was tested and the numbers, for a heading that has nothing else to say.
     scope: str = ""
@@ -74,6 +81,8 @@ class Evidence:
     errors: int = 0
     #: Helper processes that crashed or hung while a test watched them.
     helpers: int = 0
+    #: The failed tests that watched them and are in no other number.
+    watchers: int = 0
     #: Measurements of the profile that crashed or got no answer.
     profile_crashes: int = 0
     regressions: int = 0
@@ -81,6 +90,11 @@ class Evidence:
     new_failures: int = 0
     #: Failures of the baseline too, or all failures if there is no comparison.
     old_failures: int = 0
+    #: The same of the tests that are xfailed. One that passed before is a regression.
+    new_deviations: int = 0
+    old_deviations: int = 0
+    #: How many causes each of these four numbers has, if each of its tests has a name.
+    causes: Mapping[str, int] = field(default_factory=dict)
     #: Why only a part was compared, and what can be different without a sign of it.
     limits: tuple[str, ...] = ()
     unsure: tuple[str, ...] = ()
@@ -108,6 +122,8 @@ class BuildsEvidence:
     unnamed: bool = False
     #: Why nobody knows all builds, and what is missing in a build that is there.
     gaps: tuple[str, ...] = ()
+    #: How the jobs of the builds ended, if no report explains it.
+    jobs: str = ""
     incomplete: tuple[str, ...] = ()
     #: The builds that do not pass on their own.
     failed: tuple[str, ...] = ()
@@ -118,6 +134,9 @@ class BuildsEvidence:
     failures: int = 0
     failing: int = 0
     accepted: bool = False
+    #: The deviations of all builds, and how many builds have one.
+    deviations: int = 0
+    deviating: int = 0
     different: int = 0
     measurements: int = 0
     #: Why their tests were not compared, and whether somebody has named the builds.
@@ -205,18 +224,26 @@ def _found(given: Evidence, *, require_baseline: bool) -> Iterator[tuple[str, st
 
 
 def _failures(given: Evidence, before: str) -> Iterator[tuple[str, str]]:
-    """The failed tests. With a list, one that nobody knew blocks, also with a baseline."""
+    """The failures and the deviations, under one rule.
+
+    With a list, a failure that nobody knew blocks, also with a baseline.
+    """
     unknown = " not in the list of known failures" if given.has_list else ""
-    if given.new_failures:
-        kind = "not-listed" if given.has_list else "new-failure"
-        yield kind, count(given.new_failures, "new failure") + unknown
-    if given.old_failures:
-        text = count(given.old_failures, "failure")
-        if given.compared:
-            text += f", {'all ' if given.old_failures > 1 else ''}in {before} too"
-            yield "old-failure", text
-        else:
-            yield ("not-listed" if given.has_list else "old-failure"), text + unknown
+    for what, new, old, blocks in (
+        ("failure", given.new_failures, given.old_failures, given.has_list),
+        ("deviation", given.new_deviations, given.old_deviations, False),
+    ):
+        for state, number in (("new", new), ("old", old)):
+            if not number:
+                continue
+            kind = f"{state}-{what}"
+            causes = given.causes.get(kind, number)
+            text = count(number, f"new {what}" if state == "new" else what)
+            text += f" ({count(causes, 'cause')})" if causes != number else ""
+            if state == "old" and given.compared:
+                yield kind, text + f", {'all ' if number > 1 else ''}in {before} too"
+            else:
+                yield ("not-listed" if blocks else kind), text + unknown
 
 
 def _points(found: Iterable[tuple[str, str]], policy: FindingsPolicy) -> list[Point]:
@@ -239,11 +266,13 @@ def _verdict(
     review = bool(told) and not failed
     labels = ["CI FAIL" if failed else "CI PASS", *(["REVIEW"] if review else [])]
     labels += ["INCOMPLETE"] if incomplete else []
-    words = [one.text + (" (not blocking)" if one.level == "show" else "") for one in told]
-    more = [f"and {len(words) - _IN_HEADING} more"] if len(words) > _IN_HEADING else []
+    always = [one for one in told[_IN_HEADING:] if one.kind in _ALWAYS_IN_HEADING]
+    shown = [*told[:_IN_HEADING], *always]
+    words = [one.text + (" (not blocking)" if one.level == "show" else "") for one in shown]
+    more = [f"and {len(told) - len(shown)} more"] if len(told) > len(shown) else []
     return Verdict(
         "fail" if failed else "pass",
-        " · ".join([*labels, *about, *words[:_IN_HEADING], *more]),
+        " · ".join([*labels, *about, *words, *more]),
         incomplete=incomplete,
         review=review,
         points=tuple(points),
@@ -273,7 +302,7 @@ def decide_builds(given: BuildsEvidence, policy: FindingsPolicy) -> Verdict:
     # These are the reasons why a build failed, and the heading has its name once.
     reasons = ("build-incomplete", "build-result")
     told = [one for one in points if one.level != "note" and one.kind not in reasons]
-    incomplete = bool(given.gaps or given.incomplete)
+    incomplete = bool(given.gaps or given.jobs or given.incomplete)
     about = [f"{given.complete} of {given.wanted} builds complete"]
     if not incomplete and not given.failures and not given.failed:
         about.append("only known failures" if given.accepted else "no test failures")
@@ -283,6 +312,8 @@ def decide_builds(given: BuildsEvidence, policy: FindingsPolicy) -> Verdict:
 def _found_in_builds(given: BuildsEvidence) -> Iterator[tuple[str, str]]:
     for text in given.gaps:
         yield "incomplete", text
+    if given.jobs:
+        yield "jobs", given.jobs
     for text in given.incomplete:
         yield "build-incomplete", text
     if given.failed:
@@ -296,6 +327,9 @@ def _found_in_builds(given: BuildsEvidence) -> Iterator[tuple[str, str]]:
     if given.failures:
         where = count(given.failing, "build")
         yield "build-failures", f"{count(given.failures, 'failure')} in {where}"
+    if given.deviations:
+        where = count(given.deviating, "build")
+        yield "build-deviations", f"{count(given.deviations, 'deviation')} in {where}"
     if given.different:
         yield "different", count(given.different, "different result")
     if given.measurements:

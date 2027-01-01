@@ -126,6 +126,7 @@ def write_report(
         "result": verdict.result,
         "incomplete": verdict.incomplete,
         "finished": finished,
+        "review": verdict.review,
         **{key: counts.get(key) for key in COUNTS},
         **outputs,
         "headline": verdict.headline,

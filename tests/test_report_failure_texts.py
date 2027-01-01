@@ -18,6 +18,8 @@ from pkcs11_check.report.sanitize import text_pattern
         ("tag of 96 bits accepted", "tag of 32 bits accepted"),
         ("object 17 is left, handle 0x7f12", "object 9 is left, handle 0x1b"),
         ("rsa_2048_test.json:tc5-invalid: accepted", "rsa_2048_test.json:tc71-invalid: accepted"),
+        ("EDDSA-tc1: accepted", "EDDSA-tc14: accepted"),
+        ("check [ML-KEM-512-line87]", "check [ML-KEM-512-line173]"),
         ("got 2048-bit key in 1.5 s", "got 512-bit key in 12.25 s"),
         ("lengths [1, 2, 3] differ", "lengths [7] differ"),
         ("output b'\\x00a\\'b' is wrong", 'output b"zz" is wrong'),

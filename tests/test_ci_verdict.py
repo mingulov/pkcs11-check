@@ -79,6 +79,24 @@ ROWS: list[tuple[str, dict[str, Any], tuple[str, str, str], str]] = [
         ("fail", "fail", "pass"),
         "CI FAIL · 1 new failure not in the list of known failures",
     ),
+    (
+        "deviations, and nothing to compare with",
+        {"old_deviations": 12413, "causes": {"old-deviation": 124}},
+        ("review", "review", "pass"),
+        "CI PASS · REVIEW · 12,413 deviations (124 causes)",
+    ),
+    (
+        "new deviations beside old ones",
+        {"baseline": COMPARED, "new_deviations": 1, "old_deviations": 2},
+        ("review", "review", "pass"),
+        "CI PASS · REVIEW · 1 new deviation · 2 deviations, all in main@31ab40c too",
+    ),
+    (
+        "a deviation that the list of known failures does not have",
+        {"old_deviations": 1, "has_list": True},
+        ("review", "review", "pass"),
+        "CI PASS · REVIEW · 1 deviation not in the list of known failures",
+    ),
     ("a crash", {"crashed": 1}, ("fail", "fail", "fail"), "CI FAIL · 1 test crashed"),
     ("no answer in time", {"timeout": 2}, ("fail",) * 3, "CI FAIL · 2 tests without an answer"),
     ("an error around a test", {"errors": 6}, ("fail",) * 3, "CI FAIL · 6 errors around tests"),
@@ -213,6 +231,22 @@ def test_a_required_baseline_that_nobody_named_fails() -> None:
     assert verdict.headline == "CI FAIL · NOT COMPARED: no baseline was given"
 
 
+def test_the_heading_has_the_number_of_deviations_whatever_else_there_is() -> None:
+    given = replace(
+        CLEAN,
+        baseline=COMPARED,
+        crashed=1,
+        regressions=2,
+        new_failures=3,
+        old_failures=4,
+        new_deviations=5,
+        old_deviations=6,
+    )
+    heading = decide(given, "auto").headline
+    assert "5 new deviations · 6 deviations, all in main" in heading
+    assert "1 test crashed" in heading and heading.endswith(" · and 1 more")
+
+
 def test_what_does_not_block_stays_in_the_heading() -> None:
     given = replace(CLEAN, baseline=COMPARED, regressions=80)
     heading = decide(given, "false").headline
@@ -280,6 +314,11 @@ _BUILD_ROWS: list[tuple[dict[str, Any], tuple[str, str, str], str]] = [
         "CI FAIL · INCOMPLETE · 1 of 2 builds complete · no report of b",
     ),
     (
+        {"jobs": "the jobs of the builds ended with failure"},
+        ("fail",) * 3,
+        "CI FAIL · INCOMPLETE · 2 of 2 builds complete · the jobs of the builds ended with failure",
+    ),
+    (
         {"incomplete": ("b: its token is gone",), "failed": ("b",), "complete": 1},
         ("fail",) * 3,
         "CI FAIL · INCOMPLETE · 1 of 2 builds complete · 1 build failed: b",
@@ -298,6 +337,11 @@ _BUILD_ROWS: list[tuple[dict[str, Any], tuple[str, str, str], str]] = [
         {"failures": 3, "failing": 1},
         ("review",) * 3,
         "CI PASS · REVIEW · 2 of 2 builds complete · 3 failures in 1 build",
+    ),
+    (
+        {"deviations": 7, "deviating": 2},
+        ("review",) * 3,
+        "CI PASS · REVIEW · 2 of 2 builds complete · no test failures · 7 deviations in 2 builds",
     ),
     (
         {"different": 1, "measurements": 2},
@@ -331,4 +375,6 @@ def test_what_is_found_in_several_builds(
     found = [decide_builds(replace(_BUILDS, **more), policy) for policy in POLICIES]
     assert found[0].headline == headline
     assert ["review" if one.review else one.result for one in found] == [*wanted]
-    assert all(one.incomplete == bool(more.keys() & {"gaps", "incomplete"}) for one in found)
+    assert all(
+        one.incomplete == bool(more.keys() & {"gaps", "jobs", "incomplete"}) for one in found
+    )

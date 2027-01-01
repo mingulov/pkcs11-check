@@ -71,6 +71,9 @@ With [uv](https://docs.astral.sh/uv/) there is nothing to install: write `uvx pk
 in the place of `pkcs11-check`, and `uvx --from pkcs11-check pkcs11-check-report` in the place
 of `pkcs11-check-report`.
 
+If the module has its own OpenSSL, install with `uv tool install --managed-python pkcs11-check`, or
+the OpenSSL of Python can [take its place](docs/ci.md#a-module-with-its-own-openssl).
+
 To use this checkout's commands from source, prefix them with `uv run` after
 installing the project.
 

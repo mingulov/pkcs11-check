@@ -1,6 +1,6 @@
 {
  "scripts/generate_mechanism_vectors.py": 3573,
- "src/pkcs11_check/cli/doctor_cmd.py::doctor_command": 230,
+ "src/pkcs11_check/cli/doctor_cmd.py::doctor_command": 207,
  "src/pkcs11_check/cli/evidence_cmd.py::evidence_export_command": 295,
  "src/pkcs11_check/cli/profile_cmd.py::profile_command": 215,
  "src/pkcs11_check/cli/shard_cmd.py": 1507,

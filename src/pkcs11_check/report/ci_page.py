@@ -5,12 +5,20 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator, Sequence
 
+from pkcs11_check.core.replaced_libraries import REMEDY
 from pkcs11_check.report.ci_compare import NO_NAME
 from pkcs11_check.report.ci_evidence import Seen
 from pkcs11_check.report.ci_request import SummaryForm
 from pkcs11_check.report.ci_verdict import Level, Point
-from pkcs11_check.report.page.compose import cause_line, numbers, sections, since_section
-from pkcs11_check.report.page.facts import module_of, rows, selection_text
+from pkcs11_check.report.page.compose import (
+    cause_line,
+    deviations_line,
+    numbers,
+    replaced_libraries,
+    sections,
+    since_section,
+)
+from pkcs11_check.report.page.facts import library_text, module_of, rows, selection_text
 from pkcs11_check.report.page.run import Run, as_dict
 from pkcs11_check.report.page.text import Section, code, count, joined, plain, table
 
@@ -28,6 +36,10 @@ _LEVELS: dict[Level, str] = {
     "note": "note",
 }
 _REPEAT = "Repeat a test with its command: put in the path of the module and set `P11TEST_PIN`."
+_ACCEPT = (
+    "Each of them is to look at. One that you accept after that can be in the list of "
+    "`--known-failures`, like a failed test."
+)
 _NOTICE = (
     "The run ended before its page was made. `pkcs11-check-report compare REPORT --output-dir NEW` "
     "makes it from the files in this folder."
@@ -40,6 +52,9 @@ _NEXT = {
     "list-not-applied": "Make a complete run, then the list of known failures can be used.",
     "known-failure-changed": "Look at the changed failures, and correct them or the list.",
     "new-failure": f"{_REPEAT} A failure that you accept belongs into the list of known failures.",
+    "new-deviation": "Look at each new deviation: the module does not do there what the standard "
+    "says.",
+    "old-deviation": "Look at the deviations below: in each the module differs from the standard.",
     "not-compared": "Make a report of the baseline under the same conditions to see regressions.",
     "compared-partly": "Look whether what is missing is gone on purpose. A whole report of `ci` "
     "has all that a comparison needs.",
@@ -49,14 +64,16 @@ _NEXT = {
 
 def page_text(seen: Seen) -> str:
     """Everything, for somebody who works on the findings."""
-    return whole([*_heading(seen), *_reasons(seen), *_next_step(seen)], _sections(seen), _end(seen))
+    lines = [*_heading(seen), *_reasons(seen), *_deviations(seen), *_next_step(seen)]
+    return whole(lines, _sections(seen), _end(seen))
 
 
 def summary_text(seen: Seen, form: SummaryForm) -> str:
     """The same in short. All but the result, the first findings and the next step is folded."""
     if form == "full" and fits(page := page_text(seen)):
         return page
-    lines = [*_heading(seen), *_reasons(seen), *_first(seen), *_next_step(seen)]
+    lines = [*_heading(seen), *_reasons(seen), *_first(seen)]
+    lines += [*_deviations(seen), *_next_step(seen)]
     return short(lines, _sections(seen, shown=_FIRST), _end(seen))
 
 
@@ -137,7 +154,7 @@ def _scope(seen: Seen, run: Run) -> Iterator[str]:
     facts, module = seen.facts, module_of(run)
     about = dict(rows(module))
     name = module.file.get("basename") or facts.get("module") or "MODULE"
-    library = about.get("Crypto library") or plain(facts.get("crypto_backend") or "")
+    library = plain(library_text(", ".join(module.crypto), facts))
     yield joined(code(name), about.get("Library"), library, plain(module.system)) + "<br>"
     absent = [name for name, revision in module.data.items() if not revision]
     workers = as_dict(run.results["run"]).get("workers") or facts.get("workers")
@@ -176,12 +193,19 @@ def _next_step(seen: Seen) -> list[str]:
     first = next((kind for kind in kinds if kind in _NEXT or kind in _FAILED), "")
     step = _NEXT.get(first, _REPEAT if first else "")
     hint = next((one.hint for one in seen.phases if one.status != "passed" and one.hint), "")
+    if seen.run and replaced_libraries(seen.run):
+        hint = f"{REMEDY}."
     if hint and (seen.run is None or first == "incomplete"):
         step = _advice(hint)
     return ["", f"**What to do:** {step}"] if step else []
 
 
 _FAILED = ("crash", "regression", "not-listed", "old-failure")
+
+
+def _deviations(seen: Seen) -> list[str]:
+    lines = deviations_line(seen.run) if seen.run else []
+    return [*lines, "", _ACCEPT] if lines else []
 
 
 def _first(seen: Seen) -> list[str]:
@@ -211,15 +235,19 @@ def _sections(seen: Seen, shown: int = 0) -> list[Section]:
     return [*body[:-1], *extra, body[-1]]
 
 
+#: No failure and no deviation is expected, also if somebody has looked at it.
+_AS_LISTED = {"expected": "as listed"}
+
+
 def _known(seen: Seen) -> Section:
-    """What became of each failure that the user has accepted."""
+    """What became of each test in the list of the user."""
     groups: dict[str, list[str]] = {}
     for one in seen.known:
         groups.setdefault(str(one["decision"]), []).append(str(one["nodeid"]))
     lines = [
-        f"- {plain(decision.replace('_', ' '))} ({len(names)}): "
+        f"- {plain(_AS_LISTED.get(decision, decision).replace('_', ' '))} ({len(names)}): "
         + ", ".join(code(name.removeprefix("testcases/")) for name in names[:_NAMES])
         + (f" and {len(names) - _NAMES} more" if len(names) > _NAMES else "")
         for decision, names in sorted(groups.items(), key=lambda one: one[0] == "expected")
     ]
-    return Section(f"Known failures ({len(seen.known)})", lines, closed=True)
+    return Section(f"In the list of known failures ({len(seen.known)})", lines, closed=True)

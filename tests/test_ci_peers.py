@@ -17,7 +17,7 @@ from pkcs11_check.report.ci_peers import compare_builds
 from pkcs11_check.report.ci_request import CiRequest
 from pkcs11_check.report.page.peers import compare_runs
 from pkcs11_check.report.page.run import read_run
-from tests._run_folders import refused, run_folder, with_sessions
+from tests._run_folders import finding, helper_died, refused, run_folder, with_sessions
 from tests._saved_runs import saved_run
 
 OK = ("passed", None)
@@ -79,7 +79,7 @@ def test_three_real_modules_side_by_side(tmp_path: Path) -> None:
     found, page = _compared(tmp_path, _real(tmp_path, "softhsm2", "nss", "kryoptic"))
     assert found["headline"] == (
         "CI PASS · REVIEW · 3 of 3 builds complete · 3 failures in 2 builds · "
-        "7 different results · 1 different measurement"
+        "7 different results · 1 different measurement · 5 deviations in 2 builds"
     )
     comparison = found["comparison"]
     assert comparison["tests"] == {"common": 9, "identical": 2, "different": 7}
@@ -115,10 +115,10 @@ def test_a_difference_names_the_mechanism_the_function_and_each_answer(tmp_path:
     (measured,) = [one for one in rows if one["source"] == "profile"]
     assert measured["mechanisms"] == ["CKM_AES_CBC"]
     assert _answers(measured) == {"kryoptic": "right", "nss": "right", "softhsm2": "wrong"}
-    assert "| `AES_CBC` · `C_EncryptUpdate` | passed | xfailed | passed |" in page
+    assert "| `AES_CBC` · `C_EncryptUpdate` | passed | deviation | passed |" in page
     assert "| `AES_CBC` · wrap · measured | right | right | wrong |" in page
     # The reason of each answer is below the table.
-    assert "**xfailed**: `C_EncryptUpdate` answered `CKR_DATA_LEN_RANGE`" in page
+    assert "**deviation**: `C_EncryptUpdate` answered `CKR_DATA_LEN_RANGE`" in page
 
 
 def test_what_a_module_does_not_offer_is_no_failure(tmp_path: Path) -> None:
@@ -135,6 +135,19 @@ def test_numbers_in_a_reason_are_no_difference(tmp_path: Path) -> None:
     assert found["comparison"]["tests"] == {"common": 11, "identical": 11, "different": 0}
     assert found["comparison"]["differences"] == []
     assert found["headline"].startswith("CI PASS · REVIEW · 2 of 2 builds complete · 4 failures in")
+
+
+def test_a_few_bytes_in_a_reason_are_no_difference(tmp_path: Path) -> None:
+    """A check value of a new key is another one in each build, and the fault is the same."""
+    said = "CKA_CHECK_VALUE of the key: it begins with {}, not with {}"
+    values = [("9da327", "744bd9"), ("0a11ff", "abcdef")]
+    builds = [
+        _build(tmp_path / name, name, one=("failed", finding("fail", said.format(*pair))))
+        for name, pair in zip("ab", values, strict=True)
+    ]
+    found, page = _compared(tmp_path, builds)
+    assert found["comparison"]["tests"]["different"] == 0
+    assert "### Problems" in page and page.count("CKA\\_CHECK\\_VALUE") == 1
 
 
 @pytest.mark.parametrize("number", [3, 9])
@@ -164,7 +177,7 @@ def test_a_table_up_to_five_builds_and_then_groups_by_answer(tmp_path: Path) -> 
     passed = "| `AES_CBC` · `C_EncryptUpdate` | passed · 4 | kryoptic, one, softhsm2, two |"
     assert passed in page
     assert (
-        "|  | xfailed: `C_EncryptUpdate` answered `CKR_DATA_LEN_RANGE` · 2 | nss, nss-main |"
+        "|  | deviation: `C_EncryptUpdate` answered `CKR_DATA_LEN_RANGE` · 2 | nss, nss-main |"
         in page
     )
 
@@ -195,6 +208,49 @@ def test_another_reason_of_a_skip_is_a_difference(tmp_path: Path) -> None:
         "the mechanism is missing",
         "there is no PIN",
     ]
+
+
+def _about(text: str, **more: Any) -> tuple[str, dict[str, Any]]:
+    call = {"function": "C_DecapsulateKey", "mechanism": "CKM_ML_KEM"} | more
+    return "xfailed", finding("xfail", text, call=call)
+
+
+def test_rows_with_one_pattern_are_one_row_with_the_number_of_tests(tmp_path: Path) -> None:
+    """Forty rows that looked the same hid the few that said something."""
+    codes = ("CKR_ARGUMENTS_BAD", "CKR_KEY_HANDLE_INVALID", "CKR_KEY_HANDLE_INVALID")
+    absent = {f"kem{n}": ("skipped", f"CKM_ML_KEM not supported, {n}") for n in "abc"}
+    there = {
+        f"kem{n}": _about("refused", answer=code) for n, code in zip("abc", codes, strict=True)
+    }
+    # These have no mechanism. Each says in other words that the other build has none of it.
+    hidden = {f"sealed[{n}]": ("skipped", f"{n}: no {n} mechanism advertised") for n in "xyz"}
+    a = _build(tmp_path / "a", "a", **absent, **hidden, sign=OK, **{"sealed[w]": OK})
+    b = _build(tmp_path / "b", "b", **there, **dict.fromkeys(hidden, OK), sign=WRONG)
+    found, page = _compared(tmp_path, [a, b])
+    assert "| `ML_KEM` · `C_DecapsulateKey` · 3 tests | not offered | deviation |" in page
+    assert (
+        "**deviation**: `C_DecapsulateKey` answered `CKR_KEY_HANDLE_INVALID`, or "
+        "`C_DecapsulateKey` answered `CKR_ARGUMENTS_BAD`" in page
+    )
+    assert "| `test_sealed` · 3 tests | not offered | passed |" in page
+    (_, answer) = _row(found, "test_kema")["answers"]
+    assert answer["answer"] == "CKR_KEY_HANDLE_INVALID"
+    assert [one["answer"] for one in answer["others"]] == ["CKR_ARGUMENTS_BAD"]
+    # What both builds ran says more than what one of them does not have.
+    assert [len(one["tests"]) for one in found["comparison"]["differences"]] == [1, 3, 3]
+    assert "7 different, 6 of them not run by each build" in page
+    assert found["comparison"]["not_run_by_each"] == 6
+
+
+def test_a_build_with_the_same_answer_as_another_one_is_in_the_pattern(tmp_path: Path) -> None:
+    """In one test the two builds failed alike, and in the other one not."""
+    other = ("failed", refused("C_Sign", "CKR_HOST_MEMORY"))
+    a = _build(tmp_path / "a", "a", one=WRONG, two=WRONG)
+    b = _build(tmp_path / "b", "b", one=WRONG, two=other)
+    c = _build(tmp_path / "c", "c", one=OK, two=OK)
+    _, page = _compared(tmp_path, [a, b, c])
+    assert "| `C_Sign` | failed | failed | passed |" in page
+    assert "| `C_Sign` | failed A | failed B | passed |" in page
 
 
 def test_tests_that_only_some_builds_have_are_numbers(tmp_path: Path) -> None:
@@ -272,6 +328,62 @@ def test_a_build_that_is_missing_or_twice_fails(
     assert found["result"] == "fail" and found["incomplete"] is True
     assert why in _texts(found) and f"- **blocks**: {why}" in page
     assert found["headline"].startswith(f"CI FAIL · INCOMPLETE · {complete} builds complete · ")
+
+
+def test_without_a_build_nobody_knows_what_all_have_in_common(tmp_path: Path) -> None:
+    folders = _real(tmp_path, "softhsm2", "nss")
+    for folder, name in zip(folders, "ab", strict=True):
+        _note(folder, name)
+    _, page = _compared(tmp_path, folders, expected=["a", "b"])
+    assert "What all builds have in common (" in page
+    _, page = _compared(tmp_path, folders, expected=["a", "b", "c"])
+    assert "What these 2 builds have in common (" in page and "advertised by these 2" in page
+    assert "What all builds" not in page and "by all" not in page
+
+
+def test_a_crash_of_a_helper_process_is_counted_once(tmp_path: Path) -> None:
+    """Alone it is no failure besides. Beside other builds the sum is the one of the column."""
+    dead = helper_died("unload: module crashed with signal 11")
+    a = _note(run_folder(tmp_path / "a", {"test_a": dead, "test_b": WRONG, "test_c": OK}), "a")
+    found, page = _compared(tmp_path, [a])
+    (build,) = found["builds"]
+    assert build["headline"] == "CI FAIL · 1 crash in a helper process · 1 failure"
+    assert "2 failures in 1 build" in page
+    a = _note(run_folder(tmp_path / "b", {"test_a": dead, "test_c": OK}), "b")
+    (build,) = _compared(tmp_path, [a])[0]["builds"]
+    assert build["headline"] == "CI FAIL · 1 crash in a helper process"
+
+
+def test_what_the_user_said_about_a_build_is_on_the_page(tmp_path: Path) -> None:
+    """A module can tell the name of its crypto library without its version."""
+    given = {"crypto_backend": "Botan 3.9.0", "backend_family": "botan", "build": "debug"}
+    a, b = _real(tmp_path, "softhsm2", "nss")
+    _note(a, "a", **given)
+    _note(b, "b")
+    _, page = _compared(tmp_path, [a, b])
+    (row,) = [line for line in page.split("\n") if line.startswith("| a · debug | ")]
+    assert " (given: Botan 3.9.0, botan) |" in row
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    publish(a, alone, CiRequest())
+    text = (alone / "page.md").read_text(encoding="utf-8")
+    assert " (given: Botan 3.9.0, botan)" in text and "debug" in text
+
+
+def test_the_deviations_of_each_build_are_a_column(tmp_path: Path) -> None:
+    small = ("xfailed", finding("xfail", "a small difference"))
+    a = _build(tmp_path / "a", "a", one=small, two=small)
+    b = _build(tmp_path / "b", "b", one=small, two=OK)
+    found, page = _compared(tmp_path, [a, b])
+    assert "no test failures · 1 different result · 3 deviations in 2 builds" in found["headline"]
+    assert "| Build | Result | Passed | Failed | Deviations |" in page
+    assert "| a | CI PASS · REVIEW · 2 deviations (1 cause) | 0 | 0 | 2 |" in page
+
+
+def test_the_result_of_a_build_is_beside_its_name(tmp_path: Path) -> None:
+    """A narrow screen shows only the first columns."""
+    _, page = _compared(tmp_path, [_build(tmp_path / "a", "a", one=OK)])
+    assert "| Build | Result |" in page
 
 
 def test_two_reports_with_one_id_are_both_compared(tmp_path: Path) -> None:
@@ -364,6 +476,50 @@ def test_a_build_that_had_failed_fails_the_comparison(tmp_path: Path, policy: An
     assert found["result"] == "fail" and found["incomplete"] is False
     assert "2 of 2 builds complete · 1 build failed: b" in found["headline"]
     assert "b: when its report was made, the result was: CI FAIL · 4 regressions" in page
+
+
+def test_what_blocks_comes_first(tmp_path: Path) -> None:
+    """A crash, also one in a helper process, and then what got worse in a build that is red."""
+    bad = ("failed", finding("fail", "a wrong key was accepted", severity="CRITICAL"))
+    dead = helper_died("unload: module crashed with signal 11")
+    a = _build(tmp_path / "a", "a", dead=OK, bad=bad, worse=OK)
+    b = _build(tmp_path / "b", "b", dead=dead, bad=bad, worse=WRONG)
+    notes = json.loads((b / "ci.json").read_text(encoding="utf-8"))
+    worse = {"test": "test_example.py::test_worse", "before": "passed", "after": "failed"}
+    notes |= {"result": "fail", "headline": "CI FAIL", "baseline": {"regressions": [worse, 7]}}
+    (b / "ci.json").write_text(json.dumps(notes), encoding="utf-8")
+    found, page = _compared(tmp_path, [a, b])
+    lines = [line for line in page.split("\n") if line.startswith(("- **high", "- **critical"))]
+    first, second, third = lines
+    assert "in b · a helper process crashed · 1 test" in first and "test_dead" in first
+    assert "in b · a regression · `C_Sign`" in second and "a wrong key was accepted" in third
+    assert _answers(_row(found, "test_dead")) == {"a": "passed", "b": "crashed"}
+
+
+@pytest.mark.parametrize(
+    ("red", "expected", "jobs", "advice"),
+    [
+        (True, ["a", "b"], "failure", ""),
+        (False, ["a", "b"], "failure", "the log of the job that failed"),
+        (True, ["a", "b"], "cancelled", "the log of the job that failed"),
+        (True, None, "failure", "the log of the job that failed"),
+        (True, ["a", "b", "c"], "failure", "the jobs of the builds that are not here"),
+    ],
+)
+def test_a_failed_job_is_explained_by_a_report_that_is_red_itself(
+    tmp_path: Path, red: bool, expected: list[str] | None, jobs: str, advice: str
+) -> None:
+    folders = [_build(tmp_path / name, name, one=OK) for name in "ab"]
+    if red:
+        notes = json.loads((folders[1] / "ci.json").read_text(encoding="utf-8"))
+        notes |= {"result": "fail", "headline": "CI FAIL · 1 test crashed"}
+        (folders[1] / "ci.json").write_text(json.dumps(notes), encoding="utf-8")
+    found, page = _compared(tmp_path, folders, expected=expected, jobs_result=jobs)
+    assert found["result"] == "fail"
+    assert found["incomplete"] is bool(advice)
+    assert ("the jobs of the builds ended with" in page) is bool(advice)
+    assert ("INCOMPLETE" in found["headline"]) is bool(advice)
+    assert advice in page
 
 
 @pytest.mark.parametrize("junk", [7, {"a": []}, [None]])
@@ -514,13 +670,16 @@ def test_differences_never_block(tmp_path: Path) -> None:
     ]
     found, page = _compared(tmp_path, folders, fail_on_findings="true", expected=["a", "b"])
     # Without a failure the first differences are what somebody has to see.
-    line = "- `C_Sign`: xfailed: `C_Sign` answered `CKR_HOST_MEMORY` in a; passed in b"
+    line = "- `C_Sign`: deviation: `C_Sign` answered `CKR_HOST_MEMORY` in a; passed in b"
     assert f"### Differences\n\n{line}\n" in page
     assert found["headline"] == (
-        "CI PASS · REVIEW · 2 of 2 builds complete · no test failures · 1 different result"
+        "CI PASS · REVIEW · 2 of 2 builds complete · no test failures · 1 different result · "
+        "1 deviation in 1 build"
     )
     found, _ = _compared(tmp_path, folders, fail_on_findings="false")
-    assert found["headline"].endswith("no test failures · 1 different result (not blocking)")
+    assert found["headline"].endswith(
+        "1 different result (not blocking) · 1 deviation in 1 build (not blocking)"
+    )
 
 
 def test_a_report_of_ci_goes_into_the_comparison(tmp_path: Path) -> None:
@@ -529,7 +688,8 @@ def test_a_report_of_ci_goes_into_the_comparison(tmp_path: Path) -> None:
         publish(run, run, CiRequest(variant_id=name, facts={"profile": "full"}))
     found, _ = _compared(tmp_path, runs, expected=["openssl", "botan"], jobs_result="success")
     assert found["headline"] == (
-        "CI PASS · REVIEW · 2 of 2 builds complete · 4 failures in 2 builds"
+        "CI PASS · REVIEW · 2 of 2 builds complete · 4 failures in 2 builds · "
+        "6 deviations in 2 builds"
     )
     assert found["comparison"]["profiles"]["measured"] == ["botan", "openssl"]
 

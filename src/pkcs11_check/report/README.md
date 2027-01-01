@@ -37,7 +37,7 @@ report.jsonl + results.json
   tests as in `results.json`, a line with the numbers of records (a test can have several; every
   other number in the report counts records), crash and fail
   sections with the different texts of each group, ordered by severity (`🔴 CRITICAL` → `🟠 HIGH` → `🟡 MEDIUM` → `⚪ LOW`) grouped within
-  each by finding `kind` keyword (crypto/policy/lifecycle/metadata), a `🟡 deviations · xfail`
+  each by finding `kind` keyword (crypto/policy/lifecycle/metadata), a `🟡 deviations`
   section (for each xfail reason the 15 most frequent functions, mechanisms and return codes with
   one test each; all of them are in `<provider>.xfail.md`), and `⚪`
   one-liners for sanctioned-refusal compliance and the number of records without a reason code;
@@ -104,7 +104,7 @@ Crash findings are not emitted in-test (the process is dead); they are built run
 
 - `<provider>.md` - compact, severity-first markdown (the report).
 - `<provider>.fail.md` - every different text of the failures and crashes, with a count and tests.
-- `<provider>.xfail.md` - every expected failure by reason, function, mechanism and return code,
+- `<provider>.xfail.md` - every deviation by reason, function, mechanism and return code,
   with a count and one test.
 - `<provider>.jsonl` - one enriched group per line (machine-readable backing data).
 - `_index.md` - counts of tests per provider (of records without `--results-json`) + top universal themes + links (multi-provider only).

@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
@@ -124,6 +125,24 @@ def test_mechanisms_with_a_hash_and_data_in_parts(
     assert exc.contradicts
     assert f"signed into one of {real} bytes" in exc.did_before
     assert module.updates == (2 * module.starts if in_parts else 0)
+
+
+@pytest.mark.parametrize("in_parts", [False, True])
+def test_the_check_ends_its_operation_without_a_cancel(in_parts: bool) -> None:
+    """The standard keeps the operation after CKR_BUFFER_TOO_SMALL, so the next test met it."""
+
+    class _Old(_Signer):
+        def C_SessionCancel(self, *_args: Any) -> int:
+            return int(CKR_FUNCTION_NOT_SUPPORTED)
+
+        def C_Sign(self, _session: int, _data: Any, _size: int, out: Any, length: Any) -> int:
+            if self.active and out and length._obj.value < self.asks:
+                length._obj.value = self.asks
+                return int(CKR_BUFFER_TOO_SMALL)
+            return super().C_Sign(_session, _data, _size, out, length)
+
+    module = _Old(0, 144, code=int(CKR_GENERAL_ERROR))
+    assert not _refusal(module, int(CKM_ECDSA_SHA256), in_parts=in_parts).contradicts
 
 
 def test_the_verdict_names_both_sizes() -> None:

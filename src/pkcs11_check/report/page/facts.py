@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -190,6 +190,13 @@ def _crypto(run: Run) -> list[str]:
     built = as_dict(run.provenance.get("crypto_backend"))
     text = joined_words(built.get(key) for key in ("name", "version"))
     return [f"{text} {BUILD_MARK}"] if text else []
+
+
+def library_text(found: str, facts: Mapping[str, Any]) -> str:
+    """The crypto library that was found, and what the user said of it, which can say more."""
+    told = (facts.get(key) for key in ("crypto_backend", "backend_family"))
+    given = ", ".join(str(one) for one in told if one and one != found)
+    return f"{found} (given: {given})" if found and given else found or given
 
 
 def library_names(run: Run) -> frozenset[str]:

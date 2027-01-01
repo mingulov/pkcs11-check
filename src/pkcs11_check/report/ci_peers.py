@@ -17,7 +17,7 @@ from pkcs11_check.report.ci_request import CiRequest, FindingsPolicy, SummaryFor
 from pkcs11_check.report.ci_verdict import BuildsEvidence, Verdict, decide_builds
 from pkcs11_check.report.page.causes import Cause, causes
 from pkcs11_check.report.page.compose import cause_line
-from pkcs11_check.report.page.facts import Module, module_of
+from pkcs11_check.report.page.facts import Module, library_text, module_of
 from pkcs11_check.report.page.peer_tables import (
     answers_of,
     builds_text,
@@ -45,6 +45,8 @@ from pkcs11_check.report.page.text import (
 #: How many reasons, and how many findings, are above the folded parts.
 _REASONS = 20
 _FIRST = 3
+#: The numbers of a build in the list.
+_NUMBERS = {"passed": "Passed", "failed": "Failed", "xfailed": "Deviations"}
 #: How many causes are in the list of all problems.
 _MOST = 200
 #: What has to be the same, or the results of two builds do not belong together.
@@ -54,11 +56,13 @@ _AROUND = ("interface", "access", "tests that can spoil a token")
 #: What to do about the first point of a kind.
 _NEXT = {
     "incomplete": "Look at the jobs of the builds that are not here, and compare again.",
+    "jobs": "Look at the log of the job that failed or did not run. No report here explains it.",
     "build-incomplete": "Look at the report of each build that is not complete.",
     "build-failed": "Look at the report of each failed build first.",
     "builds-not-compared": "Test all builds with the same pkcs11-check and the same tests.",
     "not-compared": "Test all builds with the same pkcs11-check and the same tests.",
     "build-failures": "Look at the problems, and then at the differences.",
+    "build-deviations": "Look at the deviations in the report of each build.",
     "different": "Look at each difference: is one of the builds wrong, or may both answers be?",
 }
 
@@ -137,13 +141,11 @@ def _look(folder: Path, request: CiRequest) -> tuple[Seen, Module | None]:
         return unreadable(exc, request), None
 
 
-def _gaps(ids: list[str], expected: list[str] | None, jobs_result: str | None) -> list[str]:
+def _gaps(ids: list[str], expected: list[str] | None) -> list[str]:
     """Why nobody knows whether these are all builds."""
     found = [] if ids or expected else ["no report was given"]
     if twice := _twice(ids):
         found.append(f"several reports have the ID {', '.join(twice)}")
-    if jobs_result is not None and jobs_result != "success":
-        found.append(f"the jobs of the builds ended with {jobs_result or 'an unknown result'}")
     if expected is None:
         return found
     if absent := sorted({*expected} - {*ids}):
@@ -170,26 +172,37 @@ def _evidence(
     good = [one for one in builds if not one.gap and ids[one.id] == 1]
     other, around = _conditions(builds)
     given = [one.seen.evidence for one in builds]
-    failures = [number for one in given if (number := one.old_failures + one.changed)]
+    numbers = [one.old_failures + one.changed + one.watchers for one in given]
+    failures = [number for number in numbers if number]
+    deviations = [one.old_deviations for one in given if one.old_deviations]
+    gaps = _gaps([*ids.elements()], expected)
+    incomplete = [f"{one.name}: {one.gap}" for one in builds if one.gap]
+    own = [
+        f"{one.name}: when its report was made, the result was: {one.seen.evidence.own}"
+        for one in builds
+        if one.seen.evidence.own and not one.gap
+    ]
+    # A red report makes its job red. That explains it, if all reports are there and whole.
+    explained = jobs_result == "failure" and expected is not None and not gaps + incomplete and own
+    jobs = f"the jobs of the builds ended with {jobs_result or 'an unknown result'}"
     return BuildsEvidence(
         wanted=(Counter(expected or ()) | ids).total(),
         unnamed=expected is None,
         complete=sum(expected is None or one.id in expected for one in good),
-        gaps=tuple(_gaps([*ids.elements()], expected, jobs_result)),
-        incomplete=tuple(f"{one.name}: {one.gap}" for one in builds if one.gap),
+        gaps=tuple(gaps),
+        jobs="" if jobs_result in (None, "success") or explained else jobs,
+        incomplete=tuple(incomplete),
         failed=tuple(
             one.name
             for one in builds
             if one.gap or one.seen.evidence.own or one.seen.verdict.result != "pass"
         ),
-        own=tuple(
-            f"{one.name}: when its report was made, the result was: {one.seen.evidence.own}"
-            for one in builds
-            if one.seen.evidence.own and not one.gap
-        ),
+        own=tuple(own),
         failures=sum(failures),
         failing=len(failures),
         accepted=any(one.seen.run and one.seen.run.number("failed") for one in builds),
+        deviations=sum(deviations),
+        deviating=len(deviations),
         different=compared.different,
         measurements=compared.measurements,
         not_compared=other,
@@ -232,7 +245,7 @@ def _write(
     form: SummaryForm,
 ) -> Decision:
     absent = sorted({*expected} - {one.id for one in builds})
-    problems = list(_problems(builds))
+    problems = _problems(builds)
     number = len(builds) + len(absent)
     lines = [*_lead(compared, verdict, number), *_first(problems, compared, number)]
     step = next((_NEXT[one.kind] for one in verdict.points if one.kind in _NEXT), "")
@@ -272,14 +285,17 @@ def _lead(compared: Comparison, verdict: Verdict, number: int) -> list[str]:
 
     facts = []
     if len(compared.listed) > 1:
-        facts.append(joined(capabilities(compared), only("the mechanisms", compared.listed)))
+        facts.append(
+            joined(capabilities(compared, number), only("the mechanisms", compared.listed))
+        )
     if compared.builds:
         same = compared.common - compared.different
+        part = f", {compared.not_run:,} of them not run by each build" if compared.not_run else ""
         facts.append(
             joined(
                 count(compared.common, "common test"),
-                f"{same} with the same result",
-                f"{compared.different} different",
+                f"{same:,} with the same result",
+                f"{compared.different:,} different{part}",
                 only("the tests", compared.builds),
             )
         )
@@ -294,8 +310,22 @@ def _lead(compared: Comparison, verdict: Verdict, number: int) -> list[str]:
     return [*lines, "", "<br>\n".join(facts)] if facts else lines
 
 
-def _problems(builds: Sequence[Build]) -> Iterator[tuple[Cause, list[str]]]:
-    """The problems of all builds by their cause, each with the builds that have it."""
+@dataclass(frozen=True)
+class Shared:
+    """One problem, with the builds that have it and those in which it is a regression."""
+
+    cause: Cause
+    builds: list[str]
+    got_worse: list[str]
+
+    @property
+    def place(self) -> tuple[bool, bool, tuple[int, int, int]]:
+        """What made a build red comes first: a crash, and then a regression."""
+        return not self.cause.ending, not self.got_worse, self.cause.rank
+
+
+def _problems(builds: Sequence[Build]) -> list[Shared]:
+    """The problems of all builds by their cause, in the order in which to look at them."""
     cases = [
         (one.name, case)
         for one in builds
@@ -303,22 +333,28 @@ def _problems(builds: Sequence[Build]) -> Iterator[tuple[Cause, list[str]]]:
         for case in problem.cause.tests
     ]
     where = {id(case): name for name, case in cases}
+    worse = {one.name: one.seen.got_worse for one in builds if one.seen.evidence.own}
+    found = []
     for cause in causes((case for _, case in cases), {case.outcome for _, case in cases}):
-        names = list(dict.fromkeys(where[id(case)] for case in cause.tests))
+        having = [(where[id(case)], case.name) for case in cause.tests]
         cause.tests = list({case.name: case for case in cause.tests}.values())
-        yield cause, names
+        names = list(dict.fromkeys(name for name, _ in having))
+        bad = dict.fromkeys(name for name, test in having if test in worse.get(name, ()))
+        found.append(Shared(cause, names, [*bad]))
+    return sorted(found, key=lambda one: one.place)
 
 
-def _problem_lines(problems: Sequence[tuple[Cause, list[str]]], number: int) -> list[str]:
-    def where(names: list[str]) -> str:
-        return "in each build" if len(names) == number > 2 else f"in {builds_text(names)}"
+def _problem_lines(problems: Sequence[Shared], number: int) -> list[str]:
+    def mark(one: Shared) -> str:
+        names, worse = one.builds, one.got_worse
+        where = "in each build" if len(names) == number > 2 else f"in {builds_text(names)}"
+        which = f" in {builds_text(worse)}" if len(worse) < len(names) else ""
+        return joined(where, f"a regression{which}" if worse else "")
 
-    return [cause_line(cause, mark=where(names), repeat=True) for cause, names in problems]
+    return [cause_line(one.cause, mark=mark(one), repeat=True) for one in problems]
 
 
-def _first(
-    problems: Sequence[tuple[Cause, list[str]]], compared: Comparison, number: int
-) -> list[str]:
+def _first(problems: Sequence[Shared], compared: Comparison, number: int) -> list[str]:
     """What somebody has to see without a click."""
     total, what = len(problems), "problems"
     lines = _problem_lines(problems[:_FIRST], number)
@@ -333,30 +369,30 @@ def _list_of(builds: Sequence[Build], absent: Sequence[str]) -> Section:
     lines = []
     for one in builds:
         run, facts, module = one.seen.run, one.seen.facts, one.module
-        numbers = [str(run.number(key)) for key in ("passed", "failed")] if run else ["", ""]
-        library = ", ".join(module.crypto) if module else facts.get("crypto_backend")
+        numbers = [str(run.number(key)) if run else "" for key in _NUMBERS]
         lines.append(
             [
-                plain(one.name),
-                code(str(facts.get("sha") or "")[:7]),
-                plain((module.library["version"] if module else "") or ""),
-                plain(library or ""),
+                joined(plain(one.name), plain(facts.get("build") or "")),
+                plain(one.seen.verdict.headline),
                 *numbers,
                 "no" if one.gap else "yes",
-                plain(one.seen.verdict.headline),
+                code(str(facts.get("sha") or "")[:7]),
+                plain((module.library["version"] if module else "") or ""),
+                plain(library_text(", ".join(module.crypto) if module else "", facts)),
             ]
         )
-    lines += [[plain(name), *[""] * 5, "no", "no report"] for name in absent]
-    head = ["Build", "Revision", "Version", "Crypto library", "Passed", "Failed", "Complete"]
-    table = slim_table([*head, "Result"], lines) if lines else []
+    lines += [
+        [plain(name), "no report", *[""] * len(_NUMBERS), "no", "", "", ""] for name in absent
+    ]
+    # A narrow screen shows the first columns.
+    head = ["Build", "Result", *_NUMBERS.values(), "Complete", "Revision", "Version"]
+    table = slim_table([*head, "Crypto library"], lines) if lines else []
     return Section(f"Builds ({len(lines)})", table)
 
 
-def _sections(
-    compared: Comparison, problems: Sequence[tuple[Cause, list[str]]], number: int
-) -> Iterator[Section]:
+def _sections(compared: Comparison, problems: Sequence[Shared], number: int) -> Iterator[Section]:
     yield from difference_sections(compared)
-    yield common_section(compared)
+    yield common_section(compared, number)
     yield offers_section(compared)
     yield from fact_sections(compared)
     yield only_section(compared.only_some, compared.builds)
@@ -388,6 +424,7 @@ def _comparison_record(compared: Comparison) -> dict[str, Any]:
         "tests": {"common": common, "identical": common - different, "different": different}
         if compared.builds
         else None,
+        "not_run_by_each": compared.not_run if compared.builds else None,
         "mechanisms": {
             "of": list(compared.listed),
             "advertised": [one.name for one in compared.shared],
@@ -424,12 +461,17 @@ def _row_record(row: Row) -> dict[str, Any]:
 
 
 def _answer_record(answer: Answer) -> dict[str, Any]:
-    cause, found = answer.cause, {"result": unmarked(answer.word)}
-    if cause is None:
+    found: dict[str, Any] = {"result": unmarked(answer.word)}
+    if answer.cause is None:
         return {**found, "answers": list(answer.codes)} if answer.codes else found
+    others = {"others": [_cause_record(one) for one in answer.others]} if answer.others else {}
+    return found | _cause_record(answer.cause) | others
+
+
+def _cause_record(cause: Cause) -> dict[str, str]:
     told = {
         "function": cause.function,
         "answer": cause.answer,
         "text": without_folders(cause.text),
     }
-    return {**found, **{key: text for key, text in told.items() if text}}
+    return {key: text for key, text in told.items() if text}

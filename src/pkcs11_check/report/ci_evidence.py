@@ -24,6 +24,7 @@ from pkcs11_check.report.ci_compare import (
 from pkcs11_check.report.ci_files import saved_notes
 from pkcs11_check.report.ci_request import CiRequest, Phase
 from pkcs11_check.report.ci_verdict import Evidence, Side, Verdict, decide
+from pkcs11_check.report.page.causes import causes
 from pkcs11_check.report.page.compose import numbers
 from pkcs11_check.report.page.facts import selection_text
 from pkcs11_check.report.page.problems import RAN, Problem, problems_of
@@ -31,6 +32,7 @@ from pkcs11_check.report.page.run import (
     NO_LOG,
     Run,
     as_dict,
+    as_list,
     read_numbers,
     with_skipped_files,
 )
@@ -52,6 +54,8 @@ class Seen:
     problems: Sequence[Problem] = ()
     #: Each test that got worse -> what it was before.
     regressions: Mapping[str, str] | None = None
+    #: The tests that were regressions when a saved report was made.
+    got_worse: frozenset[str] = frozenset()
     known: Sequence[Mapping[str, Any]] = ()
     baseline: Older | None = None
     since: Older | None = None
@@ -170,6 +174,19 @@ def _own_result(notes: Mapping[str, Any]) -> str:
     return one_line(notes.get("headline") or result)
 
 
+def _got_worse(notes: Mapping[str, Any]) -> frozenset[str]:
+    rows = as_list(as_dict(notes.get("baseline")).get("regressions"))
+    return frozenset(str(as_dict(one).get("test")) for one in rows)
+
+
+def _causes(run: Run, named: Mapping[str, list[str]]) -> dict[str, int]:
+    """How many causes the tests of each kind have."""
+    return {
+        kind: len(causes([run.cases[name] for name in names], {"failed", "xfailed"}))
+        for kind, names in named.items()
+    }
+
+
 def _judge(
     report: Report,
     phases: tuple[Phase, ...],
@@ -207,9 +224,26 @@ def _judge(
     changed = {name for name in failed if name in decided and name not in accepted}
     changed |= {name for name, decision in decided.items() if decision == "changed"}
     other = [name for name in failed if counts(name) and name not in {*regressions, *changed}]
-    new = [name for name in other if worse and worse.earlier.get(name) in ("", "skipped")]
     helpers = child_subprocess_findings(run.results["units"])
     unnamed_helpers = max(0, run.number("child_crash", "child_timeout") - len(helpers))
+    # These are crashes already, and no failures besides.
+    watched = {normalize_target(name) for name, _ in helpers}
+    unnamed_watchers = min(nameless, unnamed_helpers)
+    watchers = sum(name in watched for name in other) + unnamed_watchers
+    other = [name for name in other if name not in watched]
+    new = [name for name in other if worse and worse.earlier.get(name) in ("", "skipped")]
+    xfailed = [case.name for case in run.cases.values() if case.outcome == "xfailed"]
+    unnamed_deviations = max(0, run.number("xfailed") - len(xfailed))
+    deviations = [name for name in xfailed if counts(name)]
+    deviations = [name for name in deviations if name not in {*regressions, *changed}]
+    deviates = worse.deviates if worse else frozenset()
+    new_deviations = [name for name in deviations if name in deviates]
+    named = {
+        "new-failure": new,
+        "old-failure": [name for name in other if name not in new],
+        "new-deviation": new_deviations,
+        "old-deviation": [name for name in deviations if name not in deviates],
+    }
     ending = run.ending if profile else None
     gaps = gaps_of(report, phases, profile=profile)
     # A saved report can be only the numbers. A run that has just ended has to have its log.
@@ -225,11 +259,15 @@ def _judge(
         errors=run.number("error"),
         helpers=sum(normalize_target(name) not in accepted for name, _ in helpers)
         + unnamed_helpers,
+        watchers=watchers,
         profile_crashes=ending.crashed + ending.timeout if ending else 0,
         regressions=len(regressions) + (worse.unnamed if worse else 0),
         gone=worse.gone if worse else (),
         new_failures=len(new),
-        old_failures=len(other) - len(new) + nameless,
+        old_failures=len(other) - len(new) + nameless - unnamed_watchers,
+        new_deviations=len(new_deviations),
+        old_deviations=len(deviations) - len(new_deviations) + unnamed_deviations,
+        causes=_causes(run, named) if not nameless + unnamed_deviations else {},
         limits=baseline.limits if baseline else (),
         unsure=baseline.unsure if baseline else (),
         has_list=request.known_failures is not None and not unusable,
@@ -239,7 +277,7 @@ def _judge(
         baseline=Side(baseline.name, baseline.reason) if baseline else None,
         since=Side(since.name, since.reason) if since else None,
     )
-    lost = worse.lost - accepted if worse else frozenset()
+    lost = (worse.lost | worse.deviates) - accepted if worse else frozenset()
     return Seen(
         report.facts,
         phases,
@@ -248,6 +286,7 @@ def _judge(
         evidence,
         problems_of(run, worse.earlier if worse else None, lost=lost, known=accepted),
         regressions if worse else None,
+        _got_worse(report.notes) if saved else frozenset(),
         known,
         baseline,
         since,

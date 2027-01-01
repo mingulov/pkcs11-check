@@ -1,4 +1,4 @@
-"""The conformance report names the expected failures, not only how many there are."""
+"""The conformance report names the deviations, not only how many there are."""
 
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ def test_file_of_all_expected_failures_can_be_empty(tmp_path: Path) -> None:
     _reports(tmp_path, [_group("C_Login", "CKR_FUNCTION_FAILED", 1)])
     short, full = _reports(tmp_path, [])
     assert not any("C_Login" in line for line in (*short, *full))
-    assert "no expected failures" in full
+    assert "no deviations" in full
 
 
 def test_command_writes_both_files(tmp_path: Path) -> None:

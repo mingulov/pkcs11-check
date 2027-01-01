@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from pkcs11_check.core.deviations import outcome_word
+from pkcs11_check.report.page.causes import DEAD, Cause
 from pkcs11_check.report.page.compose import call_text
-from pkcs11_check.report.page.mechanisms import by_family
+from pkcs11_check.report.page.families import by_family
 from pkcs11_check.report.page.peers import Answer, Common, Comparison, Row
 from pkcs11_check.report.page.text import (
     Section,
@@ -26,6 +28,8 @@ _LONGEST_NAME = 20
 #: How many rows of a family, and mechanisms of a set of builds, are on the page.
 _ROWS = 100
 _MECHANISMS = 40
+#: How many reasons an answer has if the tests of a row have several.
+_REASONS = 3
 _BAD = ("crashed", "no answer", "error", "failed", "wrong")
 _LETTERS = "ABCDE"
 
@@ -87,18 +91,26 @@ def title_of(row: Row) -> str:
 
 
 def _why(answer: Answer) -> str:
-    """What is behind the word: a call with its code says more than the text of the test."""
-    cause = answer.cause
-    if cause is None:
+    """What is behind the word, for all tests of the row."""
+    if answer.cause is None:
         return names(answer.codes)
+    told = [*dict.fromkeys(_reason(one) for one in (answer.cause, *answer.others))]
+    more = f", or {count(len(told) - _REASONS, 'other reason')}" if len(told) > _REASONS else ""
+    return ", or ".join(told[:_REASONS]) + more
+
+
+def _reason(cause: Cause) -> str:
+    """A call with its code says more than the text of the test."""
     refused = cause.function and cause.answer not in (None, "CKR_OK")
-    dead = cause.outcome in ("crashed", "timeout")
-    return call_text(cause) if refused or dead else said(cause.text)
+    if cause.ending and cause.outcome not in DEAD:
+        return f"{call_text(cause)}: {said(cause.text)}"
+    return call_text(cause) if refused or cause.ending else said(cause.text)
 
 
 def _answer(answer: Answer) -> str:
     why = _why(answer)
-    return f"{answer.word}: {why}" if why else answer.word
+    word = outcome_word(answer.word)
+    return f"{word}: {why}" if why else word
 
 
 def lines_of(rows: Sequence[Row]) -> list[str]:
@@ -149,7 +161,7 @@ def _letters(row: Row) -> dict[object, str]:
     """The word of each answer. Two different answers with one word get a letter each."""
     keys: dict[str, list[object]] = {}
     for answer in row.answers.values():
-        if answer.key not in (ones := keys.setdefault(answer.word, [])):
+        if answer.key not in (ones := keys.setdefault(outcome_word(answer.word), [])):
             ones.append(answer.key)
     return {
         key: word if len(ones) == 1 else f"{word} {_LETTERS[at]}"
@@ -203,8 +215,8 @@ def _who(builds: Sequence[str], all_of_them: Sequence[str], where: str = "") -> 
     return f"only {where}{builds_text(builds)}"
 
 
-def common_section(compared: Comparison) -> Section:
-    """What an application can use with each build, and what shows that it works."""
+def common_section(compared: Comparison, number: int) -> Section:
+    """What an application can use with each of ``number`` builds, and what shows that it works."""
     rows = [
         [
             code(short(one.name)),
@@ -216,9 +228,10 @@ def common_section(compared: Comparison) -> Section:
         for one in compared.shared
     ]
     head = ["mechanism", "key size", "each build offers", "right in each build", "seen with"]
-    lead = f"{capabilities(compared)}. Other parameters, keys or devices can behave differently."
+    others = "Other parameters, keys or devices can behave differently."
+    lead = f"{capabilities(compared, number)}. {others}"
     return Section(
-        f"What all builds have in common ({len(rows)})",
+        f"What {_all(compared, number, ' builds')} have in common ({len(rows)})",
         [lead, "", *table(head, rows)] if rows else [],
         True,
     )
@@ -236,14 +249,21 @@ def _seen_with(one: Common) -> str:
     return ", ".join([*numbers, plain(", ".join(one.inputs[:_ROWS]))] if one.inputs else numbers)
 
 
-def capabilities(compared: Comparison) -> str:
+def _all(compared: Comparison, number: int, builds: str = "") -> str:
+    """Nobody can say "all" if one of the ``number`` builds has no list of mechanisms."""
+    known = len(compared.listed)
+    return f"all{builds}" if known == number else f"these {known}{builds}"
+
+
+def capabilities(compared: Comparison, number: int) -> str:
     """Two numbers for the author of an application."""
+    who = _all(compared, number)
     exercised = compared.exercised
     return joined(
-        f"{count(len(compared.shared), 'mechanism')} advertised by all",
-        "nobody knows how many work in all"
+        f"{count(len(compared.shared), 'mechanism')} advertised by {who}",
+        f"nobody knows how many work in {who}"
         if exercised is None
-        else f"{len(exercised)} exercised successfully by all",
+        else f"{len(exercised)} exercised successfully by {who}",
     )
 
 

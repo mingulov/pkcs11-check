@@ -65,7 +65,7 @@ _TOKEN = "List the tokens with `pkcs11-check info`, and prepare the token before
 _HINTS = {
     "slot": f"Check --slot or --uri. {_TOKEN}",
     "library": "Check that --module names the built library for this computer, and that the "
-    "libraries it needs are found.",
+    "libraries it needs are found. `pkcs11-check doctor` says more.",
     "symbols": "Check that --module names the PKCS #11 module and not another library.",
     "start": _CONFIGURATION,
     "call": _CONFIGURATION,

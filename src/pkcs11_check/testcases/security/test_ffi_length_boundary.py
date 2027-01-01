@@ -89,6 +89,7 @@ from pkcs11_check.testcases.security._hostile_caller import (
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
     judge_refused_setup,
+    judge_unfinished_setup,
     printed_number,
     require_accepted,
 )
@@ -220,12 +221,11 @@ def _classify_unhonorable_length_outcome(
       Task 2 message arms (which carry no marker) read-vs-write attribution
       remains pending an ASAN rerun, and lack of that evidence must not
       exonerate a provider crash or hang.
-    - SETUP_XFAIL line present -> xfail (not_operational, setup didn't reach probe).
+    - SETUP_XFAIL line present -> see `judge_unfinished_setup`.
     - CKR_OK -> fail (accepted_invalid: silent truncation of an un-honorable length).
     - rv in reject_rvs -> pass.
     - other clean code -> xfail (nonspec_reject).
     """
-    from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
 
     if is_hostile_caller(stdout):
         observe_hostile_caller_robustness(rc, stdout, stderr, context=label_op, test_id=test_id)
@@ -279,15 +279,7 @@ def _classify_unhonorable_length_outcome(
         if line.startswith("SKIP:"):
             pytest.skip(line.removeprefix("SKIP:").strip())
 
-    # SETUP_XFAIL: setup (keygen/Init) cleanly errored before the probe ran.
-    for line in stdout.splitlines():
-        if line.startswith(SETUP_XFAIL_PREFIX):
-            xfail_as(
-                "not_operational",
-                label=label_op,
-                summary=line.removeprefix(SETUP_XFAIL_PREFIX).strip(),
-            )
-
+    judge_unfinished_setup(stdout, context=label_op)
     judge_refused_setup(stdout, context=label_op)
 
     # rc == 0: parse TARGET_RV.

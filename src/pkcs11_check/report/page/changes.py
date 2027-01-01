@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from pkcs11_check.core.deviations import outcome_word
 from pkcs11_check.report.page.causes import causes
 from pkcs11_check.report.page.facts import BUILD_MARK, Mechanism, Module, flag_text, size_text
 from pkcs11_check.report.page.measured import OPERATIONS
@@ -62,9 +63,9 @@ def _test_changes(now: Run, before: Run) -> tuple[list[Change], list[Change]]:
     for (was, is_now), cases in pairs.items():
         if is_now not in _ORDER and was != "passed":
             continue
-        # A test that did not run before says only something new when it fails.
+        # A test that did not run before says only something new when it does not pass.
         rank = _ORDER.get(is_now, 2)
-        way = rank - _ORDER.get(was, 3 if is_now in BAD else rank)
+        way = rank - _ORDER.get(was, 3 if is_now in _NOT_PASSED else rank)
         if not way:
             continue
         # What was wrong stands in the run where it was wrong.
@@ -260,5 +261,6 @@ def change_text(line: Change) -> str:
     if len(ones) > 6:
         who = f"{len(ones)} mechanisms ({names(ones, 4)})"
     tests = count(len(line.tests), "test") if line.tests else ""
-    way = f"{line.old} → {line.new}" if line.old else line.new
+    new = outcome_word(line.new)
+    way = f"{outcome_word(line.old)} → {new}" if line.old else new
     return joined(who, line.what, way, tests)

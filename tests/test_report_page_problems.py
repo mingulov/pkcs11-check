@@ -12,7 +12,7 @@ from pkcs11_check.report.page.facts import library_names
 from pkcs11_check.report.page.problems import problems_of
 from pkcs11_check.report.page.run import read_run
 from pkcs11_check.report.page.text import Section
-from tests._run_folders import finding, module_facts, refused, run_folder
+from tests._run_folders import finding, helper_died, module_facts, refused, run_folder
 
 OK = ("passed", None)
 REFUSED = ("failed", refused("C_Sign", "CKR_GENERAL_ERROR"))
@@ -29,7 +29,7 @@ def _run(folder: Path, **tests: tuple[str, Any]) -> Path:
         (
             ("xfailed", finding("xfail", "a little other")),
             "regression",
-            "**new**, xfailed before, now failed",
+            "**new**, a deviation before, now failed",
         ),
         (("skipped", "no CKM_X"), "new", "**new**, skipped before, now failed"),
         (None, "new", "**new**, not there before, now failed"),
@@ -75,6 +75,33 @@ def test_an_old_crash_comes_before_a_new_failure(tmp_path: Path) -> None:
         ("crashed", "old"),
         ("failed", "regression"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "said", "told"),
+    [
+        ("signal", "", "a helper process crashed"),
+        ("timeout", "", "a helper process gave no answer"),
+        (
+            "signal",
+            "\nstderr: This call of the module had not returned: C_Sign (CKM_RSA_PKCS)",
+            "a helper process crashed in `C_Sign`",
+        ),
+        ("signal", " [last call that returned: C_Login]", "a helper process crashed"),
+    ],
+)
+def test_a_crash_in_a_helper_process_is_a_crash_and_comes_first(
+    tmp_path: Path, kind: str, said: str, told: str
+) -> None:
+    """The test that watched it only failed, and looked like one of many failures."""
+    dead = helper_died(f"unload: module crashed with signal 11{said}", kind)
+    worse = ("failed", finding("fail", "accepted", severity="CRITICAL"))
+    run = read_run(_run(tmp_path / "new", a=worse, b=dead))
+    assert [one.cause.ending for one in problems_of(run)] == [
+        "timeout" if kind == "timeout" else "crashed",
+        "",
+    ]
+    assert f"- **high** · {told} · 1 test" in page(run)
 
 
 def test_a_failed_test_comes_before_one_that_is_skipped_now(tmp_path: Path) -> None:

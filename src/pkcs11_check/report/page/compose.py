@@ -7,24 +7,26 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 
 from pkcs11_check.core.compare_results import missing_results
+from pkcs11_check.core.deviations import KINDS, WORD, kind_of
 from pkcs11_check.core.quality_audit import classify_skip_reason
+from pkcs11_check.core.replaced_libraries import words
 from pkcs11_check.core.run_metrics import only_a_time_limit_is_open, run_is_incomplete
-from pkcs11_check.report.page.causes import Cause, causes, without_names
+from pkcs11_check.report.page.causes import DEAD, Cause, causes, without_names
 from pkcs11_check.report.page.changes import Change, Changes, change_text, changes_of
 from pkcs11_check.report.page.crash import places_text
 from pkcs11_check.report.page.facts import Module, module_of, origin, rows
+from pkcs11_check.report.page.families import by_family
 from pkcs11_check.report.page.measured import OPERATIONS
 from pkcs11_check.report.page.mechanisms import (
     LEGEND,
     TESTS_LEGEND,
-    by_family,
     mechanism_lines,
     state_of,
     test_results,
     title_of,
 )
 from pkcs11_check.report.page.problems import Problem, problems_of
-from pkcs11_check.report.page.run import BAD, Run, as_dict, files_of, with_skipped_files
+from pkcs11_check.report.page.run import BAD, Run, as_dict, as_list, files_of, with_skipped_files
 from pkcs11_check.report.page.text import (
     Section,
     code,
@@ -50,6 +52,9 @@ _OPEN = 10
 _MOST = 200
 #: How many tests of one cause have their name on the page.
 _TESTS = 5
+#: How many groups of deviations are in their one line.
+_LARGEST = 3
+_DEVIATIONS = "Deviations from the standard"
 _SKIPS = {
     "missing_capability": "not offered by the module",
     "test_data_missing": "no test data",
@@ -60,9 +65,9 @@ _SKIPS = {
 
 
 def numbers(run: Run) -> str:
-    """The tests by outcome. The expected failures are deviations, so they always have a number."""
+    """The tests by outcome. Deviations are to look at, so they always have a number."""
     parts = [
-        f"{run.number(key)} {key}"
+        count(run.number(key), WORD) if key == "xfailed" else f"{run.number(key):,} {key}"
         for key in ("passed", "failed", "xfailed", "skipped", "crashed", "timeout", "error")
         if run.number(key) or key in ("passed", "failed", "xfailed")
     ]
@@ -80,9 +85,15 @@ def profile_gaps(run: Run) -> list[str]:
     return [text for text in (gap, run.ending.problem) if text]
 
 
+def replaced_libraries(run: Run) -> list[str]:
+    """The libraries of the module that another one took the place of: it was tested with these."""
+    told = as_list(as_dict(run.provenance.get("module")).get("replaced_libraries"))
+    return [words(as_dict(one)) for one in told]
+
+
 def tests_gaps(run: Run) -> list[str]:
-    """Why a number of the tests can be too small."""
-    found = list(missing_results(run.results))
+    """Why a number of the tests can be too small, or is not about this module as it is."""
+    found = replaced_libraries(run) + list(missing_results(run.results))
     for lost in run.lost_workers:
         files = files_of(lost)
         what = count(len(files), "file is", "files are")
@@ -104,8 +115,11 @@ def not_complete(run: Run) -> list[str]:
 
 def call_text(cause: Cause) -> str:
     """The function and its answer, which is what a developer looks for."""
-    if cause.outcome in ("crashed", "timeout"):
-        what = "the process died" if cause.outcome == "crashed" else "no answer in time"
+    if cause.ending:
+        what = "the process died" if cause.ending == "crashed" else "no answer in time"
+        if cause.outcome not in DEAD:
+            how = "crashed" if cause.ending == "crashed" else "gave no answer"
+            what = f"a helper process {how}"
         if cause.death and cause.death.killed:
             what = "the process was killed from outside"
         return f"{what} in {code(cause.function)}" if cause.function else what
@@ -125,8 +139,12 @@ def cause_line(cause: Cause, *, mark: str = "", repeat: bool = False) -> str:
         call_text(cause),
         count(len(cause.tests), "test"),
         names(cause.mechanisms, 6),
+        names(cause.keys, 6),
     )
+    others = len(cause.told) - 1
     parts = [f"- {lead}", said(cause.text)]
+    if others > 0:
+        parts[1] += f", and {count(others, 'other text')}"
     if cause.death and cause.death.places:
         parts.append(f"in {code(places_text(cause.death.places))}")
     if repeat and (command := repeat_command(cause.tests[0].name)):
@@ -377,13 +395,47 @@ def short_page(run: Run, before: Run | None = None, *, name: str = "", since: st
     return "\n".join(out)
 
 
-def _xfailed(run: Run) -> Section:
-    known = causes(run.cases.values(), {"xfailed"})
-    lines = [cause_line(one) for one in known[:_MOST]]
-    if len(known) > _MOST:
-        lines.append(f"- … and {len(known) - _MOST} more")
-    title = f"Differences from the standard (xfailed): {count(len(known), 'cause')} for "
-    return Section(title + count(run.number("xfailed"), "test"), lines, closed=True)
+def _deviations(run: Run) -> list[Cause]:
+    """The causes of the deviations, the one with the most tests first."""
+    found = causes(run.cases.values(), {"xfailed"})
+    return sorted(found, key=lambda one: -len(one.tests))
+
+
+def _by_kind(found: Sequence[Cause]) -> dict[str, list[Cause]]:
+    kinds: dict[str, list[Cause]] = {words: [] for words in KINDS.values()}
+    for one in found:
+        kinds[kind_of(one.reason)].append(one)
+    return {words: ones for words, ones in kinds.items() if ones}
+
+
+def _for_tests(found: Sequence[Cause]) -> str:
+    tests = sum(len(one.tests) for one in found)
+    return f"{count(len(found), 'cause')} for {count(tests, 'test')}"
+
+
+def deviations_line(run: Run) -> list[str]:
+    """The deviations in one line, for a reader who opens nothing."""
+    found = _deviations(run)
+    if not found:
+        return []
+    kinds = (f"{kind}: {_for_tests(ones)}" for kind, ones in _by_kind(found).items())
+    most = (
+        f"{call_text(one) or said(one.text)} ({count(len(one.tests), 'test')}"
+        + (f" with {len(one.keys)} curves or key sizes)" if len(one.keys) > 1 else ")")
+        for one in found[:_LARGEST]
+    )
+    lead = f"**{_DEVIATIONS}: {_for_tests(found)}**"
+    return ["", f"{joined(lead, *kinds)}<br>The largest: {'; '.join(most)}"]
+
+
+def _deviation_section(run: Run) -> Section:
+    found = _deviations(run)
+    lines: list[str] = []
+    for kind, ones in _by_kind(found).items():
+        lines += ["", f"**{kind.capitalize()}**: {_for_tests(ones)}", ""]
+        lines += [cause_line(one) for one in ones[:_MOST]]
+        lines += [f"- … and {len(ones) - _MOST} more"] if len(ones) > _MOST else []
+    return Section(f"{_DEVIATIONS}: {_for_tests(found)}", lines[1:], closed=True)
 
 
 def _mechanism_section(run: Run, module: Module, old: Module | None) -> Section:
@@ -414,7 +466,7 @@ def sections(
         _problem_section(found[shown:], _only_measured(module, found), rest=shown > 0),
         _module_section(module, old, since),
         _mechanism_section(run, module, old),
-        _xfailed(run),
+        _deviation_section(run),
         Section(
             "Choices where the standard permits several",
             [f"- {plain(what)}: {plain(value)}" for what, value in choices.items()],
