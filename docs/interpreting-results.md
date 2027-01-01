@@ -201,6 +201,10 @@ The same goes for two more things that a token does not offer:
 
 **Read the reasoned buckets, not the raw number of deviations:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 
+## What the standard leaves open gets a note
+
+Some answers are unwise, but no sentence of the standard forbids them. Such a test passes and leaves a compliance note: a GCM tag of 0 to 64 bits that was asked for (6.13.7: "any value between 0 and 128"), a parameter for a mechanism that has none, a mutex callback whose error is ignored, a search that finds a key by its sensitive value, a ChaCha20 stream behind the last value of its counter, and implicit rejection, where bad PKCS #1 v1.5 padding gives `CKR_OK` and bytes that depend on the ciphertext. A wrong result behind such an answer is a failure, and so is an RSA ciphertext of a wrong length that is taken: implicit rejection hides the padding, and the length is no secret.
+
 ## A right end result after a wrong step
 
 Some tests need several steps. If the module answers one of them against the standard, the test

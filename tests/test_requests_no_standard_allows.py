@@ -15,6 +15,7 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_kem, test_object_search_patterns
 from pkcs11_check.testcases import test_pbe_known_answers as pbe
 from pkcs11_check.testcases.ckr import test_ckr_digest
+from tests._note_assert import notes_of
 from tests._scripted_objects import ObjectStore, session
 
 _BAD_PARAMETER = int(ck.CKR_MECHANISM_PARAM_INVALID)
@@ -72,15 +73,12 @@ def test_a_refusal_after_a_good_request_passes(run: Any, monkeypatch: pytest.Mon
     assert 7 in run(monkeypatch, [0, _BAD_PARAMETER])
 
 
-@pytest.mark.parametrize(
-    ("run", "verdict"), [(_pbkdf2, pytest.fail.Exception), (_kem, pytest.xfail.Exception)]
-)
-def test_an_acceptance_is_noticed(
-    run: Any, verdict: type[BaseException], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """No key follows from zero iterations; a parameter too many can be ignored."""
-    with pytest.raises(verdict):
-        run(monkeypatch, [0, 0])
+def test_an_acceptance_is_noticed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No key follows from zero iterations; a parameter too many can be ignored, with a note."""
+    with pytest.raises(pytest.fail.Exception):
+        _pbkdf2(monkeypatch, [0, 0])
+    (text,) = notes_of(_kem, monkeypatch, [0, 0])
+    assert "CKM_ML_KEM with a parameter" in text
 
 
 class _Digest:
@@ -102,10 +100,9 @@ class _Digest:
     ("raw", "verdict"),
     [
         (_Digest(_BAD_PARAMETER), None),
-        (_Digest(), pytest.xfail.Exception),
         (_Digest(wrong=True), pytest.fail.Exception),
     ],
-    ids=["refused", "ignored", "used"],
+    ids=["refused", "used"],
 )
 def test_a_parameter_for_a_digest(raw: Any, verdict: type[BaseException] | None) -> None:
     run = test_ckr_digest.TestDigestInitErrors().test_mechanism_param_invalid
@@ -115,6 +112,13 @@ def test_a_parameter_for_a_digest(raw: Any, verdict: type[BaseException] | None)
         return
     with pytest.raises(verdict):
         run(where, False)
+
+
+def test_a_parameter_that_a_digest_ignores() -> None:
+    run = test_ckr_digest.TestDigestInitErrors().test_mechanism_param_invalid
+    where = SimpleNamespace(raw=_Digest(), sh=1, has_mechanism=lambda _name: True)
+    (text,) = notes_of(run, where, False)
+    assert "CKM_SHA256" in text
 
 
 @pytest.mark.parametrize("run", [_pbkdf2, _kem])

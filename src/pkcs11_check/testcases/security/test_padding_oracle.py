@@ -1296,26 +1296,13 @@ class TestRSAPaddingOracle:
                     # every other completed assessment preserves its corpus via
                     # the posture record, independently of fail terminals.
                     if assessment.posture == "synthetic_consistent":
-                        retained.append(
-                            record_as(
-                                "honest_deviation",
-                                kind="crypto",
-                                label="RSA PKCS#1 v1.5 implicit-rejection posture",
-                                operation="C_Decrypt",
-                                mechanism="CKM_RSA_PKCS",
-                                summary=(
-                                    "RSA PKCS#1 v1.5 invalid ciphertexts returned "
-                                    "stable per-input, cross-input-varying outputs "
-                                    "and the independent valid control decrypted "
-                                    "exactly; consistent with deterministic "
-                                    "implicit rejection (OpenSSL/NSS-style "
-                                    "countermeasure), not a proved bypass — "
-                                    "posture evidence only, not a security "
-                                    "certificate; timing/side-channel safety "
-                                    "not assessed"
-                                ),
-                                detail={**evidence, "assessment": "synthetic_consistent"},
-                            )
+                        # The standard has no sentence about implicit rejection, and no
+                        # ciphertext gave the plaintext of another one.
+                        note(
+                            "RSA PKCS #1 v1.5: bad padding gives CKR_OK and bytes that depend on "
+                            "the ciphertext only (implicit rejection); the time was not measured",
+                            ComplianceLevel.EXTENDED,
+                            "draft-irtf-cfrg-rsa-guidance",
                         )
                     elif assessment.posture == "unresolved":
                         accepts = sum(1 for obs in (*observations, *found) if obs.any_accepted)

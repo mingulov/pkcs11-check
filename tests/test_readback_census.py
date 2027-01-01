@@ -178,35 +178,36 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # with a wrong parameter, and older parameters for a wrap add their own sites. No unsafe state.
 # The texts for people say deviation.
 # one test judges the code for each refused curve
+# what the standard leaves open is a note now, and no deviation
 _PINNED = CensusDigest(
-    total=3565,
-    candidate_total=2891,
+    total=3559,
+    candidate_total=2887,
     file_total=452,
     statuses=(
-        ("explicit_mechanism_grouping", 869),
+        ("explicit_mechanism_grouping", 866),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 674),
+        ("non_readback", 672),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1620),
+        ("unresolved", 1619),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6943),
+        ("explicit_mechanism_grouping", 6940),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2664),
+        ("non_readback", 2662),
         ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5805),
+        ("unresolved", 5804),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="1235ca563403c083a000be684e1792f5ee3d5809acbed49fbeaf2ab6c5c0a7cc",
-    candidate_digest="17dec7d7adf5759ed050717d9f4604df4b6aabd09527245c90522f6142425ec5",
+    digest="88b718560a30c88cc676db690b1a1426eb431d1a2f46c08dcf58011b437d1f54",
+    candidate_digest="30d1f421314920aa7e41bea141f10e3ace78b538225d93bcc6f6a7cbf13b1e60",
     direct_emitter_census=(
         ("assert_correct", 401),
-        ("classify", 623),
+        ("classify", 621),
         ("fail_as", 808),
-        ("record_as", 583),
-        ("xfail_as", 549),
+        ("record_as", 580),
+        ("xfail_as", 548),
     ),
 )
 

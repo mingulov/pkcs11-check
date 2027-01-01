@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _well_formed
 from pkcs11_check.testcases._ec_export import parse_provider_ec_point
 from pkcs11_check.testcases.security import test_parameter_validation as pv
+from tests._note_assert import notes_of
 from tests._skip_assert import assert_runs, assert_skips
 
 
@@ -134,9 +135,9 @@ def _category(tag_bits: int) -> str:
 
 
 def test_gcm_without_a_tag_is_allowed_but_named(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The standard allows 0 bits, so a module that does it is no failure."""
-    with pytest.raises(pytest.xfail.Exception, match="no authentication"):
-        _run_gcm_tag(monkeypatch, (0, _category(0)), accepted=True, tag_len=0)
+    """The standard allows 0 bits, so a module that does it gets a note."""
+    (text,) = notes_of(_run_gcm_tag, monkeypatch, (0, _category(0)), accepted=True, tag_len=0)
+    assert "no authentication" in text
 
 
 @pytest.mark.parametrize("rv", [_EXPECTED, _OTHER])
@@ -164,13 +165,12 @@ def test_gcm_full_tag_instead_of_a_weak_one_xfails(monkeypatch: pytest.MonkeyPat
         _run_gcm_tag(monkeypatch, (32, _category(32)), accepted=True, tag_len=16)
 
 
-# --- weak category (tag_bits=32): accept → xfail, reject → pass/xfail ---
+# --- weak category (tag_bits=32): accept → note, reject → pass/xfail ---
 
 
-def test_gcm_tag_accept_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Weak-tag acceptance (32 bits) is honest_deviation xfail, not a hard fail."""
-    with pytest.raises(pytest.xfail.Exception):
-        _run_gcm_tag(monkeypatch, (32, "weak"), accepted=True, tag_len=4)
+def test_a_short_gcm_tag_gets_a_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    (text,) = notes_of(_run_gcm_tag, monkeypatch, (32, "weak"), accepted=True, tag_len=4)
+    assert "32 bits" in text
 
 
 def test_gcm_tag_expected_passes(monkeypatch: pytest.MonkeyPatch) -> None:

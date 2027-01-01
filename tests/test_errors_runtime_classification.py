@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _invalid_key_size, test_errors
 from pkcs11_check.testcases.ckr import test_ckr_keygen
+from tests._note_assert import notes_of
 from tests._skip_assert import assert_skips
 
 
@@ -424,11 +425,9 @@ def test_decrypt_garbage_uses_repeatable_ciphertext(monkeypatch: pytest.MonkeyPa
     assert decrypted_inputs == [bytes(256)]
 
 
-def test_decrypt_garbage_accepted_is_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
-    """QF4: in-bounds (245 B) CKR_OK on fixed garbage is unresolved, not a bypass."""
+def test_decrypt_garbage_accepted_gets_a_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In-bounds (245 B) CKR_OK and twice the same bytes are no proof of a bypass."""
     _stub_rsa_setup(monkeypatch)
-    # 245 = k-11: in-bounds (capacity 256), so the verdict is unresolved
-    # honest_deviation xfail rather than a wrong_result length failure.
     payload = bytes((i * 37 + 11) % 256 for i in range(245))
 
     def _decrypt(_sh: int, _in_buf: Any, _in_len: int, out_buf: Any, out_len: Any) -> int:
@@ -443,31 +442,8 @@ def test_decrypt_garbage_accepted_is_unresolved(monkeypatch: pytest.MonkeyPatch)
     )
     rs = _session_with_mechanisms("RSA_PKCS", "RSA_PKCS_KEY_PAIR_GEN", raw=raw)
 
-    with pytest.raises(XFailed, match="unresolved"):
-        test_errors.TestInvalidOperations().test_decrypt_garbage(rs)
-
-    records = C.get_records()
-    assert len(records) == 1
-    record = records[0]
-    assert record.reason == "honest_deviation"
-    assert record.outcome == "xfail"
-    assert record.severity == "LOW"
-    assert record.kind == "crypto"
-    assert record.label == "C_Decrypt of random garbage under RSA-PKCS"
-    assert record.mechanism == "CKM_RSA_PKCS"
-    assert record.operation == "C_Decrypt"
-    assert record.expected_ckr is None
-    assert record.actual_ckr == "CKR_OK"
-    assert record.summary == (
-        "module returned CKR_OK for the fixed all-zero invalid RSA-PKCS ciphertext; "
-        "one input plus a repeat cannot prove plaintext exposure (no "
-        "separator-defined would-be plaintext) or implicit rejection (no "
-        "cross-input or valid-control evidence) — visible unresolved evidence"
-    )
-    assert record.spec_ref == "PKCS#11 v3.2 · C_Decrypt · CKM_RSA_PKCS"
-    assert record.detail is not None
-    assert record.detail["assessment"] == "unresolved"
-    assert record.detail["stable"] is True
+    (text,) = notes_of(test_errors.TestInvalidOperations().test_decrypt_garbage, rs)
+    assert "implicit rejection" in text
 
 
 def test_decrypt_garbage_other_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:

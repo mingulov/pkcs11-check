@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases import test_sensitivity as sens
+from tests._note_assert import notes_of
 
 _OK = int(CKR_OK)
 
@@ -262,12 +263,12 @@ def _assert_reported_skip_without_xfail() -> None:
     assert not hasattr(report, "wasxfail"), getattr(report, "wasxfail", None)
 
 
-def test_screen_member_match_xfails_spec_silent() -> None:
-    # v3.2 §5.7.7 implies byte-exact match with no sensitivity
-    # carve-out: a sealed match is recorded oracle surface (xfail),
-    # never a conformance defect (fail).
-    with pytest.raises(XFailed):
-        sens._screen_sealed_find(outcome=_out(handles=(7, 42)), handle=42, label="sealed")
+@pytest.mark.parametrize("final", [int(CKR_OK), int(CKR_ATTRIBUTE_VALUE_INVALID)])
+def test_a_sealed_match_gets_a_note(final: int) -> None:
+    """v3.2 §5.7.7 has no exception for a sensitive value. The pages count, also if Final fails."""
+    found = _out(final=final, handles=(7, 42))
+    (text,) = notes_of(sens._screen_sealed_find, outcome=found, handle=42, label="sealed")
+    assert "confirm a guess" in text
 
 
 def test_screen_foreign_hits_without_member_pass_screen() -> None:
@@ -286,16 +287,6 @@ def test_screen_device_error_without_member_is_xfail() -> None:
     with pytest.raises(XFailed, match="CKR_DEVICE_ERROR"):
         sens._screen_sealed_find(
             outcome=_out(find=int(CKR_DEVICE_ERROR), handles=(7,), complete=False),
-            handle=42,
-            label="sealed",
-        )
-
-
-def test_screen_member_survives_final_refusal() -> None:
-    """R2A3: delivering pages prove the match even when Final refuses."""
-    with pytest.raises(XFailed):
-        sens._screen_sealed_find(
-            outcome=_out(final=int(CKR_ATTRIBUTE_VALUE_INVALID), handles=(42,)),
             handle=42,
             label="sealed",
         )
@@ -450,12 +441,6 @@ def test_unbounded_pages_stop_at_cap_incomplete() -> None:
     assert outcome.complete is False
     assert raw.find_calls == sens._FIND_MAX_PAGES, raw.find_calls
     assert outcome.handles == (9,) * sens._FIND_MAX_PAGES
-
-
-def test_record_sealed_match_journals_member_only() -> None:
-    """R4-F4: the match journal fires only for a delivered sealed handle."""
-    assert sens._record_sealed_match(outcome=_out(handles=(7,)), handle=7, label="L") is not None
-    assert sens._record_sealed_match(outcome=_out(handles=(7,)), handle=8, label="L") is None
 
 
 def test_screen_vendor_find_falls_through_to_negative() -> None:
