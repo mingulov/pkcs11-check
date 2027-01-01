@@ -365,12 +365,9 @@ def _cancel_operation(raw: RawPKCS11, session: int, flags: int) -> None:
     the call. A module that does not expose ``C_SessionCancel`` (pre-v3.0, or a
     v3.x module whose function pointer is NULL) raises ``AttributeError`` from
     the binding; a malformed invocation raises ``OSError`` / ``ctypes.ArgumentError``.
-    Clean teardown errors are swallowed because this is best-effort recovery -- it
-    must never mask the original error on the terminal-failure path, nor turn a
-    failed cancel on the recovery path into a hard error. A ctypes-translated
-    Windows access violation is different: it is a provider crash finding and
-    propagates. The cancel's own return value is likewise ignored: the effect is
-    verified by the caller, never the cancel's claim.
+    Other errors are swallowed, or they would hide the one that led here. Only a Windows
+    access violation propagates: it is a crash of the module. The return value is
+    ignored too: the caller verifies the effect, never the claim.
     """
     try:
         raw.C_SessionCancel(session, flags)
@@ -1904,13 +1901,15 @@ def _look_for_a_refused_size(
         key_login.log_in(raw, session, key)
         # Real room for the size that it asked for, in case it writes that much all the same.
         out, out_len = (ctypes.c_ubyte * max(length, refused.own_size))(), CK_ULONG(length)
-        if isinstance(data, bytes):
-            rv = raw.C_Sign(session, to_ubyte_buf(data), len(data), out, byref(out_len))
-        else:
-            for part in data:
-                if raw.C_SignUpdate(session, to_ubyte_buf(part), len(part)) != CKR_OK:
-                    return  # it says nothing about the size
-            rv = raw.C_SignFinal(session, out, byref(out_len))
+        whole = (to_ubyte_buf(data), len(data)) if isinstance(data, bytes) else ()
+        for part in () if isinstance(data, bytes) else data:
+            if raw.C_SignUpdate(session, to_ubyte_buf(part), len(part)) != CKR_OK:
+                return  # it says nothing about the size
+        finish = raw.C_Sign if whole else raw.C_SignFinal
+        rv = finish(session, *whole, out, byref(out_len))
+        if rv == CKR_BUFFER_TOO_SMALL:  # The operation goes on, and a module can have no cancel.
+            out_len.value = len(out)
+            finish(session, *whole, out, byref(out_len))
         if rv == CKR_OK:
             if out_len.value <= length:
                 refused.only_the_size_was_wrong(length)
