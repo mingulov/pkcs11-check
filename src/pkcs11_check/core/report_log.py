@@ -169,11 +169,6 @@ def can_contain(line: bytes, name: str) -> bool:
     return name.encode() in line or _ESCAPED in line
 
 
-def without_test_reports(lines: Iterable[bytes]) -> list[bytes]:
-    """The lines for a reader that only wants the other records."""
-    return [line for line in lines if not is_test_report_line(line)]
-
-
 def iter_report_log_lines(
     path: Path, *, on_invalid: Callable[[], None] | None = None
 ) -> Iterator[tuple[bytes, dict[str, Any]]]:

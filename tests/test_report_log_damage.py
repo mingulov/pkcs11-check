@@ -14,6 +14,7 @@ import pytest
 
 from pkcs11_check.core import _counters_durability as durability
 from pkcs11_check.core import report_log
+from pkcs11_check.core._durability_claims import _committed_and_claims
 from pkcs11_check.core._jsonl_extract import (
     extract_call_counters_from_jsonl,
     extract_coverage_from_jsonl,
@@ -67,16 +68,13 @@ def _records(log: Path) -> Any:
 def _of_one_process(log: Path) -> Any:
     """What the parent takes from the log of a process: in parts, as from all lines at once."""
     lines = log.read_bytes().splitlines(keepends=True)
-    entries, claims = durability._entries_and_claims_of_tests(lines)
-    others = report_log.without_test_reports(lines)
-    sessions, _, lenient = durability._committed_from_jsonl_lines(others)
-    of_sessions = durability._session_claimed_receipts_from_jsonl_lines(others)
-    for uuid, keys in of_sessions.items():
-        claims.setdefault(uuid, set()).update(keys)
+    others, committed, claims, of_sessions = _committed_and_claims(lines)
 
-    assert durability._committed_from_jsonl_lines(lines) == (sessions, entries, lenient)
+    for some in (lines, others):
+        assert durability._session_claimed_receipts_from_jsonl_lines(some) == of_sessions
+    assert durability._committed_from_jsonl_lines(lines) == committed
     assert durability._claimed_receipts_from_jsonl_lines(lines) == claims
-    return entries, claims, sessions, lenient, of_sessions
+    return committed, claims, of_sessions
 
 
 def _written(path: Path) -> list[Any]:

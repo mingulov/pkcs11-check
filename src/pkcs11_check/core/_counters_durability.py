@@ -66,7 +66,6 @@ from pkcs11_check.core.counters_schema import (
     PARTIAL_REPORT_TYPE,
     REGISTRY_DIRNAME,
     SESSION_REPORT_TYPE,
-    TEST_ENTRY_PROPERTY,
     is_birth_token,
     is_lost_key,
     is_module_first_block,
@@ -80,15 +79,16 @@ from pkcs11_check.core.counters_schema import (
     parse_registry_filename,
 )
 from pkcs11_check.core.crash_codes import is_external_kill
-from pkcs11_check.core.report_log import (
-    REPORT_TYPE_KEY,
-    can_contain,
-    is_test_report_line,
-    parse_report_log_line,
-    without_test_reports,
-)
+from pkcs11_check.core.report_log import REPORT_TYPE_KEY, parse_report_log_line
 from pkcs11_check.core.time_factor import stretched
 
+from ._durability_claims import (
+    _claimed_receipts_from_jsonl_lines as _claimed_receipts_from_jsonl_lines,
+)
+from ._durability_claims import _committed_and_claims
+from ._durability_claims import (
+    _session_claimed_receipts_from_jsonl_lines as _session_claimed_receipts_from_jsonl_lines,
+)
 from ._durability_io import _ABSENT_AT_VETO as _ABSENT_AT_VETO
 from ._durability_io import _INVALID_SCOPE as _INVALID_SCOPE
 from ._durability_io import _MISSING_ERRNOS as _MISSING_ERRNOS
@@ -834,88 +834,6 @@ def end_state_for_attempt(*, status: str, returncode: int | None, timed_out: boo
     if status == "crashed":
         return "crashed"
     return "unknown"
-
-
-def _session_claimed_receipts_from_jsonl_lines(
-    lines: Iterable[bytes],
-) -> dict[str, set[tuple[str, int]]]:
-    """Derive session-attributed folded-probe claims from JSONL lines (#88R43-B-LB-2).
-
-    The session arm of :func:`_claimed_receipts_from_jsonl_lines`
-    alone (same shared first-accepted selection, #88R40-3): only the
-    record extraction folds may claim, and only when it also passes
-    the strict gate. Claim-source attribution for the committed
-    session-claim gate: a session-claimed suppression answers to the
-    authoritative session's own volumes, while an entry-claimed-only
-    suppression keeps its legacy story (the version verdict on
-    non-committed routes). Never raises.
-    """
-    snap = list(lines)
-    claims: dict[str, set[tuple[str, int]]] = {}
-    for (_run, session_uuid), (record, _scope) in _first_accepted_sessions(snap).items():
-        if not is_session_record(record):
-            continue
-        keys = _receipt_keys(record.get("receipts"))
-        if keys:
-            claims.setdefault(session_uuid, set()).update(keys)
-    return claims
-
-
-def _entries_and_claims_of_tests(
-    lines: Iterable[bytes],
-) -> tuple[set[tuple[str, str]], dict[str, set[tuple[str, int]]]]:
-    """What the tests in a log have: the entries of :func:`_committed_from_jsonl_lines`, and the
-    claims of the entries in :func:`_claimed_receipts_from_jsonl_lines`, in one pass.
-    """
-    relevant = [
-        line
-        for line in lines
-        if can_contain(line, TEST_ENTRY_PROPERTY) or not is_test_report_line(line)
-    ]
-    entries: set[tuple[str, str]] = set()
-    claims: dict[str, set[tuple[str, int]]] = {}
-    for uuid, nodeid, entry in _iter_valid_test_entries(relevant):
-        entries.add((uuid, nodeid))
-        keys = _receipt_keys(entry.get("receipts")) | _receipt_keys(entry.get("consumed_probes"))
-        if keys:
-            claims.setdefault(uuid, set()).update(keys)
-    return entries, claims
-
-
-def _claimed_receipts_from_jsonl_lines(
-    lines: Iterable[bytes],
-) -> dict[str, set[tuple[str, int]]]:
-    """Derive folded-probe claims from already-read JSONL lines (#88R26-1).
-
-    Claims ride C4-valid sessions and valid per-test entries (first-match
-    ``user_property``, mirroring the committed-sets gate); uuid-less
-    records claim nothing (unattributable). The orphan collector unions
-    these with the producer's durable file receipts: either holder proves
-    the probe evidence durable, so the orphan suppresses instead of
-    folding twice. Claims stay global across runs deliberately (receipt
-    identities are unique per probe child; per-round scoping would break
-    cross-round dedup the resume track relies on) -- see the review
-    report for the full tradeoff.
-
-    Callers that need sessions and claims from the same file read once
-    and derive both, so a fault between two reads can never split
-    authority from claims. The session arm reads the shared
-    first-accepted selection (#88R40-3): only the record extraction
-    folds may claim, and only when it also passes the strict gate;
-    the entry arm is unchanged.
-    """
-    snap = list(lines)
-    claims = _session_claimed_receipts_from_jsonl_lines(snap)
-    for uuid, _nodeid, entry in _iter_valid_test_entries(snap):
-        # Entry receipts and entry consumed proofs both claim
-        # before orphan adoption: a teardown entry that survives
-        # a failed journal publish still suppresses the retained
-        # orphan (codex RC4-R3). Suppression-only: claims never
-        # earn extractor rows.
-        keys = _receipt_keys(entry.get("receipts")) | _receipt_keys(entry.get("consumed_probes"))
-        if keys:
-            claims.setdefault(uuid, set()).update(keys)
-    return claims
 
 
 def _claimed_loss_from_jsonl_lines(
@@ -6688,15 +6606,9 @@ def collect_unit(
         # later sees. Degrade loudly: retain every file for a later
         # pass and name one conflict per dead producer (codex R2-F1a).
         return _collect_unreadable_child(root, reg_dir, child_path, unit, current_run)
-    # Only the entries of the tests are in test reports: read those once, and leave them out of
-    # what the other readers below parse.
-    entries, entry_claims = _entries_and_claims_of_tests(child_lines)
-    child_lines = without_test_reports(child_lines)
-    sessions, _, lenient_sessions = _committed_from_jsonl_lines(child_lines)
-    session_claims = _session_claimed_receipts_from_jsonl_lines(child_lines)
-    claims = {uuid: set(keys) for uuid, keys in session_claims.items()}
-    for uuid, keys in entry_claims.items():
-        claims.setdefault(uuid, set()).update(keys)
+    # From here on without the test reports: only the entries of the tests are in them.
+    child_lines, committed, claims, session_claims = _committed_and_claims(child_lines)
+    sessions, entries, lenient_sessions = committed
     # Prior publication by (run, uuid) (#88R44-[A]r6, run-bound
     # #88R44-[A]r7): the pinned-loss decision suppresses only with
     # proof, and a plain counts partial publishes without claiming

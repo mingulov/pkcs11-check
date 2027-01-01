@@ -19,6 +19,7 @@ from typing import Any
 
 from pkcs11_check import refused_cleanups
 from pkcs11_check.core._file_replace import replace_when_free, write_whole_text
+from pkcs11_check.core._report_lines import has_classifications, key_of, line_of, lines_of_unit
 from pkcs11_check.core._run_units import (
     _DETAIL_COUNT_KEYS as _DETAIL_COUNT_KEYS,
 )
@@ -97,15 +98,6 @@ from pkcs11_check.core.report_log import (
     F11_COUNT_SEMANTICS as _F11_COUNT_SEMANTICS,
 )
 from pkcs11_check.core.report_log import (
-    NOT_PARSED,
-    can_contain,
-    logical_test_vote,
-    marker_attempt_scope,
-    outcome_is_higher,
-    parse_report_log_line,
-    records_of_types,
-)
-from pkcs11_check.core.report_log import (
     ClassificationOccurrence as ClassificationOccurrence,
 )
 from pkcs11_check.core.report_log import (
@@ -121,7 +113,11 @@ from pkcs11_check.core.report_log import (
     iter_classification_occurrences as _iter_classification_occurrences,
 )
 from pkcs11_check.core.report_log import (
-    iter_report_log_lines as _iter_report_log_lines,
+    iter_report_log_lines,
+    logical_test_vote,
+    marker_attempt_scope,
+    outcome_is_higher,
+    records_of_types,
 )
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
@@ -682,22 +678,6 @@ def _write_static_skip_report_record_cache(
     )
 
 
-def _record_of(record: Mapping[str, Any], raw: bytes) -> Mapping[str, Any]:
-    """The record of a line, also if it was not made before."""
-    return (parse_report_log_line(raw) or {}) if record is NOT_PARSED else record
-
-
-def _line_of(record: Mapping[str, Any], raw: bytes = b"") -> bytes:
-    """The line for a record: for a test report without a fault the one it was read from.
-
-    Only if that is a plain line for every reader: some also end a line at a carriage return, or
-    at a letter that is not ASCII.
-    """
-    if record is NOT_PARSED and raw.isascii() and b"\r" not in raw:
-        return raw if raw.endswith(b"\n") else raw + b"\n"
-    return json.dumps(_record_of(record, raw)).encode() + b"\n"
-
-
 def _write_unit_report_record_cache_from_jsonl_paths(
     state_file: Path,
     unit: str,
@@ -741,7 +721,7 @@ def _write_unit_report_record_cache_from_jsonl_paths(
         attempt = next_attempt
         record = _isolated_unit_report(unit, attempt, supplement=supplement_source)
         next_attempt += 1
-        return _line_of(record), attempt
+        return line_of(record), attempt
 
     try:
         with tmp_path.open("wb") as out_fh:
@@ -753,7 +733,7 @@ def _write_unit_report_record_cache_from_jsonl_paths(
                 _pending_attempt: int | None = None
                 _pending_supplement = False
 
-                for raw_line, record in _iter_report_log_lines(jsonl_path):
+                for raw_line, record in iter_report_log_lines(jsonl_path):
                     _source_records += 1
                     report_type = record.get("$report_type")
                     if report_type == _ISOLATED_UNIT_REPORT_TYPE:
@@ -791,7 +771,7 @@ def _write_unit_report_record_cache_from_jsonl_paths(
                             else:
                                 _emitted_attempts.setdefault(raw_attempt, _record_supplement)
                                 next_attempt = max(next_attempt, raw_attempt + 1)
-                        out_fh.write(_line_of(record))
+                        out_fh.write(line_of(record))
                         wrote = True
                         continue
                     if _pending_marker is not None:
@@ -818,7 +798,7 @@ def _write_unit_report_record_cache_from_jsonl_paths(
                         # rather than after it. The marker is held pending so a
                         # source already carrying its own marker (prior cache)
                         # never gains a duplicate (R13 F1).
-                        out_fh.write(_line_of(record))
+                        out_fh.write(line_of(record))
                         _pending_marker, _pending_attempt = _fresh_marker_line(
                             supplement_source=_is_supplement_source
                         )
@@ -831,7 +811,7 @@ def _write_unit_report_record_cache_from_jsonl_paths(
                         _emitted_attempts[_att] = _is_supplement_source
                         out_fh.write(_line)
                         source_started = True
-                    out_fh.write(_line_of(record, raw_line))
+                    out_fh.write(line_of(record, raw_line))
                     wrote = True
                 if _pending_marker is not None:
                     out_fh.write(_pending_marker)
@@ -888,25 +868,6 @@ def _ordered_report_record_units(
     for unit in sorted(inline_records_by_unit):
         if unit not in seen:
             yield unit
-
-
-def _iter_unit_report_lines(
-    state_file: Path,
-    unit: str,
-    inline_records_by_unit: Mapping[str, Sequence[Mapping[str, Any]]],
-) -> Iterator[tuple[bytes, Mapping[str, Any]]]:
-    """Like `_iter_unit_report_record_source`, with the line of each record. For the test reports of
-    a shard the record is ``NOT_PARSED``.
-    """
-    some = False
-    if (shard := _report_record_cache_path(state_file, unit)).exists():
-        for raw, record in _iter_report_log_lines(shard):
-            some = True
-            yield raw, record
-    if not some:
-        for inline in inline_records_by_unit.get(unit, []):
-            if isinstance(inline, Mapping):
-                yield b"", inline
 
 
 def _iter_unit_report_record_source(
@@ -1244,8 +1205,9 @@ def _write_report_jsonl_from_record_sources(
 
                 # Legacy state has no global sequence; recover source process history first.
                 for unit in _ordered_report_record_units(units, inline_records_by_unit):
-                    for _, record in _iter_unit_report_lines(
-                        state_file, unit, inline_records_by_unit
+                    for _, record in lines_of_unit(
+                        _report_record_cache_path(state_file, unit),
+                        inline_records_by_unit.get(unit, ()),
                     ):
                         if record.get("$report_type") == "SessionStart":
                             # Tier-2 R2: source-history dedup is session-scoped.
@@ -1360,9 +1322,8 @@ def _write_report_jsonl_from_record_sources(
             framing_seen: set[tuple[str, int | None]] = set()
             for unit in _ordered_report_record_units(units, inline_records_by_unit):
                 source_started = False
-                for raw, record in _iter_unit_report_lines(
-                    state_file, unit, inline_records_by_unit
-                ):
+                shard = _report_record_cache_path(state_file, unit)
+                for raw, record in lines_of_unit(shard, inline_records_by_unit.get(unit, ())):
                     if record.get("$report_type") == "SessionStart":
                         # Tier-2 #7: framing dedup is session-scoped; each
                         # session segment keeps its own framing markers.
@@ -1382,20 +1343,14 @@ def _write_report_jsonl_from_record_sources(
                         if provenance_seen or provenance_record is not None:
                             continue
                         provenance_seen = True
-                    if (
-                        collection_keys
-                        and json.dumps(
-                            _record_of(record, raw), sort_keys=True, separators=(",", ":")
-                        )
-                        in collection_keys
-                    ):
+                    if collection_keys and key_of(record, raw) in collection_keys:
                         continue
                     if not source_started:
                         if record.get("$report_type") != _ISOLATED_UNIT_REPORT_TYPE:
                             out_fh.write(json.dumps(_isolated_unit_report(unit, 0)) + "\n")
                             wrote = True
                         source_started = True
-                    out_fh.write(_line_of(record, raw).decode())
+                    out_fh.write(line_of(record, raw).decode())
                     wrote = True
             if collection_records:
                 out_fh.write(json.dumps(_isolated_unit_report("<collection>", 0)) + "\n")
@@ -1535,10 +1490,6 @@ _MAX_UNCLASSIFIED_SAMPLES = 20
 _UNCLASSIFIED_REASON = "unclassified"
 
 
-def _has_classifications(line: bytes) -> bool:
-    return can_contain(line, "pkcs11_classification")
-
-
 def extract_quality_report_evidence_from_jsonl(
     jsonl_paths: Sequence[Path],
 ) -> QualityReportEvidence:
@@ -1613,7 +1564,7 @@ def extract_quality_report_evidence_from_jsonl(
         # that could succeed before the real open fails. Open errors also
         # trigger on_invalid once; an empty but readable source is valid.
         raw_records = _iter_report_log_records(
-            path, on_invalid=_on_invalid, on_open_error=_on_open_error, needs=_has_classifications
+            path, on_invalid=_on_invalid, on_open_error=_on_open_error, needs=has_classifications
         )
         for occurrence in _iter_classification_occurrences(
             raw_records,

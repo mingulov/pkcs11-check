@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.core import _counters_durability as durability
+from pkcs11_check.core._durability_claims import _committed_and_claims
 from pkcs11_check.core._jsonl_extract import extract_call_counters_from_jsonl
 from pkcs11_check.core._run_units import FileKeys, normalize_policy_file_key
 from pkcs11_check.core.report_log import (
@@ -16,7 +17,6 @@ from pkcs11_check.core.report_log import (
     is_test_report_line,
     iter_report_log_lines,
     iter_report_log_records,
-    without_test_reports,
 )
 
 _WORKER = "0123456789abcdef0123456789abcdef"
@@ -121,7 +121,6 @@ def test_a_line_goes_with_its_record(tmp_path: Path) -> None:
 
     assert [raw for raw, _ in got] == [_line(record) for record in records]
     assert [record is NOT_PARSED for _, record in got] == [False, True, False]
-    assert without_test_reports(raw for raw, _ in got) == [_line(records[0]), _line(records[2])]
 
 
 def test_one_pass_finds_what_the_readers_of_the_counters_find() -> None:
@@ -136,8 +135,9 @@ def test_one_pass_finds_what_the_readers_of_the_counters_find() -> None:
         _line(_of_pytest()),
     ]
 
-    entries, claims = durability._entries_and_claims_of_tests(lines)
+    others, (_sessions, entries, _lenient), claims, _of_sessions = _committed_and_claims(lines)
 
+    assert others == lines[:1]
     assert entries == durability._committed_from_jsonl_lines(lines)[1]
     assert entries == {(_WORKER, f"t.py::{name}") for name in ("plain", "probe", "proof")}
     assert claims == durability._claimed_receipts_from_jsonl_lines(lines)
