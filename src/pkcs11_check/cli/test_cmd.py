@@ -5792,7 +5792,8 @@ def test_command(
         typer.Option(
             "--workers",
             min=1,
-            help="Use up to N tokens of --worker-config at the same time",
+            help="Use up to N tokens of --worker-config at the same time, each in its own "
+            "processes; without that list only one token is used",
             rich_help_panel="Advanced",
         ),
     ] = 1,

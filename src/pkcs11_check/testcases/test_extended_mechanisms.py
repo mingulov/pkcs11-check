@@ -4,7 +4,7 @@ Phase 4.1: High-priority mechanism roundtrip tests for:
 - CKM_SHAKE_128 / CKM_SHAKE_256 -- XOF digest (requires C_DigestXof* functions)
 - CKM_SHA512_224 / CKM_SHA512_256 -- Truncated SHA-512 variants
 - CKM_AES_KEY_WRAP_KWP -- AES Key Wrap with Padding
-- CKM_KMAC_128 / CKM_KMAC_256 -- Keccak MAC (vendor range; no OASIS code point)
+- CKM_KMAC128 / CKM_KMAC256 -- Keccak MAC (numbers of the v3.3 draft, or a vendor's own)
 - CKM_ML_DSA_EXTERNAL_MU -- External message update PQC sign
 """
 

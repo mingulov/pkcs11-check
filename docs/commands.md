@@ -103,6 +103,22 @@ pin_env = "LAB_B_PIN"
 uv run pkcs11-check test --module /path/to/module.so --worker-config workers.toml --workers 2
 ```
 
+**A module with only one token.** Many modules have one token for each configuration. Then give each worker its own configuration. Every worker sees one token, at the same slot, and they share nothing:
+
+```toml
+[[worker]]
+id = "first"
+slot = 0
+env = { MY_MODULE_CONF = "/lab/first/module.conf" }   # its own store too
+
+[[worker]]
+id = "second"
+slot = 0
+env = { MY_MODULE_CONF = "/lab/second/module.conf" }
+```
+
+This works because each worker starts processes of its own, which load the module with these variables. Initialize the tokens before the run, with different labels. Without `--worker-config` the option `--workers` changes nothing: one token is used, and a warning says so.
+
 | Setting | Meaning |
 |---|---|
 | `id` | Name of the target in messages and results |
