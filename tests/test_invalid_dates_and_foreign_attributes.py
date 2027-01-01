@@ -9,6 +9,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw import known_state
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.pack import attr_auto
 from pkcs11_check.testcases import test_attribute_fuzz as fuzz
 from pkcs11_check.testcases._new_object_calls import CALLS
 from tests._scripted_objects import (
@@ -93,3 +94,8 @@ def test_attribute_of_another_class(
     test = fuzz.TestAttributeOfAnotherClass().test_create_object
     assert outcome(lambda: test(_session(module), wanted, attribute, value)) == verdict
     assert not module.objects
+
+
+@pytest.mark.parametrize("value", [b"2026", b"20261301", b""])
+def test_bytes_that_are_no_date_are_sent_as_they_are(value: bytes) -> None:
+    assert bytes(attr_auto(DATES[0], value).storage) == value

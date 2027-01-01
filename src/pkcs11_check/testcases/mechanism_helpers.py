@@ -1121,12 +1121,8 @@ def gen_keypair_for_mech(
 
     if kt in EC_KEY_TYPES:
         p256_oid, ed25519_oid, x25519_oid = _get_curve_oids()
-        if kt == int(CKK_EC_EDWARDS):
-            curve_oid = ed25519_oid
-        elif kt == int(CKK_EC_MONTGOMERY):
-            curve_oid = x25519_oid
-        else:
-            curve_oid = p256_oid
+        of_type = {int(CKK_EC_EDWARDS): ed25519_oid, int(CKK_EC_MONTGOMERY): x25519_oid}
+        curve_oid = of_type.get(kt, p256_oid)
         # Use the keygen mechanism from the registry: Weierstrass uses
         # CKM_EC_KEY_PAIR_GEN, Edwards uses CKM_EC_EDWARDS_KEY_PAIR_GEN,
         # Montgomery uses CKM_EC_MONTGOMERY_KEY_PAIR_GEN.

@@ -85,7 +85,9 @@ def _is_fork_guarded(decorators: list[ast.expr]) -> bool:
 
 
 def test_only_one_probe_function_forks() -> None:
-    forks = [p.name for p in _PROBE.parent.glob("*.py") if "os.fork()" in p.read_text("utf-8")]
+    forks = [
+        p.name for p in _PROBE.parent.glob("*.py") if "os.fork()" in p.read_text(encoding="utf-8")
+    ]
     assert forks == [_PROBE.name]
 
 

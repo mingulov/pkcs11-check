@@ -171,35 +171,37 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # add three sites. No unsafe state.
 # Dates, attributes of another class, trust objects, signal handlers and data in mapped memory
 # name their operation. No unsafe state is added or lost.
+# Key material in templates, bad dates, the clock, the attributes of copies and derived keys, and
+# a second start of the module name their operation. No unsafe state is added or lost.
 _PINNED = CensusDigest(
-    total=3538,
-    candidate_total=2866,
-    file_total=446,
+    total=3561,
+    candidate_total=2881,
+    file_total=452,
     statuses=(
         ("explicit_mechanism_grouping", 867),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 672),
+        ("non_readback", 680),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1597),
+        ("unresolved", 1612),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6605),
+        ("explicit_mechanism_grouping", 6606),
         ("explicit_mechanism_readback", 387),
-        ("non_readback", 2658),
-        ("safe_mechanism_free_readback", 4317),
-        ("unresolved", 5848),
+        ("non_readback", 2673),
+        ("safe_mechanism_free_readback", 4318),
+        ("unresolved", 5741),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="5b1c538de8268ca0b75660763e5f5bfa12de9e33341de28fda1e1cd7f4bef431",
-    candidate_digest="4daa7234b5f32701002ae71b5f3cd4f0bc9bdba12dffc48e73d5df36c60290c3",
+    digest="96546b4a58ea028f205515f487f8d2c892a6a4c2fcbba8ab244994a589a1fd4b",
+    candidate_digest="e1b367b3e2aba6d05571bbf5087f3dd13feef872418753a19c8dae6a0793100c",
     direct_emitter_census=(
         ("assert_correct", 398),
-        ("classify", 624),
-        ("fail_as", 806),
-        ("record_as", 581),
-        ("xfail_as", 544),
+        ("classify", 625),
+        ("fail_as", 815),
+        ("record_as", 587),
+        ("xfail_as", 546),
     ),
 )
 
