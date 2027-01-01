@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -14,7 +15,9 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_INVALID,
@@ -174,6 +177,30 @@ def test_mlkem_invalid_ciphertext_listed_code_is_pass(
     mlkem.test_mlkem_decaps("mlkem_512:tc1-invalid", vec, _MlKemSession())
 
     assert classification.get_records() == []
+
+
+@pytest.mark.parametrize(
+    ("flag", "rv", "right"),
+    [
+        ("InvalidDecapsulationKey", CKR_FUNCTION_FAILED, True),
+        ("InvalidDecapsulationKey", CKR_GENERAL_ERROR, False),
+        ("ModifiedCiphertext", CKR_FUNCTION_FAILED, False),
+    ],
+)
+def test_mlkem_a_damaged_key_is_found_when_it_is_used(
+    monkeypatch: pytest.MonkeyPatch, flag: str, rv: int, right: bool
+) -> None:
+    """C_DecapsulateKey has no code for a damaged key, but it has codes for the ciphertext."""
+    monkeypatch.setattr(mlkem, "import_pqc_private_key", lambda *_a, **_k: 1)
+    monkeypatch.setattr(
+        mlkem,
+        "decapsulate_key",
+        lambda *_a, **_k: (_ for _ in ()).throw(CkrAssertionError("refused", int(rv))),
+    )
+    monkeypatch.setattr(mlkem, "destroy_quietly", lambda *_a, **_k: None)
+    vec = _valid_vector(result="invalid", flags=[flag])
+    with nullcontext() if right else pytest.raises(pytest.xfail.Exception, match="reject"):
+        mlkem.test_mlkem_decaps("mlkem_512:tc6-invalid", vec, _MlKemSession())
 
 
 def test_mlkem_invalid_ciphertext_broad_unavailable_reject_is_visible(

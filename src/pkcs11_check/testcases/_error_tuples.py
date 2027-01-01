@@ -156,6 +156,12 @@ DECAPSULATE_BAD_CIPHERTEXT_RVS = (
 )
 
 
+#: For a damaged private key that the import took and the first use refuses, as well as the codes
+#: of that function. C_Sign and C_DecapsulateKey have no code for it, and this one says that
+#: "detailed information about why not is not available" (v3.2, section 5.1.1).
+DAMAGED_KEY_IN_USE_RVS = (CKR_FUNCTION_FAILED,)
+
+
 def lists_refusal(rv: int, refusal_rvs: set[Any] | frozenset[Any] | tuple[Any, ...]) -> bool:
     """Whether ``rv``, the answer to a valid request, is one of ``refusal_rvs``.
 

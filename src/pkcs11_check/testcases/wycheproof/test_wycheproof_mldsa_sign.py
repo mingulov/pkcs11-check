@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._error_tuples import DAMAGED_KEY_IN_USE_RVS
 from pkcs11_check.testcases._local_verify import require_ml_dsa_signature
 from pkcs11_check.testcases._signature_policy import OP_NOT_OPERATIONAL_RVS
 from pkcs11_check.testcases.conftest import (
@@ -261,9 +262,10 @@ def test_mldsa_sign(vec_id: str, vec: dict[str, Any], p11_module_session: Any) -
             )
         # A malformed private key that made it through import must still be
         # rejected by signing; only exact CKR evidence is routed here.
+        damaged = _has_flag(vec, _MLDSA_INVALID_PRIVATE_KEY_FLAGS)
         reject_or_classify(
             exc,
-            _MLDSA_PRIVATE_IMPORT_REJECT_CKRS,
+            (*_MLDSA_PRIVATE_IMPORT_REJECT_CKRS, *(DAMAGED_KEY_IN_USE_RVS if damaged else ())),
             label=f"{vec_id}: InvalidPrivateKey sign reject",
             kind="crypto",
         )
