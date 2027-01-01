@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKK_AES,
     CKO_SECRET_KEY,
+    CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
@@ -470,7 +471,7 @@ def test_wrapped_target_refusal_delta_xfails_unproved_alive_r1(
     [
         (int(CKR_WRAPPING_KEY_HANDLE_INVALID), "pass"),
         (int(CKR_OBJECT_HANDLE_INVALID), "xfail"),
-        (int(CKR_KEY_HANDLE_INVALID), "xfail"),
+        (int(CKR_KEY_HANDLE_INVALID), "pass"),  # in the list of C_WrapKey for both keys
         (int(CKR_FUNCTION_FAILED), "xfail"),
         (0x80000001, "xfail"),
         (_UNDEFINED, "fail"),
@@ -626,6 +627,43 @@ def test_encap_object_handle_invalid_xfails(monkeypatch: pytest.MonkeyPatch) -> 
     assert rec.expected_ckr == ["CKR_KEY_HANDLE_INVALID"]
     assert len(fake.encap_calls) == 1
     _assert_cleaned(fake)
+
+
+@pytest.mark.parametrize(
+    ("rv", "handle_kind", "fits"),
+    [
+        (CKR_KEY_HANDLE_INVALID, "destroyed", True),  # the standard contradicts itself here
+        (CKR_ARGUMENTS_BAD, "zero", True),
+        (CKR_ARGUMENTS_BAD, "never_issued", False),
+        (CKR_OBJECT_HANDLE_INVALID, "zero", False),
+        (CKR_GENERAL_ERROR, "zero", False),
+    ],
+)
+def test_codes_for_an_invalid_decapsulation_key(
+    monkeypatch: pytest.MonkeyPatch, rv: int, handle_kind: str, fits: bool
+) -> None:
+    fake = _Token()
+    fake.probe_rv = int(rv)
+    _patch_kem(monkeypatch, fake)
+    probe = tkem.TestDecapsulateKeyErrors().test_decapsulation_key_handle_invalid
+    if fits:
+        probe(fake.session, False, handle_kind=handle_kind)
+        assert classification.get_records() == []
+    else:
+        rec = _must_xfail(probe, fake.session, False, handle_kind=handle_kind)
+        assert rec.reason == "nonspec_reject"
+
+
+@pytest.mark.parametrize("handle_kind", ["destroyed", "zero", "never_issued"])
+def test_unwrapping_has_one_code_for_its_key(
+    monkeypatch: pytest.MonkeyPatch, handle_kind: str
+) -> None:
+    """The list of C_UnwrapKey has no CKR_KEY_HANDLE_INVALID."""
+    fake = _Token()
+    fake.probe_rv = int(CKR_KEY_HANDLE_INVALID)
+    _patch_wrap(monkeypatch, fake)
+    probe = tcw.TestUnwrapKeyErrors().test_unwrapping_key_handle_invalid
+    assert _must_xfail(probe, fake.session, False, handle_kind=handle_kind)
 
 
 def test_decap_destroyed_priv_key_with_real_ciphertext(

@@ -17,6 +17,7 @@ from _pytest.outcomes import Failed
 
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
+    CKR_FUNCTION_FAILED,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_VENDOR_DEFINED,
@@ -52,11 +53,12 @@ def _run_probe(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
 
 def test_canonical_reject_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     _run_probe(monkeypatch, int(CKR_MECHANISM_PARAM_INVALID))
+    _run_probe(monkeypatch, int(CKR_ARGUMENTS_BAD))  # see `fits` in _error_tuples.py
 
 
 def test_other_defined_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(pytest.xfail.Exception):
-        _run_probe(monkeypatch, int(CKR_ARGUMENTS_BAD))
+        _run_probe(monkeypatch, int(CKR_FUNCTION_FAILED))
 
 
 def test_vendor_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:

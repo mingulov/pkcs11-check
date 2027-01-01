@@ -160,6 +160,7 @@ def _every_fake_module_is_new() -> None:
         without_login,
         write_protection,
     )
+    from pkcs11_check.testcases._announced_sizes import reset_announced_curves
     from pkcs11_check.testcases._block_cipher import reset_block_cipher_choice
     from pkcs11_check.testcases._import_negotiation import reset_import_negotiation_cache
     from pkcs11_check.testcases._key_pairs import reset_key_pair_cache
@@ -186,6 +187,7 @@ def _every_fake_module_is_new() -> None:
     rv.share_requests(None)
     shared_objects.share_objects(None)
     shared_objects.forget_told_objects()  # a value that was given counts as in use
+    reset_announced_curves()
     reset_import_negotiation_cache()
     reset_key_pair_cache()
     reset_block_cipher_choice()

@@ -50,6 +50,7 @@ from pkcs11_check.raw.types_std import (
     CKR_PUBLIC_KEY_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._announced_sizes import outside
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import provision_ec_private_key
@@ -356,8 +357,8 @@ def test_ecdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[s
                 mech_param=ecdh_param,
             )
         except AssertionError as exc:
-            if result == "valid":
-                _xfail_if_ecdh_runtime_reject(exc, label)
+            if result == "valid" or outside(rs, exc, "ECDH1_DERIVE"):
+                _xfail_if_ecdh_runtime_reject(exc, label)  # not about the peer point
             if isinstance(exc, CkrAssertionError):
                 reject_or_classify(exc, _ECDH_NEGATIVE_REJECT_CKRS, label=f"ECDH:{vec_id}")
                 return

@@ -337,11 +337,12 @@ def test_acvp_mlkem_capability_skips_stay_narrow() -> None:
     assert offenders == []
 
 
-def test_acvp_mlkem_keygen_host_memory_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Advertised ML-KEM keygen returning CKR_HOST_MEMORY is visible xfail evidence."""
+@pytest.mark.parametrize("code", [CKR_HOST_MEMORY, CKR_GENERAL_ERROR, CKR_DEVICE_ERROR])
+def test_acvp_mlkem_keygen_error_is_xfail(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    """Advertised ML-KEM that gives an error and no result is visible xfail evidence."""
 
-    def _host_memory(*_args: object, **_kwargs: object) -> tuple[int, int]:
-        raise CkrAssertionError("Unexpected CK_RV", int(CKR_HOST_MEMORY))
+    def _error(*_args: object, **_kwargs: object) -> tuple[int, int]:
+        raise CkrAssertionError("Unexpected CK_RV", int(code))
 
     session = type(
         "Session",
@@ -356,7 +357,7 @@ def test_acvp_mlkem_keygen_host_memory_is_xfail(monkeypatch: pytest.MonkeyPatch)
         "param_set": "ML-KEM-512",
         "parameter_set": CKP_ML_KEM_512,
     }
-    monkeypatch.setattr(test_acvp_mlkem, "gen_keypair", _host_memory)
+    monkeypatch.setattr(test_acvp_mlkem, "gen_keypair", _error)
 
     with pytest.raises(pytest.xfail.Exception, match="ML-KEM.*not cleanly operational"):
         test_acvp_mlkem.TestMlKemKeyGen().test_mlkem_keygen(

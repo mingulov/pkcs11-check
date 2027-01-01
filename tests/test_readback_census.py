@@ -181,35 +181,36 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # tests for the counter of a HOTP key
 # tests for optional derivation parameters and broken keys in C_UnwrapKey
 # merge of the new starts, dates and additional keys with the newer functions
+# Curves and values that a token does not take, with one test that judges the code.
 _PINNED = CensusDigest(
-    total=3643,
-    candidate_total=2962,
+    total=3638,
+    candidate_total=2959,
     file_total=463,
     statuses=(
-        ("explicit_mechanism_grouping", 869),
+        ("explicit_mechanism_grouping", 866),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 681),
+        ("non_readback", 679),
         ("safe_mechanism_free_readback", 346),
         ("unresolved", 1691),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6946),
+        ("explicit_mechanism_grouping", 6943),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2679),
+        ("non_readback", 2678),
         ("safe_mechanism_free_readback", 4312),
         ("unresolved", 5965),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="f2e4fb0ea5343ef23cf0ecd9e99136ef236cdde0e61475f4dda19abc06067a53",
-    candidate_digest="e1ad87e51b8c5dd42ff8a207a504335051e1ecb7c08c3d9636b866bccc2f8b28",
+    digest="6ade61cc30e84bd7ae5a1874eb6b72a3aa1e13ff9899071d6d1da4ba09ef4b8a",
+    candidate_digest="7f4c7858fc5315ec3bb10befac9ebdda204ea4521037e5529971620900e49a6c",
     direct_emitter_census=(
         ("assert_correct", 403),
-        ("classify", 630),
+        ("classify", 628),
         ("fail_as", 826),
-        ("record_as", 593),
-        ("xfail_as", 555),
+        ("record_as", 590),
+        ("xfail_as", 554),
     ),
 )
 

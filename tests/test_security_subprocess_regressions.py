@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check import compliance
 from pkcs11_check.testcases import _changed_pin
 from pkcs11_check.testcases._probes import _attribute_facts as attribute_facts_probe
 from pkcs11_check.testcases._probes import error_path_kwp as error_path_kwp_probe
@@ -31,6 +32,7 @@ from pkcs11_check.testcases.security import (
 )
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 from tests._attribute_access_guard import analyze_file
+from tests._note_assert import notes_of
 from tests._skip_assert import assert_skips
 
 
@@ -236,13 +238,8 @@ def test_rsa_protocol_parses_independent_rv_after_malformed_attribute() -> None:
             ),
         )
     )
-    # FABLE I-3: CKR_OK on a CKM_RSA_PKCS decrypt of malformed ciphertext is classified
-    # honest_deviation (implicit-rejection countermeasure), not accepted_invalid --
-    # it no longer outranks the independent harness_error from the malformed
-    # attribute marker, so that is what the canonical raise_strongest surfaces
-    # here. The rv is
-    # still parsed and recorded independently of the malformed attribute, which is
-    # the property this test exists to prove.
+    # The rv is still parsed and noted independently of the malformed attribute.
+    compliance.clear_notes()
     with pytest.raises(pytest.fail.Exception, match="malformed RSA child protocol"):
         test_error_path_rsa._check_protocol(
             0,
@@ -255,45 +252,25 @@ def test_rsa_protocol_parses_independent_rv_after_malformed_attribute() -> None:
             requires_attribute=True,
         )
     records = C.get_records()
-    assert [record.reason for record in records] == ["honest_deviation", "harness_error"]
-    assert records[0].detail is not None
-    assert records[0].detail.get("implicit_rejection_suspected") is True
+    assert [record.reason for record in records] == ["harness_error"]
+    (noted,) = compliance.get_notes()
+    assert "implicit rejection" in noted.description
 
 
-# FABLE I-3 regression: RSA PKCS#1 v1.5 implicit rejection (the Bleichenbacher/Marvin
-# countermeasure implemented by OpenSSL >= 3.2 and NSS by design) must not be
-# branded a CRITICAL accepted_invalid crypto break. CKR_OK on malformed
-# CKM_RSA_PKCS decrypt input is honest_deviation (xfail, LOW), carrying
-# detail.implicit_rejection_suspected=True; the observation is kept, not hidden.
-# CKM_RSA_PKCS_OAEP is unaffected -- implicit rejection is specific to PKCS#1
-# v1.5 padding, so CKR_OK there remains a real accepted_invalid finding.
-# Mutation check: removing the `stage == "decrypt" and item_mechanism ==
-# "CKM_RSA_PKCS"` branch from _record_rv turns
-# test_rsa_pkcs_decrypt_ckr_ok_is_honest_deviation_not_accepted_invalid red
-# (reason reverts to accepted_invalid/CRITICAL and severity/xfail assertions fail).
+# Implicit rejection belongs to PKCS #1 v1.5 padding. A ciphertext of a wrong length, or one for
+# OAEP, that gives CKR_OK stays a failure.
 
 
-def test_rsa_pkcs_decrypt_ckr_ok_is_honest_deviation_not_accepted_invalid() -> None:
+@pytest.mark.parametrize("variant", ["truncated", "extended"])
+def test_a_ciphertext_of_a_wrong_length_has_to_be_refused(variant: str) -> None:
     payload = {
-        "schema": 1,
-        "case": "decrypt:pkcs:random",
-        "stage": "decrypt",
-        "operation": "C_Decrypt",
-        "mechanism": "CKM_RSA_PKCS",
-        "rv": 0,
+        **{"schema": 1, "case": f"decrypt:pkcs:{variant}", "stage": "decrypt", "rv": 0},
+        **{"operation": "C_Decrypt", "mechanism": "CKM_RSA_PKCS"},
     }
     record = test_error_path_rsa._record_rv(
-        payload,
-        label="decrypt:pkcs:random C_Decrypt",
-        mechanism="CKM_RSA_PKCS",
-        expected_rvs=(0x40,),
+        payload, label=variant, mechanism="CKM_RSA_PKCS", expected_rvs=(0x40,)
     )
-    assert record is not None
-    assert record.reason == "honest_deviation"
-    assert record.outcome == "xfail"
-    assert record.severity == "LOW"
-    assert record.detail is not None
-    assert record.detail.get("implicit_rejection_suspected") is True
+    assert record is not None and (record.reason, record.outcome) == ("accepted_invalid", "fail")
 
 
 def test_rsa_oaep_decrypt_ckr_ok_remains_accepted_invalid() -> None:
@@ -318,23 +295,19 @@ def test_rsa_oaep_decrypt_ckr_ok_remains_accepted_invalid() -> None:
     assert record.kind == "crypto"
 
 
-def test_rsa_pkcs_decrypt_ckr_ok_end_to_end_is_xfail_not_fail() -> None:
-    """End-to-end via _check_protocol: a clean CKR_OK-only decrypt trace for
-    CKM_RSA_PKCS now xfails (implicit-rejection observation), it does not fail."""
-    output = _rsa_complete_decrypt_output(rv=0)
-    with pytest.raises(pytest.xfail.Exception):
-        test_error_path_rsa._check_protocol(
-            0,
-            output,
-            "",
-            case_id="decrypt:pkcs:random",
-            mechanism="CKM_RSA_PKCS",
-            operation="C_Decrypt",
-            expected_rvs=(0x40,),
-            requires_attribute=True,
-        )
-    records = C.get_records()
-    assert [record.reason for record in records] == ["honest_deviation"]
+def test_bad_padding_with_ckr_ok_gets_a_note() -> None:
+    (text,) = notes_of(
+        test_error_path_rsa._check_protocol,
+        0,
+        _rsa_complete_decrypt_output(rv=0),
+        "",
+        case_id="decrypt:pkcs:random",
+        mechanism="CKM_RSA_PKCS",
+        operation="C_Decrypt",
+        expected_rvs=(0x40,),
+        requires_attribute=True,
+    )
+    assert "implicit rejection" in text
 
 
 def test_rsa_protocol_accepts_native_width_vendor_ckr() -> None:

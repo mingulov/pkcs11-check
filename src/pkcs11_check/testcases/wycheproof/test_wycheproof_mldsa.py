@@ -31,6 +31,7 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_DSA_44,
     CKP_ML_DSA_65,
     CKP_ML_DSA_87,
+    CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_PUBLIC_KEY_INVALID,
@@ -195,7 +196,7 @@ def test_mldsa_verify(p11_module_session: Any, vec_id: str, vec: dict[str, Any])
     except CkrAssertionError as exc:
         if not key_is_good and is_known_error(exc, (CKR_PUBLIC_KEY_INVALID,)):
             return  # the start of the verification may look at the key too (v3.2, 5.1.6)
-        if len(ctx) > 255 and is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID,)):
+        if len(ctx) > 255 and is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)):
             return  # FIPS 204 has no longer context, and the parameter has it
         if result == "valid":
             judge_refused_genuine(

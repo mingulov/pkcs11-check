@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases import test_errors
+from tests._note_assert import notes_of
 
 _SYNTH_A = bytes((i * 37 + 11) % 256 for i in range(245))
 _SYNTH_B = bytes((i * 53 + 7) % 256 for i in range(245))
@@ -107,29 +108,14 @@ def _unresolved_xfail_match() -> pytest.ExceptionInfo[Any]:
     return pytest.raises(pytest.xfail.Exception, match="unresolved")
 
 
-def test_zero_output_is_unresolved_and_runs_distinguisher() -> None:
-    """All-zero output is not a bypass witness; the repeat decrypt still runs."""
-    raw = _DecryptScriptRaw([(int(CKR_OK), _ZEROS), (int(CKR_OK), _ZEROS)])
+@pytest.mark.parametrize("output", [_ZEROS, _SYNTH_A], ids=["zeros", "other-bytes"])
+def test_the_same_output_twice_gets_a_note(output: bytes) -> None:
+    """As with implicit rejection, of which the standard has no sentence."""
+    raw = _DecryptScriptRaw([(int(CKR_OK), output), (int(CKR_OK), output)])
     rs = SimpleNamespace(has_mechanism=lambda _name: True, raw=raw, sh=1)
-    classification.clear()
-    with _unresolved_xfail_match():
-        test_errors.TestInvalidOperations().test_decrypt_garbage(rs)
+    (text,) = notes_of(test_errors.TestInvalidOperations().test_decrypt_garbage, rs)
+    assert "implicit rejection" in text
     assert raw.init_count == 2
-    records = classification.get_records()
-    assert [r.reason for r in records] == ["honest_deviation"]
-    assert records[0].detail is not None
-    assert records[0].detail["assessment"] == "unresolved"
-
-
-def test_identical_synthetic_output_is_unresolved() -> None:
-    """One stable nonzero output cannot confirm implicit rejection."""
-    with _unresolved_xfail_match():
-        _run([(int(CKR_OK), _SYNTH_A), (int(CKR_OK), _SYNTH_A)])
-    records = classification.get_records()
-    assert [r.reason for r in records] == ["honest_deviation"]
-    assert records[0].detail is not None
-    assert records[0].detail["assessment"] == "unresolved"
-    assert records[0].detail["stable"] is True
 
 
 def test_varying_output_is_unresolved() -> None:

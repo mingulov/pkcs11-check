@@ -103,6 +103,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._domain_parameters import check_generated_parameters
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
+from pkcs11_check.testcases._optional_values import optional_choice
 from pkcs11_check.testcases._x942_positive_fixture import X942_GEN as X942_GEN
 from pkcs11_check.testcases._x942_positive_fixture import X942_PRIME_2048 as X942_PRIME_2048
 from pkcs11_check.testcases._x942_positive_fixture import X942_SUBPRIME as X942_SUBPRIME
@@ -860,9 +861,11 @@ def _setup_x942_parties(
     return alice, bob
 
 
-def _x942_derive_or_xfail(fn: Callable[[], int], label: str) -> int:
+def _x942_derive_or_xfail(fn: Callable[[], int], label: str, *, choice: str | None = None) -> int:
+    """What ``fn`` derives. ``choice`` as in `optional_choice`."""
     try:
-        return fn()
+        with optional_choice(choice):
+            return fn()
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,
@@ -2114,11 +2117,7 @@ class TestX942DHDerive:
         derived = 0
         try:
             priv = _x942_setup_or_xfail(
-                lambda: _import_x942_private_key(
-                    rs.raw,
-                    rs.sh,
-                    _X942_RFC5114_ALICE_PRIVATE,
-                ),
+                lambda: _import_x942_private_key(rs.raw, rs.sh, _X942_RFC5114_ALICE_PRIVATE),
                 "CKM_X9_42_DH_DERIVE CKD_SHA1_KDF_CONCATENATE setup",
             )
             derived = _x942_derive_or_xfail(
@@ -2138,12 +2137,11 @@ class TestX942DHDerive:
                         CKA_TOKEN: False,
                     },
                     mech_param=_build_x942_derive_mech(
-                        _X942_RFC5114_BOB_PUBLIC,
-                        CKD_SHA1_KDF_CONCATENATE,
-                        other_info=_OTHER_INFO,
+                        _X942_RFC5114_BOB_PUBLIC, CKD_SHA1_KDF_CONCATENATE, other_info=_OTHER_INFO
                     ),
                 ),
                 "CKM_X9_42_DH_DERIVE CKD_SHA1_KDF_CONCATENATE with OtherInfo",
+                choice="CKD_SHA1_KDF_CONCATENATE for CKM_X9_42_DH_DERIVE",
             )
             plaintext = b"x9.42 concat kdf"
             ciphertext = encrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, plaintext)
@@ -2174,11 +2172,7 @@ class TestX942DHDerive:
         derived = 0
         try:
             priv = _x942_setup_or_xfail(
-                lambda: _import_x942_private_key(
-                    rs.raw,
-                    rs.sh,
-                    _X942_RFC5114_ALICE_PRIVATE,
-                ),
+                lambda: _import_x942_private_key(rs.raw, rs.sh, _X942_RFC5114_ALICE_PRIVATE),
                 "CKM_X9_42_DH_DERIVE CKD_SHA1_KDF_ASN1 setup",
             )
             derived = _x942_derive_or_xfail(
@@ -2204,6 +2198,7 @@ class TestX942DHDerive:
                     ),
                 ),
                 "CKM_X9_42_DH_DERIVE CKD_SHA1_KDF_ASN1 with DER OtherInfo",
+                choice="CKD_SHA1_KDF_ASN1 for CKM_X9_42_DH_DERIVE",
             )
             plaintext = b"x9.42 asn1 kdf.."
             ciphertext = encrypt_single(rs.raw, rs.sh, derived, CKM_AES_ECB, plaintext)

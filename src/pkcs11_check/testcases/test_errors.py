@@ -455,16 +455,10 @@ class TestInvalidOperations:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_decrypt_garbage(self, p11_raw_session: Any) -> None:
-        """Decrypting fixed invalid ciphertext should fail cleanly.
-
-        QF4 (fw#37): CKR_OK takes the shared v1.5 observation model. One
-        all-zero ciphertext plus one same-input repeat cannot prove plaintext
-        exposure (the separator-less block has no defined would-be plaintext)
-        and cannot confirm implicit rejection (one input cannot distinguish a
-        ciphertext-derived synthetic decoder from a constant-output decoder,
-        and there is no valid-control evidence), so any CKR_OK xfails as
-        visible unresolved evidence. Only a malformed length claim (beyond
-        capacity or the RSA k-11 mechanism maximum) fails as wrong_result.
+        """One ciphertext of zeros and its repeat cannot prove that a plaintext gets out, nor that
+        this is implicit rejection; test_padding_oracle.py asks more. So CKR_OK gets a note if
+        the repeat gives the same bytes, and is a deviation if not: then the caller sees that the
+        padding was bad. A length beyond the capacity or k-11 is a wrong_result.
         """
         rs = p11_raw_session
         skip_unless_mechanism(rs, "RSA_PKCS")
@@ -638,6 +632,14 @@ class TestInvalidOperations:
                             "sample": sample_evidence(obs),
                         },
                     )
+                if obs.stable:
+                    note(
+                        "C_Decrypt gives CKR_OK and twice the same bytes for an RSA ciphertext of "
+                        "zeros, as with implicit rejection",
+                        ComplianceLevel.EXTENDED,
+                        "draft-irtf-cfrg-rsa-guidance",
+                    )
+                    return
                 classify(
                     "honest_deviation",
                     kind="crypto",
@@ -645,11 +647,8 @@ class TestInvalidOperations:
                     operation="C_Decrypt",
                     mechanism="CKM_RSA_PKCS",
                     actual=rv,
-                    summary="module returned CKR_OK for the fixed all-zero "
-                    "invalid RSA-PKCS ciphertext; one input plus a repeat "
-                    "cannot prove plaintext exposure (no separator-defined "
-                    "would-be plaintext) or implicit rejection (no cross-input "
-                    "or valid-control evidence) — visible unresolved evidence",
+                    summary="C_Decrypt gives CKR_OK for an RSA ciphertext of zeros, and not the "
+                    "same again for the same ciphertext, as implicit rejection does: unresolved",
                     detail={
                         "assessment": "unresolved",
                         "stable": obs.stable,

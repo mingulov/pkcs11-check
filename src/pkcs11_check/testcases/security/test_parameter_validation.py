@@ -193,8 +193,7 @@ _ABOUT_THE_KEY_RVS = (
 #   "invalid"  -- structurally impossible for GCM (>128 bits); accept = fail
 #   "weak"     -- below NIST SP 800-38D 96-bit floor, but PKCS#11 allows it: ulTagBits
 #                 "can be any value between 0 and 128", so also 0 bits;
-#                 accept = honest_deviation xfail (the short tag that was asked for,
-#                 not a crypto break); reject = pass / nonspec_reject xfail
+#                 accept = pass with a note; reject = pass / nonspec_reject xfail
 #   "valid"    -- within NIST SP 800-38D (96 or 128 bits); accept = pass;
 #                 reject = nonspec_reject xfail (module declining valid params)
 _GCM_TAG_CASES = [
@@ -218,8 +217,7 @@ class TestGcmTagSize:
 
     Classification per category:
     - invalid (>128 bits): accept → fail (accepted_invalid); reject → pass or xfail.
-    - weak (0, 8, 32, 64 bits): accept → xfail (honest_deviation — the short tag that
-      was asked for, not a forgery); reject → pass or xfail.
+    - weak (0, 8, 32, 64 bits), which PKCS#11 allows: accept → note; reject → pass or xfail.
     - valid (96, 128 bits): accept → pass; reject → xfail (honest_deviation).
     A tag shorter than the one that was asked for is a wrong result, and so is a tag
     of another length instead of a valid one.
@@ -308,18 +306,20 @@ class TestGcmTagSize:
                             f"{tag_len}-byte tag"
                         ),
                     )
-                elif category == "weak":
-                    # Not a forgery: PKCS#11 allows it and the caller asked for it.
-                    if tag_len != overhead:
-                        done = f"produced a {tag_len}-byte tag instead"
-                    elif tag_bits == 0:
-                        done = "the output has no authentication (PKCS#11 allows it, NIST does not)"
-                    else:
-                        done = "weak, but the short tag that was asked for (NIST SP 800-38D)"
+                elif tag_len != overhead:
                     xfail_as(
                         "honest_deviation",
                         kind="crypto",
-                        label=f"AES-GCM accepted a sub-96-bit tag ({tag_bits} bits): {done}",
+                        label=f"AES-GCM accepted a sub-96-bit tag ({tag_bits} bits), but "
+                        f"produced a {tag_len}-byte tag instead",
+                    )
+                elif category == "weak":
+                    note(
+                        f"AES-GCM gives a tag of {tag_bits} bits if it is asked for it"
+                        + (": no authentication" if tag_bits == 0 else ""),
+                        ComplianceLevel.NOT_RECOMMENDED,
+                        'PKCS#11 v3.2, section 6.13.7: "any value between 0 and 128"; '
+                        "NIST SP 800-38D, section 5.2.1.2",
                     )
                 # valid: accepting a valid tag length is correct → pass (fall through)
             else:

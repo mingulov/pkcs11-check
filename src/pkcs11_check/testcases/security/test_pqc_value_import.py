@@ -59,12 +59,13 @@ _PROBES = ("short", "long", "other-set")
 
 
 def _load_keys() -> dict[str, tuple[int, dict[str, str]]]:
-    """Return ``parameter set -> (CKP value, {value, public})``, one ACVP key pair each."""
+    """Return ``parameter set -> (CKP value, {value, public, seed})``, one ACVP key pair each."""
     keys: dict[str, tuple[int, dict[str, str]]] = {}
     for loader in (load_mlkem_keygen_vectors, load_mldsa_keygen_vectors):
         for _, vec in loader():
             private, public = (vec["dk"], vec["ek"]) if "dk" in vec else (vec["sk"], vec["pk"])
-            pair = {"value": private.hex(), "public": public.hex()}
+            seed = vec["d"] + vec["z"] if "dk" in vec else vec["seed"]
+            pair = {"value": private.hex(), "public": public.hex(), "seed": seed.hex()}
             keys.setdefault(vec["param_set"], (vec["parameter_set"], pair))
     for vec in load_acvp_vectors("SLH-DSA-keyGen-FIPS205"):
         name = vec["group"].get("parameterSet", "")
@@ -155,13 +156,10 @@ def _judge(
     fail_if_output_is_wrong(facts, label=label, mechanism=mechanism)
     failed_rv = facts.get("control_failed_rv")
     if failed_rv is not None:
-        if "control_rv" not in facts:
-            # The private key is imported first. SLH-DSA has no CKA_SEED to require.
-            value_only = "private_rv" not in facts and family != "SLH-DSA"
-            skip_if_import_refused(
-                failed_rv, parameter_set=param_set, only="CKA_VALUE" if value_only else None
-            )
-        if "control_rv" in facts:
+        imported = facts.get("control_rv") is not None
+        if not imported:
+            skip_if_import_refused(failed_rv, parameter_set=param_set)
+        else:
             fail_if_code_calls_invalid(
                 failed_rv,
                 "C_DecapsulateKey" if family == "ML-KEM" else "C_Verify",
@@ -169,7 +167,7 @@ def _judge(
                 holds_valid_key=True,
                 mechanism=mechanism,
             )
-        step = "used" if "control_rv" in facts else "imported"
+        step = "used" if imported else "imported"
         classify(
             "not_operational",
             summary=f"{label}: the right key pair cannot be {step}",

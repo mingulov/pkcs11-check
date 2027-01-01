@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import to_ubyte_buf
 from pkcs11_check.raw.rv import expect_rv
@@ -66,7 +67,7 @@ class TestDigestInitErrors:
         """SHA-256 with unexpected parameter -> CKR_MECHANISM_PARAM_INVALID.
 
         SHA-256 has no parameter. No sentence of the standard demands the refusal of one that
-        is given, so ignoring it is a deviation, and only a wrong digest is a failure.
+        is given, so ignoring it gets a note, and only a wrong digest is a failure.
         """
         rs = p11_raw_session
         exp = CKR_DIGEST["init_mechanism_param_invalid"]
@@ -85,12 +86,10 @@ class TestDigestInitErrors:
                 operation="C_Digest",
                 mechanism="CKM_SHA256",
             )
-            classify(
-                "honest_deviation",
-                kind="policy",
-                label="C_DigestInit:SHA256-with-bogus-param",
-                operation="C_DigestInit",
-                actual=rv,
-                summary="SHA-256 with a 16-byte parameter was accepted and the parameter ignored",
+            note(
+                "C_DigestInit ignores a parameter of 16 bytes that CKM_SHA256 does not have",
+                ComplianceLevel.NOT_RECOMMENDED,
+                exp.spec_ref,
             )
+            return
         assert_ckr(exp, rv, ckr_strict)

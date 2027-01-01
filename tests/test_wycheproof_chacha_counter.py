@@ -14,6 +14,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases.wycheproof import test_wycheproof_chacha_counter as counter
+from tests._note_assert import notes_of
 
 _TEXT = bytes(range(100)) + bytes(28)
 
@@ -105,9 +106,9 @@ def test_a_variant_that_the_module_does_not_have_is_no_pass(
 def test_a_module_that_goes_on_after_the_last_block_is_noted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Not a failure: PKCS#11 has the rule for AES-CTR only."""
-    with pytest.raises(pytest.xfail.Exception, match="after the last value"):
-        _run(monkeypatch, INVALID, _right)
+    """No deviation: PKCS#11 has the rule for AES-CTR only."""
+    (text,) = notes_of(_run, monkeypatch, INVALID, _right)
+    assert "after the last value" in text
 
 
 @pytest.mark.parametrize("case", [VALID, INVALID], ids=["valid", "invalid"])

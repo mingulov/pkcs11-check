@@ -247,9 +247,11 @@ class TestDataLengthOverflow:
 # ---------------------------------------------------------------------------
 
 # Reject codes a conformant module may return when ulEncryptedPartLen is
-# out of range for the streaming decryption phase.
+# out of range for the streaming decryption phase. Our output buffer has 32 bytes, which is
+# too small for what this part gives (v3.2, section 5.2).
 _DATA_REJECT_CKRS = (
     CKR_ARGUMENTS_BAD,
+    CKR_BUFFER_TOO_SMALL,
     CKR_DATA_LEN_RANGE,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )

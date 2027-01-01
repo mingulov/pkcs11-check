@@ -181,11 +181,19 @@ _CASES: list[tuple[Callable[[Any], None], str, dict[int, tuple[int, int]], str]]
     (_import_rsa, "refuses_objects", {RSA_SIGN: (2048, 2048), SHA256: (0, 0)}, "SHA256_RSA_PKCS"),
     (_use_aes, "refuses_start", {ECB: (16, 16), CBC: (16, 32)}, "AES_ECB"),
 ]
-_ALL = pytest.mark.parametrize(
-    ("request_", "refuses", "sizes", "named"),
-    [(*case,) for case in _CASES] + [(_judged(case[0]), *case[1:]) for case in _CASES],
-    ids=[f"{case[0].__name__}{how}" for how in ("", "-judged") for case in _CASES],
-)
+
+
+def _each(cases: list[Any]) -> Any:
+    return pytest.mark.parametrize(
+        ("request_", "refuses", "sizes", "named"),
+        [(*case,) for case in cases] + [(_judged(case[0]), *case[1:]) for case in cases],
+        ids=[f"{case[0].__name__}{how}" for how in ("", "-judged") for case in cases],
+    )
+
+
+_ALL = _each(_CASES)
+#: A refused curve is a skip also if its size is announced, see `test_refused_curves`.
+_NO_CURVE = _each([case for case in _CASES if case[0] is not _generate_ec])
 
 
 def _module(refuses: str, sizes: dict[int, tuple[int, int]], code: int = RANGE) -> _Module:
@@ -204,7 +212,7 @@ def test_a_size_outside_the_announced_ones_is_a_skip(
     assert not C.get_records()
 
 
-@_ALL
+@_NO_CURVE
 def test_an_announced_size_stays_an_expected_failure(
     request_: Any, refuses: str, sizes: dict[int, tuple[int, int]], named: str
 ) -> None:
@@ -212,7 +220,7 @@ def test_an_announced_size_stays_an_expected_failure(
     assert _run(request_, _Session(_module(refuses, offered)))[0] == "xfail"
 
 
-@_ALL
+@_NO_CURVE
 @pytest.mark.parametrize("told", [(0, 0), (4096, 1)])
 def test_sizes_without_a_meaning_excuse_nothing(
     request_: Any, refuses: str, sizes: dict[int, tuple[int, int]], named: str, told: Any
@@ -220,7 +228,7 @@ def test_sizes_without_a_meaning_excuse_nothing(
     assert _run(request_, _Session(_module(refuses, dict.fromkeys(sizes, told))))[0] == "xfail"
 
 
-@_ALL
+@_NO_CURVE
 @pytest.mark.parametrize(
     ("code", "outcome"),
     [(ck.CKR_MECHANISM_INVALID, "xfail"), (ck.CKR_DEVICE_ERROR, "failed"), (0x1234, "failed")],
@@ -765,3 +773,35 @@ def test_a_type_of_key_for_mechanisms_of_other_types_excuses_nothing(key_type: A
 
     module = _module("refuses_objects", {SHA256: _WIDE}, int(ck.CKR_TEMPLATE_INCONSISTENT))
     assert _run(request, _Session(module))[0] == "xfail"
+
+
+def _use_hmac(size: int) -> Callable[[Any], None]:
+    def use(rs: Any) -> None:
+        key = recipes.import_secret_key(
+            rs.raw,
+            rs.sh,
+            ck.CKK_GENERIC_SECRET,
+            bytes(size),
+            attrs={ck.CKA_SIGN: True},
+        )
+        recipes.sign_single(rs.raw, rs.sh, key, ck.CKM_SHA256_HMAC, b"data")
+
+    return use
+
+
+@pytest.mark.parametrize(
+    ("size", "code", "expected"),
+    [
+        (16, RANGE, "skipped"),
+        (32, RANGE, "xfail"),
+        (513, RANGE, "skipped"),
+        (16, int(ck.CKR_GENERAL_ERROR), "failed"),
+    ],
+)
+def test_the_range_of_an_hmac_counts_bytes(size: int, code: int, expected: str) -> None:
+    """16 bytes are 128 bits. That is between 20 and 512 only if an HMAC counts bits."""
+    module = _module("refuses_start", {int(ck.CKM_SHA256_HMAC): (20, 512)}, code)
+    outcome, text = _run(_use_hmac(size), _Session(module))
+    assert outcome == expected, text
+    if expected == "skipped":
+        assert "CKM_SHA256_HMAC: 20 to 512 bytes" in text

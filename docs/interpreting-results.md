@@ -166,6 +166,16 @@ A site was correctly identified as classifying `CKR_FUNCTION_NOT_SUPPORTED` as a
 
 **A `pass` asserts that the module did the right thing. If the module did not answer at all, the verdict is a `skip` carrying the reason -- never a `pass`, and never a widened expected-RV set.** The skip keeps the declining function named and visible in skip accounting; the expected-RV set stays reserved for return codes that genuinely answer the question the test asked.
 
+### Which codes are right for a wrong request
+
+A wrong request has to be refused, and the code has to say why. Often more than one code does: "If more than one error code applies to the result of a Cryptoki call, any of the applicable error codes may be returned" (v3.2, section 5.1.7). One rule decides that for all tests, `fits` in `testcases/_error_tuples.py`, with `names_the_handle` for the handles of keys:
+
+- `CKR_ARGUMENTS_BAD` is right for a missing or wrong parameter of a mechanism, for data of a wrong length, and for a key handle 0. The standard calls it "a rather generic error code which indicates that the arguments supplied to the Cryptoki function were in some way not appropriate" (5.1.6). It stays a deviation for a wrong signature or ciphertext, also for one of a wrong length: this answer has to say that the module looked at it.
+- The codes `..._INVALID` and `..._LEN_RANGE` for the same data, ciphertext or wrapped key are both right, as a client should "treat these return values equivalently" (5.1.8).
+- If the description of a mechanism names one code ("shall return", or the like), only that one is right.
+
+`CKR_GENERAL_ERROR`, `CKR_FUNCTION_FAILED` and `CKR_DEVICE_ERROR` stay deviations: they say nothing about the request.
+
 ## Counts and retained observations
 
 For ordinary pytest `TestReport` records, `counts` describes logical testcases, not report-log lines. One testcase contributes one conservative outcome across its setup, call, teardown, and retained retry records, in this priority order: `timeout`, `crashed`, `error`, `failed`, `xpassed`, `xfailed`, `passed`, `skipped`. A later pass therefore does not erase an earlier finding, and a cleanup error does not erase the original call-phase evidence. The `tests` list retains each nonpassing observation for inspection, so it can contain more entries than the sum of ordinary testcase counts. Raw `report.jsonl` records remain unchanged and authoritative.
@@ -176,21 +186,24 @@ Collection, harness, process, finalization, recovery, and other file-level diagn
 
 `IsolatedUnitReport` records delimit retained source chunks and identify their scheduled owner. Their zero-based `attempt` is an ingestion-order marker; on a legacy seeded shard it is only a seed-local boundary, not a recovered historical attempt ID. Physical-file grouping uses collected owner aliases to reconcile equivalent nodeid spellings. Resume remains continuation-only, and daemon-recovery attempts superseded from the active aggregate remain archived in `attempt_history` and `recovery_events` rather than being folded back into the active testcase summary.
 
-## `not_operational` is mostly a capability gap, amplified by vector count
+## What a token does not offer is a skip
 
-The dominant `not_operational` pattern is an advertised **mechanism** (e.g. `CKM_ECDSA`, `CKM_ECDH`, `CKM_RSA_PKCS`) exercised with an **unsupported curve or key size** (brainpoolP224r1, Montgomery, RSA-1024). PKCS#11 has no per-curve capability flag, so the harness can only discover this by trying; a clean rejection of an unsupported curve whose size is in the announced range is conformant, but it is recorded as a deviation and multiplied by the entire wycheproof/ACVP vector file - so one capability gap becomes thousands of `not_operational` deviations (the same curve produced the identical ~12k count across unrelated modules).
+A test of something that the token does not offer is a skip, and its reason names what is missing. The call is always made: only a refusal is compared with what the token announces.
 
-A use that the flags of `C_GetMechanismInfo` do not offer is not in this bucket. If a token has `CKM_RSA_PKCS` without `CKF_SIGN` and refuses `C_SignInit` with `CKR_MECHANISM_INVALID`, the test is a skip that names the flag. The call is always made, so what a token does without the flag still counts.
+- A use without its flag. If a token has `CKM_RSA_PKCS` without `CKF_SIGN` and refuses `C_SignInit` with `CKR_MECHANISM_INVALID`, the skip names the flag.
+- A key size outside the range of `C_GetMechanismInfo`. If a token announces `CKM_SHA256_RSA_PKCS` for 2048 to 2048 bits and refuses a key of 3072 bits, the skip names the range. An import names no mechanism: then it is the one that the test names, or no mechanism for such keys may announce the size. A refused size within the range stays a deviation (`not_operational`).
+- An elliptic curve. The range counts the bits of its field, and a curve over a binary field needs `CKF_EC_F_2M`. No flag can announce a single curve, so a refused curve within the range is a skip too. The code for it has to be right: `test_code_for_a_refused_curve` asks for each curve once and wants `CKR_CURVE_NOT_SUPPORTED`. Another code is one deviation for each curve, and not one for each vector. It stays a deviation if the token makes keys on this curve, if it took the key and refuses to use it, or if it answers `CKR_GENERAL_ERROR` or `CKR_DEVICE_ERROR`.
 
-A key size outside the range of `C_GetMechanismInfo` is not in this bucket either. If a token announces `CKM_SHA256_RSA_PKCS` for 2048 to 2048 bits and refuses a key of 3072 bits, for example with `CKR_KEY_SIZE_RANGE`, the test is a skip that names the range. For an EC key the size is that of the curve. An import names no mechanism: then it is the one that the test names, or no mechanism for such keys may announce the size. A refused size within the range stays a deviation.
+The same goes for two more things that a token does not offer:
 
-The same goes for three more things that a token does not offer:
-
-- a type of key. If a token lists no mechanism for DSA keys and cleanly refuses to import one, the test is a skip that names the type.
-- a key derivation function of `CKM_ECDH1_DERIVE` other than `CKD_NULL`, if the token refuses it with `CKR_MECHANISM_PARAM_INVALID`. The standard says that the supported values of a parameter vary from token to token. Any other code stays a deviation.
-- a nonce of ChaCha20 or ChaCha20-Poly1305 that has not the usual 96 bits, but the 64 bits of the original or the 192 bits of XChaCha20, if `C_EncryptInit` refuses it with `CKR_MECHANISM_PARAM_INVALID`.
+- A type of key. If a token lists no mechanism for DSA keys and cleanly refuses to import one, the test is a skip that names the type.
+- A value of a mechanism parameter. The standard says: "Which parameter values are supported by a given mechanism can vary from token to token" (v3.2, section 5.1.6). Examples are RSA-PSS with a mask function of another hash or an unusual salt, RSA-OAEP with a hash other than SHA-1 and SHA-256, a key derivation function other than `CKD_NULL`, another function or very many iterations for PBKDF2, and a nonce of ChaCha20 that has not the usual 96 bits. The skip names the value and the code, which has to be `CKR_MECHANISM_PARAM_INVALID` or `CKR_ARGUMENTS_BAD`. Any other code stays a deviation, and so does a refusal of a value that worked before in the run. A value that the token announces has to work: a token with `CKM_SHA256_RSA_PKCS_PSS` takes SHA-256 with MGF1-SHA256 and a salt of 32 bytes.
 
 **Read the reasoned buckets, not the raw number of deviations:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
+
+## What the standard leaves open gets a note
+
+Some answers are unwise, but no sentence of the standard forbids them. Such a test passes and leaves a compliance note: a GCM tag of 0 to 64 bits that was asked for (6.13.7: "any value between 0 and 128"), a parameter for a mechanism that has none, a mutex callback whose error is ignored, a search that finds a key by its sensitive value, a ChaCha20 stream behind the last value of its counter, and implicit rejection, where bad PKCS #1 v1.5 padding gives `CKR_OK` and bytes that depend on the ciphertext. A wrong result behind such an answer is a failure, and so is an RSA ciphertext of a wrong length that is taken: implicit rejection hides the padding, and the length is no secret.
 
 ## A right end result after a wrong step
 

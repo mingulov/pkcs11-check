@@ -43,6 +43,7 @@ from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._named_length import fail_if_own_size_refused
 from pkcs11_check.testcases._oaep import Oaep, oaep_decrypt, oaep_encrypt, with_usable_oaep
+from pkcs11_check.testcases._optional_values import oaep_choice, optional_choice
 from pkcs11_check.testcases._rsa_export import read_rsa_public_key_or_xfail
 from pkcs11_check.testcases._rsa_range import make_below_every_modulus
 from pkcs11_check.testcases._usable_sizes import rsa_len
@@ -414,22 +415,23 @@ class TestRSAOAEPHashCombos:
             plaintext = b"OAEP SHA-384 test"
             mech = mech_oaep(CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA384, mgf=CKG_MGF1_SHA384)
             try:
-                ct = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_RSA_PKCS_OAEP,
-                    plaintext,
-                    mech_param=mech,
-                )
-                pt = decrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    priv,
-                    CKM_RSA_PKCS_OAEP,
-                    ct,
-                    mech_param=mech,
-                )
+                with optional_choice(oaep_choice(CKM_SHA384, CKG_MGF1_SHA384)):
+                    ct = encrypt_single(
+                        rs.raw,
+                        rs.sh,
+                        pub,
+                        CKM_RSA_PKCS_OAEP,
+                        plaintext,
+                        mech_param=mech,
+                    )
+                    pt = decrypt_single(
+                        rs.raw,
+                        rs.sh,
+                        priv,
+                        CKM_RSA_PKCS_OAEP,
+                        ct,
+                        mech_param=mech,
+                    )
             except AssertionError as exc:
                 _xfail_if_oaep_runtime_reject(rs, exc, "RSA-OAEP SHA-384/MGF1-SHA384")
             assert_correct(
@@ -458,22 +460,23 @@ class TestRSAOAEPHashCombos:
             plaintext = b"OAEP SHA-512"
             mech = mech_oaep(CKM_RSA_PKCS_OAEP, hash_mech=CKM_SHA512, mgf=CKG_MGF1_SHA512)
             try:
-                ct = encrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_RSA_PKCS_OAEP,
-                    plaintext,
-                    mech_param=mech,
-                )
-                pt = decrypt_single(
-                    rs.raw,
-                    rs.sh,
-                    priv,
-                    CKM_RSA_PKCS_OAEP,
-                    ct,
-                    mech_param=mech,
-                )
+                with optional_choice(oaep_choice(CKM_SHA512, CKG_MGF1_SHA512)):
+                    ct = encrypt_single(
+                        rs.raw,
+                        rs.sh,
+                        pub,
+                        CKM_RSA_PKCS_OAEP,
+                        plaintext,
+                        mech_param=mech,
+                    )
+                    pt = decrypt_single(
+                        rs.raw,
+                        rs.sh,
+                        priv,
+                        CKM_RSA_PKCS_OAEP,
+                        ct,
+                        mech_param=mech,
+                    )
             except AssertionError as exc:
                 _xfail_if_oaep_runtime_reject(rs, exc, "RSA-OAEP SHA-512/MGF1-SHA512")
             assert_correct(

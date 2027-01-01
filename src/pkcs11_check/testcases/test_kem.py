@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, mlkem, padding, rsa
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify, fail_as
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.der import decode_ec_point
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
@@ -2049,7 +2050,7 @@ class TestMLKEMNegative:
     def test_mechanism_with_a_parameter(self, p11_module_session: Any) -> None:
         """v3.2, 6.68.5: CKM_ML_KEM "has no parameters". One that is given belongs to no key.
 
-        No sentence demands the refusal, so a module that ignores the parameter only deviates.
+        No sentence demands the refusal, so a module that ignores the parameter gets a note.
         """
         rs = p11_module_session
         _skip_if_no_ml_kem(rs)
@@ -2072,14 +2073,12 @@ class TestMLKEMNegative:
                 refusal = exc
             label = "CKM_ML_KEM with a parameter of 16 bytes"
             if refusal is None:
-                C.classify(
-                    "honest_deviation",
-                    kind="policy",
-                    label=label,
-                    operation="C_EncapsulateKey",
-                    mechanism="CKM_ML_KEM",
-                    summary=f"{label} was accepted: the mechanism has no parameters",
+                note(
+                    f"{label} was accepted, although the mechanism has none",
+                    ComplianceLevel.NOT_RECOMMENDED,
+                    "PKCS#11 v3.2, section 6.68.5",
                 )
+                return
             reject_or_classify(
                 refusal,
                 (CKR_MECHANISM_PARAM_INVALID,),

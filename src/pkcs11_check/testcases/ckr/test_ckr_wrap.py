@@ -67,7 +67,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_HANDLE_INVALID,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
-from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
+from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS, names_the_handle
 from pkcs11_check.testcases._generated_key import generated_instead
 from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._key_pairs import KeyUse
@@ -120,6 +120,7 @@ def _handle_class(handle_after: int, new_handles: list[int]) -> str:
 def _judge_handle_probe(
     *,
     rv: int,
+    handle: int,
     canonical: int,
     label: str,
     operation: str,
@@ -131,7 +132,7 @@ def _judge_handle_probe(
 ) -> None:
     """Judge one invalid-handle probe (uniform tiers + Task 18 O1 + R1).
 
-    Canonical RV passes; any other clean standard/vendor refusal xfails
+    A code that `names_the_handle` passes; any other clean standard/vendor refusal xfails
     with the original RV; acceptance and undefined RVs fail. Only a
     proved-new delta object fails (creator roles prove by output-handle
     membership in the delta; wrap roles have no output handle, so their
@@ -209,7 +210,7 @@ def _judge_handle_probe(
                 summary=f"{label}: rejected with undefined CK_RV {ckr_name(rv)}",
                 detail=detail,
             )
-        if rv == canonical:
+        if names_the_handle(rv, canonical, operation=operation, handle=handle):
             return
         classify(
             "nonspec_reject",
@@ -252,7 +253,7 @@ def _judge_handle_probe(
             ),
             detail=detail,
         )
-    if rv == canonical:
+    if names_the_handle(rv, canonical, operation=operation, handle=handle):
         return
     classify(
         "nonspec_reject",
@@ -540,7 +541,7 @@ class TestWrapKeyErrors:
                 )
             classify_negative_rv(
                 rv,
-                (CKR_WRAPPING_KEY_HANDLE_INVALID,),
+                (CKR_WRAPPING_KEY_HANDLE_INVALID, CKR_KEY_HANDLE_INVALID),
                 label="C_WrapKey:stale-wrap-key-handle",
                 kind="lifecycle",
             )
@@ -609,6 +610,7 @@ class TestWrapKeyErrors:
             # and stays alive (R1); the judge xfails it, never destroys.
             _judge_handle_probe(
                 rv=int(rv),
+                handle=invalid,
                 canonical=int(CKR_KEY_HANDLE_INVALID),
                 label="C_WrapKey:invalid-wrapped-key-handle",
                 operation="C_WrapKey",
@@ -626,11 +628,7 @@ class TestWrapKeyErrors:
     def test_wrapping_key_handle_invalid_nonissued(
         self, p11_raw_session: Any, ckr_strict: bool, handle_kind: str
     ) -> None:
-        """QC8a role 1 extension: zero/never-issued wrapping key.
-
-        Same singleton tier as the settled destroyed-handle leaf, which
-        keeps its own node id; no wider pass set for handle 0.
-        """
+        """A wrapping key handle that is 0 or was never given out, see `names_the_handle`."""
         rs = p11_raw_session
         if not rs.has_mechanism("AES_KEY_WRAP"):
             pytest.skip("AES_KEY_WRAP not supported")
@@ -669,6 +667,7 @@ class TestWrapKeyErrors:
             # No output handle to correlate: delta stays unproved/alive.
             _judge_handle_probe(
                 rv=int(rv),
+                handle=invalid,
                 canonical=int(CKR_WRAPPING_KEY_HANDLE_INVALID),
                 label="C_WrapKey:nonissued-wrapping-key-handle",
                 operation="C_WrapKey",
@@ -1163,6 +1162,7 @@ class TestUnwrapKeyErrors:
                 destroy_quietly(rs.raw, rs.sh, handle)
             _judge_handle_probe(
                 rv=int(rv),
+                handle=invalid,
                 canonical=int(CKR_UNWRAPPING_KEY_HANDLE_INVALID),
                 label="C_UnwrapKey:invalid-unwrapping-key-handle",
                 operation="C_UnwrapKey",

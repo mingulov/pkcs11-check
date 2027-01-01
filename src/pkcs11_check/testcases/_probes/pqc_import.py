@@ -28,7 +28,8 @@ shorter than the length that the module reported for it.
 of another length than the parameter set of the template):
 
 * ``private_rv`` / ``control_rv`` / ``control_use``: the import of the private key, of the
-  right key pair, and whether it works.
+  right key pair, and whether it works. A private key with only its ``CKA_VALUE`` is tried
+  first. If that does not work, one with its ``CKA_SEED`` too.
 * ``import_rv``: the import of the template under test.
 * ``value``: ``given``, ``altered`` or null; ``param``: ``CKA_PARAMETER_SET`` read back.
 * ``used``: true when the accepted key performed its operation (signed, verified,
@@ -386,7 +387,7 @@ def _value_control(
     assert sh is not None
     family = extra["family"]
     pair = extra["key"]
-    private = _import_private(ctx, extra, {"value": pair["value"]})
+    private = _import_private(ctx, extra, {"value": pair["value"], "seed": extra.get("seed")})
     owned.append(private)
     _fact(private_rv=int(CKR_OK))
     public = _import_public(ctx, family, extra["parameter_set"], pair["public"])
@@ -467,7 +468,16 @@ def _run_value_import(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     owned: list[int] = []
     try:
         try:
-            ciphertexts, signature = _value_control(ctx, extra, owned)
+            try:
+                ciphertexts, signature = _value_control(ctx, extra, owned)
+            except CkrAssertionError:
+                if not extra["key"].get("seed"):  # SLH-DSA has none.
+                    raise
+                # "Tokens may reject creation requests that only specify one of these values. For
+                # highest compatibility applications should set both" (v3.2, 6.67.3 and 6.68.3).
+                extra = {**extra, "seed": extra["key"]["seed"]}
+                _fact(private_rv=None, control_rv=None)
+                ciphertexts, signature = _value_control(ctx, extra, owned)
         except CkrAssertionError as exc:
             # Before the control_rv fact this is the import; after it, the use.
             _fact(control_failed_rv=_refused_use(extra, exc))
@@ -481,7 +491,7 @@ def _run_value_import(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 key = _import_private(
                     ctx,
                     {**extra, "parameter_set": extra["labelled"]},
-                    {"value": extra["bad_value"]},
+                    {"value": extra["bad_value"], "seed": extra.get("seed")},
                 )
         except CkrAssertionError as exc:
             _fact(import_rv=int(exc.rv))

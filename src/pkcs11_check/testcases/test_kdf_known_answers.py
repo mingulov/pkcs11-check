@@ -70,11 +70,11 @@ from pkcs11_check.testcases._known_answers import (
     hash_choice,
     hkdf_base_key,
     import_base_key,
-    optional_choice,
     prf_plus,
     value_of,
     without_an_answer,
 )
+from pkcs11_check.testcases._optional_values import optional_choice
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     classify_refusal,
@@ -112,6 +112,15 @@ def _check_ike(
     )
 
 
+def _short_nonces(row: dict[str, Any]) -> str | None:
+    """As a choice for `optional_choice`: a nonce of IKE version 2 has at least 16 bytes.
+
+    RFC 7296, section 2.10. PKCS#11 gives no length for CKM_IKE_PRF_DERIVE.
+    """
+    size = min(len(value_of(row, name)) for name in ("nInit", "nResp"))
+    return None if size >= 16 else f"a nonce of {size} bytes for CKM_IKE_PRF_DERIVE"
+
+
 def _rows(*kinds: str) -> pytest.MarkDecorator:
     rows = [row for row in _IKE_ROWS if row["kind"] in kinds]
     return pytest.mark.parametrize("row", rows, ids=[f"{r['hash']}-{r['id']}" for r in rows])
@@ -135,7 +144,8 @@ def test_ike_prf(p11_module_session: Any, row: dict[str, Any]) -> None:
             data_as_key=not shared_key,
         )
         expected = value_of(row, "sKeySeed" if row["kind"] == "v2" else "sKeyId")
-        _check_ike(rs, keys[0], parameter, "IKE_PRF_DERIVE", expected, row["id"])
+        with optional_choice(_short_nonces(row)):
+            _check_ike(rs, keys[0], parameter, "IKE_PRF_DERIVE", expected, row["id"])
 
 
 @_rows("v2")
@@ -155,7 +165,8 @@ def test_ike_prf_for_a_new_key(p11_module_session: Any, row: dict[str, Any]) -> 
             rekey=True,
             new_key_handle=keys[1],
         )
-        _check_ike(rs, keys[0], parameter, "IKE_PRF_DERIVE", expected, row["id"])
+        with optional_choice(_short_nonces(row)):
+            _check_ike(rs, keys[0], parameter, "IKE_PRF_DERIVE", expected, row["id"])
 
 
 @_rows("v2")

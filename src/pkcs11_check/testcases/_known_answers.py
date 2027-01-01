@@ -60,6 +60,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._generated_key import import_refused
 from pkcs11_check.testcases._genuine_data import may_be_refused
+from pkcs11_check.testcases._optional_values import optional_choice
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_secret_key_negotiated,
@@ -97,32 +98,6 @@ _REFUSALS = (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-
-
-@contextmanager
-def optional_choice(choice: str | None, *, is_mechanism: bool = False) -> Iterator[None]:
-    """A skip if the request inside is refused because of a value that a token need not take.
-
-    ``choice`` names this value of the parameter, of a mechanism that other tests use with a
-    value that each token must take. No module can announce it, and for
-    CKR_MECHANISM_PARAM_INVALID the standard says: "Which parameter values are supported by a
-    given mechanism can vary from token to token." Some tokens say CKR_ARGUMENTS_BAD, "a rather
-    generic error code", and mean the same.
-
-    ``is_mechanism``: the value is a mechanism itself, such as a hash. CKR_MECHANISM_INVALID fits
-    too then, "if an unknown mechanism was specified", although the outer mechanism worked before.
-    """
-    refusals = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
-    try:
-        yield
-    except CkrAssertionError as exc:
-        if is_mechanism and exc.rv == CKR_MECHANISM_INVALID:
-            refused = not exc.contradicts
-        else:
-            refused = exc.rv in refusals and not exc.accepted_before
-        if choice is not None and refused:
-            pytest.skip(f"the token does not take {choice}: {ckr_name(exc.rv)}")
-        raise
 
 
 def hash_choice(name: str, mechanism: Any) -> str | None:
