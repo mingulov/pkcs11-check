@@ -19,15 +19,18 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.recipes import destroy_quietly
-from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKA_VERIFY
+from pkcs11_check.raw.recipes import destroy_quietly, import_ec_public_key
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.types_std import CKA_VERIFY, CKR_OK, CKR_TEMPLATE_INCONSISTENT
+from pkcs11_check.testcases._ec_forms import says_no_compressed_points
+from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.conftest import (
     ec_public_key_binding_defect,
     import_ec_public_key_negotiated,
     is_known_error,
+    reject_or_classify,
     skip_refused,
 )
 from pkcs11_check.testcases.wycheproof.test_wycheproof_ecdsa import (
@@ -36,6 +39,7 @@ from pkcs11_check.testcases.wycheproof.test_wycheproof_ecdsa import (
 )
 
 REQUIRED_MECHANISMS = ["ECDSA"]
+_WITH_A_PUBLIC_POINT = ("ECDSA", "ECDH1_DERIVE", "ECDH_AES_KEY_WRAP")
 
 # Fixed valid uncompressed public points (generated with `cryptography`).
 _CURVE_POINTS = {
@@ -95,3 +99,57 @@ def test_ec_public_key_import_is_coherent(p11_module_session: Any, curve: str) -
             )
     finally:
         destroy_quietly(rs.raw, rs.sh, handle)
+
+
+def test_compressed_point_without_its_flag(p11_module_session: Any) -> None:
+    """v3.2, 6.3: an attempt to create an EC key "of an unsupported form" should fail with
+    CKR_TEMPLATE_INCONSISTENT. CKF_EC_COMPRESS names a token that has the compressed form."""
+    rs = p11_module_session
+    asked = [name for name in _WITH_A_PUBLIC_POINT if rs.has_mechanism(name)]
+    if not asked or not all(says_no_compressed_points(rs, name) for name in asked):
+        pytest.skip("the token does not say that it has no compressed points")
+    parameters = encode_named_curve_parameters("secp256r1")
+    usual = bytes.fromhex(_CURVE_POINTS["secp256r1"])
+    label = "import of an EC public key with a compressed point"
+
+    def create(point: bytes) -> CkrAssertionError | None:
+        try:
+            handle = import_ec_public_key(
+                rs.raw,
+                rs.sh,
+                ec_params=parameters,
+                ec_point=bytes([4, len(point)]) + point,
+                attrs={CKA_VERIFY: True},
+            )
+        except CkrAssertionError as exc:
+            if not refuses_the_request(exc.rv):
+                raise
+            return exc
+        destroy_quietly(rs.raw, rs.sh, handle)
+        return None
+
+    if refused := create(usual):
+        skip_refused(
+            refused.rv,
+            f"the same key with the usual point is refused: {ckr_name(refused.rv)}",
+            label="import of a secp256r1 public key",
+            operation="C_CreateObject",
+        )
+    refused = create(bytes([2 + usual[-1] % 2]) + usual[1:33])
+    if refused is None:
+        xfail_as(
+            "undeclared_capability",
+            kind="metadata",
+            label=label,
+            operation="C_CreateObject",
+            expected="CKR_TEMPLATE_INCONSISTENT",
+            actual=CKR_OK,
+            summary=f"{label}: taken, but no mechanism has CKF_EC_COMPRESS",
+        )
+    reject_or_classify(
+        refused,
+        (CKR_TEMPLATE_INCONSISTENT,),
+        label=label,
+        kind="metadata",
+        operation="C_CreateObject",
+    )

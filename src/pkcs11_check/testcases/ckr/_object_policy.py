@@ -731,10 +731,9 @@ def _raise_for_fresh_fail(record_count: int) -> None:
 def read_peer_claim(rs: Any, handle: int, *, label: str) -> list[str] | None:
     """Observe the peer/target key's allow-list without judging its content.
 
-    Pure observation (F1), except absence is visible (B4): a missing
-    CKA_ALLOWED_MECHANISMS read records a ``not_operational`` xfail, since
-    Table 26 carries no optionality footnote for that row. Refusal and
-    malformed shapes yield None with a neutral compliance note. The leg
+    Pure observation: this key was made without a list, and Table 26 gives no
+    default for CKA_ALLOWED_MECHANISMS, so a key without one is right. Absence,
+    refusal and malformed shapes yield None with a neutral compliance note. The leg
     carries the observation in its own evidence/detail
     (``peer_allowed_mechanisms``). Only mechanism names ride into evidence,
     never secret bytes. RV validity still applies (F13): an undefined RV on
@@ -766,6 +765,7 @@ def read_peer_claim(rs: Any, handle: int, *, label: str) -> list[str] | None:
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        optional_if_absent=True,
     )
     if claimed is MISSING_ATTRIBUTE:
         # Refusal-with-data takes attr_or_record's contradiction arm: a proved

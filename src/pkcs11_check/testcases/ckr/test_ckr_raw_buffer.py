@@ -46,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
+from pkcs11_check.testcases._ec_forms import says_no_compressed_points
 from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
@@ -1838,10 +1839,9 @@ class TestByteOutputBufferTooSmallGuards:
             pytest.skip("CKM_EC_KEY_PAIR_GEN not supported")
         if not rs.has_mechanism("AES_KEY_GEN"):
             pytest.skip("CKM_AES_KEY_GEN not supported")
-
-        rc, out, err = _run_probe(
-            p11_config, "ecdh_aes_wrap_compressed_public_key_buffer_too_small"
-        )
+        if says_no_compressed_points(rs, "ECDH_AES_KEY_WRAP"):
+            pytest.skip("CKM_ECDH_AES_KEY_WRAP has no CKF_EC_COMPRESS: no compressed points")
+        rc, out, err = _run_probe(p11_config, _EC_PROBE)
         _check_buffer_probe(
             rc,
             out,

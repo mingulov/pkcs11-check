@@ -577,8 +577,9 @@ class TestGenerateKeyPairErrors:
         rs = p11_raw_session
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
             pytest.skip("EC key gen not supported")
-        # Malformed: valid OID header but truncated/corrupt content
-        bad_params = bytes([0x06, 0x03, 0x00, 0x00, 0x00])
+        # An object identifier of 5 bytes, of which only 2 are there. A right encoding of an
+        # unknown curve is another case, with the code CKR_CURVE_NOT_SUPPORTED (v3.2, 6.3).
+        bad_params = bytes([0x06, 0x05, 0x2B, 0x81])
         mech = mech_simple(CKM_EC_KEY_PAIR_GEN)
         pub_tmpl = template(attr_bytes(CKA_EC_PARAMS, bad_params))
         priv_tmpl = template()

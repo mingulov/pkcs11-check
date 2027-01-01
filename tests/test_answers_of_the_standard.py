@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,15 +14,21 @@ from _pytest.outcomes import Failed, Skipped, XFailed
 from pkcs11_check import classification as C  # noqa: N812 - existing convention
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_EC_PARAMS,
+    CKA_EC_POINT,
     CKA_LOCAL,
     CKF_DECRYPT,
+    CKF_EC_COMPRESS,
+    CKF_EC_UNCOMPRESS,
     CKF_ENCRYPT,
     CKF_UNWRAP,
     CKF_WRAP,
     CKK_DES3,
     CKM_AES_GCM,
     CKM_RSA_PKCS_OAEP,
+    CKR_CURVE_NOT_SUPPORTED,
     CKR_DEVICE_ERROR,
+    CKR_DOMAIN_PARAMS_INVALID,
     CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
@@ -38,12 +45,14 @@ from pkcs11_check.testcases import (
     test_always_authenticate,
     test_attribute_defaults,
     test_dual_function,
+    test_ec_import_coherence,
     test_hkdf_extended,
     test_mech_flags,
     test_misc_kdf,
     test_oaep_parameter_fidelity,
     test_pss_parameter_fidelity,
 )
+from pkcs11_check.testcases.ckr import test_ckr_keygen, test_ckr_raw_buffer
 from pkcs11_check.testcases.conftest import skip_if_use_not_offered
 from pkcs11_check.testcases.security import test_api_security, test_handle_reuse
 from tests import test_signature_width_contract as signatures
@@ -314,3 +323,86 @@ def test_only_an_odd_length_is_a_wrong_length(odd: int, short: int, expected: st
         False,
     )
     assert outcome == expected
+
+
+def _is_whole_der(value: bytes) -> bool:
+    return len(value) >= 2 and value[1] == len(value) - 2
+
+
+def test_broken_curve_parameters_are_really_broken() -> None:
+    """An unknown curve with a right encoding has another code, CKR_CURVE_NOT_SUPPORTED (6.3)."""
+
+    def generate(_sh: int, _mech: Any, public: Any, count: int, *_rest: Any) -> int:
+        given = {public[i].type: public[i] for i in range(count)}[int(CKA_EC_PARAMS)]
+        value = ctypes.string_at(given.pValue, given.ulValueLen)
+        return int(CKR_CURVE_NOT_SUPPORTED if _is_whole_der(value) else CKR_DOMAIN_PARAMS_INVALID)
+
+    rs = _token({"EC_KEY_PAIR_GEN": 0})
+    rs.raw.C_GenerateKeyPair = generate
+    test_ckr_keygen.TestGenerateKeyPairErrors().test_domain_params_invalid(rs, False)
+    assert [record.outcome for record in C.get_records()] in ([], ["pass"])
+
+
+@pytest.mark.parametrize(
+    ("flags", "skips"),
+    [
+        (CKF_EC_UNCOMPRESS, True),
+        (CKF_EC_UNCOMPRESS | CKF_EC_COMPRESS, False),
+        (0, False),  # one of the two has to be set, so this token says nothing
+    ],
+)
+def test_a_compressed_point_is_used_only_if_the_token_has_this_form(
+    flags: int, skips: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = []
+
+    def probe(*_args: Any) -> tuple[int, str, str]:
+        started.append(True)
+        return 0, "", ""
+
+    monkeypatch.setattr(test_ckr_raw_buffer, "_run_probe", probe)
+    monkeypatch.setattr(test_ckr_raw_buffer, "_check_buffer_probe", lambda *_a, **_k: None)
+    rs = _token({"ECDH_AES_KEY_WRAP": int(flags), "EC_KEY_PAIR_GEN": 0, "AES_KEY_GEN": 0})
+    test = (
+        test_ckr_raw_buffer.TestByteOutputBufferTooSmallGuards()
+    ).test_ecdh_aes_wrap_compressed_public_key_buffer_too_small_preserves_guard
+    if skips:
+        with pytest.raises(Skipped, match="CKF_EC_COMPRESS"):
+            test(None, rs)
+    else:
+        test(None, rs)
+    assert bool(started) is not skips
+
+
+@pytest.mark.parametrize(
+    ("flags", "answer", "expected"),
+    [
+        (CKF_EC_UNCOMPRESS, CKR_TEMPLATE_INCONSISTENT, "pass"),
+        (CKF_EC_UNCOMPRESS, CKR_DOMAIN_PARAMS_INVALID, "xfail"),
+        (CKF_EC_UNCOMPRESS, CKR_OK, "xfail"),
+        (CKF_EC_UNCOMPRESS, CKR_DEVICE_ERROR, "error"),
+        (CKF_EC_UNCOMPRESS | CKF_EC_COMPRESS, CKR_OK, "skip"),
+        (0, CKR_OK, "skip"),
+    ],
+)
+def test_the_answer_to_a_form_that_the_token_does_not_have(
+    flags: int, answer: int, expected: str
+) -> None:
+    forms = []
+
+    def create(_sh: int, attributes: Any, count: int, _handle: Any) -> int:
+        given = {attributes[i].type: attributes[i] for i in range(count)}[int(CKA_EC_POINT)]
+        forms.append(ctypes.string_at(given.pValue, given.ulValueLen)[2])
+        # The usual form works, or the answer to the other one would say nothing.
+        return int(CKR_OK if forms[-1] == 4 else answer)
+
+    rs = _token({"ECDSA": int(flags)})
+    rs.raw.C_CreateObject = create
+    rs.raw.C_DestroyObject = lambda *_a: int(CKR_OK)
+    test = test_ec_import_coherence.test_compressed_point_without_its_flag
+    if expected == "error":
+        with pytest.raises(CkrAssertionError):
+            test(rs)
+    else:
+        assert signatures._outcome(test, rs) == expected
+    assert forms == ([] if expected == "skip" else [4, 2])
