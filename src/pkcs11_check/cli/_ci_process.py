@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -22,6 +23,41 @@ from pkcs11_check.core.time_factor import stretched
 _TAIL_BYTES = 8192
 #: A service that a process left behind can hold its output open. Nobody waits longer for it.
 _GRACE_SECONDS = 5
+
+
+class _CommandsOff:
+    """Puts a space into what a CI service would obey, in output that comes in parts.
+
+    GitHub obeys a line that begins with two colons, and GitHub and Azure ``##[`` or ``##vso[``
+    anywhere. A module can print such words, for example in the name of a token.
+    """
+
+    _COMMAND = re.compile(rb"#(?=#[\[vV])|[\r\n][^!-~\r\n]*:(?=:)")
+    _BEGIN = re.compile(rb"##?\Z|(?<=[^!-~]):\Z")
+    _EMPTY_LINE = re.compile(rb"[\r\n][^!-~\r\n]*\Z")
+
+    def __init__(self) -> None:
+        self._held = b""
+        #: One byte for the line so far: a line break, or a letter if it has visible text.
+        self._before = b"\n"
+
+    def feed(self, part: bytes) -> bytes:
+        """What to show now. Only the first half of such a word waits for the next part."""
+        data = self._before + self._held + part
+        begin = self._BEGIN.search(data)
+        cut = begin.start() if begin else len(data)
+        self._held, data = data[cut:], data[:cut]
+        self._before = b"\n" if self._EMPTY_LINE.search(data) else b"x"
+        return self._COMMAND.sub(rb"\g<0> ", data)[1:]
+
+    def finish(self) -> bytes:
+        return self._held
+
+
+def one_line(text: str, secrets: Collection[Secret]) -> str:
+    """A message of `ci` itself, and never a command: it can have the name of a token or a build."""
+    shown = "".join(one if one.isprintable() else " " for one in hide_pins(text, secrets))
+    return re.sub("#(?=#)", "# ", shown)
 
 
 class Processes:
@@ -46,10 +82,7 @@ class Processes:
         """Show a line of `ci` itself, in the order of the output of its processes."""
         with contextlib.suppress(OSError, ValueError):
             sys.stdout.flush()
-        text = hide_pins(text, self._secrets)
-        # A name of a token or a build can have a line break, and a CI service obeys some lines.
-        line = "".join(one if one.isprintable() else " " for one in text)
-        self._show(f"{line}\n".encode())
+        self._show(f"{one_line(text, self._secrets)}\n".encode())
 
     def run(self, arguments: Sequence[str], environment: Mapping[str, str]) -> int:
         """Run ``pkcs11-check`` with ``arguments`` to its end and return its exit code."""
@@ -125,12 +158,12 @@ class Processes:
             self._process.send_signal(number)
 
     def _read(self, stream: IO[bytes]) -> None:
-        hider = HideInParts(self._secrets)
+        hider, commands = HideInParts(self._secrets), _CommandsOff()
         read = getattr(stream, "read1", stream.read)
         with contextlib.suppress(OSError, ValueError), stream:
             while part := read(65536):
-                self._show(hider.feed(part))
-        self._show(hider.finish())
+                self._show(commands.feed(hider.feed(part)))
+        self._show(commands.feed(hider.finish()) + commands.finish())
 
     def _show(self, data: bytes) -> None:
         self._tail += data

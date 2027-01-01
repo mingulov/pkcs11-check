@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.cli import _supervise
-from pkcs11_check.cli._ci_process import Processes
+from pkcs11_check.cli._ci_process import Processes, _CommandsOff
 from pkcs11_check.core._secrets import secret_values
 
 STAND_IN = Path(__file__).with_name("_ci_stand_in.py")
@@ -99,11 +99,61 @@ def test_a_pin_in_two_parts_is_hidden(child: Any, capfdbinary: Any) -> None:
     assert log.getvalue() == b"login <redacted> ok\nthe PIN <redacted> was wrong\n"
 
 
-def test_what_ci_says_is_one_line_each_time() -> None:
-    """A line that begins with two colons would be a command to GitHub."""
+def _obeyed(text: bytes) -> list[bytes]:
+    """The lines that GitHub or Azure would take as a command."""
+    return [
+        line
+        for line in text.splitlines()
+        if line.decode("utf-8", "replace").lstrip().startswith("::")
+        or b"##[" in line
+        or b"##vso[" in line
+    ]
+
+
+def test_what_ci_says_is_one_line_and_no_command() -> None:
     log = io.BytesIO()
-    Processes(log, set()).say("== token A\n::error::made up\r::x \x1b[2Jé")
-    assert log.getvalue().decode() == "== token A ::error::made up ::x  [2Jé\n"
+    Processes(log, set()).say(
+        "== token A\n::error::made up\r::x \x1b[2J\u00e9 ###[error]b ##vso[x]"
+    )
+    said = log.getvalue()
+    assert said.startswith("== token A ::error::made up ::x  [2J\u00e9 ".encode())
+    assert said.count(b"\n") == 1 and not _obeyed(said)
+
+
+_ORDERS = (
+    b"::error::a\n  \t::warning::b\r\n\xc2\xa0::notice::c\n:::d\n\n::e\r::f\n"
+    b"text ##[error]g\n###[error]h ##vso[task.complete]i\n"
+)
+
+
+@pytest.mark.parametrize("step", [1, 2, 3, 5, 1000])
+def test_the_output_of_a_module_is_no_command_for_the_ci_service(step: int) -> None:
+    assert len(_obeyed(_ORDERS)) == 8
+    off = _CommandsOff()
+    parts = [off.feed(_ORDERS[i : i + step]) for i in range(0, len(_ORDERS), step)]
+    shown = b"".join(parts) + off.finish()
+    assert not _obeyed(shown)
+    assert shown.replace(b" ", b"") == _ORDERS.replace(b" ", b"")
+
+
+def test_other_output_is_shown_at_once_and_as_it_is() -> None:
+    off = _CommandsOff()
+    for part in (b"PASSED a.py::test_b[::1]\n", b"\n", b"..", b"F", b"\n  a: b", b" # c", b"\n"):
+        assert off.feed(part) == part
+    assert off.feed(b"d\n:") + off.finish() == b"d\n:"
+
+
+def test_many_empty_lines_take_no_time() -> None:
+    begin = time.monotonic()
+    _CommandsOff().feed(b"\n" * 65536 + b" " * 65536 + b"#" * 65536)
+    assert time.monotonic() - begin < 5
+
+
+def test_a_phase_gives_no_command_to_the_ci_service(child: Any) -> None:
+    child("print('::error::a'); print('b ##[error]c')")
+    log = io.BytesIO()
+    assert Processes(log, set()).run([], os.environ) == 0
+    assert b"error" in log.getvalue() and not _obeyed(log.getvalue())
 
 
 def test_a_sink_that_fails_does_not_stop_the_phase(child: Any) -> None:

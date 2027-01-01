@@ -20,8 +20,7 @@ from pkcs11_check.cli._ci_execution import (
     secrets_of,
     without_provider_settings,
 )
-from pkcs11_check.cli._ci_process import Processes
-from pkcs11_check.core._secrets import hide_pins
+from pkcs11_check.cli._ci_process import Processes, one_line
 from pkcs11_check.core.expected_failures import load_policy, write_starter
 from pkcs11_check.core.time_factor import MOST as MOST_TIME_FACTOR
 from pkcs11_check.report.ci_request import (
@@ -88,7 +87,7 @@ def _run(options: RunOptions, starter: bool, request: Callable[..., CiRequest]) 
                 processes.say(f"== {decision.headline}")
                 processes.say(f"   {options.output_dir / 'page.md'}")
     except (OSError, ValueError) as exc:
-        typer.echo(hide_pins(f"Error: {exc}", secrets), err=True)
+        typer.echo(one_line(f"Error: {exc}", secrets), err=True)
         return 2
     return int(decision.exit_code)
 
