@@ -27,9 +27,23 @@ import pytest
 from pkcs11_check.raw.recipes import (
     _init_or_recover,
     consume_session_reopen_request,
+    decrypt_multipart,
+    encrypt_multipart,
     request_session_reopen,
+    sign_multipart,
+    verify_multipart,
 )
-from pkcs11_check.raw.types_std import CKR_OK, CKR_OPERATION_ACTIVE
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKF_DECRYPT,
+    CKF_ENCRYPT,
+    CKF_SIGN,
+    CKF_VERIFY,
+    CKM_AES_ECB,
+    CKR_OK,
+    CKR_OPERATION_ACTIVE,
+    CKR_OPERATION_NOT_INITIALIZED,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -153,6 +167,38 @@ def test_pre_v30_module_requests_reopen_without_raising() -> None:
     # active -> a reopen is requested (and no exception leaks).
     rv = _init_or_recover(_PreV30Raw(), 7, lambda: CKR_OPERATION_ACTIVE)  # type: ignore[arg-type]
     assert rv == CKR_OPERATION_ACTIVE
+    assert consume_session_reopen_request()
+
+
+class _OnlyInOnePart:
+    """Takes each *Init and refuses the first part, as NSS does for ChaCha20 and EdDSA."""
+
+    def __init__(self) -> None:
+        self.cancels: list[int] = []
+
+    def C_SessionCancel(self, _session: int, flags: int) -> int:  # noqa: N802
+        self.cancels.append(int(flags))
+        return CKR_OK
+
+    def __getattr__(self, name: str) -> Any:
+        answer = CKR_OK if name.endswith("Init") else CKR_OPERATION_NOT_INITIALIZED
+        return lambda *_args: answer
+
+
+@pytest.mark.parametrize(
+    ("call", "flag"),
+    [
+        (lambda raw: encrypt_multipart(raw, 1, 2, CKM_AES_ECB, [b"part"]), CKF_ENCRYPT),
+        (lambda raw: decrypt_multipart(raw, 1, 2, CKM_AES_ECB, [b"part"]), CKF_DECRYPT),
+        (lambda raw: sign_multipart(raw, 1, 2, CKM_AES_ECB, [b"part"]), CKF_SIGN),
+        (lambda raw: verify_multipart(raw, 1, 2, CKM_AES_ECB, [b"part"], b"sig"), CKF_VERIFY),
+    ],
+)
+def test_a_refused_part_gives_the_next_test_a_new_session(call: Any, flag: int) -> None:
+    raw = _OnlyInOnePart()
+    with pytest.raises(CkrAssertionError):
+        call(raw)
+    assert raw.cancels == [int(flag)]
     assert consume_session_reopen_request()
 
 
