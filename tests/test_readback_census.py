@@ -187,31 +187,33 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # merge of the right answers
 # More refused derivations, wrapped data and HMAC keys: one table instead of the code
 # in four tests.
+# The attributes of generated domain parameters: one check for three attributes instead
+# of a copy for each kind of object.
 _PINNED = CensusDigest(
-    total=3649,
-    candidate_total=2969,
+    total=3644,
+    candidate_total=2964,
     file_total=464,
     statuses=(
         ("explicit_mechanism_grouping", 866),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 680),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1701),
+        ("unresolved", 1696),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 6944),
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2689),
-        ("safe_mechanism_free_readback", 4312),
-        ("unresolved", 5987),
+        ("safe_mechanism_free_readback", 4284),
+        ("unresolved", 5968),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="4abe8160bdae106aedb5b6ca526d66b5a509fdd79ce259a538d658654bcd601f",
-    candidate_digest="9f60cf173b42825e9b88c3ebea62bad491bf0c37cccbb39122036e34e5e239de",
+    digest="e19fa7f5c49e8fb3211032379ade29881e8168d895e030abebbb6a1b3c5310b1",
+    candidate_digest="4dcd3bfb8dbc536ecbe240384439e088bb98198696aceef77b9be6007f047737",
     direct_emitter_census=(
-        ("assert_correct", 403),
+        ("assert_correct", 397),
         ("classify", 629),
         ("fail_as", 826),
         ("record_as", 590),

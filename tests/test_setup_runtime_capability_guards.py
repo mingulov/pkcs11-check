@@ -2164,7 +2164,7 @@ def test_mechanism_attribute_local_malformed_bool_is_hard_failure(
     entry = SimpleNamespace(
         mech_id=1,
         mech_name="DES3_KEY_GEN",
-        config=SimpleNamespace(keygen_mech=1, is_param_gen=False, is_keypair=False),
+        config=SimpleNamespace(keygen_mech=1, is_param_gen=False, is_keypair=False, key_type=None),
     )
     rs = SimpleNamespace(raw=object(), sh=1)
 
@@ -2190,7 +2190,7 @@ def test_mechanism_attribute_token_malformed_bool_is_hard_failure(
 ) -> None:
     entry = SimpleNamespace(
         mech_name="DES3_KEY_GEN",
-        config=SimpleNamespace(is_param_gen=False, is_keypair=False),
+        config=SimpleNamespace(is_param_gen=False, is_keypair=False, key_type=None),
     )
     rs = SimpleNamespace(raw=object(), sh=1)
 

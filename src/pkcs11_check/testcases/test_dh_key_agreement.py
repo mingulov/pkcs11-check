@@ -108,7 +108,7 @@ from pkcs11_check.testcases._dh_fixture import (
 )
 from pkcs11_check.testcases._domain_parameters import check_generated_parameters
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
-from pkcs11_check.testcases._usable_sizes import DH_PARAMETERS, with_usable_size
+from pkcs11_check.testcases._usable_sizes import DOMAIN_PARAMETERS, with_usable_size
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -1364,7 +1364,7 @@ class TestDHParameterGeneration:
             pytest.skip("CKM_DH_PKCS_PARAMETER_GEN not supported")
 
         bits, handle = with_usable_size(
-            DH_PARAMETERS,
+            DOMAIN_PARAMETERS,
             1024,
             lambda size: gen_secret_key(
                 rs.raw,
