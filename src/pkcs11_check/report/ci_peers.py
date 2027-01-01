@@ -13,6 +13,7 @@ from pkcs11_check.core.characterization.coverage import comparison_index
 from pkcs11_check.core.characterization.mechanisms import local_id, standard_names
 from pkcs11_check.core.characterization.native_profile import compare_profiles, profile_report
 from pkcs11_check.report.ci_bundle import COUNTS, Decision, finding_record
+from pkcs11_check.report.ci_compare import NO_NAME
 from pkcs11_check.report.ci_evidence import Seen, look
 from pkcs11_check.report.ci_files import SCHEMA, write_files
 from pkcs11_check.report.ci_page import short, whole
@@ -21,7 +22,15 @@ from pkcs11_check.report.ci_verdict import EXIT_CODES, Result
 from pkcs11_check.report.page.compose import cause_line
 from pkcs11_check.report.page.facts import module_of, selection_of
 from pkcs11_check.report.page.run import NO_LOG, Run, text_of
-from pkcs11_check.report.page.text import Section, code, count, plain, table, without_folders
+from pkcs11_check.report.page.text import (
+    Section,
+    code,
+    count,
+    one_line,
+    plain,
+    table,
+    without_folders,
+)
 
 _SHOWN = 200
 
@@ -102,8 +111,8 @@ def compare_builds(
 def _build(folder: Path, request: CiRequest) -> Build:
     folder = folder.parent if folder.name == "results.json" else folder
     seen = look(folder, request)
-    name = seen.facts["variant_id"]
-    return Build(folder.name if name == "default" else name, seen, _profile(seen.run))
+    name = one_line(seen.facts["variant_id"])
+    return Build(folder.name if name == NO_NAME else name, seen, _profile(seen.run))
 
 
 def _gaps(

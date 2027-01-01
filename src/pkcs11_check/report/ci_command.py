@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import get_args
@@ -13,6 +14,7 @@ from pkcs11_check.report.ci_bundle import publish
 from pkcs11_check.report.ci_files import report_output
 from pkcs11_check.report.ci_peers import compare_builds
 from pkcs11_check.report.ci_request import CiRequest, FindingsPolicy, Reference, SummaryForm
+from pkcs11_check.report.page.text import one_line
 
 
 def _expected(value: str) -> list[str]:
@@ -61,6 +63,11 @@ def _reference(given: argparse.Namespace, which: str) -> Reference | None:
     return Reference(folder, name, sha, missing)
 
 
+def _shown(text: str) -> str:
+    """One line for a log. ``##[`` and ``##vso[`` in it would be commands for some CI services."""
+    return re.sub("#(?=#)", "# ", one_line(text))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     given = parser.parse_args(argv)
@@ -93,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 decision = publish(given.reports[0], output, request)
     except (OSError, ValueError, RunArtifactsLockedError) as exc:
-        print(f"pkcs11-check-report compare: {exc}", file=sys.stderr)
+        print(_shown(f"pkcs11-check-report compare: {exc}"), file=sys.stderr)
         return 2
-    print(f"{decision.headline}\n{given.output_dir / 'page.md'}")
+    print(f"{_shown(decision.headline)}\n{given.output_dir / 'page.md'}")
     return decision.exit_code

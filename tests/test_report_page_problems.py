@@ -11,6 +11,7 @@ from pkcs11_check.report.page.compose import page
 from pkcs11_check.report.page.facts import library_names
 from pkcs11_check.report.page.problems import problems_of
 from pkcs11_check.report.page.run import read_run
+from pkcs11_check.report.page.text import Section
 from tests._run_folders import finding, module_facts, refused, run_folder
 
 OK = ("passed", None)
@@ -128,3 +129,10 @@ def test_the_libraries_have_their_names_without_a_version(
         library_names(read_run(run_folder(tmp_path / "a", {"test_a": OK}, module=module)))
         == expected
     )
+
+
+def test_the_title_of_a_part_is_one_line() -> None:
+    """After an empty line, GitHub reads the rest of a folded title as Markdown."""
+    for closed in (False, True):
+        title = Section("Since x\n\n# CI PASS", ["text"], closed=closed).text()[1]
+        assert "\n" not in title and "Since x" in title and "CI PASS" in title

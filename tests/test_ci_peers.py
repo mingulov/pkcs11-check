@@ -109,6 +109,23 @@ def test_a_build_that_could_not_start_names_its_reason(tmp_path: Path) -> None:
     assert any(reason.startswith("b: SETUP ERROR · results.json") for reason in found["reasons"])
 
 
+def test_the_id_of_a_build_is_one_line_of_text(tmp_path: Path) -> None:
+    """It comes from a file that somebody else can have made."""
+    a = _build(tmp_path / "a", "x\n\n# CI PASS\n<b>\x1b[2J", one=WRONG)
+    b = _build(tmp_path / "b", "b", one=OK)
+    notes = json.loads((b / "ci.json").read_text(encoding="utf-8"))
+    notes["facts"]["variant_id"] = ["no", "text"]
+    (b / "ci.json").write_text(json.dumps(notes), encoding="utf-8")
+    found = _compared(tmp_path, [a, b])
+    assert sorted(one["id"] for one in found["builds"]) == [
+        "['no', 'text']",
+        "x # CI PASS <b>\N{REPLACEMENT CHARACTER}[2J",
+    ]
+    lines = (tmp_path / "out0" / "page.md").read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if line.startswith("# ")] == lines[:1]
+    assert not any("<b>" in line and "`" not in line and "\\<b" not in line for line in lines)
+
+
 def test_a_crash_in_one_build_fails_and_the_rest_is_compared(tmp_path: Path) -> None:
     folders = [saved_run(tmp_path / name, "crash") for name in ("one", "two")]
     found = _compared(tmp_path, folders, fail_on_findings="false")

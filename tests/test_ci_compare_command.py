@@ -58,6 +58,17 @@ def test_a_baseline_that_nobody_found_is_a_reason(tmp_path: Path) -> None:
     assert run.returncode == 1
 
 
+def test_what_a_report_says_is_no_command_for_the_ci_service(tmp_path: Path) -> None:
+    said = "gone\r\n::error::x\n##vso[task.complete]###[group]\x1b[2J"
+    run = _call(
+        SAVED / "with-ecdsa", "--output-dir", tmp_path / "out", "--baseline-name", "main",
+        "--baseline-missing", said,
+    )  # fmt: skip
+    first, path = run.stdout.splitlines()
+    assert first.startswith("CI PASS") and path == str(tmp_path / "out" / "page.md")
+    assert "##" not in first and first.isprintable()
+
+
 def test_damaged_input_is_a_result_and_stays_as_it_is(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()

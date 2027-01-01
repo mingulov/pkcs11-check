@@ -41,7 +41,7 @@ _FOLDERS = (
 _QUOTED = re.compile(r"[ -&(-_a-{}~]{1,250}")
 
 
-def _line(text: object, longest: int = _LONGEST) -> str:
+def one_line(text: object, longest: int = _LONGEST) -> str:
     """One line without control characters, which could change the look of what follows."""
     line = " ".join(str(text).split())
     line = "".join(one if one.isprintable() else "\N{REPLACEMENT CHARACTER}" for one in line)
@@ -50,7 +50,7 @@ def _line(text: object, longest: int = _LONGEST) -> str:
 
 def plain(text: object) -> str:
     """Text in a paragraph or in a table cell."""
-    return re.sub(r"([\\`*_\[\]<>|#~&@])", r"\\\1", _line(text))
+    return re.sub(r"([\\`*_\[\]<>|#~&@])", r"\\\1", one_line(text))
 
 
 def without_folders(text: object) -> str:
@@ -67,7 +67,7 @@ def said(text: object) -> str:
 
 
 def code(text: object) -> str:
-    line = _line(text).replace("`", "'").replace("|", "/")
+    line = one_line(text).replace("`", "'").replace("|", "/")
     return f"`{line}`" if line else ""
 
 
@@ -115,7 +115,7 @@ class Section:
         if not self.title or not self.lines:
             return ["", *self.lines] if self.lines else []
         if closed or self.closed:
-            return folded(html.escape(self.title), self.lines)
+            return folded(html.escape(one_line(self.title)), self.lines)
         return ["", f"### {plain(self.title)}", "", *self.lines]
 
 
