@@ -31,6 +31,9 @@ from pkcs11_check.testcases._probes._emit import note_large_region
 
 SETUP_XFAIL_PREFIX = "SETUP_XFAIL:"
 
+#: In each message of :class:`HoneypotUnavailable`. It is about this computer, not the module.
+NO_MEMORY = "demand-zero"
+
 # Demand-zero mmap sizes: try 1 TiB down to 1 GiB. MAP_NORESERVE (Linux) reserves no
 # swap; the mapping outlasts the returned pointer (the OS reclaims it at process exit).
 _HONEYPOT_SIZES = (1 << 40, 1 << 38, 1 << 36, 1 << 34, 1 << 32, 1 << 30)

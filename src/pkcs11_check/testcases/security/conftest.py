@@ -43,7 +43,7 @@ from pkcs11_check.testcases._probes._emit import (
     SETUP_REFUSED_PREFIX,
     parse_provider_finding,
 )
-from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
+from pkcs11_check.testcases._probes.honeypot import NO_MEMORY, SETUP_XFAIL_PREFIX
 from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases._well_formed import skip_missing_function
@@ -117,17 +117,22 @@ def assert_subprocess_no_crash(
     """
     assert_subprocess_completed(rc, stdout, stderr, context=context, observation=observation)
     for line in stdout.splitlines():
-        if line.startswith(SETUP_XFAIL_PREFIX):
-            # Child setup (keygen/Init) cleanly errored before the probe could run:
-            # an advertised capability that is not operational -> xfail, recorded
-            # via classify() so the plugin runtime gate never has to synthesize a
-            # record-less verdict for it.
-            xfail_as(
-                "not_operational",
-                label=context,
-                summary=line.removeprefix(SETUP_XFAIL_PREFIX).strip(),
-            )
+        judge_unfinished_setup(line, context=context)
         judge_refused_setup(line, context=context)
+
+
+def judge_unfinished_setup(stdout: str, *, context: str) -> None:
+    """Xfail if the module did not do what comes before the probe.
+
+    An advertised capability is not operational then. Without the memory for the probe nobody
+    asked the module anything, so that is no result about it, but a skip.
+    """
+    for line in stdout.splitlines():
+        if line.startswith(SETUP_XFAIL_PREFIX):
+            said = line.removeprefix(SETUP_XFAIL_PREFIX).strip()
+            if NO_MEMORY in said:
+                pytest.skip(f"this computer has no memory for the test: {said}")
+            xfail_as("not_operational", label=context, summary=said)
 
 
 def skip_if_probe_start_refused(
