@@ -171,6 +171,15 @@ def judge(case: str, result: dict[str, Any]) -> None:
     raise_strongest(records)
 
 
+#: Why the PIN was not changed.
+_NO_NEW_PIN = {
+    "own_token": "another process does not find a token object of this one, so each process may "
+    "have a token of its own, with its own PIN",
+    "few_tries": "the token shows few tries left for the user PIN (CKF_USER_PIN_COUNT_LOW, "
+    "_FINAL_TRY or _LOCKED), and a module that undoes the change would cost one",
+}
+
+
 def _judge(case: str, result: dict[str, Any]) -> None:
     label = f"processes:{case}"
     several = f"{result['processes'] or 'several'} processes"
@@ -285,11 +294,8 @@ def _judge(case: str, result: dict[str, Any]) -> None:
             "this may be late or lost; --timeout "
             f"{_test_timeout_for(case, seconds)} or more tells",
         )
-    if "few_tries" in result:
-        pytest.skip(
-            "the token shows few tries left for the user PIN (CKF_USER_PIN_COUNT_LOW, "
-            "_FINAL_TRY or _LOCKED), and a module that undoes the change would cost one"
-        )
+    for why in _NO_NEW_PIN.keys() & result.keys():
+        pytest.skip(_NO_NEW_PIN[why])
     if "never_seen" in result:
         used = result["destroyed_used"]
         if used and used[1] == CKR_OK:

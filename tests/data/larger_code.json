@@ -271,7 +271,6 @@
  "src/pkcs11_check/testcases/test_set_attribute.py::TestSetAttributeAtomicity.test_set_attribute_mixed_template_is_atomic": 328,
  "src/pkcs11_check/testcases/test_set_attribute.py::TestSetAttributePositive.test_change_label": 175,
  "src/pkcs11_check/testcases/test_set_attribute.py::_classify_readonly_write": 249,
- "src/pkcs11_check/testcases/test_several_processes.py::_judge": 153,
  "src/pkcs11_check/testcases/test_so_pin.py::_assess_provision_journey": 164,
  "src/pkcs11_check/testcases/test_so_pin.py::_judge_concurrent_pin_trace": 227,
  "src/pkcs11_check/testcases/test_ssl3.py::TestSSL3KeyAndMacDerive.test_derive_key_material_exact_vector": 182,
