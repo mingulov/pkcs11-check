@@ -849,37 +849,9 @@ uv run pkcs11-check test -m /path/to/module.so --recover-cmd "systemctl restart 
 
 ## Run a CI check and compare saved reports
 
-Build the module and prepare a disposable token first. Set `P11TEST_PIN` in the
-execution environment if the token needs a user PIN. Use a new report directory
-for every attempt.
-
-```bash
-pkcs11-check ci --module ./module.so --id linux-openssl --marker smoke \
-  --output-dir reports/pr --baseline reports/main
-pkcs11-check-report compare --output-dir reports/comparison \
-  --baseline reports/main reports/pr
-pkcs11-check-report compare --output-dir reports/peers reports/openssl reports/botan
-```
-
-`ci` runs the tests and writes `ci.json`, `summary.md`, and `page.md` alongside
-available `results.json` and `report.jsonl`. `--profile full` asks for a full
-profile of the first target after a complete test run. A worker list replaces
-the shared slot options. The `ci` command requires at least N configured targets
-for `--workers N` when N is greater than one.
-
-The offline command uses saved evidence and is independent of provider setup.
-Without `--baseline`, two or more reports are peers. `--expected` takes a JSON
-list of variant IDs, and `--jobs-result` supplies the child job result when
-comparing a workflow matrix. A separate `--since` report adds context to the
-page. A strict `--require-baseline` requires comparable evidence for all
-previously measured cases. Use a separate output directory for comparisons.
-
-`--fail-on-findings auto` gates confirmed regressions and shows ordinary failures
-for review without a comparable baseline. `true` also gates unaccepted ordinary
-failures. `false` reports findings without gating on them. Setup errors, crashes,
-timeouts and incomplete required measurements fail under every findings policy.
-A handled CI failure writes a decision and exits 1. An invalid invocation or
-unwritable destination exits 2.
+`pkcs11-check ci` tests a module, compares it with an older report, and decides with one exit
+code. `pkcs11-check-report compare` makes the same report from saved files. See
+[Checks in CI](ci.md).
 
 ## Profile a configured test module
 
