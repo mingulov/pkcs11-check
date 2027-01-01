@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -17,9 +17,7 @@ import pkcs11_check.testcases
 from pkcs11_check.cli.profile_cmd import _collect
 from pkcs11_check.core.characterization import disposable_admission as admission
 from pkcs11_check.core.characterization.profile_selection import (
-    native_profile_pytest_root_args,
     outside_profile_roster,
-    profile_pytest_root,
     profile_roster_scope,
 )
 from pkcs11_check.core.nodeids import item_nodeid
@@ -102,29 +100,6 @@ def test_native_report_node_normalization_keeps_the_exact_selected_parameter() -
     assert _case_tail(windows.replace("[128]", "[192]")) != selected
 
 
-@pytest.mark.parametrize(
-    ("catalog", "separate"),
-    [
-        (PureWindowsPath("D:/repo/src/pkcs11_check/testcases"), "\\"),
-        (PurePosixPath("/usr/lib/python3/site-packages/pkcs11_check/testcases"), "/"),
-    ],
-)
-def test_profile_names_its_own_root_wherever_it_starts(catalog: PurePath, separate: str) -> None:
-    target = catalog / "characterization" / "probe_public_session.py"
-    assert native_profile_pytest_root_args() == ()
-    with pytest.raises(ValueError, match="distinct test scope"):
-        with profile_pytest_root(catalog):
-            (arg,) = [a for a in native_profile_pytest_root_args() if a.startswith("--rootdir=")]
-            base = type(catalog)(arg.removeprefix("--rootdir="))
-            nodeid = f"{target.relative_to(base)}::test_public_session_info"
-            assert separate in nodeid
-            assert _case_tail(nodeid) == (
-                "testcases/characterization/probe_public_session.py::test_public_session_info"
-            )
-            raise ValueError("distinct test scope")
-    assert native_profile_pytest_root_args() == ()
-
-
 @pytest.fixture(scope="module")
 def installed(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The package as after an installation: no settings of this repository are above it."""
@@ -143,6 +118,7 @@ from pathlib import Path
 import pkcs11_check.testcases
 from pkcs11_check.cli.profile_cmd import _collect
 from pkcs11_check.core.characterization import profile_selection as selection
+from pkcs11_check.core.pytest_settings import settings_for
 
 root = Path(pkcs11_check.testcases.__file__).resolve().parent
 files = [
@@ -152,8 +128,8 @@ files = [
 planned = [case.nodeid for case in _collect(root, files, [])]
 roster = Path(sys.argv[1])
 roster.write_text("".join(each + chr(10) for each in planned), encoding="utf-8")
-with selection.profile_pytest_root(root), selection.profile_roster_scope(roster):
-    options = [*selection.native_profile_pytest_root_args(), "--p11-module", str(roster)]
+with selection.profile_roster_scope(roster):
+    options = [*settings_for(map(str, files)), "--p11-module", str(roster)]
     listed = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
         + [*map(str, files), *options],

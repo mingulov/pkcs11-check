@@ -31,8 +31,6 @@ from pkcs11_check.core.characterization.profile_selection import (
     SELECTION_SCHEMA,
     bind_selection,
     profile_node,
-    profile_pytest_args,
-    profile_pytest_root,
     profile_roster_scope,
     profile_slot_scope,
 )
@@ -43,6 +41,7 @@ from pkcs11_check.core.characterization.requirements import (
 from pkcs11_check.core.collection import collect_pytest_items_authoritative
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.profile_budget import budget_deadline, profile_deadline, seconds_remaining
+from pkcs11_check.core.pytest_settings import settings_for
 from pkcs11_check.core.test_selection import get_testcases_root
 from pkcs11_check.testcases.characterization import probe_files
 from pkcs11_check.testcases.characterization_disposable import disposable_probe_files
@@ -187,8 +186,9 @@ def _selector(text: str, root: Path, files: set[Path]) -> tuple[Path, str | None
 
 
 def _collect(root: Path, files: list[Path], args: list[str]) -> list[_Case]:
+    targets = list(map(str, files))
     items, skips, completion = collect_pytest_items_authoritative(
-        list(map(str, files)), [*profile_pytest_args(root), *args]
+        targets, [*settings_for(targets), *args]
     )
     if not completion.completed or skips or (not args and completion.deselected):
         raise ValueError("Dedicated profiling collection was incomplete; no provider run started.")
@@ -563,7 +563,6 @@ def profile_command(
             with (
                 profile_deadline(deadline),
                 profile_user_credentials(user_pin, one_login=login == "once"),
-                profile_pytest_root(root),
                 profile_slot_scope(all_slots),
                 profile_roster_scope(out / ROSTER_FILE),
                 profile_discovery_scope(out, (case.nodeid for case in cases)) as early,

@@ -125,7 +125,6 @@ from pkcs11_check.core.characterization.profile_auth import (
     native_profile_user,
     native_profile_user_args,
 )
-from pkcs11_check.core.characterization.profile_selection import native_profile_pytest_root_args
 from pkcs11_check.core.child_progress import (
     PROGRESS_ENV,
     is_started_test,
@@ -233,6 +232,7 @@ from pkcs11_check.core.process_observation import (
     build_process_observation,
 )
 from pkcs11_check.core.profile_budget import is_profile_run
+from pkcs11_check.core.pytest_settings import settings_for
 from pkcs11_check.core.recovery import build_recovery_config
 from pkcs11_check.core.report_log import (
     REPORT_TYPE_KEY,
@@ -7791,7 +7791,8 @@ def test_command(
             vendor_mechanism=vendor_mechanism,
             profile_disposable_receipt=profile_disposable_receipt,
         )
-        pytest_args.extend(native_profile_pytest_root_args())
+        target_args = targets or [_TESTCASES_DIR]
+        pytest_args.extend(settings_for(target_args))
         pytest_args.extend(native_profile_user_args())
         if thread_safe:
             pytest_args.append("--p11-thread-safe")
@@ -7801,7 +7802,6 @@ def test_command(
         # barrier, and the fresh reset all ran before preflight above; the
         # runner repeats the reset when execution starts (and applies the
         # threaded barrier plan instead of re-running the barrier).
-        target_args = targets or [_TESTCASES_DIR]
         try:
             # Shared with list-tests so the two commands cannot disagree about which
             # node-ids are in play (GH #6). The auto-discovered path is recorded

@@ -652,6 +652,10 @@ uv run pkcs11-check list-tests test_digest.py
 uv run pkcs11-check test --module ./module.so testcases/test_slot.py wycheproof
 ```
 
+The tests of this package never use the pytest settings of a project around them, such as
+`addopts` in its `pyproject.toml`. If you also name a test file of your own, the settings of
+your project apply to the whole run.
+
 If your current folder has a file or folder with that name, it is used. A node-id
 from `results.json` or a report, which has no slash at the start, works too.
 
