@@ -270,8 +270,8 @@ def _offered_sizes_work(rs: RawSession, entry: MechEntry, keys: _Keys, function:
                 continue
             try:
                 key = keys.of(case, bits)
-            except CkrAssertionError:
-                continue  # the token makes no such key, or has another range for that
+            except CkrAssertionError:  # audit-ok: no such key; C_GenerateKey has its own test
+                continue
             made += 1
             last, rv = _try(case, key)
             if rv != CKR_OK:
@@ -300,8 +300,8 @@ def _other_sizes_are_refused(rs: RawSession, entry: MechEntry, keys: _Keys, func
         for bits in sizes.outside:
             try:
                 key = keys.of(case, bits)
-            except CkrAssertionError:
-                continue  # refused before it can be used
+            except CkrAssertionError:  # audit-ok: refused before it can be used, which is right
+                continue
             if not made:
                 _usual_key_works(case, keys, sizes.usual)
             made += 1

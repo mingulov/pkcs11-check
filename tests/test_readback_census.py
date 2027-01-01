@@ -169,35 +169,37 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # HKDF base key name their operation. No unsafe state is added or lost.
 # A fault in a side question, a session key in a read-only session and the default dates of a key
 # add three sites. No unsafe state.
+# Key pairs in the tests for a wrong key, and the key sizes of C_GetMechanismInfo, add seven sites
+# with their own operation. No unsafe state.
 _PINNED = CensusDigest(
-    total=3515,
-    candidate_total=2850,
-    file_total=439,
+    total=3522,
+    candidate_total=2857,
+    file_total=441,
     statuses=(
         ("explicit_mechanism_grouping", 867),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 665),
         ("safe_mechanism_free_readback", 345),
-        ("unresolved", 1582),
+        ("unresolved", 1589),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 6605),
         ("explicit_mechanism_readback", 387),
         ("non_readback", 2651),
-        ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5826),
+        ("safe_mechanism_free_readback", 4305),
+        ("unresolved", 5849),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="8f552d65293133b473f9b4552e6cdd7e0d66ec5a3171c55687a7f1280963a73c",
-    candidate_digest="51d401340151f33f4cc726de8a035471b1e542c08cdc5d8d70f622e34c160482",
+    digest="d38271c0e76e88dd421721aa02844fe3feb1da9fe2cade9232a364ea720d333a",
+    candidate_digest="135da736e871d759d185d5fe55dff7c35bf4743c8db56e6dca0b3fcf782097f2",
     direct_emitter_census=(
         ("assert_correct", 398),
         ("classify", 624),
-        ("fail_as", 798),
+        ("fail_as", 799),
         ("record_as", 578),
-        ("xfail_as", 543),
+        ("xfail_as", 547),
     ),
 )
 

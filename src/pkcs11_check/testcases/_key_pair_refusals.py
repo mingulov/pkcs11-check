@@ -38,6 +38,7 @@ from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_ecdh_aes_kw, mech_r
 from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
+    output_of,
     read_attributes,
     told_attribute,
     unwrap_key,
@@ -354,7 +355,7 @@ class Case:
         rv = int(getattr(self.rs.raw, name)(self.rs.sh, *arguments))
         if rv == CKR_OPERATION_NOT_INITIALIZED:
             expect_rv(rv, CKR_OK, operation=name)  # the start said that it is
-        self.made = bytes(out[: min(size.value, _ROOM)]) if rv == CKR_OK else b""
+        self.made = output_of(name, rv, out, size.value)
         return rv
 
     def end(self) -> None:

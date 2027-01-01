@@ -138,7 +138,7 @@ def test_dsa(monkeypatch: pytest.MonkeyPatch, largest: int, bits: int, size: int
 
     check = schemes._dsa_check(_RS, 1, domain)
     _judge(check, CKM_DSA_SHA256, sign(hashlib.sha256(_DATA).digest()))
-    _judge(check, CKM_DSA_SHA1, sign(hashlib.sha1(_DATA).digest()))  # noqa: S324
+    _judge(check, CKM_DSA_SHA1, sign(hashlib.sha1(_DATA, usedforsecurity=False).digest()))
     _judge(check, CKM_DSA, sign(_DATA))
     with pytest.raises(MalformedSignature):
         check(schemes.Scheme(int(CKM_DSA)), _DATA, bytes(2 * size - 1))
@@ -266,6 +266,6 @@ def test_dsa_agrees_with_the_published_signature() -> None:
     signature = bytes.fromhex(
         "2e1a0c2562b2912caaf89186fb0f42001585da5529efb6b0aff2d7a68eb70ca313022253b9a88df5"
     )
-    assert dsa_local(key, hashlib.sha1(b"sample").digest(), signature)  # noqa: S324
-    assert not dsa_local(key, hashlib.sha1(b"other").digest(), signature)  # noqa: S324
+    assert dsa_local(key, hashlib.sha1(b"sample", usedforsecurity=False).digest(), signature)
+    assert not dsa_local(key, hashlib.sha1(b"other", usedforsecurity=False).digest(), signature)
     assert not dsa_local(key, bytes(20), bytes(40))

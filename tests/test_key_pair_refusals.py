@@ -11,6 +11,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.recipes import OutputLengthOverrunError
 from pkcs11_check.testcases import _key_pair_refusals as refusals
 from pkcs11_check.testcases import test_mech_message, test_mech_negative, test_mech_sign_recover
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -227,6 +228,22 @@ def test_a_module_that_refuses_every_key_shows_nothing(
 ) -> None:
     with pytest.raises(pytest.xfail.Exception, match="with valid input was refused"):
         _run(judge, _Module("refuses all"), entry, function)
+
+
+def test_an_output_longer_than_the_buffer_is_told() -> None:
+    class Longer(_Module):
+        def C_Sign(self, *given: Any) -> int:  # noqa: N802
+            rv = self._make(*given)
+            given[-1]._obj.value = 1 << 20
+            return rv
+
+    with pytest.raises(OutputLengthOverrunError):
+        _run(
+            refusals.refuses_another_type,
+            Longer("never"),
+            _entry(ck.CKM_EDDSA, "EDDSA"),
+            "C_SignInit",
+        )
 
 
 @pytest.mark.parametrize("function", ["C_SignInit", "C_VerifyInit"])
