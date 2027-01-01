@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 
 from pkcs11_check.report.ci_compare import NO_NAME
 from pkcs11_check.report.ci_evidence import Seen
@@ -42,10 +42,7 @@ _NEXT = {
 
 def page_text(seen: Seen) -> str:
     """Everything, for somebody who works on the findings."""
-    lines = [*_heading(seen), *_reasons(seen), *_next_step(seen)]
-    for section in _sections(seen):
-        lines += section.text()
-    return _end(lines, seen)
+    return whole([*_heading(seen), *_reasons(seen), *_next_step(seen)], _sections(seen), _end(seen))
 
 
 def summary_text(seen: Seen, form: SummaryForm) -> str:
@@ -53,25 +50,36 @@ def summary_text(seen: Seen, form: SummaryForm) -> str:
     if form == "full" and len((page := page_text(seen)).encode()) < _FULL_LIMIT:
         return page
     lines = [*_heading(seen), *_reasons(seen), *_first(seen), *_next_step(seen)]
-    room = _FOLDED_LIMIT - _size(lines)
-    for section in _sections(seen, shown=_FIRST):
-        text = section.text(closed=True)
-        if _size(text) > room:
-            short = [section.lines[0], "", "The rest is in `page.md`."]
-            text = Section(section.title, short).text(closed=True)
-        if _size(text) <= room:
-            lines += text
-            room -= _size(text)
-    return _end(lines, seen)
+    return short(lines, _sections(seen, shown=_FIRST), _end(seen))
+
+
+def whole(lines: list[str], parts: Iterable[Section], end: list[str]) -> str:
+    return "\n".join([*lines, *(line for part in parts for line in part.text()), *end])
+
+
+def short(lines: list[str], parts: Iterable[Section], end: list[str]) -> str:
+    """With each part folded, as far as there is room. Of a long one only the first line stays."""
+    lines = list(lines)
+    for part in parts:
+        for text in (
+            part.text(closed=True),
+            Section(part.title, [part.lines[0], "", "The rest is in `page.md`."]).text(closed=True)
+            if part.lines
+            else [],
+        ):
+            if _size([*lines, *text]) <= _FOLDED_LIMIT:
+                lines += text
+                break
+    return "\n".join([*lines, *end])
 
 
 def _size(lines: Sequence[str]) -> int:
     return sum(len(line.encode()) + 1 for line in lines)
 
 
-def _end(lines: list[str], seen: Seen) -> str:
+def _end(seen: Seen) -> list[str]:
     version = seen.run.version if seen.run else seen.facts.get("checker")
-    return "\n".join([*lines, "", f"<sub>pkcs11-check {plain(version or '')}</sub>", ""])
+    return ["", f"<sub>pkcs11-check {plain(version or '')}</sub>", ""]
 
 
 def _time(seconds: float) -> str:

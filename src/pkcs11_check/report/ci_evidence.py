@@ -10,7 +10,7 @@ from typing import Any, get_args
 from pkcs11_check.core.compare_results import normalize_target
 from pkcs11_check.core.expected_failures import load_policy, review_report
 from pkcs11_check.core.run_metrics import child_subprocess_findings
-from pkcs11_check.report.ci_compare import Older, Report, compare, open_report
+from pkcs11_check.report.ci_compare import NO_NAME, Older, Report, compare, open_report
 from pkcs11_check.report.ci_files import saved_notes
 from pkcs11_check.report.ci_request import CiRequest, Phase, PhaseStatus
 from pkcs11_check.report.ci_verdict import Evidence, Side, Verdict, decide
@@ -49,7 +49,9 @@ def look(folder: Path, request: CiRequest) -> Seen:
     notes = report.notes if report else saved_notes(folder, {})
     phases = request.phases if request.phases is not None else tuple(_saved_phases(notes))
     given = {key: value for key, value in request.facts.items() if value is not None}
-    facts = {"variant_id": request.variant_id, **as_dict(notes.get("facts")), **given}
+    facts = {"variant_id": NO_NAME, **as_dict(notes.get("facts")), **given}
+    if request.variant_id != NO_NAME:
+        facts["variant_id"] = request.variant_id
     if report and not problem and not _has_result(report.run):
         problem = "no test was selected"
     try:

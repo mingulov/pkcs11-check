@@ -19,7 +19,7 @@ from pkcs11_check.report.page.facts import module_of
 from pkcs11_check.report.page.problems import Problem
 from pkcs11_check.report.page.text import without_folders
 
-_COUNTS = ("passed", "failed", "crashed", "timeout", "skipped", "xfailed", "error", "total")
+COUNTS = ("passed", "failed", "crashed", "timeout", "skipped", "xfailed", "error", "total")
 #: How many names of tests a list in ``ci.json`` has at most. ``report.jsonl`` has them all.
 _NAMES = 1000
 _EXAMPLES = 5
@@ -50,7 +50,7 @@ def publish(folder: Path, output: Path, request: CiRequest) -> Decision:
 
 def _write(output: Path, seen: Seen, request: CiRequest) -> Decision:
     verdict = seen.verdict
-    counts = {key: seen.run.number(key) for key in _COUNTS} if seen.run else {}
+    counts = {key: seen.run.number(key) for key in COUNTS} if seen.run else {}
     baseline, since = _older(seen.baseline), _older(seen.since)
     compared = seen.evidence.compared
     receipt = {
@@ -67,7 +67,7 @@ def _write(output: Path, seen: Seen, request: CiRequest) -> Decision:
         "facts": dict(seen.facts),
         "baseline": {**baseline, **_differences(seen)},
         "since": since,
-        "findings": [_finding(one) for one in seen.problems],
+        "findings": [finding_record(one) for one in seen.problems],
         "known_failures": [dict(one) for one in seen.known],
         "usable_as_baseline": seen.run is not None and not verdict.incomplete,
         "run_ids": known_run_ids(seen.run.results.get("run_ids")) if seen.run else [],
@@ -76,7 +76,7 @@ def _write(output: Path, seen: Seen, request: CiRequest) -> Decision:
         "result": verdict.result,
         "incomplete": verdict.incomplete,
         "regressions": receipt["regressions"],
-        **{key: counts.get(key) for key in _COUNTS},
+        **{key: counts.get(key) for key in COUNTS},
         "baseline-status": baseline["status"],
         "since-status": since["status"],
         "usable-as-baseline": receipt["usable_as_baseline"],
@@ -118,7 +118,7 @@ def _differences(seen: Seen) -> Mapping[str, Any]:
     }
 
 
-def _finding(one: Problem) -> dict[str, Any]:
+def finding_record(one: Problem) -> dict[str, Any]:
     cause = one.cause
     return {
         "outcome": cause.outcome,

@@ -278,7 +278,8 @@ def test_the_regression_comes_first_with_before_after_and_command(tmp_path: Path
     line = made.summary.partition("### Findings\n\n")[2].partition("\n")[0]
     assert line == (
         "- **high** · **new**, passed before, now failed · `C_Sign` answered `CKR_GENERAL_ERROR` "
-        "· 1 test · `ECDSA`<br>C\\_Sign: Unexpected CK\\_RV CKR\\_GENERAL\\_ERROR; expected one of: CKR\\_OK"
+        "· 1 test · `ECDSA`<br>C\\_Sign: Unexpected CK\\_RV CKR\\_GENERAL\\_ERROR; "
+        "expected one of: CKR\\_OK"
         "<br>`pkcs11-check test --module MODULE 'test_example.py::test_a'`"
     )
     assert made.ci["baseline"]["regressions"] == [
