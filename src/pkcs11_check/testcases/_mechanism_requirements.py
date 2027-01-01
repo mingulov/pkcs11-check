@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKF_WRAP,
 )
 from pkcs11_check.testcases._side_question import note_fault
+from pkcs11_check.testcases.mechanism_catalog import MechEntry
 
 #: The flag of C_GetMechanismInfo by which a token offers a mechanism for each function. The
 #: standard names none for C_DigestXofInit, so nothing is known about that one.
@@ -131,3 +132,10 @@ def skip_unless_mechanism_flag(
     if on_missing_flag is not None and isinstance(mechanism, int):
         on_missing_flag(name, int(mechanism), flag)
     pytest.skip(f"Mechanism {name} lacks required capability {mechanism_flag_name(flag)}")
+
+
+def skip_otp(entry: MechEntry) -> None:
+    """C_Sign gives a structure with the one-time password in it, and data is not signed."""
+    recipe = entry.config.param_recipe if entry.config is not None else None
+    if recipe is not None and recipe.style == "otp":
+        pytest.skip(f"{entry.mech_name}: one-time passwords have their own tests (test_otp.py)")
