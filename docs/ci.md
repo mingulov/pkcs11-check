@@ -48,6 +48,7 @@ has are shown all the same.
 | A new failure, or an old one | review | fail | shown |
 | A failure that the list of known failures does not have | fail | fail | shown |
 | A known failure is not as listed any more | fail | fail | shown |
+| The list cannot be applied, for example because the log is not whole | fail | fail | shown |
 | A crash, no answer in time, or an error around a test | fail | fail | fail |
 | The run is incomplete, or the profile that was asked for | fail | fail | fail |
 | Tests of the baseline are gone | review | review | shown |
