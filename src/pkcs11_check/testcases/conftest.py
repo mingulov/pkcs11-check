@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from pkcs11_check.testcases._key_pairs import KeyUse
 
 from pkcs11_check import classification as _classification
-from pkcs11_check._plugin_state import Running
+from pkcs11_check._running import Running
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
 
-from pkcs11_check._plugin_state import Running
+from pkcs11_check._running import Running
 from pkcs11_check.core import changed_pins, device_gone
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.checked_settings import load_settings

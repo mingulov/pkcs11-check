@@ -7,7 +7,7 @@ from typing import cast
 
 import pytest
 
-from pkcs11_check._plugin_state import Running
+from pkcs11_check._running import Running
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError, config_admission
 from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
