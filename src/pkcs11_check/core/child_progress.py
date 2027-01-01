@@ -41,17 +41,25 @@ class _Progress:
         self.path: Path | None = None
         self.fd: int | None = None
         self.state: dict[str, Any] = {}
+        #: Bytes in the file. It only grows: a shorter text is filled up with spaces, so one
+        #: write replaces all of it, and a reader never finds a part of the text before.
+        self.size = 0
 
     def save(self, **change: Any) -> None:
         if self.fd is None:
             return
         self.state.update(change)
-        line = (json.dumps(self.state) + "\n").encode()
+        text = json.dumps(self.state).encode()
+        if len(text) >= self.size:
+            self.size = len(text) + 64
+        line = text.ljust(self.size - 1) + b"\n"
         # No sync: the file has to survive the process, not the machine.
         with contextlib.suppress(OSError):
-            os.lseek(self.fd, 0, os.SEEK_SET)
-            os.write(self.fd, line)
-            os.ftruncate(self.fd, len(line))
+            if _WINDOWS:
+                os.lseek(self.fd, 0, os.SEEK_SET)
+                os.write(self.fd, line)
+            else:
+                os.pwrite(self.fd, line, 0)
 
 
 _progress = _Progress()
@@ -125,6 +133,7 @@ def begin() -> None:
         _progress.fd = os.open(raw, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         _progress.path = Path(raw)
         _progress.state = {"nodeid": None, "module_loaded": False, "exit_at": None}
+        _progress.size = 0
         _progress.save()  # the file has its space now, also if the disk gets full later
 
 

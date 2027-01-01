@@ -372,7 +372,7 @@ def test_a_test_with_its_own_limit_is_not_cut_off_when_it_runs_alone(
 
 def test_a_hang_still_ends_after_the_limit_of_the_test(tmp_path: Path, short_limits: None) -> None:
     """The process cannot end itself: its own timers are away."""
-    stops = "    __import__('threading').Timer.cancel(request.node._pkcs11_check_timeout_timer)\n"
+    stops = "    request.node._pkcs11_check_timeout_timer.cancel()\n"
     stops += "    __import__('faulthandler').cancel_dump_traceback_later(); time.sleep(100)\n"
     body = "import time\n@pytest.mark.timeout(14)\ndef test_hangs(request):\n" + stops
     start = time.monotonic()
