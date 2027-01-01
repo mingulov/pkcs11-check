@@ -29,6 +29,12 @@ def refused(function: str, answer: str, mechanism: str | None = None) -> dict[st
     return finding("fail", text, reason="unclassified", call=call)
 
 
+def helper_died(text: str, kind: str = "signal") -> tuple[str, dict[str, Any]]:
+    """A test that failed because a process that it had started crashed or did not answer."""
+    detail = {"termination": {"kind": kind}}
+    return "failed", finding("fail", text, reason="crash", detail=detail)
+
+
 def _record(name: str, outcome: str, given: Any) -> dict[str, Any]:
     record: dict[str, Any] = {
         "$report_type": "TestReport",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from pkcs11_check.report.page.causes import DEAD
 from pkcs11_check.report.page.compose import call_text
 from pkcs11_check.report.page.mechanisms import by_family
 from pkcs11_check.report.page.peers import Answer, Common, Comparison, Row
@@ -92,8 +93,9 @@ def _why(answer: Answer) -> str:
     if cause is None:
         return names(answer.codes)
     refused = cause.function and cause.answer not in (None, "CKR_OK")
-    dead = cause.outcome in ("crashed", "timeout")
-    return call_text(cause) if refused or dead else said(cause.text)
+    if cause.ending and cause.outcome not in DEAD:
+        return f"{call_text(cause)}: {said(cause.text)}"
+    return call_text(cause) if refused or cause.ending else said(cause.text)
 
 
 def _answer(answer: Answer) -> str:

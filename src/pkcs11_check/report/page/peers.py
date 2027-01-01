@@ -11,7 +11,7 @@ from typing import Literal
 from pkcs11_check.core.characterization.mechanisms import mechanism_id, standard_names
 from pkcs11_check.core.quality_audit import classify_skip_reason
 from pkcs11_check.raw import types_std
-from pkcs11_check.report.page.causes import Cause, causes, without_names
+from pkcs11_check.report.page.causes import Cause, causes, ending_of, without_names
 from pkcs11_check.report.page.facts import Mechanism, module_of, rows
 from pkcs11_check.report.page.measured import OPERATIONS
 from pkcs11_check.report.page.mechanisms import by_family, family_of, state_of
@@ -215,7 +215,8 @@ def _cause(case: Case) -> Cause:
 def _answer(case: Case) -> Answer:
     if case.outcome == "passed":
         return Answer("passed")
-    word = _WORDS.get(case.outcome, case.outcome)
+    ending = ending_of(case) or case.outcome
+    word = _WORDS.get(ending, ending)
     if word == "skipped" and classify_skip_reason(case.text) == "missing_capability":
         word = NOT_OFFERED
     return Answer(word, _cause(case))
@@ -230,10 +231,8 @@ def _test_rows(
         cases = [one[name] for one in runs.values()]
         known = dict(zip(runs, map(_answer, cases), strict=True))
         answers = {build: known.get(build, Answer(NOT_KNOWN)) for build in builds}
-        told = sorted(
-            (one.cause for one in answers.values() if one.cause),
-            key=lambda cause: _place(_WORDS.get(cause.outcome, cause.outcome)),
-        )
+        worst_first = sorted(answers.values(), key=lambda one: _place(one.word))
+        told = [one.cause for one in worst_first if one.cause]
         mechanism = _mechanism(name, told, cases)
         family = family_of(mechanism) if mechanism else _NO_FAMILY
         function = next((cause.function for cause in told if cause.function), None)

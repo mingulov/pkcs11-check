@@ -238,7 +238,7 @@ def _write(
     form: SummaryForm,
 ) -> Decision:
     absent = sorted({*expected} - {one.id for one in builds})
-    problems = list(_problems(builds))
+    problems = _problems(builds)
     number = len(builds) + len(absent)
     lines = [*_lead(compared, verdict, number), *_first(problems, compared, number)]
     step = next((_NEXT[one.kind] for one in verdict.points if one.kind in _NEXT), "")
@@ -300,8 +300,22 @@ def _lead(compared: Comparison, verdict: Verdict, number: int) -> list[str]:
     return [*lines, "", "<br>\n".join(facts)] if facts else lines
 
 
-def _problems(builds: Sequence[Build]) -> Iterator[tuple[Cause, list[str]]]:
-    """The problems of all builds by their cause, each with the builds that have it."""
+@dataclass(frozen=True)
+class Shared:
+    """One problem, with the builds that have it and those in which it is a regression."""
+
+    cause: Cause
+    builds: list[str]
+    got_worse: list[str]
+
+    @property
+    def place(self) -> tuple[bool, bool, tuple[int, int, int]]:
+        """What made a build red comes first: a crash, and then a regression."""
+        return not self.cause.ending, not self.got_worse, self.cause.rank
+
+
+def _problems(builds: Sequence[Build]) -> list[Shared]:
+    """The problems of all builds by their cause, in the order in which to look at them."""
     cases = [
         (one.name, case)
         for one in builds
@@ -309,22 +323,28 @@ def _problems(builds: Sequence[Build]) -> Iterator[tuple[Cause, list[str]]]:
         for case in problem.cause.tests
     ]
     where = {id(case): name for name, case in cases}
+    worse = {one.name: one.seen.got_worse for one in builds if one.seen.evidence.own}
+    found = []
     for cause in causes((case for _, case in cases), {case.outcome for _, case in cases}):
-        names = list(dict.fromkeys(where[id(case)] for case in cause.tests))
+        having = [(where[id(case)], case.name) for case in cause.tests]
         cause.tests = list({case.name: case for case in cause.tests}.values())
-        yield cause, names
+        names = list(dict.fromkeys(name for name, _ in having))
+        bad = dict.fromkeys(name for name, test in having if test in worse.get(name, ()))
+        found.append(Shared(cause, names, [*bad]))
+    return sorted(found, key=lambda one: one.place)
 
 
-def _problem_lines(problems: Sequence[tuple[Cause, list[str]]], number: int) -> list[str]:
-    def where(names: list[str]) -> str:
-        return "in each build" if len(names) == number > 2 else f"in {builds_text(names)}"
+def _problem_lines(problems: Sequence[Shared], number: int) -> list[str]:
+    def mark(one: Shared) -> str:
+        names, worse = one.builds, one.got_worse
+        where = "in each build" if len(names) == number > 2 else f"in {builds_text(names)}"
+        which = f" in {builds_text(worse)}" if len(worse) < len(names) else ""
+        return joined(where, f"a regression{which}" if worse else "")
 
-    return [cause_line(cause, mark=where(names), repeat=True) for cause, names in problems]
+    return [cause_line(one.cause, mark=mark(one), repeat=True) for one in problems]
 
 
-def _first(
-    problems: Sequence[tuple[Cause, list[str]]], compared: Comparison, number: int
-) -> list[str]:
+def _first(problems: Sequence[Shared], compared: Comparison, number: int) -> list[str]:
     """What somebody has to see without a click."""
     total, what = len(problems), "problems"
     lines = _problem_lines(problems[:_FIRST], number)
@@ -358,9 +378,7 @@ def _list_of(builds: Sequence[Build], absent: Sequence[str]) -> Section:
     return Section(f"Builds ({len(lines)})", table)
 
 
-def _sections(
-    compared: Comparison, problems: Sequence[tuple[Cause, list[str]]], number: int
-) -> Iterator[Section]:
+def _sections(compared: Comparison, problems: Sequence[Shared], number: int) -> Iterator[Section]:
     yield from difference_sections(compared)
     yield common_section(compared)
     yield offers_section(compared)

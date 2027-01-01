@@ -31,6 +31,7 @@ from pkcs11_check.report.page.run import (
     NO_LOG,
     Run,
     as_dict,
+    as_list,
     read_numbers,
     with_skipped_files,
 )
@@ -52,6 +53,8 @@ class Seen:
     problems: Sequence[Problem] = ()
     #: Each test that got worse -> what it was before.
     regressions: Mapping[str, str] | None = None
+    #: The tests that were regressions when a saved report was made.
+    got_worse: frozenset[str] = frozenset()
     known: Sequence[Mapping[str, Any]] = ()
     baseline: Older | None = None
     since: Older | None = None
@@ -170,6 +173,11 @@ def _own_result(notes: Mapping[str, Any]) -> str:
     return one_line(notes.get("headline") or result)
 
 
+def _got_worse(notes: Mapping[str, Any]) -> frozenset[str]:
+    rows = as_list(as_dict(notes.get("baseline")).get("regressions"))
+    return frozenset(str(as_dict(one).get("test")) for one in rows)
+
+
 def _judge(
     report: Report,
     phases: tuple[Phase, ...],
@@ -248,6 +256,7 @@ def _judge(
         evidence,
         problems_of(run, worse.earlier if worse else None, lost=lost, known=accepted),
         regressions if worse else None,
+        _got_worse(report.notes) if saved else frozenset(),
         known,
         baseline,
         since,

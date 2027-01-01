@@ -17,7 +17,7 @@ from pkcs11_check.report.ci_peers import compare_builds
 from pkcs11_check.report.ci_request import CiRequest
 from pkcs11_check.report.page.peers import compare_runs
 from pkcs11_check.report.page.run import read_run
-from tests._run_folders import refused, run_folder, with_sessions
+from tests._run_folders import finding, helper_died, refused, run_folder, with_sessions
 from tests._saved_runs import saved_run
 
 OK = ("passed", None)
@@ -364,6 +364,24 @@ def test_a_build_that_had_failed_fails_the_comparison(tmp_path: Path, policy: An
     assert found["result"] == "fail" and found["incomplete"] is False
     assert "2 of 2 builds complete · 1 build failed: b" in found["headline"]
     assert "b: when its report was made, the result was: CI FAIL · 4 regressions" in page
+
+
+def test_what_blocks_comes_first(tmp_path: Path) -> None:
+    """A crash, also one in a helper process, and then what got worse in a build that is red."""
+    bad = ("failed", finding("fail", "a wrong key was accepted", severity="CRITICAL"))
+    dead = helper_died("unload: module crashed with signal 11")
+    a = _build(tmp_path / "a", "a", dead=OK, bad=bad, worse=OK)
+    b = _build(tmp_path / "b", "b", dead=dead, bad=bad, worse=WRONG)
+    notes = json.loads((b / "ci.json").read_text(encoding="utf-8"))
+    worse = {"test": "test_example.py::test_worse", "before": "passed", "after": "failed"}
+    notes |= {"result": "fail", "headline": "CI FAIL", "baseline": {"regressions": [worse, 7]}}
+    (b / "ci.json").write_text(json.dumps(notes), encoding="utf-8")
+    found, page = _compared(tmp_path, [a, b])
+    lines = [line for line in page.split("\n") if line.startswith(("- **high", "- **critical"))]
+    first, second, third = lines
+    assert "in b · a helper process crashed · 1 test" in first and "test_dead" in first
+    assert "in b · a regression · `C_Sign`" in second and "a wrong key was accepted" in third
+    assert _answers(_row(found, "test_dead")) == {"a": "passed", "b": "crashed"}
 
 
 @pytest.mark.parametrize(

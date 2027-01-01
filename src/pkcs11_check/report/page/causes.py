@@ -43,6 +43,10 @@ class Facts:
 Key = tuple[str, ...]
 
 
+#: A process that died or gave no answer.
+DEAD = ("crashed", "timeout")
+
+
 @dataclass
 class Cause:
     """Tests that did not pass for the same reason."""
@@ -57,12 +61,13 @@ class Cause:
     tests: list[Case] = field(default_factory=list)
     mechanisms: dict[str, None] = field(default_factory=dict)
     death: Death | None = None
+    #: How the process ended, of the test or a helper that it watched. See :func:`ending_of`.
+    ending: str = ""
 
     @property
     def rank(self) -> tuple[int, int, int]:
         """The place in the list: a crash first, then the severity, then the most tests."""
-        dead = self.outcome not in ("crashed", "timeout")
-        return (dead, _RANKS.get(self.severity, len(_RANKS)), -len(self.tests))
+        return (not self.ending, _RANKS.get(self.severity, len(_RANKS)), -len(self.tests))
 
 
 #: A return code by its name, or by its number if it has none.
@@ -73,6 +78,17 @@ def finding_of(case: Case) -> dict[str, Any]:
     """The record that decided the outcome of a test, or an empty one."""
     wanted = "xfail" if case.outcome == "xfailed" else "fail"
     return next((one for one in case.findings if one.get("outcome") == wanted), {})
+
+
+def ending_of(case: Case) -> str:
+    """``crashed`` or ``timeout`` if a process died, also if it was only a helper of the test."""
+    if case.outcome in DEAD:
+        return case.outcome
+    finding = finding_of(case)
+    if finding.get("reason") != "crash":
+        return ""
+    termination = as_dict(as_dict(finding.get("detail")).get("termination"))
+    return "timeout" if termination.get("kind") == "timeout" else "crashed"
 
 
 def _name(*given: object) -> str | None:
@@ -88,12 +104,14 @@ def facts_of(case: Case) -> Facts:
     """
     finding = finding_of(case)
     text = _ERROR_CLASS.sub("", text_of(case))
-    if case.outcome in ("crashed", "timeout"):
-        death = death_of(case.text)
+    if ending_of(case):
+        death = death_of(str(finding.get("summary") or "") or case.text)
         # Reports of older versions do not have the call, but the stack can show it.
         names = _FUNCTION.search(death.call or " ".join(name for _, name in death.places))
         kinds = _MECHANISM.search(death.call)
         words = " · ".join([death.reason, *death.words] if death.reason else death.words)
+        if case.outcome not in DEAD:  # The test that watched it says it in its own words.
+            words = text
         return Facts(
             names[0] if names else None, None, kinds[0] if kinds else None, words or text, death
         )
@@ -147,7 +165,7 @@ def causes(cases: Iterable[Case], outcomes: Iterable[str] = BAD) -> list[Cause]:
         finding, facts = finding_of(case), facts_of(case)
         reason = str(finding.get("reason") or case.outcome)
         refused = facts.answer not in (None, "CKR_OK") and facts.function is not None
-        if case.outcome in ("crashed", "timeout"):
+        if case.outcome in DEAD:
             place = symbol_of(facts.death.places) if facts.death else ""
             key: Key = (case.outcome, facts.function or _pattern(facts), place)
         elif refused:
@@ -166,6 +184,7 @@ def causes(cases: Iterable[Case], outcomes: Iterable[str] = BAD) -> list[Cause]:
                 facts.text,
                 case.outcome,
                 death=facts.death,
+                ending=ending_of(case),
             )
         elif _RANKS.get(str(finding.get("severity")), 9) < _RANKS.get(cause.severity, 9):
             cause.severity = str(finding["severity"])

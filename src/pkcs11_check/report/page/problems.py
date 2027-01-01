@@ -38,8 +38,7 @@ class Problem:
     def place(self) -> tuple[bool, int, bool, tuple[int, int, int]]:
         """A crash first, then what got worse, then what is new, then the old ones."""
         order, outcome = ("regression", "new", "old", ""), self.cause.outcome
-        alive = outcome not in ("crashed", "timeout")
-        return alive, order.index(self.state), outcome not in BAD, self.cause.rank
+        return not self.cause.ending, order.index(self.state), outcome not in BAD, self.cause.rank
 
 
 def problems_of(

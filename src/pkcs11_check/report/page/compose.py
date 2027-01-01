@@ -10,7 +10,7 @@ from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.quality_audit import classify_skip_reason
 from pkcs11_check.core.replaced_libraries import words
 from pkcs11_check.core.run_metrics import only_a_time_limit_is_open, run_is_incomplete
-from pkcs11_check.report.page.causes import Cause, causes, without_names
+from pkcs11_check.report.page.causes import DEAD, Cause, causes, without_names
 from pkcs11_check.report.page.changes import Change, Changes, change_text, changes_of
 from pkcs11_check.report.page.crash import places_text
 from pkcs11_check.report.page.facts import Module, module_of, origin, rows
@@ -111,8 +111,11 @@ def not_complete(run: Run) -> list[str]:
 
 def call_text(cause: Cause) -> str:
     """The function and its answer, which is what a developer looks for."""
-    if cause.outcome in ("crashed", "timeout"):
-        what = "the process died" if cause.outcome == "crashed" else "no answer in time"
+    if cause.ending:
+        what = "the process died" if cause.ending == "crashed" else "no answer in time"
+        if cause.outcome not in DEAD:
+            how = "crashed" if cause.ending == "crashed" else "gave no answer"
+            what = f"a helper process {how}"
         if cause.death and cause.death.killed:
             what = "the process was killed from outside"
         return f"{what} in {code(cause.function)}" if cause.function else what
