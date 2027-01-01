@@ -204,7 +204,7 @@ def _mechanism(entry: MechEntry) -> PackedMechanism:
     return mech_simple(mechanism) if packed is None else packed
 
 
-class _Case:
+class Case:
     """One function with one mechanism, and the keys of the test."""
 
     def __init__(self, rs: Any, entry: MechEntry, function: str) -> None:
@@ -213,7 +213,7 @@ class _Case:
         self.handles: list[int] = []
         self.wrapped = b""
 
-    def __enter__(self) -> _Case:
+    def __enter__(self) -> Case:
         for name in (self.function, self.use.then, self.use.final):
             if name and not has_function(self.rs, name):
                 flag = FLAG_OF_FUNCTION[self.function]
@@ -374,7 +374,7 @@ class _Case:
 
     def made_by(self, partner: int) -> bytes:
         """A genuine input for ``work``, made with the other half of the pair."""
-        other = _Case(self.rs, self.entry, _MADE_BY[self.function])
+        other = Case(self.rs, self.entry, _MADE_BY[self.function])
         other.mechanism = self.mechanism
         if other.start(partner) != CKR_OK or other.work(b"") != CKR_OK:
             return b""
@@ -420,7 +420,7 @@ def refuses_another_type(rs: Any, entry: MechEntry, function: str) -> None:
     PKCS#11 v3.2, 5.1.6: CKR_KEY_TYPE_INCONSISTENT goes before CKR_KEY_FUNCTION_NOT_PERMITTED. The
     second one is right too for a key that did not get the permission.
     """
-    with _Case(rs, entry, function) as case:
+    with Case(rs, entry, function) as case:
         if function == "C_UnwrapKey":
             case.wrap_with(case.pair()[0])
         key = case.key_of_another_type()
@@ -442,7 +442,7 @@ def refuses_without_permission(rs: Any, entry: MechEntry, function: str) -> None
         # CKA_DERIVE false says that no key can be derived, section 4.8. But the new public key
         # gets CKA_DERIVE "of the private key" as its default, section 6.43.8, so it may be false.
         pytest.skip(f"{entry.mech_name}: the standard does not say that it needs CKA_DERIVE")
-    with _Case(rs, entry, function) as case:
+    with Case(rs, entry, function) as case:
         pair = case.pair(permitted=False)
         key, partner = pair[case.use.half], pair[1 - case.use.half]
         label = f"{entry.mech_name} {function} with {ATTR_NAMES[case.use.permission]}=False"
