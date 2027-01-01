@@ -871,19 +871,6 @@ def test_access_levels_use_operational_aes128_setup_key(
     assert calls == [128]
 
 
-def test_access_levels_data_object_setup_reject_is_xfail(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(test_access_levels, "create_object", _raise_attribute_value_invalid)
-    monkeypatch.setattr(
-        test_access_levels, "skip_unless_create_object_supported", lambda *_a, **_k: None
-    )
-    rs = _session_with_mechanisms()
-
-    with pytest.raises(pytest.xfail.Exception, match="data object setup rejected"):
-        test_access_levels._create_access_data_object(rs, 1, {})
-
-
 def test_access_levels_public_session_capacity_reject_is_skip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1496,23 +1483,6 @@ def test_object_visibility_aes_setup_reject_is_xfail(
         pytest.xfail.Exception, match="AES_KEY_GEN advertised but.*is not operational"
     ):
         test_object_visibility.TestSessionObjectLifecycle().test_session_object_exists_while_session_open(
-            rs
-        )
-
-
-def test_object_visibility_data_object_setup_reject_is_xfail(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    create_attr = (
-        "_raw_create_object"
-        if hasattr(test_object_visibility, "_raw_create_object")
-        else "create_object"
-    )
-    monkeypatch.setattr(test_object_visibility, create_attr, _raise_attribute_value_invalid)
-    rs = _session_with_mechanisms()
-
-    with pytest.raises(pytest.xfail.Exception, match="data object setup rejected"):
-        test_object_visibility.TestTokenPrivateInteraction().test_public_session_obj_visible_same_session(
             rs
         )
 

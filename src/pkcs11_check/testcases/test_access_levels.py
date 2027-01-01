@@ -159,7 +159,7 @@ from pkcs11_check.testcases._login_state import (
     xfail_hidden_session_object,
 )
 from pkcs11_check.testcases._object_labels import new_object_label
-from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._own_objects import data_object_needed, new_label
 from pkcs11_check.testcases._search_match import judge_public_object_without_login
 from pkcs11_check.testcases._so_login import (
     NO_SO_PIN,
@@ -582,13 +582,11 @@ def _gen_access_aes_key(rs: Any, sh: int, *, attrs: dict[Any, Any] | None = None
 def _create_access_data_object(rs: Any, sh: int, attrs: dict[Any, Any]) -> int:
     """Create a setup data object for access-level visibility tests."""
     try:
-        return create_object(rs.raw, sh, attrs)
+        with data_object_needed():
+            return create_object(rs.raw, sh, attrs)
     except CkrAssertionError as exc:
-        xfail_if_known_ckr(
-            exc,
-            _TEMPLATE_ERROR_RVS,
-            "access-level data object setup rejected by the provider",
-        )
+        refused = "access-level data object setup rejected by the provider"
+        xfail_if_known_ckr(exc, _TEMPLATE_ERROR_RVS, refused)
     raise
 
 
@@ -2725,18 +2723,12 @@ class TestPublicSessionRestrictions:
 
         s1 = open_in_place(rs, flags_rw, opener=raw_open_session)
         try:
+            attrs = {CKA_CLASS: CKO_DATA, CKA_VALUE: b"pub-created", CKA_LABEL: label}
             try:
-                created = create_object(
-                    rs.raw,
-                    s1,
-                    {
-                        CKA_CLASS: CKO_DATA,
-                        CKA_LABEL: label,
-                        CKA_VALUE: b"pub-created",
-                        CKA_TOKEN: True,
-                        CKA_PRIVATE: False,
-                    },
-                )
+                with data_object_needed():
+                    created = create_object(
+                        rs.raw, s1, {**attrs, CKA_TOKEN: True, CKA_PRIVATE: False}
+                    )
             except CkrAssertionError as exc:
                 xfail_if_known_ckr(
                     exc,

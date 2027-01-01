@@ -106,7 +106,7 @@ from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_nist_keypair
 from pkcs11_check.testcases._login_state import log_out, login_required, skip_if_open_to_all
 from pkcs11_check.testcases._object_labels import new_object_label
-from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._own_objects import data_object_needed, new_label
 from pkcs11_check.testcases._so_login import (
     NO_SO_PIN,
     guard_so_lockout,
@@ -718,17 +718,11 @@ class TestPublicSessionPrivateCreation:
 
         try:
             # Setup on the logged-in fixture session: public data object.
-            source = create_object(
-                rs.raw,
-                rs.sh,
-                {
-                    CKA_CLASS: CKO_DATA,
-                    CKA_LABEL: label,
-                    CKA_VALUE: b"public-copy-source",
-                    CKA_TOKEN: True,
-                    CKA_PRIVATE: False,
-                },
-            )
+            attrs = {CKA_CLASS: CKO_DATA, CKA_LABEL: label, CKA_VALUE: b"public-copy-source"}
+            with data_object_needed():
+                source = create_object(
+                    rs.raw, rs.sh, {**attrs, CKA_TOKEN: True, CKA_PRIVATE: False}
+                )
             with _search_judged(rs, source, {CKA_LABEL: label, CKA_CLASS: CKO_DATA}):
                 # Establish a genuinely public session.
                 public_sh, pin_bytes = _establish_public_session(rs, p11_config)
