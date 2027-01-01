@@ -68,7 +68,8 @@ _ABOUT_A_KEY = frozenset(
     {CKR_KEY_SIZE_RANGE, CKR_WRAPPING_KEY_SIZE_RANGE, CKR_UNWRAPPING_KEY_SIZE_RANGE}
 )
 #: The standard counts these keys in bits. For the others it says bytes, but some modules give
-#: bits, so a size is only outside if it is so in both.
+#: bits, so a size is only outside if it is so in both. A key of an HMAC has any size, so there
+#: both units could fit: "the supported range of CKM_SHA256_HMAC key sizes, in bytes" (6.22.6).
 _IN_BITS = frozenset(int(each) for each in (CKK_RSA, CKK_EC, CKK_DSA, CKK_DH, CKK_X9_42_DH))
 #: The sizes are 255 and 448 bits. Some modules count the bytes of the encoded point instead.
 _IN_BITS_OF_A_POINT = frozenset({int(CKK_EC_EDWARDS), int(CKK_EC_MONTGOMERY)})
@@ -112,9 +113,9 @@ def never_offered(rs: Any, asked: SizeAsked, named: str | None = None) -> str | 
                 continue
             if low == high == 0 or not uses_key_sizes(mechanism, high):
                 continue  # it says nothing
-            if not 0 < high >= low or _has(low, high, asked.bits, _type_of(mechanism)):
+            if not 0 < high >= low or _has(low, high, asked.bits, mechanism):
                 return None
-            ranges.append(f"{ckm_name(mechanism)}: {low} to {high}")
+            ranges.append(f"{ckm_name(mechanism)}: {low} to {high}{_unit(mechanism)}")
     except (AttributeError, CkrAssertionError, NotImplementedError) as exc:
         note_fault(getattr(exc, "rv", None), "C_GetMechanismInfo", "which key sizes it offers")
         return None  # the token does not tell its sizes
@@ -256,8 +257,13 @@ def ckm_name_of(name: str) -> str:
     return name if name.startswith("CKM_") else f"CKM_{name}"
 
 
-def _has(low: int, high: int, bits: int, key_type: int | None) -> bool:
+def _unit(mechanism: int) -> str:
+    return " bytes" if "_HMAC" in ckm_name(mechanism) else ""
+
+
+def _has(low: int, high: int, bits: int, mechanism: int) -> bool:
+    key_type = _type_of(mechanism)
     if key_type in _IN_BITS_OF_A_POINT:
         return any(low <= size <= high for size in (bits, bits // 8 * 8 + 8))
-    units = (1,) if key_type in _IN_BITS else (1, 8)
+    units = (8,) if _unit(mechanism) else (1,) if key_type in _IN_BITS else (1, 8)
     return any(low * unit <= bits <= high * unit for unit in units)

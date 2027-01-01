@@ -773,3 +773,35 @@ def test_a_type_of_key_for_mechanisms_of_other_types_excuses_nothing(key_type: A
 
     module = _module("refuses_objects", {SHA256: _WIDE}, int(ck.CKR_TEMPLATE_INCONSISTENT))
     assert _run(request, _Session(module))[0] == "xfail"
+
+
+def _use_hmac(size: int) -> Callable[[Any], None]:
+    def use(rs: Any) -> None:
+        key = recipes.import_secret_key(
+            rs.raw,
+            rs.sh,
+            ck.CKK_GENERIC_SECRET,
+            bytes(size),
+            attrs={ck.CKA_SIGN: True},
+        )
+        recipes.sign_single(rs.raw, rs.sh, key, ck.CKM_SHA256_HMAC, b"data")
+
+    return use
+
+
+@pytest.mark.parametrize(
+    ("size", "code", "expected"),
+    [
+        (16, RANGE, "skipped"),
+        (32, RANGE, "xfail"),
+        (513, RANGE, "skipped"),
+        (16, int(ck.CKR_GENERAL_ERROR), "failed"),
+    ],
+)
+def test_the_range_of_an_hmac_counts_bytes(size: int, code: int, expected: str) -> None:
+    """16 bytes are 128 bits. That is between 20 and 512 only if an HMAC counts bits."""
+    module = _module("refuses_start", {int(ck.CKM_SHA256_HMAC): (20, 512)}, code)
+    outcome, text = _run(_use_hmac(size), _Session(module))
+    assert outcome == expected, text
+    if expected == "skipped":
+        assert "CKM_SHA256_HMAC: 20 to 512 bytes" in text
