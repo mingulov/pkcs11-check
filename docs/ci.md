@@ -22,7 +22,7 @@ phases. It runs in the folder where it is called, and `pkcs11_check.toml` counts
 - `--fetch-data "wycheproof cctv"` takes several names, or `all`. The download gets no PIN.
 - `--profile full` needs complete tests, and the same token as the tests.
 - `--known-failures-starter` writes the failed tests into `known-failures.toml`, as a first list
-  for `--known-failures`.
+  for `--known-failures`. Deviations are not in it, see [below](#failures-and-deviations).
 - Each process confirms the token before it logs in. A token whose label and serial number are no
   valid text is refused; `test` takes it.
 - After Ctrl-C or SIGTERM the results so far are written, and the run is incomplete. A second
@@ -48,8 +48,37 @@ result, the profile is of another module or another version of it than the tests
 did not get its own library (see below). It never passes, and it should not be the baseline of a
 later run. The results that it has are shown all the same.
 
-The heading of a run with nothing to look at has the tests that were chosen, and their numbers. The
+The heading has the number of failures and deviations, and of their causes: many tests can show one
+fault. The heading of a run with nothing to look at has the tests that were chosen, and their numbers. The
 page says which `--fail-on-findings` was used, and when there was no baseline.
+
+## Failures and deviations
+
+| Result of a test | Meaning | What to do |
+|---|---|---|
+| passed | The module did what the standard says | |
+| failed | The module did something wrong, or contradicts itself | Repair it |
+| deviation | The module differs from the standard in a milder way | Look at it: nobody expects it |
+| skipped | Not tested: the module does not offer it, or the test had no data | See the reason |
+
+The files for programs call a deviation `xfailed`. The page has four kinds of it:
+
+- **offered, but does not work**: the module has the mechanism in its list, and then refuses a valid
+  request with a clean error, for example because it does not know the curve;
+- **wrong error code**: a bad request is refused, but not with the code that the standard gives;
+- **differs from the standard**: another difference, for example a missing attribute;
+- **works, but is not announced**: the module does more than it says.
+
+Tests with one cause are one line: the same function with the same code or, for a mechanism that
+does not work, also the same family of mechanisms; otherwise the same text without its numbers. The
+curves and key sizes are beside it, and "other texts" says that more than one request got the code.
+
+A deviation that somebody has looked at and accepts can be in the list of `--known-failures`, with
+the same fields as a failed test: then it is no news. The first list does not have the deviations,
+because it is for what blocks, and a module can have more of them than such a list can hold (1 MiB).
+To add one, take `reason`, `kind`, `operation`, `mechanism`, `actual_ckr` and the other fields from
+its record in `report.jsonl`, see
+[the format](commands.md#review-known-findings-without-deselecting-tests).
 
 ## A module with its own OpenSSL
 
@@ -73,9 +102,10 @@ libraries that the system loads together with the module.
 
 | Situation | `auto` | `true` | `false` |
 |---|---|---|---|
-| A test passed before, and fails, is skipped or is xfailed now | fail | fail | shown |
+| A test passed before, and fails, is skipped or is a deviation now | fail | fail | shown |
 | A mechanism is gone | fail | fail | shown |
 | A new failure, or an old one | review | fail | shown |
+| A new deviation, or an old one | review | review | shown |
 | A failure that the list of known failures does not have | fail | fail | shown |
 | A known failure is not as listed any more | fail | fail | shown |
 | The list cannot be applied, for example because the log is not whole | fail | fail | shown |
@@ -88,6 +118,12 @@ libraries that the system loads together with the module.
 | A measurement of the profile got an unexpected answer | shown | shown | shown |
 | The report of `--since` cannot be compared | shown | shown | shown |
 | One of several builds had failed when its report was made | fail | fail | fail |
+
+`review` and `shown` do not block. In both cases the heading says `REVIEW`, and `outputs.txt` has
+`review=true`.
+
+A test that was skipped, was not there or failed before, and is a deviation now, is a new deviation.
+The page names it as such. It is not called repaired if it failed before.
 
 A crash blocks also if the baseline has it too. With `--known-failures` a failure of the baseline
 that is not in the list is for review, and a new one blocks. A test that saw a crash in a helper
@@ -130,10 +166,11 @@ all, and a whole comparison.
 | `profile/` | The measurements of `--profile full` |
 | `log.txt` | The output of each phase |
 
-`outputs.txt` has `result`, `incomplete`, `finished`, `regressions`, `passed`, `failed`, `crashed`,
-`timeout`, `skipped`, `xfailed`, `error`, `total`, `baseline-status`, `since-status`,
-`usable-as-baseline` and `headline`. A number that nobody knows is empty. The two statuses are
-`none`, `compared` or `not-compared`.
+`outputs.txt` has `result`, `incomplete`, `finished`, `review`, `regressions`, `passed`, `failed`,
+`crashed`, `timeout`, `skipped`, `xfailed`, `error`, `total`, `baseline-status`, `since-status`,
+`usable-as-baseline` and `headline`. `xfailed` is the number of deviations. `review` is `true` if
+the result is `pass` and there is something to look at. A number that nobody knows is empty. The two
+statuses are `none`, `compared` or `not-compared`.
 
 ## Saved reports
 
@@ -171,6 +208,8 @@ regression that made a build red. It has for these builds:
   five builds are columns; with more builds, or with long names, each answer names its builds;
 - mechanisms, key sizes, flags and limits that are not the same;
 - how many tests only some builds have. Their names are in `ci.json`.
+
+The list of builds has the failures and the deviations of each build as numbers.
 
 What `--build`, `--crypto-backend` and `--backend-family` say of a build is in the list of builds.
 
