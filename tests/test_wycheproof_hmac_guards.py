@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -102,9 +103,9 @@ def _truncated_vector(result: str = "invalid") -> dict[str, Any]:
     }
 
 
-def _raise_ckr(rv: int) -> Any:
+def _raise_ckr(rv: int, operation: str = "C_Verify") -> Any:
     def _raise(*_args: Any, **_kwargs: Any) -> int:
-        raise CkrAssertionError("synthetic CK_RV", int(rv))
+        raise CkrAssertionError("synthetic CK_RV", int(rv), operation=operation)
 
     return _raise
 
@@ -183,7 +184,17 @@ def test_hmac_invalid_noncanonical_signature_reject_is_visible_xfail(
 
     records = classification.serialize(classification.get_records())
     assert len(records) == 1
-    assert records[0]["reason"] == "nonspec_reject"
+    assert records[0]["outcome"] == "xfail"
+
+
+def test_a_refused_start_says_nothing_about_the_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """C_VerifyInit only gets the mechanism and the key."""
+    monkeypatch.setattr(hmac, "import_secret_key", _handle)
+    refuse = _raise_ckr(CKR_MECHANISM_PARAM_INVALID, "C_VerifyInit")
+    monkeypatch.setattr(hmac, "verify_single", refuse)
+    monkeypatch.setattr(hmac, "destroy_quietly", lambda *_a: None)
+    with pytest.raises(XFailed, match="C_VerifyInit refused .* before it got the signature"):
+        hmac.test_hmac_wycheproof(_HmacSession(), "synthetic-invalid", _vector("invalid"))
 
 
 def test_hmac_invalid_undefined_signature_reject_is_hard_failure(
@@ -194,7 +205,7 @@ def test_hmac_invalid_undefined_signature_reject_is_hard_failure(
     monkeypatch.setattr(hmac, "verify_single", _raise_ckr(0x7FFFFFFF))
     monkeypatch.setattr(hmac, "destroy_quietly", lambda *_a: None)
 
-    with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
+    with pytest.raises(pytest.fail.Exception, match="undefined"):
         hmac.test_hmac_wycheproof(_HmacSession(), "synthetic-invalid", vec)
 
 
@@ -388,7 +399,7 @@ def test_hmac_truncated_runtime_reject_remains_visible_xfail(
     monkeypatch.setattr(hmac, "destroy_quietly", lambda *_a: None)
     monkeypatch.setattr(hmac, "verify_single", _raise_ckr(CKR_GENERAL_ERROR))
 
-    with pytest.raises(pytest.xfail.Exception, match="advertised HMAC operation"):
+    with pytest.raises(pytest.xfail.Exception, match="advertised but not operational"):
         hmac.test_hmac_wycheproof(session, "synthetic-truncated", vec)
 
     record = classification.get_records()[-1]

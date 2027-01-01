@@ -65,7 +65,6 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
-    CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
@@ -83,6 +82,10 @@ from pkcs11_check.testcases._operability import (
     classify_kat_clean_error,
     not_operational_reason,
     xfail_vacuous_reject,
+)
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
 )
 from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases.acvp.aes.base_runner_aead import _aead_operability as _ccm_operability
@@ -118,13 +121,11 @@ _AES_RUNTIME_REJECT_CKRS = (
 # Negative-vector integrity failures use only the operation's PKCS#11 result
 # codes.  Provider/runtime failures stay visible as nonspec_reject xfails via
 # reject_or_classify; they must not be treated as valid rejection evidence.
-_AES_CMAC_NEGATIVE_REJECT_CKRS = (CKR_SIGNATURE_INVALID,)
 _AES_CMAC_INVALID_KEY_SETUP_CKRS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_KEY_SIZE_RANGE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-_AES_GMAC_NEGATIVE_REJECT_CKRS = (CKR_SIGNATURE_INVALID,)
 # Authentication failures are reported by C_Decrypt as ENCRYPTED_DATA_INVALID;
 # malformed nonce/tag-size vectors are rejected while initializing the
 # mechanism with MECHANISM_PARAM_INVALID.
@@ -294,13 +295,16 @@ def test_aes_cmac(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> 
         verified = verify_single(rs.raw, rs.sh, key, CKM_AES_CMAC, msg, tag_expected)
     except CkrAssertionError as exc:
         if result == "valid":
-            _xfail_if_aes_runtime_reject(exc, f"AES-CMAC {vec_id}")
-        expected_rejects = (
-            (CKR_KEY_SIZE_RANGE,)
-            if "InvalidKeySize" in vec.get("flags", [])
-            else _AES_CMAC_NEGATIVE_REJECT_CKRS
-        )
-        reject_or_classify(exc, expected_rejects, label=f"AES-CMAC:{vec_id}")
+            judge_refused_genuine(
+                exc,
+                f"AES-CMAC {vec_id}",
+                source=vec.get("_source"),
+                vector_id=vec.get("_vector_id"),
+            )
+        if "InvalidKeySize" in vec.get("flags", []):
+            reject_or_classify(exc, (CKR_KEY_SIZE_RANGE,), label=f"AES-CMAC:{vec_id}")
+        else:
+            signature_rejected_or_xfail(exc, f"AES-CMAC:{vec_id}")
         return
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
@@ -742,8 +746,13 @@ def test_aes_gmac(
         )
     except CkrAssertionError as exc:
         if result == "valid":
-            _xfail_if_aes_runtime_reject(exc, f"AES-GMAC {vec_id}")
-        reject_or_classify(exc, _AES_GMAC_NEGATIVE_REJECT_CKRS, label=f"AES-GMAC:{vec_id}")
+            judge_refused_genuine(
+                exc,
+                f"AES-GMAC {vec_id}",
+                source=vec.get("_source"),
+                vector_id=vec.get("_vector_id"),
+            )
+        signature_rejected_or_xfail(exc, f"AES-GMAC:{vec_id}")
         return
     except AssertionError:
         raise

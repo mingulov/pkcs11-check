@@ -61,6 +61,7 @@ from pkcs11_check.testcases._login_state import (
     xfail_hidden_session_object,
 )
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._own_objects import data_object_needed
 from pkcs11_check.testcases._search_match import judge_public_object_without_login
 from pkcs11_check.testcases._wrong_refusal import (
     fail_if_it_happened,
@@ -168,7 +169,8 @@ def _create_data_obj(
     if modifiable is not None:
         attrs[CKA_MODIFIABLE] = modifiable
     try:
-        return _raw_create_object(raw, sh, attrs)
+        with data_object_needed():
+            return _raw_create_object(raw, sh, attrs)
     except AssertionError as exc:
         xfail_if_known_ckr(
             exc,

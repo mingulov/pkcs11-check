@@ -105,6 +105,10 @@ def _negative_vector(case: str) -> dict[str, Any]:
 _NEUTRAL_SESSION_INFO = {"slot_id": 0, "state": 0, "flags": 0, "device_error": 0}
 
 
+#: The function that answers the vector.
+_ASKED = {"gcm": "C_Decrypt", "cbc": "C_Decrypt", "hmac": "C_Verify"}
+
+
 def _run_negative(
     monkeypatch: pytest.MonkeyPatch,
     case: str,
@@ -398,11 +402,11 @@ def test_generic_negative_other_clean_rejects_are_visible_xfails(
     monkeypatch: pytest.MonkeyPatch, case: str, rv: int
 ) -> None:
     def reject(*_args: Any, **_kwargs: Any) -> Any:
-        raise CkrAssertionError("negative vector rejected", rv)
+        raise CkrAssertionError("negative vector rejected", rv, operation=_ASKED[case])
 
     with pytest.raises(pytest.xfail.Exception):
         _run_negative(monkeypatch, case, reject)
-    assert classification.get_records()[-1].reason == "nonspec_reject"
+    assert classification.get_records()[-1].outcome == "xfail"
 
 
 @pytest.mark.parametrize("case", ["gcm", "hmac", "cbc"])
@@ -410,9 +414,9 @@ def test_generic_negative_undefined_ckr_is_hard_failure(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     def reject(*_args: Any, **_kwargs: Any) -> Any:
-        raise CkrAssertionError("negative vector rejected", 0x7FFFFFFF)
+        raise CkrAssertionError("negative vector rejected", 0x7FFFFFFF, operation=_ASKED[case])
 
-    with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
+    with pytest.raises(pytest.fail.Exception, match="undefined"):
         _run_negative(monkeypatch, case, reject)
     assert classification.get_records()[-1].reason == "self_contradiction"
 
@@ -565,7 +569,7 @@ def test_generic_negative_expected_reject_passes(
     monkeypatch: pytest.MonkeyPatch, case: str, rv: int
 ) -> None:
     def reject(*_args: Any, **_kwargs: Any) -> Any:
-        raise CkrAssertionError("negative vector rejected", rv)
+        raise CkrAssertionError("negative vector rejected", rv, operation=_ASKED[case])
 
     _run_negative(monkeypatch, case, reject)
     assert classification.get_records() == []

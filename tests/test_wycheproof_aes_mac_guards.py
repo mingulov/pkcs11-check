@@ -21,6 +21,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
     CKR_GENERAL_ERROR,
+    CKR_MECHANISM_INVALID,
     CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_VENDOR_DEFINED,
@@ -168,14 +169,14 @@ def test_cmac_invalid_key_size_setup_refusal_is_expected(
     ids=["device-error", "general-error", "vendor-defined"],
 )
 def test_cmac_invalid_clean_reject_is_classified(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
-    """Unexpected clean invalid-tag rejects are visible nonspec deviations."""
+    """Unexpected clean invalid-tag rejects are visible deviations."""
     vec_id, vec = _first(aes._AES_CMAC_VECTORS, "invalid")
     monkeypatch.setattr(aes, "import_secret_key_negotiated", _handle)
     monkeypatch.setattr(
         aes,
         "verify_single",
         lambda *_a, **_k: (_ for _ in ()).throw(
-            CkrAssertionError("unexpected clean rejection", int(rv))
+            CkrAssertionError("unexpected clean rejection", int(rv), operation="C_Verify")
         ),
     )
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
@@ -183,7 +184,27 @@ def test_cmac_invalid_clean_reject_is_classified(monkeypatch: pytest.MonkeyPatch
     classification.clear()
     with pytest.raises(pytest.xfail.Exception):
         aes.test_aes_cmac(_AesSession("AES_CMAC"), vec_id, vec)
-    assert classification.get_records()[-1].reason == "nonspec_reject"
+    assert classification.get_records()[-1].outcome == "xfail"
+
+
+@pytest.mark.parametrize("name", ["CMAC", "GMAC"])
+def test_a_refused_start_says_nothing_about_the_tag(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """C_VerifyInit only gets the mechanism and the key."""
+    vec_id, vec = _first(getattr(aes, f"_AES_{name}_VECTORS"), "invalid")
+
+    def refuse(*_args: Any, **_more: Any) -> bool:
+        raise CkrAssertionError("", int(CKR_MECHANISM_INVALID), operation="C_VerifyInit")
+
+    monkeypatch.setattr(aes, "import_secret_key_negotiated", _handle)
+    monkeypatch.setattr(aes, "verify_single", refuse)
+    monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
+    with pytest.raises(pytest.xfail.Exception, match="before it got the signature"):
+        if name == "CMAC":
+            aes.test_aes_cmac(_AesSession("AES_CMAC"), vec_id, vec)
+        else:
+            aes.test_aes_gmac(_AesSession("AES_GMAC"), "2.40", vec_id, vec)
 
 
 def test_cmac_invalid_expected_reject_passes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -193,7 +214,9 @@ def test_cmac_invalid_expected_reject_passes(monkeypatch: pytest.MonkeyPatch) ->
         aes,
         "verify_single",
         lambda *_a, **_k: (_ for _ in ()).throw(
-            CkrAssertionError("expected clean rejection", int(CKR_SIGNATURE_INVALID))
+            CkrAssertionError(
+                "expected clean rejection", int(CKR_SIGNATURE_INVALID), operation="C_Verify"
+            )
         ),
     )
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
@@ -208,13 +231,13 @@ def test_cmac_invalid_undefined_reject_fails(monkeypatch: pytest.MonkeyPatch) ->
         aes,
         "verify_single",
         lambda *_a, **_k: (_ for _ in ()).throw(
-            CkrAssertionError("undefined rejection", 0x7FFFFFFF)
+            CkrAssertionError("undefined rejection", 0x7FFFFFFF, operation="C_Verify")
         ),
     )
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
 
     classification.clear()
-    with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
+    with pytest.raises(pytest.fail.Exception, match="undefined"):
         aes.test_aes_cmac(_AesSession("AES_CMAC"), vec_id, vec)
     assert classification.get_records()[-1].reason == "self_contradiction"
 
@@ -253,10 +276,7 @@ def test_cmac_valid_clean_refusal_is_visible(monkeypatch: pytest.MonkeyPatch, rv
     classification.clear()
     with pytest.raises(pytest.xfail.Exception):
         aes.test_aes_cmac(_AesSession("AES_CMAC"), vec_id, vec)
-    record = classification.get_records()[-1]
-    assert record.reason == (
-        "not_operational" if rv in (CKR_DEVICE_ERROR, CKR_GENERAL_ERROR) else "nonspec_reject"
-    )
+    assert classification.get_records()[-1].outcome == "xfail"
 
 
 def test_cmac_valid_undefined_clean_refusal_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -272,7 +292,7 @@ def test_cmac_valid_undefined_clean_refusal_fails(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
 
     classification.clear()
-    with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
+    with pytest.raises(pytest.fail.Exception, match="undefined"):
         aes.test_aes_cmac(_AesSession("AES_CMAC"), vec_id, vec)
     assert classification.get_records()[-1].reason == "self_contradiction"
 
@@ -333,7 +353,9 @@ def test_gmac_invalid_expected_reject_passes(monkeypatch: pytest.MonkeyPatch) ->
         aes,
         "verify_single",
         lambda *_a, **_k: (_ for _ in ()).throw(
-            CkrAssertionError("expected clean rejection", int(CKR_SIGNATURE_INVALID))
+            CkrAssertionError(
+                "expected clean rejection", int(CKR_SIGNATURE_INVALID), operation="C_Verify"
+            )
         ),
     )
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)

@@ -192,6 +192,21 @@ def test_message_flags(monkeypatch: pytest.MonkeyPatch, case: tuple[int, str, An
     assert not isinstance(stub_failure.value, XFailed)
 
 
+def test_a_message_init_without_a_key_gets_its_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """v3.2, section 6.13.2: "The mechanism parameter is passed to all three of these"."""
+    entry = SimpleNamespace(mech_id=CKM_AES_ECB, mech_name="AES_ECB", config=object())
+    packed = mech_simple(CKM_AES_ECB)
+    monkeypatch.setattr(tmf, "_message_init_mech_or_skip", lambda _entry: packed)
+    given = tmf._message_mechanism(entry)  # type: ignore[arg-type]
+    assert given is packed
+
+    def no_recipe(_entry: Any) -> Any:
+        pytest.skip("no registry config")
+
+    monkeypatch.setattr(tmf, "_message_init_mech_or_skip", no_recipe)
+    assert tmf._message_mechanism(entry).byref()._obj.mechanism == CKM_AES_ECB  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("flag", [case[0] for case in tmf._MESSAGE_INITS])
 def test_missing_message_functions_are_reported_once(flag: int) -> None:
     functions = tmf._FLAG_FUNCTIONS[int(flag)]

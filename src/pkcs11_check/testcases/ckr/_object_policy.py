@@ -211,7 +211,6 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
-    CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -6985,6 +6984,8 @@ def _run_rsa_sign_downstream(rs: Any, malformation: str) -> None:
             signature = sign_single(rs.raw, rs.sh, handle.value, CKM_SHA256_RSA_PKCS, QC4_SIGN_DATA)
         except CkrAssertionError as exc:
             _judge_code_or_none(exc.rv, label=label, operation="C_Sign", kind="policy")
+            if exc.rv in _WRONG_KEY_RVS:
+                return  # right, and the object is the finding of test_create_malformed_template
             xfail_as(
                 "honest_deviation",
                 kind="policy",
@@ -7057,13 +7058,7 @@ def _run_rsa_sign_downstream(rs: Any, malformation: str) -> None:
 #: SignInit refusals that evidence the Init defense (R2-wording): the
 #: module judged the mismatched key/use. Any other standard refusal is
 #: opaque (an operational failure, not a judgment) and stays unproved.
-_INIT_DEFENSE_RVS = frozenset(
-    {
-        int(CKR_KEY_TYPE_INCONSISTENT),
-        int(CKR_KEY_FUNCTION_NOT_PERMITTED),
-        int(CKR_MECHANISM_INVALID),
-    }
-)
+_WRONG_KEY_RVS = frozenset({int(CKR_KEY_TYPE_INCONSISTENT), int(CKR_KEY_FUNCTION_NOT_PERMITTED)})
 
 
 @dataclass(frozen=True)
@@ -7240,11 +7235,11 @@ def _run_rsa_sign_wrong_algo(rs: Any, mech_name: str) -> None:
                 kind="policy",
                 mechanism=f"CKM_{mech_name}",
             )
-            # Only a use-shaped refusal evidences the Init defense (the
-            # module judged the mismatched key); an opaque refusal says
-            # nothing about dispatch and stays unproved, mirroring the
-            # Sign-stage rule below.
-            held = rv_init in _INIT_DEFENSE_RVS
+            # The refusal of the wrong key is right, and that the object could be made is the
+            # finding of test_create_malformed_template. An opaque refusal says nothing about
+            # the key, as at the Sign stage below.
+            if rv_init in _WRONG_KEY_RVS:
+                return
             xfail_as(
                 "honest_deviation",
                 kind="policy",
@@ -7254,10 +7249,8 @@ def _run_rsa_sign_wrong_algo(rs: Any, mech_name: str) -> None:
                 inherit_mechanism=False,
                 actual=rv_init,
                 spec_ref=spec_ref,
-                summary=(
-                    f"{label}: init refused with {ckr_name(rv_init)}; "
-                    + ("defense held at init" if held else "dispatch unproved at init")
-                ),
+                summary=f"{label}: init refused with {ckr_name(rv_init)}; "
+                "dispatch unproved at init",
             )
         msg = _wrong_algo_message(entry)
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)

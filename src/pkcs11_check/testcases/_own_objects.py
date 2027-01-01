@@ -12,6 +12,7 @@ import secrets
 import time
 from collections import deque
 from collections.abc import Callable, Container, Iterable, Iterator
+from contextlib import contextmanager
 from ctypes import byref
 from dataclasses import dataclass, field
 from typing import Any
@@ -78,7 +79,11 @@ from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS, NO_ROOM_RVS
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
-from pkcs11_check.testcases.conftest import classify_refusal, skip_refused
+from pkcs11_check.testcases.conftest import (
+    CKO_DATA_NOT_SUPPORTED_RVS,
+    classify_refusal,
+    skip_refused,
+)
 
 P256 = bytes.fromhex("06082a8648ce3d030107")
 DATA, SECRET, PAIR = "data object", "secret key", "key pair"
@@ -104,6 +109,24 @@ def new_label() -> bytes:
     """A label that nobody else uses: an object with it is the one that was made with it."""
     recent_labels.appendleft(new_object_label().encode())
     return recent_labels[0]
+
+
+@contextmanager
+def data_object_needed() -> Iterator[None]:
+    """For a test that needs a data object and is about something else: a refusal is a skip.
+
+    "If a call to C_CreateObject cannot support the precise template supplied to it, it will
+    fail" (PKCS#11 v3.2, 5.7.1). Some modules keep no data object that is private or on the
+    token. test_data_objects.py and test_public_session_private_creation.py create both kinds,
+    and there the refusal counts. An object like one that the module made before is no kind that
+    it lacks.
+    """
+    try:
+        yield
+    except CkrAssertionError as exc:
+        if exc.accepted_before or exc.rv not in CKO_DATA_NOT_SUPPORTED_RVS:
+            raise
+        pytest.skip(f"The module makes no data object like this: {ckr_name(exc.rv)}")
 
 
 @dataclass(frozen=True)

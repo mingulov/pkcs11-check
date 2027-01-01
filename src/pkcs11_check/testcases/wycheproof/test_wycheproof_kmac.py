@@ -18,15 +18,14 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKF_VERIFY,
     CKK_GENERIC_SECRET,
-    CKR_SIGNATURE_INVALID,
-    CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases._draft import draft_mechanism_or_skip
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
+)
 from pkcs11_check.testcases.conftest import (
-    CIPHER_OP_RUNTIME_REJECT_RVS,
     import_secret_key_negotiated,
-    reject_or_classify,
-    xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
@@ -74,12 +73,8 @@ def test_kmac_wycheproof(
         taken = verify_single(rs.raw, rs.sh, key, offered, data, mac, mech_param=param)
     except CkrAssertionError as exc:
         if is_right:
-            xfail_if_known_ckr(
-                exc, CIPHER_OP_RUNTIME_REJECT_RVS, f"{label}: the mechanism is not operational"
-            )
-            raise
-        refused = (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE)
-        reject_or_classify(exc, refused, label=label, kind="crypto")
+            judge_refused_genuine(exc, label)
+        signature_rejected_or_xfail(exc, label)
         return
     finally:
         destroy_quietly(rs.raw, rs.sh, key)

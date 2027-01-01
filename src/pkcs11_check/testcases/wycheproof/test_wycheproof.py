@@ -59,8 +59,6 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
-    CKR_SIGNATURE_INVALID,
-    CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -96,7 +94,6 @@ _AUTHENTICATED_DECRYPT_REJECT_CKRS = (
 )
 # GCM authenticates, unlike the CBC vectors that share the tuple above.
 _AES_GCM_NEGATIVE_REJECT_CKRS = (CKR_AEAD_DECRYPT_FAILED, *_AUTHENTICATED_DECRYPT_REJECT_CKRS)
-_HMAC_REJECT_CKRS = (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE)
 
 
 # EC public-key import reject classification (import-skip audit A13). The reject
@@ -458,11 +455,7 @@ class TestHMACSHA256Wycheproof:
                     vector_id=vec.get("_vector_id"),
                 )
             else:
-                _classify_negative_reject(
-                    exc,
-                    _HMAC_REJECT_CKRS,
-                    label=f"HMAC-SHA256 tc{vec['tcId']}",
-                )
+                signature_rejected_or_xfail(exc, f"HMAC-SHA256 tc{vec['tcId']}")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
         raise_strongest(faults)

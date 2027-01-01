@@ -55,6 +55,7 @@ from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_sk
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._own_objects import data_object_needed
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     skip_if_data_objects_unsupported,
@@ -375,16 +376,9 @@ class TestConcurrentDataObjects:
         skip_if_data_objects_unsupported(rs)
         label = new_object_label().encode()
 
-        obj = create_object(
-            rs.raw,
-            rs.sh,
-            {
-                CKA_CLASS: CKO_DATA,
-                CKA_LABEL: label,
-                CKA_VALUE: b"shared-data",
-                CKA_TOKEN: True,
-            },
-        )
+        data: dict[Any, Any] = {CKA_CLASS: CKO_DATA, CKA_LABEL: label, CKA_VALUE: b"shared-data"}
+        with data_object_needed():
+            obj = create_object(rs.raw, rs.sh, {**data, CKA_TOKEN: True})
 
         with _removed_on_failure(rs, obj):
             sh2 = _open_second_session(rs)

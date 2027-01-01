@@ -184,6 +184,7 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Curves and values that a token does not take, with one test that judges the code.
 # one reader less in the HOTP tests
 # no read of the value of a sensitive key
+# merge of the right answers
 _PINNED = CensusDigest(
     total=3644,
     candidate_total=2964,
@@ -199,14 +200,14 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 6944),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2675),
+        ("non_readback", 2689),
         ("safe_mechanism_free_readback", 4312),
-        ("unresolved", 5971),
+        ("unresolved", 5981),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="64ccbd6908f9aa6bc59b801340e6d40b1dc408f3373da4152443c352f9b67fc0",
-    candidate_digest="53d431db1a21ccf3c4423d143f09884ce03ec0922749801fa16d8f391b17a3fd",
+    digest="8af447f929b4c3f8d8a09d7737d088f832809ca34b2f53c5b9de964424faa80e",
+    candidate_digest="cb6c5e0d2d075857a3cf78276e84f639dc025b0a9845f5115c5987453d796c27",
     direct_emitter_census=(
         ("assert_correct", 403),
         ("classify", 629),

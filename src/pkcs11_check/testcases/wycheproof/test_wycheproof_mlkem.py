@@ -57,7 +57,10 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._error_tuples import DECAPSULATE_BAD_CIPHERTEXT_RVS
+from pkcs11_check.testcases._error_tuples import (
+    DAMAGED_KEY_IN_USE_RVS,
+    DECAPSULATE_BAD_CIPHERTEXT_RVS,
+)
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._pqc_import_policy import (
     ONE_ATTRIBUTE_POLICY_RVS,
@@ -362,9 +365,10 @@ def _check_decapsulation(
                 mechanism="CKM_ML_KEM",
             )
         else:
+            damaged = _INVALID_KEY_FLAGS.intersection(vec.get("flags", []))
             reject_or_classify(
                 exc,
-                DECAPSULATE_BAD_CIPHERTEXT_RVS,
+                (*DECAPSULATE_BAD_CIPHERTEXT_RVS, *(DAMAGED_KEY_IN_USE_RVS if damaged else ())),
                 label=f"ML_KEM:decaps:{vec_id} invalid vector reject",
                 kind="crypto",
             )

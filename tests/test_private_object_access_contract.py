@@ -412,8 +412,9 @@ def test_a_token_with_one_session_that_shows_private_objects_fails(
     assert _run(_Token(*bugs), viewer, kind) == "fail"
 
 
-def test_refused_private_data_xfails() -> None:
-    assert _run(_Token("no_private_data"), "public", "data") == "xfail"
+def test_refused_private_data_skips() -> None:
+    """Another test creates a private data object and counts the refusal."""
+    assert _run(_Token("no_private_data"), "public", "data") == "skip"
 
 
 def test_another_so_login_error_is_not_hidden() -> None:

@@ -3963,6 +3963,16 @@ def set_attributes(
 # --- Multipart operation helpers ---
 
 
+def _give_up_parts(raw: RawPKCS11, session: int, flag: int) -> None:
+    """End an operation in parts after a refused part.
+
+    Some modules refuse the first part with CKR_OPERATION_NOT_INITIALIZED and keep the operation
+    for a call in one part, also after C_SessionCancel. So the next test gets a new session.
+    """
+    _cancel_operation(raw, session, flag)
+    request_session_reopen()
+
+
 def _multipart_output(
     raw: RawPKCS11,
     session: int,
@@ -3982,18 +3992,15 @@ def _multipart_output(
     C_DecryptUpdate). Sign/Digest Update calls do not produce output --
     use the manual Init+Update+_two_call_output(Final) pattern instead.
 
-    ``cancel_flag`` is the operation-class flag (e.g. ``CKF_ENCRYPT``) used to
-    cancel the dangling operation if an Update or Final call raises after the
-    ``*Init`` succeeded -- mirroring the single-shot cancel-on-error fix
-    (commit c509013) so a reused session is not left with an active op that
-    would mis-attribute a spurious ``CKR_OPERATION_ACTIVE`` to a later call.
+    ``cancel_flag`` names the operation that is given up after an error, such as CKF_ENCRYPT.
 
     ``final_size_hint`` is the buffer for the Final call. With 0 the module is asked for the
     size first, as most clients do.
     """
-    rv = start_cipher(raw, init_fn, session, mech, key)
+    rv = _init_or_recover(
+        raw, session, lambda: start_cipher(raw, init_fn, session, mech, key), operation=init_fn
+    )
     expect_rv(rv, CKR_OK, context=init_fn)
-    _note_operation_started(session, init_fn)
     key_login.log_in(raw, session, key)
     try:
         parts: list[bytes] = []
@@ -4001,13 +4008,9 @@ def _multipart_output(
             in_buf = to_ubyte_buf(chunk)
             # Allocate a conservative output buffer upfront: chunk + 256 bytes. A single
             # C_EncryptUpdate/C_DecryptUpdate emits at most the input length plus one cipher
-            # block held back for buffering/padding (<=32 bytes for every PKCS#11 block cipher;
-            # AEAD tags are emitted at Final, not Update), so +256 is an ~8x margin that is
-            # provably sufficient for every conformant mechanism. Do NOT fall back to the
-            # two-call size-probe / re-feed-the-chunk pattern for Update functions -- that
-            # corrupts cipher state; the Final two-call pattern remains correct. A module that
-            # still returns CKR_BUFFER_TOO_SMALL here needed more than a block over the input on
-            # an Update, which is non-conformant -- expect_rv(CKR_OK) surfaces it as a finding.
+            # block held back for padding (at most 32 bytes; AEAD tags come at Final). Asking for
+            # the size first would feed the chunk twice and corrupt the state of the cipher.
+            # A module that returns CKR_BUFFER_TOO_SMALL here is not conformant.
             max_out = len(chunk) + 256
             out_buf = (ctypes.c_ubyte * max_out)()
             out_len = CK_ULONG(max_out)
@@ -4026,10 +4029,7 @@ def _multipart_output(
         parts.append(_two_call_output(raw, final_fn, session, output_size_hint=final_size_hint))
         return b"".join(parts)
     except BaseException:
-        # An Update or Final call raised after *Init succeeded: cancel the
-        # dangling operation so it does not leak into the next op on a reused
-        # session, then re-raise the original error unchanged.
-        _cancel_operation(raw, session, cancel_flag)
+        _give_up_parts(raw, session, cancel_flag)
         raise
 
 
@@ -4106,15 +4106,14 @@ def sign_multipart(
     )
     expect_rv(rv, CKR_OK, operation="C_SignInit")
     key_login.log_in(raw, session, key)
-    for chunk in chunks:
-        in_buf = to_ubyte_buf(chunk)
-        rv = raw.C_SignUpdate(session, in_buf, len(chunk))
-        expect_rv(rv, CKR_OK, context="C_SignUpdate")
     try:
+        for chunk in chunks:
+            rv = raw.C_SignUpdate(session, to_ubyte_buf(chunk), len(chunk))
+            expect_rv(rv, CKR_OK, context="C_SignUpdate")
         signature = _two_call_output(raw, "C_SignFinal", session)
     except CkrAssertionError as exc:
+        _give_up_parts(raw, session, int(CKF_SIGN))
         if exc.own_size is not None:
-            _cancel_operation(raw, session, int(CKF_SIGN))
             _look_for_a_refused_size(raw, session, key, mech, chunks, exc)
         raise
     if _KEY_OBSERVER is not None:
@@ -4145,8 +4144,9 @@ def verify_multipart(
     )
     expect_rv(rv, CKR_OK)
     for chunk in chunks:
-        in_buf = to_ubyte_buf(chunk)
-        rv = raw.C_VerifyUpdate(session, in_buf, len(chunk))
+        rv = raw.C_VerifyUpdate(session, to_ubyte_buf(chunk), len(chunk))
+        if rv != CKR_OK:
+            _give_up_parts(raw, session, int(CKF_VERIFY))
         expect_rv(rv, CKR_OK, context="C_VerifyUpdate")
     sig_buf = to_ubyte_buf(signature)
     rv = raw.C_VerifyFinal(session, sig_buf, len(signature))

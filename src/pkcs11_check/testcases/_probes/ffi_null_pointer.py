@@ -65,6 +65,7 @@ from typing import Any
 
 from pkcs11_check.raw.bootstrap import open_session
 from pkcs11_check.raw.pack import mech_simple, template_from_dict
+from pkcs11_check.raw.pack_mechanisms import mech_gcm_message
 from pkcs11_check.raw.recipes import destroy_quietly, import_secret_key
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
@@ -725,11 +726,8 @@ def _run_encrypt_message_null_plaintext(ctx: ProbeContext, _extra: dict[str, Any
         return
     key = gen_aes_key(raw, sh, 256)
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_GCM
-        mech.pParameter = None
-        mech.ulParameterLen = 0
-        rv = raw.C_MessageEncryptInit(sh, ctypes.byref(mech), key)
+        mech = mech_gcm_message(CKM_AES_GCM, bytes(12))
+        rv = raw.C_MessageEncryptInit(sh, mech.byref(), key)
         print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             iv_buf = (ctypes.c_ubyte * 12)()
@@ -774,11 +772,8 @@ def _run_decrypt_message_null_ciphertext(ctx: ProbeContext, _extra: dict[str, An
         return
     key = gen_aes_key(raw, sh, 256)
     try:
-        mech = CK_MECHANISM()
-        mech.mechanism = CKM_AES_GCM
-        mech.pParameter = None
-        mech.ulParameterLen = 0
-        rv = raw.C_MessageDecryptInit(sh, ctypes.byref(mech), key)
+        mech = mech_gcm_message(CKM_AES_GCM, bytes(12))
+        rv = raw.C_MessageDecryptInit(sh, mech.byref(), key)
         print(f"init_rv={int(rv)}")
         if rv == CKR_OK:
             iv_buf = (ctypes.c_ubyte * 12)(*range(12))

@@ -253,6 +253,16 @@ def _point_on_base_curve(point: bytes, curve_name: str) -> bool | None:
         return False
 
 
+def _private_scalar(vec: dict[str, Any], encoding: str, curve: str) -> bytes:
+    """The private value, for a vector about a bad point with all its zeros in front.
+
+    A module that refuses a short value never looks at the point. The valid vectors show that.
+    """
+    scalar = decode_ec_private_scalar(vec["private"], encoding, curve)
+    full = (ec_key_bits(curve) + 7) // 8 if vec["result"] == "invalid" else 0
+    return scalar.rjust(full, b"\0")
+
+
 @pytest.mark.parametrize("vec_id,vec", _ALL_ECDH_VECTORS, ids=[v[0] for v in _ALL_ECDH_VECTORS])
 def test_ecdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[str, Any]) -> None:
     """ECDH key agreement from Wycheproof ecpoint vectors."""
@@ -277,7 +287,7 @@ def test_ecdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[s
 
     try:
         public_point = decode_ec_public_point(vec["public"], encoding_name, curve)
-        private_scalar = decode_ec_private_scalar(vec["private"], encoding_name, curve)
+        private_scalar = _private_scalar(vec, encoding_name, curve)
     except _ECDH_DECODE_ERRORS as exc:
         pytest.skip(f"Cannot decode {encoding_name} ECDH vector: {type(exc).__name__}")
     shared_expected = bytes.fromhex(vec["shared"])

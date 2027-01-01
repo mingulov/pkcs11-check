@@ -270,10 +270,22 @@ def _abort_op(rs: RawSession, final_func_name: str) -> None:
     final_fn(rs.sh, out_buf, byref(out_len))
 
 
+def _message_mechanism(entry: MechEntry) -> Any:
+    """The mechanism with the parameter for C_Message*Init, or without one if we know none.
+
+    "The mechanism parameter is passed to all three of these functions" (v3.2, section 6.13.2),
+    so an Init without it is a wrong request, and its answer says nothing about the flag.
+    """
+    try:
+        return _message_init_mech_or_skip(entry)
+    except Skipped:
+        return mech_simple(entry.mech_id)
+
+
 def _probe_init_with_key(
     rs: RawSession,
     init_func_name: str,
-    mech_id: int,
+    mech: Any,
 ) -> int | None:
     """Call C_*Init with a dummy key handle (0).
 
@@ -285,7 +297,6 @@ def _probe_init_with_key(
     init_fn: Any = getattr(rs.raw, init_func_name, None)
     if init_fn is None or not callable(init_fn):
         return None
-    mech = mech_simple(mech_id)
     rv: Any = init_fn(rs.sh, mech.byref(), 0)
     return int(rv)
 
@@ -577,7 +588,7 @@ class TestMechFlagBehavioralConformance:
     ) -> None:
         entry = mech_any_entry
         _require_flag(entry, CKF_ENCRYPT, "CKF_ENCRYPT")
-        rv = _probe_init_with_key(p11_module_session, "C_EncryptInit", entry.mech_id)
+        rv = _probe_init_with_key(p11_module_session, "C_EncryptInit", mech_simple(entry.mech_id))
         try:
             _assert_not_lie(
                 p11_module_session,
@@ -597,7 +608,7 @@ class TestMechFlagBehavioralConformance:
     ) -> None:
         entry = mech_any_entry
         _require_flag(entry, CKF_DECRYPT, "CKF_DECRYPT")
-        rv = _probe_init_with_key(p11_module_session, "C_DecryptInit", entry.mech_id)
+        rv = _probe_init_with_key(p11_module_session, "C_DecryptInit", mech_simple(entry.mech_id))
         try:
             _assert_not_lie(
                 p11_module_session,
@@ -637,7 +648,7 @@ class TestMechFlagBehavioralConformance:
     ) -> None:
         entry = mech_any_entry
         _require_flag(entry, CKF_SIGN, "CKF_SIGN")
-        rv = _probe_init_with_key(p11_module_session, "C_SignInit", entry.mech_id)
+        rv = _probe_init_with_key(p11_module_session, "C_SignInit", mech_simple(entry.mech_id))
         try:
             _assert_not_lie(
                 p11_module_session,
@@ -657,7 +668,7 @@ class TestMechFlagBehavioralConformance:
     ) -> None:
         entry = mech_any_entry
         _require_flag(entry, CKF_VERIFY, "CKF_VERIFY")
-        rv = _probe_init_with_key(p11_module_session, "C_VerifyInit", entry.mech_id)
+        rv = _probe_init_with_key(p11_module_session, "C_VerifyInit", mech_simple(entry.mech_id))
         # C_VerifyFinal needs an input signature; skip cleanup — Final
         # without buffer is best-effort only.  Module may end up in odd
         # state, but the probe itself completed.
@@ -670,7 +681,9 @@ class TestMechFlagBehavioralConformance:
     ) -> None:
         entry = mech_any_entry
         _require_flag(entry, CKF_SIGN_RECOVER, "CKF_SIGN_RECOVER")
-        rv = _probe_init_with_key(p11_module_session, "C_SignRecoverInit", entry.mech_id)
+        rv = _probe_init_with_key(
+            p11_module_session, "C_SignRecoverInit", mech_simple(entry.mech_id)
+        )
         _assert_not_lie(
             p11_module_session, entry, "CKF_SIGN_RECOVER", "C_SignRecoverInit", rv, key_role="sign"
         )
@@ -680,7 +693,9 @@ class TestMechFlagBehavioralConformance:
     ) -> None:
         entry = mech_any_entry
         _require_flag(entry, CKF_VERIFY_RECOVER, "CKF_VERIFY_RECOVER")
-        rv = _probe_init_with_key(p11_module_session, "C_VerifyRecoverInit", entry.mech_id)
+        rv = _probe_init_with_key(
+            p11_module_session, "C_VerifyRecoverInit", mech_simple(entry.mech_id)
+        )
         _assert_not_lie(
             p11_module_session,
             entry,
@@ -707,7 +722,7 @@ class TestMechFlagBehavioralConformance:
         flag_name = mechanism_flag_name(flag)
         _require_flag(entry, flag, flag_name)
         final_name = init_name.removesuffix("Init") + "Final"
-        rv = _probe_init_with_key(p11_module_session, init_name, entry.mech_id)
+        rv = _probe_init_with_key(p11_module_session, init_name, _message_mechanism(entry))
         try:
             _assert_not_lie(
                 p11_module_session,
