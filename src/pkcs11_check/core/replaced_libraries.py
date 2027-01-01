@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 #: Seconds for a module to load. One that needs more is not looked at.
-_SECONDS = 30
+_LOAD_SECONDS = 30
 #: The name that the loader goes by: ``libcrypto.so.3`` for the file ``libcrypto.so.3.2.1``.
 _ASKED_NAME = re.compile(r".*\.so(?:\.\d+)?(?=$|\.)")
 REMEDY = (
@@ -39,12 +39,15 @@ def replaced_libraries(module: Path) -> list[dict[str, str]]:
     """
     if sys.platform != "linux":
         return []
-    command = [sys.executable, "-I", "-S", __file__, os.path.abspath(module)]
+    from pkcs11_check.core.time_factor import stretched  # not in the process that looks
+
+    seconds = stretched(_LOAD_SECONDS)
+    command = [sys.executable, "-I", "-S", __file__, os.path.abspath(module), str(seconds)]
     try:
         run = subprocess.run(
             command,
             capture_output=True,
-            timeout=2 * _SECONDS,
+            timeout=2 * seconds,
             check=False,
             stdin=subprocess.DEVNULL,
         )
@@ -97,9 +100,9 @@ def _short(path: str) -> str:
     return f"~{path[len(home) :]}" if home and path.startswith(f"{home}/") else path
 
 
-def _files_with(module: str, *, alone: bool) -> list[str]:
+def _files_with(module: str, *, alone: bool, seconds: int) -> list[str]:
     """Load the module as the tests do, and give the files of this process."""
-    signal.alarm(_SECONDS)  # It ends this process also while the module hangs.
+    signal.alarm(seconds)  # It ends this process also while the module hangs.
     try:
         ctypes.CDLL(module)
     except OSError:
@@ -111,7 +114,7 @@ def _files_with(module: str, *, alone: bool) -> list[str]:
     return list(dict.fromkeys(one[5] for one in fields if len(one) == 6 and one[5][0] == "/"))
 
 
-def _look(module: str) -> None:
+def _look(module: str, seconds: int) -> None:
     """Write one line for the module alone, and one for it beside the libraries of Python."""
     answer = os.dup(1)
     os.dup2(2, 1)  # The module can write too.
@@ -121,10 +124,11 @@ def _look(module: str) -> None:
         import hashlib  # noqa: F401
         import ssl  # noqa: F401
     try:
-        os.write(answer, json.dumps(_files_with(module, alone=child == 0)).encode() + b"\n")
+        files = _files_with(module, alone=child == 0, seconds=seconds)
+        os.write(answer, json.dumps(files).encode() + b"\n")
     finally:
         os._exit(0)  # without the end of the module
 
 
 if __name__ == "__main__":
-    _look(sys.argv[1])
+    _look(sys.argv[1], int(sys.argv[2]))
