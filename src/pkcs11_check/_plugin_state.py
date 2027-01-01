@@ -11,7 +11,7 @@ import contextlib
 import os
 from collections import Counter, defaultdict
 from pathlib import Path, PurePath
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -21,6 +21,15 @@ from pkcs11_check.core.preflight import (
 from pkcs11_check.core.test_selection import get_testcases_root
 
 _MANIFEST_KEY: pytest.StashKey[CapabilityManifest | None] = pytest.StashKey()
+
+
+class Running:
+    """What this process does now."""
+
+    #: The test. A fixture that every test uses looks here and not at ``request.node``: for each
+    #: ``request`` pytest makes a fixture of its own, which costs more than most fixtures do.
+    test: ClassVar[pytest.Item | None] = None
+
 
 _MECHANISM_CATALOG_KEY: pytest.StashKey[Any] = pytest.StashKey()
 

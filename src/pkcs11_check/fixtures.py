@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
 
+from pkcs11_check._plugin_state import Running
 from pkcs11_check.core import changed_pins, device_gone
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.checked_settings import load_settings
@@ -1311,9 +1312,7 @@ def _p11_module_session_holder(
 
 @pytest.fixture
 def p11_module_session(
-    _p11_module_session_holder: _ModuleSessionHolder,
-    p11_config: P11TestConfig,
-    request: pytest.FixtureRequest,
+    _p11_module_session_holder: _ModuleSessionHolder, p11_config: P11TestConfig
 ) -> Generator[RawSession]:
     """Module-scoped PKCS#11 session with per-test counter reset.
 
@@ -1337,8 +1336,9 @@ def p11_module_session(
     PIN derivation or RPC-backed transports. For a 28,915-test file that adds
     up to tens of minutes of pure login overhead.
     """
-    holder = _p11_module_session_holder
-    fast_reuse = request.node.get_closest_marker("module_session_fast") is not None
+    holder, test = _p11_module_session_holder, Running.test
+    assert test is not None
+    fast_reuse = test.get_closest_marker("module_session_fast") is not None
     sh, slot_id, bootstrap_log = holder.get_session(skip_health_check=fast_reuse)
     health_metrics = holder.consume_health_metrics_delta()
     raw = holder.raw
@@ -1365,5 +1365,5 @@ def p11_module_session(
         yield session
     finally:
         _end_own_rv_trace(raw, p11_config)
-        if fast_reuse and getattr(request.node, MODULE_SESSION_CALL_FAILED_ATTR, False):
+        if fast_reuse and getattr(test, MODULE_SESSION_CALL_FAILED_ATTR, False):
             holder.require_health_check()

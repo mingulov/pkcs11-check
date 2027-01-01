@@ -268,6 +268,9 @@ from pkcs11_check._plugin_state import (
     _UNLOAD_WANTED as _UNLOAD_WANTED,
 )
 from pkcs11_check._plugin_state import (
+    Running as Running,
+)
+from pkcs11_check._plugin_state import (
     _has_dynamic_markers as _has_dynamic_markers,
 )
 from pkcs11_check._plugin_state import (
@@ -578,7 +581,7 @@ _OUTPUT_EVERY = 0.25
 def _output_in_portions(config: pytest.Config) -> Iterator[None]:
     """pytest sends each dot by itself, and each one wakes the process that reads them."""
     writer = getattr(config.pluginmanager.get_plugin("terminalreporter"), "_tw", None)
-    if writer is None:
+    if writer is None or config.getoption("capture") == "no":  # what tests print is between them
         yield
         return
     send, sent = writer.flush, 0.0
@@ -606,6 +609,17 @@ def pytest_runtestloop(session: pytest.Session) -> Any:
             return (yield)
         finally:
             _stop_second_timer()
+
+
+@pytest.hookimpl(specname="pytest_runtestloop", tryfirst=True)
+def pytest_runtestloop_of_our_tests(session: pytest.Session) -> bool | None:
+    """Run the tests in our own loop, or leave them to the one of pytest."""
+    from pkcs11_check import _test_loop
+
+    if not os.environ.get(UNIT_CHILD_ENV) or not _test_loop.usable(session):
+        return None
+    _test_loop.TestLoop(session).run()
+    return True
 
 
 def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
@@ -1443,6 +1457,7 @@ def _place_in_file(item: pytest.Item) -> list[int] | None:
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_protocol(item: pytest.Item) -> None:
+    Running.test = item
     item.config.stash[_PLACE_OF_TEST] = _place_in_file(item)
 
 
@@ -1538,7 +1553,11 @@ class _HidePinsInWarnings:
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
     with _expected_failure_traceback_without_parsing(item, call):
         outcome = yield
-    report = outcome.get_result()
+    complete_report(item, call, outcome.get_result())
+
+
+def complete_report(item: pytest.Item, call: pytest.CallInfo[Any], report: Any) -> None:
+    """Judge the phase of a test and attach what was recorded in it."""
     secrets = _secrets_of(item.config)
     report.sections = [(name, hide_pins(text, secrets)) for name, text in report.sections]
     # The pytest11 entry point also sees unrelated projects. Never

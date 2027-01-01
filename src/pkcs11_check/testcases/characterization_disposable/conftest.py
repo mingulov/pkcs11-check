@@ -7,6 +7,7 @@ from typing import cast
 
 import pytest
 
+from pkcs11_check._plugin_state import Running
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.disposable_admission import AdmissionError, config_admission
 from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
@@ -15,6 +16,7 @@ from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.testcases.characterization._profile_session import profile_ro_session
 from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
+from pkcs11_check.testcases.conftest import set_vector_context_from_node
 
 _HOLD = "disposable characterization has not been admitted for this target"
 _FIXTURE = "p11_characterization_disposable_session"
@@ -46,7 +48,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 @pytest.fixture(autouse=True)
 def _keys_as_strong_as_asked_for() -> None:
-    """Replaces the check of generated keys: a profile measures, and it counts the calls."""
+    """Without the check of generated keys: a profile measures, and it counts the calls."""
+    set_vector_context_from_node(Running.test)
 
 
 @pytest.fixture
