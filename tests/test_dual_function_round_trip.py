@@ -12,12 +12,14 @@ import pytest
 from pkcs11_check import classification
 from pkcs11_check.raw.types_std import (
     CKF_DUAL_CRYPTO_OPERATIONS,
+    CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
     CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases import test_dual_function as dual
+from tests.test_unnamed_refusals import outcome
 
 OK = int(CKR_OK)
 
@@ -160,3 +162,121 @@ def test_a_fault_or_an_undefined_code_fails(test: Any, called: str, code: int, f
 def test_a_clean_refusal_by_the_vendor_is_expected() -> None:
     with pytest.raises(pytest.xfail.Exception, match="not operational"):
         run(SIGN, Module(refuses={"C_SignEncryptUpdate": 0x80000001}))
+
+
+class Buffers(Module):
+    """It looks at the output buffer. The names of a fault are those of the tests below."""
+
+    def _start(self, *_: Any) -> int:
+        self.seen = b""
+        return OK
+
+    _SignInit = _VerifyInit = _DigestInit = _start
+    _DigestFinal = Module._SignFinal
+
+    def _update(self, _s: int, data: Any, n: int, out: Any, size: Any, *, encrypts: bool) -> int:
+        given = bytes(data[:n])
+        result = _cipher(given)
+        query = out is None
+        small = not query and size._obj.value < len(result)
+        if not (query or small) or self.fault == ("query" if query else "small"):
+            self.seen += given if encrypts else result
+        if query or small:
+            if small and self.fault == "writes beyond":
+                out[: len(result)] = result
+            if small and self.fault == "cuts off":
+                return OK
+            if self.fault != "length":
+                size._obj.value = len(result) + (2000 if self.fault == "far too long" else 0)
+            elif query:
+                size._obj.value = len(result) - 1
+            return OK if query else int(CKR_BUFFER_TOO_SMALL)
+        return self._give(result, out, size, self.fault == "always wrong")
+
+    def _encrypt(self, *args: Any) -> int:
+        return self._update(*args, encrypts=True)
+
+    def _decrypt(self, *args: Any) -> int:
+        return self._update(*args, encrypts=False)
+
+    _SignEncryptUpdate = _DigestEncryptUpdate = _encrypt  # type: ignore[assignment]
+    _DecryptVerifyUpdate = _DecryptDigestUpdate = _decrypt  # type: ignore[assignment]
+
+
+def _without_output(
+    monkeypatch: pytest.MonkeyPatch, module: Module, function: str, asked: str
+) -> tuple[str, str]:
+    """The outcome of the test for calls without output, and the reason in its record."""
+    monkeypatch.setattr(dual, "_skip_missing_mechanisms", lambda *_: None)
+    classification.clear()
+
+    def test(rs: Any, keys: Any) -> None:
+        dual.test_a_call_without_output_passes_nothing_on(rs, keys, function, asked)
+
+    ended = outcome(lambda: run(test, module))
+    records = classification.get_records()
+    return ended, records[-1].reason if records else ""
+
+
+FUNCTIONS = pytest.mark.parametrize("function", list(dual._PAIRS))
+
+
+@FUNCTIONS
+@pytest.mark.parametrize("asked", list(dual._WITHOUT_OUTPUT))
+def test_a_call_that_passes_nothing_on_is_right(
+    monkeypatch: pytest.MonkeyPatch, function: str, asked: str
+) -> None:
+    assert _without_output(monkeypatch, Buffers(), function, asked) == ("pass", "")
+
+
+@FUNCTIONS
+@pytest.mark.parametrize(
+    ("fault", "asked", "expected"),
+    [
+        ("query", "length-query", ("fail", "wrong_result")),
+        ("small", "small-buffer", ("fail", "wrong_result")),
+        ("writes beyond", "small-buffer", ("fail", "wrong_result")),
+        ("cuts off", "small-buffer", ("fail", "wrong_result")),
+        ("length", "length-query", ("fail", "self_contradiction")),
+        ("length", "small-buffer", ("fail", "self_contradiction")),
+        ("far too long", "length-query", ("xfail", "honest_deviation")),
+        # The other kind of call is right, and the test for it says so.
+        ("query", "small-buffer", ("pass", "")),
+        ("small", "length-query", ("pass", "")),
+        # Without such a call it is wrong too: that is what the other tests find.
+        ("always wrong", "length-query", ("skip", "")),
+    ],
+)
+def test_a_call_without_output(
+    monkeypatch: pytest.MonkeyPatch,
+    function: str,
+    fault: str,
+    asked: str,
+    expected: tuple[str, str],
+) -> None:
+    assert _without_output(monkeypatch, Buffers(fault=fault), function, asked) == expected
+
+
+@FUNCTIONS
+def test_a_module_that_gives_its_output_at_the_end_is_not_asked(
+    monkeypatch: pytest.MonkeyPatch, function: str
+) -> None:
+    class Late(Buffers):
+        def _update(self, _s: int, data: Any, n: int, *args: Any, encrypts: bool) -> int:
+            self.late = getattr(self, "late", b"") + bytes(data[:n])
+            self.seen += bytes(data[:n]) if encrypts else b""
+            args[-1]._obj.value = 0
+            return OK
+
+        def _DigestUpdate(self, _s: int, data: Any, n: int) -> int:  # noqa: N802
+            self.seen += bytes(data[:n])
+            return OK
+
+        _VerifyUpdate = _DigestUpdate
+
+        def _EncryptFinal(self, _s: int, out: Any, size: Any) -> int:  # noqa: N802
+            return self._give(_cipher(self.late), out, size, False)
+
+        _DecryptFinal = _EncryptFinal
+
+    assert _without_output(monkeypatch, Late(), function, "small-buffer") == ("skip", "")

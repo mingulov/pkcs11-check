@@ -210,7 +210,8 @@ def test_verify_after_an_update(p11_raw_session: Any) -> None:
         destroy_quietly(rs.raw, rs.sh, key)
 
 
-def _judge_second_init(function: str, rv: int) -> None:
+def judge_second_init(function: str, rv: int) -> None:
+    """``rv`` answers a start while an operation of the same kind is active."""
     label = f"second {function} with an active operation"
     if rv == CKR_OK:
         _accepted(function, label, "nobody knows which of the two goes on", CKR_OPERATION_ACTIVE)
@@ -220,7 +221,8 @@ def _judge_second_init(function: str, rv: int) -> None:
 @pytest.mark.key_is_a_means
 @pytest.mark.parametrize("function", ["C_VerifyInit", "C_SignRecoverInit", "C_VerifyRecoverInit"])
 def test_second_init(p11_raw_session: Any, function: str) -> None:
-    """The other operations are in ckr/test_ckr_raw_state.py."""
+    """The other operations are in ckr/test_ckr_raw_state.py, and those for messages in
+    test_message_encrypt_aead.py and test_signature_families.py."""
     rs = p11_raw_session
     flag, use = {
         "C_VerifyInit": (CKF_VERIFY, KeyUse.SIGN),
@@ -235,7 +237,7 @@ def test_second_init(p11_raw_session: Any, function: str) -> None:
     try:
         first = int(getattr(rs.raw, function)(rs.sh, mech.byref(), key))
         judge_valid_start(rs, first, function, CKM_RSA_PKCS)
-        _judge_second_init(function, int(getattr(rs.raw, function)(rs.sh, mech.byref(), key)))
+        judge_second_init(function, int(getattr(rs.raw, function)(rs.sh, mech.byref(), key)))
     finally:
         for handle in (public, private):
             destroy_quietly(rs.raw, rs.sh, handle)
@@ -246,7 +248,7 @@ def test_second_search(p11_raw_session: Any) -> None:
     rs = p11_raw_session
     expect_rv(rs.raw.C_FindObjectsInit(rs.sh, None, 0), CKR_OK, operation="C_FindObjectsInit")
     try:
-        _judge_second_init("C_FindObjectsInit", int(rs.raw.C_FindObjectsInit(rs.sh, None, 0)))
+        judge_second_init("C_FindObjectsInit", int(rs.raw.C_FindObjectsInit(rs.sh, None, 0)))
     finally:
         rs.raw.C_FindObjectsFinal(rs.sh)
 

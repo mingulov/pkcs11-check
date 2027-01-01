@@ -41,11 +41,17 @@ class Module:
     #: Keep the plaintext of a message in parts until its tag was checked.
     holds_plaintext = False
     missing: tuple[str, ...] = ()
+    starts_again = False
+    #: The answer to a part after an error, or None: the error did not end the message.
+    after_an_error: int | None = int(ck.CKR_OPERATION_NOT_INITIALIZED)
+    #: What is wrong with a part that gets no output.
+    without_output = ""
 
     def __init__(self, case: giv.AeadCase) -> None:
         self.case = case
         self.active: dict[str, bool] = {}
         self.done = 0
+        self.size = 0
         #: Direction, associated data and input so far of a message in parts.
         self.parts: tuple[str, bytes, bytes] | None = None
         self.given = 0
@@ -104,7 +110,7 @@ class Module:
         if mech is None:
             self.ends(way, "null")
             return int(ck.CKR_OK)
-        if way in self.active:
+        if way in self.active and not self.starts_again:
             return int(ck.CKR_OPERATION_ACTIVE)
         self.active[way] = True
         self.done = 0
@@ -134,29 +140,46 @@ class Module:
     def refused(self, way: str, args: tuple[Any, ...]) -> int:
         return int(ck.CKR_AEAD_DECRYPT_FAILED)
 
-    def _begin(self, way: str, _param: Any, _size: int, aad: Any, aad_len: int) -> int:
+    def _begin(self, way: str, _param: Any, size: int, aad: Any, aad_len: int) -> int:
         if not self.multi_message:
             return int(ck.CKR_FUNCTION_NOT_SUPPORTED)
         assert way in self.active and self.parts is None
-        self.parts, self.given = (way, bytes(aad[:aad_len]), b""), 0
+        self.parts, self.given, self.size = (way, bytes(aad[:aad_len]), b""), 0, size
         return int(ck.CKR_OK)
 
     def _next(self, way: str, *args: Any) -> int:
-        param, _size, part, part_len, out, out_len, flags = args
-        assert self.parts is not None and self.parts[0] == way
+        param, size, part, part_len, out, out_len, flags = args
+        if self.parts is None:
+            assert self.after_an_error is not None
+            return self.after_an_error
+        assert self.parts[0] == way
+        if part is None or size != self.size:
+            if self.after_an_error is not None:
+                self.message_ends()
+            return int(ck.CKR_ARGUMENTS_BAD if part is None else ck.CKR_MECHANISM_PARAM_INVALID)
         aad, data = self.parts[1], self.parts[2] + bytes(part[:part_len])
-        self.parts = (way, aad, data)
         end = bool(flags & ck.CKF_END_OF_MESSAGE)
         if self.holds_plaintext and way == "Decrypt" and not end:
+            self.parts = (way, aad, data)
             out_len._obj.value = 0
             return int(ck.CKR_OK)
+        room = 0 if out is None else out_len._obj.value
         result = self._work(way, param, aad, data, in_parts=True, check=end)
+        piece = b"" if result is None else result[self.given :]
+        if room < len(piece):
+            if self.without_output == "counts":
+                self.parts = (way, aad, data)
+            if self.without_output == "beyond" and out is not None:
+                ctypes.memmove(out, piece, len(piece))
+            out_len._obj.value = len(piece) - (self.without_output == "short")
+            right = out is None or self.without_output == "cuts"
+            return int(ck.CKR_OK if right else ck.CKR_BUFFER_TOO_SMALL)
+        self.parts = (way, aad, data)
         if end:
             self.message_ends()
             self.done += 1
         if result is None:
             return int(ck.CKR_AEAD_DECRYPT_FAILED)
-        piece = result[self.given :]
         self.given = len(result)
         ctypes.memmove(out, piece, len(piece))
         out_len._obj.value = len(piece)
@@ -247,6 +270,11 @@ def _all_checks(case: giv.AeadCase) -> list[tuple[Callable[..., None], tuple[Any
             (tests.test_an_empty_message, (case, way)),
             (tests.test_message_in_parts, (case, way)),
             (tests.test_message_output_buffer_too_small, (case, way)),
+            (tests.test_second_start, (case, way)),
+            (tests.test_a_part_without_output_comes_again, (case, way, "small-buffer")),
+            (tests.test_a_part_without_output_comes_again, (case, way, "length-query")),
+            (tests.test_an_error_ends_the_message, (case, way, "no-data")),
+            (tests.test_an_error_ends_the_message, (case, way, "short-parameter")),
             (tests.test_ended_operation_takes_no_message, (way, tests._end_by_final)),
             (tests.test_ended_operation_takes_no_message, (way, tests._end_by_cancel)),
         ]
@@ -773,3 +801,85 @@ def test_a_message_that_nobody_can_judge_is_skipped(monkeypatch: pytest.MonkeyPa
     with pytest.raises(pytest.skip.Exception, match="not judged"):
         tests.test_second_message_of_an_operation(rs, giv.GCM, tests.ENCRYPT)
     assert not module.active
+
+
+@CASES
+@WAYS
+def test_a_second_start_that_is_taken_is_a_deviation(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase, way: tests.Way
+) -> None:
+    module = Module(case)
+    module.starts_again = True
+    outcome, records = _run(monkeypatch, module, tests.test_second_start, case, way)
+    assert outcome == "xfail"
+    assert [(each.reason, each.operation) for each in records] == [("honest_deviation", way.init)]
+
+
+@CASES
+@WAYS
+@pytest.mark.parametrize("mistake", ["no-data", "short-parameter"])
+@pytest.mark.parametrize(
+    ("answer", "ended", "reason"),
+    [
+        (None, "fail", "self_contradiction"),
+        (int(ck.CKR_ARGUMENTS_BAD), "xfail", "nonspec_reject"),
+    ],
+)
+def test_a_message_that_goes_on_after_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+    case: giv.AeadCase,
+    way: tests.Way,
+    mistake: str,
+    answer: int | None,
+    ended: str,
+    reason: str,
+) -> None:
+    module = Module(case)
+    module.after_an_error = answer
+    test = tests.test_an_error_ends_the_message
+    outcome, records = _run(monkeypatch, module, test, case, way, mistake)
+    assert outcome == ended
+    assert [(each.reason, each.operation) for each in records] == [(reason, way.next)]
+    assert not module.active
+
+
+@CASES
+def test_a_mistake_that_is_taken_says_nothing_about_an_error(
+    monkeypatch: pytest.MonkeyPatch, case: giv.AeadCase
+) -> None:
+    class Lenient(Module):
+        def _next(self, way: str, *args: Any) -> int:
+            return super()._next(way, args[0], self.size, *args[2:])
+
+    test = tests.test_an_error_ends_the_message
+    found = _run(monkeypatch, Lenient(case), test, case, tests.ENCRYPT, "short-parameter")
+    assert found == ("skip", [])
+
+
+@CASES
+@WAYS
+@pytest.mark.parametrize(
+    ("fault", "asked", "reason"),
+    [
+        ("counts", "small-buffer", "wrong_result"),
+        ("counts", "length-query", "wrong_result"),
+        ("beyond", "small-buffer", "wrong_result"),
+        ("cuts", "small-buffer", "wrong_result"),
+        ("short", "small-buffer", "self_contradiction"),
+        ("short", "length-query", "self_contradiction"),
+    ],
+)
+def test_a_part_that_got_no_output(
+    monkeypatch: pytest.MonkeyPatch,
+    case: giv.AeadCase,
+    way: tests.Way,
+    fault: str,
+    asked: str,
+    reason: str,
+) -> None:
+    module = Module(case)
+    module.without_output = fault
+    test = tests.test_a_part_without_output_comes_again
+    outcome, records = _run(monkeypatch, module, test, case, way, asked)
+    assert outcome == "fail"
+    assert records[-1].reason == reason
