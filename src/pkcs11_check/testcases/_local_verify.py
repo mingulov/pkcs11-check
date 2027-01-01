@@ -193,6 +193,25 @@ def ecdsa_local(
         return False
 
 
+def dsa_local(
+    key: tuple[bytes, bytes, bytes, bytes],
+    digest: bytes,
+    signature: bytes,
+) -> bool:
+    """Verify a DSA signature of a digest, FIPS 186-4, 4.7. ``key`` is p, q, g and y.
+
+    Done here, because the host's library will give up DSA. Another length than that of two
+    numbers of the size of q raises MalformedSignature, as in ``ecdsa_local``.
+    """
+    p, q, g, y = (int.from_bytes(each, "big") for each in key)
+    r, s = split_raw_ecdsa(signature, len(key[1]))
+    if not (0 < r < q and 0 < s < q):
+        return False
+    hashed = int.from_bytes(digest[: len(key[1])], "big")  # q has whole bytes
+    inverse = pow(s, -1, q)
+    return pow(g, hashed * inverse % q, p) * pow(y, r * inverse % q, p) % p % q == r
+
+
 def ecdsa_der_local_prehashed(
     pub: ec.EllipticCurvePublicKey,
     digest: bytes,

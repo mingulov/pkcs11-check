@@ -62,8 +62,7 @@ class KeygenRecipe:
         "ec_edwards"    -- CKA_EC_PARAMS with Edwards curve OID
         "ec_montgomery" -- CKA_EC_PARAMS with Montgomery curve OID
         "pqc"           -- CKA_PARAMETER_SET with param set constant
-        "dh"            -- Requires domain parameters (skip for now)
-        "dsa"           -- Requires domain parameters (skip for now)
+        "dh", "dsa"     -- Published domain parameters in the public template
         "generic"       -- CKK_GENERIC_SECRET with CKA_VALUE_LEN
     """
 

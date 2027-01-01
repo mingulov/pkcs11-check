@@ -842,7 +842,10 @@ def test_a_missing_mechanism_stays_a_missing_capability(reason: str) -> None:
         ("the token lists no AES_KEY_GEN, AES_ECB or AES_CBC", "missing_capability"),
         ("the token is write-protected, says its token info", "missing_capability"),
         ("AES_CBC: wraps and unwraps, see test_mech_wrap.py", "framework_constraint"),
-        ("DSA_SHA1: dsa requires external domain parameters", "framework_constraint"),
+        (
+            "KEA_KEY_PAIR_GEN: requires external domain parameters (GOSTR/KEA)",
+            "framework_constraint",
+        ),
         (
             "ML_DSA_KEY_PAIR_GEN: no generator of secret keys in the registry",
             "framework_constraint",

@@ -46,8 +46,8 @@ def _capture(
     if lane == "eddsa":
         available.add("EDDSA")
 
-    def gen(_raw: Any, _sh: int, mech: int, **params: Any) -> tuple[int, int]:
-        (attr,) = [v.attribute for v in params["pub_base"] if v.attribute.type == ck.CKA_EC_PARAMS]
+    def gen(_raw: Any, _sh: int, mech: int, pub_base: Any, *_a: Any, **_k: Any) -> tuple[int, int]:
+        (attr,) = [v.attribute for v in pub_base if v.attribute.type == ck.CKA_EC_PARAMS]
         calls.append((int(mech), ct.string_at(attr.pValue, attr.ulValueLen)))
         return 81, 82
 

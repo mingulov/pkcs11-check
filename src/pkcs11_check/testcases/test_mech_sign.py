@@ -9,7 +9,8 @@ Key types covered:
 - RSA-PKCS, RSA-PSS, RSA-X9.31, SHA*-RSA-PKCS, SHA*-RSA-PKCS-PSS: RSA keypair
 - ECDSA, ECDSA-SHA*, EdDSA: EC keypair
 - ML-DSA, SLH-DSA: PQC keypair
-- DSA/GOSTR/KEA: require domain parameters -- skipped
+- DSA: keypair of published domain parameters
+- GOSTR/KEA: require domain parameters -- skipped
 
 The tampered-data test verifies that C_Verify returns False (CKR_SIGNATURE_INVALID
 or CKR_SIGNATURE_LEN_RANGE) when the data does not match the signature.
@@ -17,7 +18,6 @@ or CKR_SIGNATURE_LEN_RANGE) when the data does not match the signature.
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any, Literal
 
 import pytest
@@ -73,7 +73,7 @@ from pkcs11_check.testcases._unjudged_refusal import (
     missing_call_behind,
     skip_missing,
 )
-from pkcs11_check.testcases._x931 import x931_sign_input
+from pkcs11_check.testcases._x931 import data_to_sign
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_rsa_public_key_negotiated,
@@ -298,17 +298,6 @@ def _skip_otp(entry: MechEntry) -> None:
         pytest.skip(f"{entry.mech_name}: one-time passwords have their own tests (test_otp.py)")
 
 
-def _data_to_sign(config: MechConfig, message: bytes) -> bytes:
-    """What the mechanism takes for ``message``: some take only a digest or mu of it."""
-    if config.input_constraint == "prehash":
-        return hashlib.sha256(message).digest()
-    if config.input_constraint == "x931":
-        return x931_sign_input(message, "sha256")
-    if config.input_constraint == "mu":
-        return hashlib.sha512(message).digest()  # any 64 bytes can be a mu
-    return message
-
-
 class TestMechSignRoundtrip:
     """Sign then verify roundtrip for every advertised sign mechanism."""
 
@@ -324,7 +313,7 @@ class TestMechSignRoundtrip:
         verify_key_handle = verify_key if verify_key is not None else sign_key
 
         try:
-            data = _data_to_sign(config, b"hello pkcs11 sign test" * 2)
+            data = data_to_sign(config, b"hello pkcs11 sign test" * 2)
             mech_param = make_mech_param_or_skip(entry)
 
             try:
@@ -373,8 +362,8 @@ class TestMechSignRoundtrip:
         verify_key_handle = verify_key if verify_key is not None else sign_key
 
         try:
-            data_a = _data_to_sign(config, b"original data for signing")
-            data_b = _data_to_sign(config, b"tampered data XXXXXXXXXXX")
+            data_a = data_to_sign(config, b"original data for signing")
+            data_b = data_to_sign(config, b"tampered data XXXXXXXXXXX")
             mech_param = make_mech_param_or_skip(entry)
 
             try:

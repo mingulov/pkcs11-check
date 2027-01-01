@@ -22,6 +22,7 @@ _ALLOWED = {
     ("security/test_unwrapped_key_size.py", "unwrap"),
     # Raw RSA only: the block does not say how long the key is (v3.2, 6.1.12).
     ("test_wrap_with_another_implementation.py", "_unwrap"),
+    ("_key_pair_refusals.py", "start"),
     # A second attempt, after a refusal without it.
     ("_aes_operability.py", "kw_unwrap_operability"),
     ("_aes_operability.py", "probe"),

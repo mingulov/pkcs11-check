@@ -41,7 +41,6 @@ from pkcs11_check.raw.recipes import (
     get_mechanism_info,
     output_bytes,
     output_of,
-    read_attributes,
     to_ubyte_buf,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, is_refusal, refusal_name
@@ -90,11 +89,16 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._client_iv import message_params, with_any_iv
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._import_negotiation import refusal_codes
+from pkcs11_check.testcases._key_pair_refusals import (
+    also_with_key_pairs,
+    refuses_another_type,
+    refuses_without_permission,
+)
+from pkcs11_check.testcases._key_pair_refusals import claim_false_or_xfail as _claim_false_or_xfail
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases._message_operation import end_message, start_message
 from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
@@ -240,14 +244,6 @@ def _multipart_messages_missing(flags: int) -> NoReturn:
     pytest.skip("C_EncryptMessageBegin is not supported (CKF_MULTI_MESSAGE not advertised)")
 
 
-def _skip_if_not_secret_key_registry_case(entry: MechEntry) -> None:
-    config = entry.config
-    if config is None:
-        pytest.skip(f"{entry.mech_name}: no registry config")
-    if config.keygen_recipe.style not in _SECRET_KEY_RECIPE_STYLES:
-        pytest.skip(f"{entry.mech_name}: registry message permission test needs secret-key keygen")
-
-
 def _skip_if_not_required_param_registry_case(entry: MechEntry) -> None:
     config = entry.config
     if config is None:
@@ -305,22 +301,6 @@ def _import_wrong_message_key_or_xfail(
             f"{entry.mech_name}: message wrong-key setup import rejected",
         )
         raise
-
-
-def _claim_false_or_xfail(rs: RawSession, key: int, flag: int, label: str) -> None:
-    attrs = read_attributes(rs.raw, rs.sh, key, [flag])
-    value = attr_or_record(
-        attrs,
-        flag,
-        inherit_mechanism=False,
-        label=label,
-        reason="honest_deviation",
-        kind="metadata",
-    )
-    if value is MISSING_ATTRIBUTE:
-        return
-    if value is not False:
-        classify_policy_enforcement(claimed=False, violated=False, label=label)
 
 
 @dataclass(frozen=True)
@@ -772,6 +752,7 @@ class TestRegistryMessageInit:
 class TestRegistryMessageWrongKeyType:
     """Message API init must reject a secret key whose type does not match the mechanism."""
 
+    @also_with_key_pairs(refuses_another_type, "C_MessageEncryptInit")
     @pytest.mark.needs_function("C_MessageEncryptInit")
     def test_registry_message_encrypt_wrong_key_type(
         self,
@@ -780,7 +761,6 @@ class TestRegistryMessageWrongKeyType:
     ) -> None:
         rs = p11_module_session
         entry = mech_message_encrypt_entry
-        _skip_if_not_secret_key_registry_case(entry)
         _require_message_functions(rs, "C_MessageEncryptInit", "C_MessageEncryptFinal")
 
         key = _import_wrong_message_key_or_xfail(
@@ -801,6 +781,7 @@ class TestRegistryMessageWrongKeyType:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_another_type, "C_MessageDecryptInit")
     @pytest.mark.needs_function("C_MessageDecryptInit")
     def test_registry_message_decrypt_wrong_key_type(
         self,
@@ -809,7 +790,6 @@ class TestRegistryMessageWrongKeyType:
     ) -> None:
         rs = p11_module_session
         entry = mech_message_decrypt_entry
-        _skip_if_not_secret_key_registry_case(entry)
         _require_message_functions(rs, "C_MessageDecryptInit", "C_MessageDecryptFinal")
 
         key = _import_wrong_message_key_or_xfail(
@@ -830,6 +810,7 @@ class TestRegistryMessageWrongKeyType:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_another_type, "C_MessageSignInit")
     @pytest.mark.needs_function("C_MessageSignInit")
     def test_registry_message_sign_wrong_key_type(
         self,
@@ -838,7 +819,6 @@ class TestRegistryMessageWrongKeyType:
     ) -> None:
         rs = p11_module_session
         entry = mech_message_sign_entry
-        _skip_if_not_secret_key_registry_case(entry)
         _require_message_functions(rs, "C_MessageSignInit", "C_MessageSignFinal")
 
         key = _import_wrong_message_key_or_xfail(
@@ -859,6 +839,7 @@ class TestRegistryMessageWrongKeyType:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_another_type, "C_MessageVerifyInit")
     @pytest.mark.needs_function("C_MessageVerifyInit")
     def test_registry_message_verify_wrong_key_type(
         self,
@@ -867,7 +848,6 @@ class TestRegistryMessageWrongKeyType:
     ) -> None:
         rs = p11_module_session
         entry = mech_message_verify_entry
-        _skip_if_not_secret_key_registry_case(entry)
         _require_message_functions(rs, "C_MessageVerifyInit", "C_MessageVerifyFinal")
 
         key = _import_wrong_message_key_or_xfail(
@@ -1052,6 +1032,7 @@ class TestRegistryMessageBlake2GenericSecret:
 class TestRegistryMessagePermission:
     """Message API init must enforce the same CKA_* usage flags as classic init."""
 
+    @also_with_key_pairs(refuses_without_permission, "C_MessageEncryptInit")
     @pytest.mark.needs_function("C_MessageEncryptInit")
     def test_registry_message_encrypt_without_flag(
         self,
@@ -1060,7 +1041,6 @@ class TestRegistryMessagePermission:
     ) -> None:
         rs = p11_module_session
         entry = mech_message_encrypt_entry
-        _skip_if_not_secret_key_registry_case(entry)
         _require_message_functions(rs, "C_MessageEncryptInit", "C_MessageEncryptFinal")
 
         key = _gen_claimed_false_message_key(
@@ -1083,6 +1063,7 @@ class TestRegistryMessagePermission:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_without_permission, "C_MessageDecryptInit")
     @pytest.mark.needs_function("C_MessageDecryptInit")
     def test_registry_message_decrypt_without_flag(
         self,
@@ -1091,7 +1072,6 @@ class TestRegistryMessagePermission:
     ) -> None:
         rs = p11_module_session
         entry = mech_message_decrypt_entry
-        _skip_if_not_secret_key_registry_case(entry)
         _require_message_functions(rs, "C_MessageDecryptInit", "C_MessageDecryptFinal")
 
         key = _gen_claimed_false_message_key(
@@ -1114,6 +1094,7 @@ class TestRegistryMessagePermission:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_without_permission, "C_MessageSignInit")
     @pytest.mark.needs_function("C_MessageSignInit")
     def test_registry_message_sign_without_flag(
         self,
@@ -1122,7 +1103,6 @@ class TestRegistryMessagePermission:
     ) -> None:
         rs = p11_module_session
         entry = mech_message_sign_entry
-        _skip_if_not_secret_key_registry_case(entry)
         _require_message_functions(rs, "C_MessageSignInit", "C_MessageSignFinal")
 
         key = _gen_claimed_false_message_key(
@@ -1145,6 +1125,7 @@ class TestRegistryMessagePermission:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_without_permission, "C_MessageVerifyInit")
     @pytest.mark.needs_function("C_MessageVerifyInit")
     def test_registry_message_verify_without_flag(
         self,
@@ -1153,7 +1134,6 @@ class TestRegistryMessagePermission:
     ) -> None:
         rs = p11_module_session
         entry = mech_message_verify_entry
-        _skip_if_not_secret_key_registry_case(entry)
         _require_message_functions(rs, "C_MessageVerifyInit", "C_MessageVerifyFinal")
 
         key = _gen_claimed_false_message_key(

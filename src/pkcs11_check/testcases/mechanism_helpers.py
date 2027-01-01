@@ -46,6 +46,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_tls_mac,
 )
 from pkcs11_check.raw.recipes import (
+    RSAUsage,
     describe_call,
     describe_request,
     get_mechanism_info,
@@ -62,10 +63,12 @@ from pkcs11_check.raw.types_std import (
     CK_OTP_PARAMS,
     CK_VOID_PTR,
     CKA_DECRYPT,
+    CKA_DERIVE,
     CKA_EC_PARAMS,
     CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
+    CKA_PRIME,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
@@ -78,24 +81,41 @@ from pkcs11_check.raw.types_std import (
     CKK_DES,
     CKK_DES2,
     CKK_DES3,
+    CKK_DH,
+    CKK_DSA,
     CKK_EC,
     CKK_EC_EDWARDS,
     CKK_EC_MONTGOMERY,
     CKK_GENERIC_SECRET,
+    CKK_GOSTR3410,
     CKK_IDEA,
+    CKK_KEA,
+    CKK_ML_DSA,
+    CKK_ML_KEM,
     CKK_RSA,
     CKK_SEED,
+    CKK_SLH_DSA,
+    CKK_X9_42_DH,
     CKM,
     CKM_AES_CBC,
     CKM_AES_ECB,
     CKM_AES_KEY_GEN,
+    CKM_DH_PKCS_KEY_PAIR_GEN,
+    CKM_DSA_KEY_PAIR_GEN,
     CKM_EC_KEY_PAIR_GEN,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_GOST28147_KEY_GEN,
     CKM_HOTP,
+    CKM_ML_DSA_KEY_PAIR_GEN,
+    CKM_ML_KEM_KEY_PAIR_GEN,
     CKM_PKCS5_PBKD2,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256_KEY_GEN,
+    CKM_SLH_DSA_KEY_PAIR_GEN,
+    CKM_X9_42_DH_KEY_PAIR_GEN,
+    CKP_ML_DSA_65,
+    CKP_ML_KEM_768,
+    CKP_SLH_DSA_SHA2_128S,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
@@ -124,6 +144,7 @@ from pkcs11_check.testcases._key_pairs import (
     gen_rsa_keypair,
     with_usable_curve,
 )
+from pkcs11_check.testcases._known_domains import known_domain
 from pkcs11_check.testcases._usable_sizes import AES, SIZES, ask_for_aes_key
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import KeygenRecipe, MechConfig, ParamRecipe
@@ -897,22 +918,11 @@ def pick_key_size(entry: MechEntry, config: MechConfig) -> int | None:
 
 
 def needs_domain_params(config: MechConfig) -> bool:
-    """Return True if this mechanism requires external domain parameters (DSA/DH/KEA/GOSTR)."""
-    try:
-        from pkcs11_check.raw.types_std import (
-            CKK_DH,
-            CKK_DSA,
-            CKK_GOSTR3410,
-            CKK_KEA,
-            CKK_X9_42_DH,
-        )
+    """Return True if this mechanism requires external domain parameters (KEA/GOSTR).
 
-        domain_param_types: frozenset[int] = frozenset(
-            [int(CKK_DSA), int(CKK_DH), int(CKK_X9_42_DH), int(CKK_KEA), int(CKK_GOSTR3410)]
-        )
-    except ImportError:
-        return False
-    return config.key_type is not None and int(config.key_type) in domain_param_types
+    Those of DSA and DH are known, see ``_known_domains``.
+    """
+    return config.key_type in (CKK_KEA, CKK_GOSTR3410)
 
 
 # ---------------------------------------------------------------------------
@@ -1068,12 +1078,42 @@ def _ask_for_key(rs: Any, mech: PackedMechanism, packed: list[Any]) -> tuple[int
 # ---------------------------------------------------------------------------
 
 
+#: The uses of the usual pair of each type, and the generation if the registry names none.
+_SIGNS: tuple[dict[Any, Any], dict[Any, Any]] = ({CKA_VERIFY: True}, {CKA_SIGN: True})
+_DERIVES: tuple[dict[Any, Any], dict[Any, Any]] = ({}, {CKA_DERIVE: True})
+_USUAL_PAIRS: dict[int, tuple[tuple[dict[Any, Any], dict[Any, Any]], int]] = {
+    int(CKK_RSA): (
+        ({CKA_VERIFY: True, CKA_ENCRYPT: True}, {CKA_SIGN: True, CKA_DECRYPT: True}),
+        int(CKM_RSA_PKCS_KEY_PAIR_GEN),
+    ),
+    int(CKK_DSA): (_SIGNS, int(CKM_DSA_KEY_PAIR_GEN)),
+    int(CKK_DH): (_DERIVES, int(CKM_DH_PKCS_KEY_PAIR_GEN)),
+    int(CKK_X9_42_DH): (_DERIVES, int(CKM_X9_42_DH_KEY_PAIR_GEN)),
+    **{int(key_type): (_SIGNS, int(CKM_EC_KEY_PAIR_GEN)) for key_type in EC_KEY_TYPES},
+    int(CKK_ML_DSA): (_SIGNS, int(CKM_ML_DSA_KEY_PAIR_GEN)),
+    int(CKK_SLH_DSA): (_SIGNS, int(CKM_SLH_DSA_KEY_PAIR_GEN)),
+    int(CKK_ML_KEM): (({}, {}), int(CKM_ML_KEM_KEY_PAIR_GEN)),
+}
+
+_USUAL_PARAMETER_SETS = {
+    int(CKK_ML_DSA): CKP_ML_DSA_65,
+    int(CKK_SLH_DSA): CKP_SLH_DSA_SHA2_128S,
+    int(CKK_ML_KEM): CKP_ML_KEM_768,
+}
+
+
+def _may_have(entry: MechEntry, bits: int) -> bool:
+    """Whether the module names no range without this size. A largest size of 0 says nothing."""
+    return not entry.max_key_size or (entry.min_key_size or 0) <= bits <= entry.max_key_size
+
+
 def gen_keypair_for_mech(
     rs: Any,
     entry: MechEntry,
     config: MechConfig,
     *,
     needs: KeyUse | None = None,
+    uses: tuple[Mapping[Any, Any], Mapping[Any, Any]] | None = None,
 ) -> tuple[int, int]:
     """Generate an asymmetric key pair for the given mechanism.
 
@@ -1081,6 +1121,7 @@ def gen_keypair_for_mech(
     unsupported key types or domain-param mechanisms.
     Uses sensible defaults for key usage flags (sign/verify, encrypt/decrypt).
     ``needs``: the only use the test needs, see ``_key_pairs``.
+    ``uses``: exactly these uses of the public and of the private key, not the usual ones.
     """
     import pytest
 
@@ -1090,147 +1131,62 @@ def gen_keypair_for_mech(
     if needs_domain_params(config):
         pytest.skip(
             f"{entry.mech_name}: requires external domain parameters "
-            "(DSA/DH/GOSTR/KEA -- not covered by this test)"
+            "(GOSTR/KEA -- not covered by this test)"
         )
 
     kt = int(config.key_type)
-
-    if kt == int(CKK_RSA):
-        key_size = pick_key_size(entry, config) or 2048
-        keygen_mech = (
-            int(config.keygen_mech)
-            if config.keygen_mech is not None
-            else int(CKM_RSA_PKCS_KEY_PAIR_GEN)
+    if kt not in _USUAL_PAIRS:
+        pytest.skip(
+            f"{entry.mech_name}: keypair generation for key type {config.key_type!r} "
+            "not yet covered"
         )
-        return _generate_keypair_or_xfail(
-            rs,
-            entry,
-            keygen_mech,
-            lambda place: gen_rsa_keypair(
+    usual_uses, usual_generation = _USUAL_PAIRS[kt]
+    public_uses, private_uses = uses or usual_uses
+    # The registry names the generation: Weierstrass, Edwards and Montgomery curves have
+    # one each, and RSA has one more for X9.31.
+    keygen_mech = int(usual_generation if config.keygen_mech is None else config.keygen_mech)
+
+    domain = known_domain(kt, entry.max_key_size)
+    if domain and not _may_have(entry, bits := 8 * len(domain[CKA_PRIME])):
+        pytest.skip(
+            f"{entry.mech_name}: the domain parameters known here have {bits} bits, the module "
+            f"takes {entry.min_key_size} to {entry.max_key_size}"
+        )
+
+    def generate(place: Mapping[Any, Any]) -> tuple[int, int]:
+        public, private = {**public_uses, **place}, {**private_uses, **place}
+        if kt == int(CKK_RSA):
+            return gen_rsa_keypair(
                 rs.raw,
                 rs.sh,
-                key_size,
+                pick_key_size(entry, config) or 2048,
                 needs,
-                public_attrs={CKA_VERIFY: True, CKA_ENCRYPT: True, **place},
-                private_attrs={CKA_SIGN: True, CKA_DECRYPT: True, **place},
+                usage=RSAUsage(0),
+                public_attrs=public,
+                private_attrs=private,
                 mechanism=CKM(keygen_mech),
-            ),
-            is_a_means=needs is not None,
-        )
+            )
+        if kt in _USUAL_PARAMETER_SETS:
+            parameter_set = _USUAL_PARAMETER_SETS[kt]
+            return gen_pqc_keypair(rs.raw, rs.sh, keygen_mech, parameter_set, public, private)
+        if domain:
+            return gen_keypair(
+                rs.raw, rs.sh, keygen_mech, pack_attrs(domain), [], public, private, set(domain)
+            )
 
-    if kt in EC_KEY_TYPES:
-        p256_oid, ed25519_oid, x25519_oid = _get_curve_oids()
+        def generate_on(oid: bytes) -> tuple[int, int]:
+            base, skip = [attr_bytes(CKA_EC_PARAMS, oid)], {int(CKA_EC_PARAMS)}
+            return gen_keypair(rs.raw, rs.sh, keygen_mech, base, [], public, private, skip)
+
+        _p256_oid, ed25519_oid, x25519_oid = _get_curve_oids()
         if kt == int(CKK_EC_EDWARDS):
-            curve_oid = ed25519_oid
-        elif kt == int(CKK_EC_MONTGOMERY):
-            curve_oid = x25519_oid
-        else:
-            curve_oid = p256_oid
-        # Use the keygen mechanism from the registry: Weierstrass uses
-        # CKM_EC_KEY_PAIR_GEN, Edwards uses CKM_EC_EDWARDS_KEY_PAIR_GEN,
-        # Montgomery uses CKM_EC_MONTGOMERY_KEY_PAIR_GEN.
-        keygen_mech = (
-            int(config.keygen_mech) if config.keygen_mech is not None else int(CKM_EC_KEY_PAIR_GEN)
-        )
+            return generate_on(ed25519_oid)
+        if kt == int(CKK_EC_MONTGOMERY):
+            return generate_on(x25519_oid)
+        return with_usable_curve(rs.raw, rs.sh, generate_on, describe_request(public, private))
 
-        def usable(place: Mapping[Any, Any]) -> tuple[int, int]:
-            verifies, signs = {CKA_VERIFY: True, **place}, {CKA_SIGN: True, **place}
-
-            def generate(oid: bytes) -> tuple[int, int]:
-                return gen_keypair(
-                    rs.raw,
-                    rs.sh,
-                    keygen_mech,
-                    pub_base=[attr_bytes(CKA_EC_PARAMS, oid)],
-                    priv_base=[],
-                    public_attrs=verifies,
-                    private_attrs=signs,
-                    pub_skip={int(CKA_EC_PARAMS)},
-                )
-
-            if curve_oid != p256_oid:
-                return generate(curve_oid)
-            asked = describe_request(verifies, signs)
-            return with_usable_curve(rs.raw, rs.sh, generate, asked)
-
-        return _generate_keypair_or_xfail(
-            rs, entry, keygen_mech, usable, is_a_means=needs is not None
-        )
-
-    # PQC key types
-    try:
-        from pkcs11_check.raw.types_std import (
-            CKK_ML_DSA,
-            CKK_ML_KEM,
-            CKK_SLH_DSA,
-            CKM_ML_DSA_KEY_PAIR_GEN,
-            CKM_ML_KEM_KEY_PAIR_GEN,
-            CKM_SLH_DSA_KEY_PAIR_GEN,
-            CKP_ML_DSA_65,
-            CKP_ML_KEM_768,
-            CKP_SLH_DSA_SHA2_128S,
-        )
-
-        if kt == int(CKK_ML_KEM):
-            keygen_mech = (
-                int(config.keygen_mech)
-                if config.keygen_mech is not None
-                else int(CKM_ML_KEM_KEY_PAIR_GEN)
-            )
-            return _generate_keypair_or_xfail(
-                rs,
-                entry,
-                keygen_mech,
-                lambda place: gen_pqc_keypair(
-                    rs.raw, rs.sh, keygen_mech, CKP_ML_KEM_768, place, place
-                ),
-                is_a_means=needs is not None,
-            )
-        if kt == int(CKK_ML_DSA):
-            keygen_mech = (
-                int(config.keygen_mech)
-                if config.keygen_mech is not None
-                else int(CKM_ML_DSA_KEY_PAIR_GEN)
-            )
-            return _generate_keypair_or_xfail(
-                rs,
-                entry,
-                keygen_mech,
-                lambda place: gen_pqc_keypair(
-                    rs.raw,
-                    rs.sh,
-                    keygen_mech,
-                    CKP_ML_DSA_65,
-                    {CKA_VERIFY: True, **place},
-                    {CKA_SIGN: True, **place},
-                ),
-                is_a_means=needs is not None,
-            )
-        if kt == int(CKK_SLH_DSA):
-            keygen_mech = (
-                int(config.keygen_mech)
-                if config.keygen_mech is not None
-                else int(CKM_SLH_DSA_KEY_PAIR_GEN)
-            )
-            return _generate_keypair_or_xfail(
-                rs,
-                entry,
-                keygen_mech,
-                lambda place: gen_pqc_keypair(
-                    rs.raw,
-                    rs.sh,
-                    keygen_mech,
-                    CKP_SLH_DSA_SHA2_128S,
-                    {CKA_VERIFY: True, **place},
-                    {CKA_SIGN: True, **place},
-                ),
-                is_a_means=needs is not None,
-            )
-    except ImportError:
-        pass
-
-    pytest.skip(
-        f"{entry.mech_name}: keypair generation for key type {config.key_type!r} not yet covered"
+    return _generate_keypair_or_xfail(
+        rs, entry, keygen_mech, generate, is_a_means=needs is not None
     )
 
 
@@ -1261,10 +1217,9 @@ def generate_key_from_recipe(
 
     Returns (key_or_pub, priv_or_None).
     For symmetric/fixed_length/generic: (key_handle, None).
-    For asymmetric (rsa/ec/ec_edwards/ec_montgomery/pqc): (pub_handle, priv_handle).
+    For asymmetric (rsa/dsa/dh/ec/ec_edwards/ec_montgomery/pqc): (pub_handle, priv_handle).
 
     Raises pytest.skip for:
-    - DSA/DH styles (require external domain parameters)
     - Unknown styles
     - Missing keygen_mech for symmetric styles
     """
@@ -1272,9 +1227,6 @@ def generate_key_from_recipe(
 
     recipe: KeygenRecipe = config.keygen_recipe
     style = recipe.style
-
-    if style in ("dsa", "dh"):
-        pytest.skip(f"{entry.mech_name}: {style} requires external domain parameters")
 
     if style in ("symmetric", "fixed_length", "generic"):
         if config.key_type is None:
@@ -1347,7 +1299,7 @@ def generate_key_from_recipe(
             _xfail_if_keygen_runtime_reject(exc.rv, entry.mech_name)
             raise
 
-    if style in ("rsa", "ec", "ec_edwards", "ec_montgomery", "pqc"):
+    if style in ("rsa", "dsa", "dh", "ec", "ec_edwards", "ec_montgomery", "pqc"):
         pub, priv = gen_keypair_for_mech(rs, entry, config, needs=needs)
         return pub, priv
 
