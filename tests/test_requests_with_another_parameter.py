@@ -26,6 +26,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_tls_kdf,
 )
 from pkcs11_check.testcases import _generated_key
+from pkcs11_check.testcases._known_answers import hkdf_base_key
 from pkcs11_check.testcases.test_sp800_108_kdf import _build_counter_kdf_mech
 from tests.test_run_memory import _accepted_before, _another_process, _contradicts, _init
 
@@ -169,6 +170,18 @@ def test_the_same_parameter_is_still_the_same_request(
     refusal = _ask(function, ck.CKR_FUNCTION_FAILED, one())
     assert _accepted_before(tmp_path, refusal)
     assert _contradicts(tmp_path, refusal)
+
+
+def test_a_base_key_for_one_hash_may_be_refused_for_another(tmp_path: Path) -> None:
+    """A strict module takes 20 bytes with SHA-1 and refuses them with SHA-256: a skip (#670)."""
+    _another_process(tmp_path)
+    assert _ask("C_DeriveKey", ck.CKR_OK, _hkdf(ck.CKM_SHA_1)) is None
+    refusal = _ask("C_DeriveKey", ck.CKR_KEY_SIZE_RANGE, _hkdf(ck.CKM_SHA256))
+    with (
+        pytest.raises(pytest.skip.Exception, match="a base key of 20 bytes"),
+        hkdf_base_key(20, 32),
+    ):
+        raise refusal
 
 
 def test_what_the_module_writes_is_no_part_of_the_request(tmp_path: Path) -> None:

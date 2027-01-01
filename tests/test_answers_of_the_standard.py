@@ -28,6 +28,8 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
+    CKR_SIGNATURE_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
@@ -44,6 +46,7 @@ from pkcs11_check.testcases import (
 )
 from pkcs11_check.testcases.conftest import skip_if_use_not_offered
 from pkcs11_check.testcases.security import test_api_security, test_handle_reuse
+from tests import test_signature_width_contract as signatures
 
 
 @pytest.fixture(autouse=True)
@@ -290,3 +293,23 @@ def test_a_generated_key_that_is_not_local_is_a_failure(
     with pytest.raises(Failed):
         getattr(getattr(module, group)(), name)((rs, *given))
     assert C.get_records()[-1].reason == "self_contradiction"
+
+
+@pytest.mark.parametrize(
+    ("odd", "short", "expected"),
+    [
+        # An even length below 64 bytes is allowed (6.3.1), so the signature is just another one.
+        (CKR_SIGNATURE_LEN_RANGE, CKR_SIGNATURE_INVALID, "pass"),
+        (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE, "xfail"),
+        (CKR_SIGNATURE_LEN_RANGE, CKR_OK, "fail"),
+        (CKR_OK, CKR_SIGNATURE_INVALID, "fail"),
+    ],
+)
+def test_only_an_odd_length_is_a_wrong_length(odd: int, short: int, expected: str) -> None:
+    raw = signatures._W1Raw(verify_rvs=[int(odd), int(short)])
+    outcome = signatures._outcome(
+        signatures.ckr_mod.TestVerifyErrors().test_ecdsa_signature_wrong_length,
+        signatures._w1_session(raw),
+        False,
+    )
+    assert outcome == expected

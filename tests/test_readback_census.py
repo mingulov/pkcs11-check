@@ -171,17 +171,18 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # add three sites. No unsafe state.
 # Dates, attributes of another class, trust objects, signal handlers and data in mapped memory
 # name their operation. No unsafe state is added or lost.
-# A probe without enough memory is skipped and no longer a deviation: one site less.
+# A probe without enough memory is skipped and no longer a deviation, and so is a token with the
+# profile for certificates that has none yet: two sites less.
 _PINNED = CensusDigest(
-    total=3537,
-    candidate_total=2865,
+    total=3536,
+    candidate_total=2864,
     file_total=446,
     statuses=(
         ("explicit_mechanism_grouping", 867),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 672),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1596),
+        ("unresolved", 1595),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -189,15 +190,15 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 387),
         ("non_readback", 2658),
         ("safe_mechanism_free_readback", 4317),
-        ("unresolved", 5712),
+        ("unresolved", 5711),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="04d8d4d1c17a68dcc7266d4a80db134b9de167b31d3da1e4307f69d36dd4f374",
-    candidate_digest="0bd2bfe2e4b7a36765251e5a1a4db5f1cef2074cd2e2db63c6298e0b2ec98d40",
+    digest="c66905d6d3888ab933c8387649263fec988aeb538116a97f9d4bf4ac3aabcce9",
+    candidate_digest="5bb8f4a9759ae34fc47543d5c443d55b1121c3df24f7c505b62f732cdf3d9d0f",
     direct_emitter_census=(
         ("assert_correct", 398),
-        ("classify", 624),
+        ("classify", 623),
         ("fail_as", 806),
         ("record_as", 581),
         ("xfail_as", 543),

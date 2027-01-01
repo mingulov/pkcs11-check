@@ -148,13 +148,15 @@ def test_an_accepted_attribute_costs_no_control(monkeypatch: pytest.MonkeyPatch)
     assert raw.requests == 1
 
 
-@pytest.mark.parametrize(("dislikes", "size"), [(None, True), (CKA_SIGN, False)])
-def test_a_size_is_blamed_only_if_another_size_works(dislikes: int | None, size: bool) -> None:
-    raw = _Token(dislikes=dislikes, most_bits=4096)
-    with pytest.raises(XFailed) as end:
-        sizes.TestKeygenKeySizeConformance().test_rsa_keygen_enforces_advertised_max(_session(raw))
-    assert ("over-max" in str(end.value)) is size
-    assert ("shows nothing" in str(end.value)) is not size
+@pytest.mark.parametrize("dislikes", [None, CKA_SIGN])
+def test_a_refused_size_is_right_only_if_another_size_works(dislikes: int | None) -> None:
+    session = _session(_Token(dislikes=dislikes, most_bits=4096))
+    test = sizes.TestKeygenKeySizeConformance().test_rsa_keygen_enforces_advertised_max
+    if dislikes is None:
+        test(session)
+    else:
+        with pytest.raises(XFailed, match="shows nothing"):
+            test(session)
 
 
 def test_the_exact_code_for_a_size_costs_no_control(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -483,9 +483,7 @@ class TestProfileBehavioralConformance:
             )
 
     def test_advertised_profiles_have_required_object_classes(self, p11_raw_session: Any) -> None:
-        """Profiles that mandate specific object classes must be able to
-        enumerate at least one object of each (where the class is
-        token-resident by nature)."""
+        """A token with the Public Certificates Token profile lets a search find certificates."""
         from pkcs11_check.compliance_profiles import (
             PROFILE_TEST_EXCLUDED,
             lookup_profile,
@@ -500,12 +498,9 @@ class TestProfileBehavioralConformance:
             pytest.skip(_skip_reason_for_no_profile_ids(any_omitted))
 
         tested_any = False
-        # We only check classes that are *required to be present* per the
-        # profile semantics (e.g. Public Certificates Token requires at
-        # least the existence of CKO_CERTIFICATE-class objects).  Object
-        # classes that are "supported" but not "required to be present"
-        # (e.g. CKO_PRIVATE_KEY for Authentication Token) are skipped —
-        # the token might be unprovisioned.
+        # A profile asks that a class is supported, not that the token has an object of it
+        # already. So an empty token is nothing to judge, and TestPublicCertificates makes a
+        # certificate of its own.
 
         for pid in pids:
             if pid in PROFILE_TEST_EXCLUDED:
@@ -514,8 +509,6 @@ class TestProfileBehavioralConformance:
             if profile is None:
                 continue
 
-            # Public Certificates Token: spec §5.5 requires certificates
-            # to be present and publicly readable.
             if pid == 0x00000004:  # CKP_PUBLIC_CERTIFICATES_TOKEN
                 tested_any = True
                 try:
@@ -534,19 +527,7 @@ class TestProfileBehavioralConformance:
                         label="CKP_PUBLIC_CERTIFICATES_TOKEN:C_FindObjects",
                     )
                 if not certs:
-                    # An advertised profile with no required objects present (e.g. an
-                    # unprovisioned token) is a harmless honest deviation -> xfail.
-                    classify(
-                        "honest_deviation",
-                        kind="metadata",
-                        label="CKP_PUBLIC_CERTIFICATES_TOKEN:certificate-presence",
-                        summary=(
-                            "Public Certificates Token profile advertised, but "
-                            "no CKO_CERTIFICATE objects are present on token. "
-                            "Spec §5.5 requires certificates be present and "
-                            "publicly readable."
-                        ),
-                    )
+                    pytest.skip("the token has no certificate yet, so there is none to find")
 
         if not tested_any:
             pytest.skip(

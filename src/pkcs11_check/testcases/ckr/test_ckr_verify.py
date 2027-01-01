@@ -92,6 +92,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
+    CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -540,7 +541,11 @@ class TestVerifyErrors:
             destroy_quietly(rs.raw, rs.sh, _priv)
 
     def test_ecdsa_signature_wrong_length(self, p11_raw_session: Any, ckr_strict: bool) -> None:
-        """ECDSA signature with wrong length -> CKR_SIGNATURE_LEN_RANGE."""
+        """A signature that is cut short: an odd length is wrong, an even one just does not fit.
+
+        PKCS#11 v3.2, 6.3.1: a signature has an even length of at most twice the order, and for a
+        verification "may have a shorter length".
+        """
         rs = p11_raw_session
         skip_unless_mechanism_flag(rs, CKM_ECDSA, int(CKF_VERIFY))
         curve_oid = encode_named_curve_parameters("secp256r1")
@@ -550,16 +555,14 @@ class TestVerifyErrors:
 
             genuine = _genuine_signature(rs, _priv, CKM_ECDSA, data, 64)
             mech = mech_simple(CKM_ECDSA)
-            rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-            judge_valid_start(rs, rv, "C_VerifyInit", CKM_ECDSA)
-
-            # The signature is 64 bytes, declare 32
             data_buf = (ctypes.c_ubyte * len(data))(*data)
-            short = cut_short(genuine, 32)
-            rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), to_ubyte_buf(short), len(short))
-            # A wrong-length ECDSA signature that verifies (CKR_OK) is a crypto
-            # break -> fail; expected reject -> pass; other clean reject -> xfail.
-            assert_ckr(CKR_VERIFY["ecdsa_signature_len_range"], rv, ckr_strict)
+            for size in (63, 32):
+                rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
+                judge_valid_start(rs, rv, "C_VerifyInit", CKM_ECDSA)
+                short = to_ubyte_buf(cut_short(genuine, size))
+                rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), short, size)
+                if size % 2 or rv != CKR_SIGNATURE_INVALID:
+                    assert_ckr(CKR_VERIFY["ecdsa_signature_len_range"], rv, ckr_strict)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, _priv)
