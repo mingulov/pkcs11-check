@@ -18,10 +18,6 @@ from pkcs11_check.core._durability_staging import _receipt_keys
 from pkcs11_check.core.counters_schema import TEST_ENTRY_PROPERTY, is_session_record
 from pkcs11_check.core.report_log import can_contain, is_test_report_line
 
-#: For each worker the receipts of its probes.
-Claims = dict[str, set[tuple[str, int]]]
-Keys = set[tuple[str, str]]
-
 
 def _session_claimed_receipts_from_jsonl_lines(
     lines: Iterable[bytes],
@@ -48,7 +44,9 @@ def _session_claimed_receipts_from_jsonl_lines(
     return claims
 
 
-def _claim_for_entry(claims: Claims, uuid: str, entry: dict[str, Any]) -> None:
+def _claim_for_entry(
+    claims: dict[str, set[tuple[str, int]]], uuid: str, entry: dict[str, Any]
+) -> None:
     # Entry receipts and entry consumed proofs both claim
     # before orphan adoption: a teardown entry that survives
     # a failed journal publish still suppresses the retained
@@ -90,7 +88,12 @@ def _claimed_receipts_from_jsonl_lines(
 
 def _committed_and_claims(
     lines: Iterable[bytes],
-) -> tuple[list[bytes], tuple[Keys, Keys, Keys], Claims, Claims]:
+) -> tuple[
+    list[bytes],
+    tuple[set[tuple[str, str]], set[tuple[str, str]], set[tuple[str, str]]],
+    dict[str, set[tuple[str, int]]],
+    dict[str, set[tuple[str, int]]],
+]:
     """Read the log of a process once for all that the collector needs.
 
     Returns the lines without the test reports, and the results of

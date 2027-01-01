@@ -82,6 +82,7 @@ from pkcs11_check.core.crash_codes import is_external_kill
 from pkcs11_check.core.report_log import REPORT_TYPE_KEY, parse_report_log_line
 from pkcs11_check.core.time_factor import stretched
 
+from ._durability_claims import _claim_for_entry as _claim_for_entry
 from ._durability_claims import (
     _claimed_receipts_from_jsonl_lines as _claimed_receipts_from_jsonl_lines,
 )
@@ -6606,7 +6607,6 @@ def collect_unit(
         # later sees. Degrade loudly: retain every file for a later
         # pass and name one conflict per dead producer (codex R2-F1a).
         return _collect_unreadable_child(root, reg_dir, child_path, unit, current_run)
-    # From here on without the test reports: only the entries of the tests are in them.
     child_lines, committed, claims, session_claims = _committed_and_claims(child_lines)
     sessions, entries, lenient_sessions = committed
     # Prior publication by (run, uuid) (#88R44-[A]r6, run-bound
