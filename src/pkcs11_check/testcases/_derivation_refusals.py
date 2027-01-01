@@ -115,6 +115,7 @@ from pkcs11_check.testcases.conftest import (
     destroy_returned_handles,
     gen_nist_keypair_or_xfail,
     import_secret_key_negotiated,
+    is_known_error,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -185,7 +186,11 @@ class _Attempt:
         destroy_returned_handles(self.rs, *self.handles)
 
     def secret_key(self, key_type: int, size: int, *, derive: bool = True) -> int:
-        """An imported secret key, or a generated one if the module imports none."""
+        """An imported secret key, or a generated one if the module imports none.
+
+        A module may refuse both, for example because it has no open keys. Then nothing of the
+        mechanism can be seen here. The tests of C_CreateObject judge that.
+        """
         attrs = {**_BASE_KEY, CKA_DERIVE: derive}
         what = f"{self.entry.mech_name}: a secret key for C_DeriveKey"
         value = b"\3\3" + bytes(range(2, size))  # a pre-master secret begins with its version
@@ -200,7 +205,9 @@ class _Attempt:
                 attrs=attrs,
             )
         except AssertionError as exc:
-            xfail_if_known_ckr(exc, _KEY_REFUSED_RVS, f"{what} was refused")
+            if is_known_error(exc, _KEY_REFUSED_RVS):
+                pytest.skip(f"{what} was refused: {exc}")
+            xfail_if_known_ckr(exc, _KEY_REFUSED_RVS, f"{what} was refused")  # a vendor code
             raise
         self.handles.append(key)
         return key

@@ -207,6 +207,21 @@ def test_a_module_that_refuses_every_request_gets_no_verdict(mechanism: int, fau
     assert not classification.get_records()
 
 
+@_FAULTS
+def test_a_module_without_open_keys_gets_no_verdict(fault: str) -> None:
+    """It neither imports nor generates a secret key that C_GetAttributeValue could read."""
+
+    class Strict(_Module):
+        def C_CreateObject(self, *_args: Any) -> int:
+            return int(ck.CKR_TEMPLATE_INCONSISTENT)
+
+        C_GenerateKey = C_CreateObject
+
+    with pytest.raises(pytest.skip.Exception, match="was refused.*CKR_TEMPLATE_INCONSISTENT"):
+        _run(_TESTS[fault], Strict(), int(ck.CKM_HKDF_DERIVE))
+    assert not classification.get_records()
+
+
 @pytest.mark.parametrize("mechanism", [ck.CKM_TLS_PRF, ck.CKM_WTLS_PRF])
 def test_bytes_are_no_other_key(mechanism: int) -> None:
     with pytest.raises(pytest.skip.Exception, match="it makes no key"):
