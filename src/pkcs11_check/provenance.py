@@ -91,7 +91,7 @@ from pkcs11_check import __version__
 from pkcs11_check.core import module_facts
 from pkcs11_check.core.call_counters import RUN_ID_ENV
 from pkcs11_check.core.time_factor import stretched
-from pkcs11_check.testcases.data import include_selection_hash, read_fetched_versions
+from pkcs11_check.testcases.data import has_files, include_selection_hash, read_fetched_versions
 
 GitRunner = Callable[[list[str], Path], "str | None"]
 
@@ -776,7 +776,7 @@ def test_data_provenance(
 
     Non-package top-level scalars (observed_at, policy strings) are skipped: a data entry
     is a table carrying ``commit`` or ``archive_sha256``. ``present`` is a heuristic - the
-    data dir contains a subtree named after the package. When ``fetched_versions`` (the
+    data dir has a folder of that name with something in it. When ``fetched_versions`` (the
     active versions.json) carries a complete receipt for a package, it rides as
     ``fetched`` so a pin that disagrees with its receipt reads as a stale cache.
     ``include_sha256`` is the EXPECTED extraction selection from the manifest
@@ -795,7 +795,7 @@ def test_data_provenance(
             "commit": entry.get("commit"),
             "archive_sha256": entry.get("archive_sha256"),
             "include_sha256": include_selection_hash(entry),
-            "present": (data_dir / name).is_dir(),
+            "present": has_files(data_dir / name),
         }
         if fetched_versions is not None:
             receipt = _fetched_receipt(fetched_versions.get(name))

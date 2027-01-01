@@ -34,7 +34,9 @@ reference? What changed since the last release?
 
 pkcs11-check calls your module through the public PKCS#11 interface. It
 tests selected requirements from PKCS#11 v2.40 through v3.2, including
-post-quantum mechanisms. The suite includes more than 100,000 checks.
+post-quantum mechanisms. Parts of the
+[v3.3 draft](docs/interpreting-results.md#draft-of-pkcs-11-33) are tested where a module offers
+them. The suite includes more than 100,000 checks.
 It combines hand-written API tests with public test data from Wycheproof,
 NIST ACVP, C2SP CCTV and x509-limbo.
 The selection, available data and module capabilities determine how many

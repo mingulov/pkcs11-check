@@ -1,0 +1,195 @@
+{
+ "tool": "pkcs11-check",
+ "kind": "test-run",
+ "summary": {
+  "passed": 8,
+  "failed": 0,
+  "skipped": 1,
+  "xfailed": 2,
+  "xpassed": 0,
+  "error": 0,
+  "crashed": 0,
+  "timeout": 0,
+  "total": 11,
+  "incomplete": false
+ },
+ "units": [
+  {
+   "target": "src/pkcs11_check/testcases/test_session_state_machine.py",
+   "status": "passed",
+   "counts": {
+    "passed": 1
+   }
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_mechanism.py",
+   "status": "passed",
+   "counts": {
+    "passed": 1
+   }
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_mech_digest.py",
+   "status": "passed",
+   "counts": {
+    "passed": 1
+   }
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_mech_encrypt.py",
+   "status": "passed",
+   "counts": {
+    "passed": 1,
+    "xfailed": 1
+   },
+   "tests": [
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_mech_encrypt.py::TestMechEncryptRoundtrip::test_roundtrip[RSA_X_509]",
+     "outcome": "xfailed"
+    }
+   ]
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_mech_sign.py",
+   "status": "passed",
+   "counts": {
+    "passed": 1
+   }
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_mech_wrap.py",
+   "status": "passed",
+   "counts": {
+    "xfailed": 1
+   },
+   "tests": [
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_mech_wrap.py::TestMechWrapRoundtrip::test_wrap_unwrap_aes_key[RSA_X_509]",
+     "outcome": "xfailed"
+    }
+   ]
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_cipher_known_answers.py",
+   "status": "passed",
+   "counts": {
+    "passed": 2
+   }
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_call_order.py",
+   "status": "passed",
+   "counts": {
+    "skipped": 1,
+    "passed": 1
+   }
+  }
+ ],
+ "run_ids": [
+  "20261230T082903999927Z-p8-137d31ec"
+ ],
+ "provenance": {
+  "framework": {
+   "version": "0.5.1.dev0"
+  },
+  "platform": {
+   "system": "Linux",
+   "machine": "x86_64",
+   "os": {
+    "id": "debian",
+    "version_id": "13"
+   }
+  },
+  "module": {
+   "manufacturer_id": "Kryoptic",
+   "library_description": "Kryoptic PKCS11 Module",
+   "library_version": "0.0",
+   "slot": {
+    "firmware_version": "1.5",
+    "flags": 1,
+    "hardware_version": "0.0",
+    "manufacturer": "Kryoptic Project"
+   },
+   "token": {
+    "firmware_version": "1.5",
+    "flags": 1037,
+    "hardware_version": "0.0",
+    "manufacturer": "Kryoptic Project",
+    "model": "1.5.5",
+    "max_pin_length": 0,
+    "max_rw_session_count": 0,
+    "max_session_count": 0,
+    "min_pin_length": 8,
+    "total_private_memory": null,
+    "total_public_memory": null
+   },
+   "crypto_libraries": [
+    {
+     "file": "libcrypto.so.4",
+     "name": "OpenSSL",
+     "version": "4.1.1"
+    }
+   ],
+   "file": {
+    "basename": "libkryoptic_pkcs11.so"
+   },
+   "mechanism_info": {
+    "CKM_AES_CBC": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 393984
+    },
+    "CKM_AES_CBC_PAD": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 393984
+    },
+    "CKM_AES_CTS": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 393984
+    },
+    "CKM_AES_GCM": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 394022
+    },
+    "CKM_ECDSA": {
+     "min_key_size": 256,
+     "max_key_size": 521,
+     "flags": 126887936
+    },
+    "CKM_RSA_X_509": {
+     "min_key_size": 1024,
+     "max_key_size": 16384,
+     "flags": 404224
+    },
+    "CKM_SHA256": {
+     "min_key_size": 0,
+     "max_key_size": 0,
+     "flags": 1024
+    }
+   }
+  },
+  "environment": {
+   "interface": "3.2",
+   "slots": 1
+  }
+ },
+ "run": {
+  "selection": {
+   "targets": [
+    "src/pkcs11_check/testcases/test_call_order.py",
+    "src/pkcs11_check/testcases/test_cipher_known_answers.py",
+    "src/pkcs11_check/testcases/test_mech_digest.py",
+    "src/pkcs11_check/testcases/test_mech_encrypt.py",
+    "src/pkcs11_check/testcases/test_mech_flags.py",
+    "src/pkcs11_check/testcases/test_mech_sign.py",
+    "src/pkcs11_check/testcases/test_mech_wrap.py",
+    "src/pkcs11_check/testcases/test_mechanism.py",
+    "src/pkcs11_check/testcases/test_session_state_machine.py"
+   ]
+  }
+ },
+ "coverage": {}
+}

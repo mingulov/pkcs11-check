@@ -123,9 +123,8 @@ def test_doctor_does_not_call_a_module_good_that_describes_no_token(
         (f'"{_SECRET}" = "pin"\n', "line 1 is not a setting"),
         ('state_file = "x"\nst = 1\n', "line 2 is not a setting"),
         (f'slot = 0\n[ "{_SECRET}".x ]\ny = 1\n', "line 2 is not a setting"),
-        (b'\xef\xbb\xbfpin = "' + _SECRET.encode() + b'"\n', "byte order mark"),
         (b'pin = "' + _SECRET.encode() + b'\xe9"\n', "not a UTF-8 text file"),
-        (f'pin = "{_SECRET}"\n'.encode("utf-16"), "not a UTF-8 text file"),
+        (f'# \xe4\npin = "{_SECRET}"\n'.encode("utf-16-le"), "not a UTF-8 text file"),
         (f'pin = "{_SECRET}"\ndestructive = "banana"\n', "destructive: input should be"),
     ],
 )

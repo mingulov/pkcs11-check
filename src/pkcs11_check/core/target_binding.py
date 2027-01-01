@@ -228,7 +228,7 @@ def check_bound_target(raw: Any, positions: Sequence[int | None], binding: str) 
     if _is_other_module(raw, module):
         return
     changed = target_not_confirmed(
-        "The token selected by --uri changed, moved or can no longer be confirmed; select it again"
+        "The selected token changed, moved or can no longer be confirmed; select it again"
     )
     if slot_index >= len(positions):
         raise changed
@@ -243,7 +243,7 @@ def check_bound_target(raw: Any, positions: Sequence[int | None], binding: str) 
     except AttributeError:
         # Left alone, a missing function would be reported as a skipped test.
         raise target_not_confirmed(
-            "The token selected by --uri cannot be confirmed: the module lacks a function "
+            "The selected token cannot be confirmed: the module lacks a function "
             "that reads its identity"
         ) from None
     for operation, ckrs in (
@@ -253,8 +253,7 @@ def check_bound_target(raw: Any, positions: Sequence[int | None], binding: str) 
         for rv in ckrs:
             if rv != CKR_OK:
                 raise target_not_confirmed(
-                    f"The token selected by --uri cannot be confirmed: {operation} "
-                    f"returned {ckr_name(rv)}",
+                    f"The selected token cannot be confirmed: {operation} returned {ckr_name(rv)}",
                     rv,
                 )
     try:

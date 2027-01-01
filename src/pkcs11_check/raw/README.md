@@ -323,6 +323,8 @@ is_good = rv == CKR_OK and call.checks["written"].state == "done" and not call.f
 
 - `call.findings` are about this call. `call.late` are about an earlier one: the module used memory
   that it had to leave alone since then.
+- Another process can read all the memory of this one, for example on the runners of GitHub. That
+  hides what the module read, so `neighbours` is then `partly`.
 - `call.number` counts the calls from 1. `call.record()` is all of it for JSON, without values,
   addresses or handles.
 - `observe(most=1000)` keeps the first calls. `seen.not_kept` counts the others.

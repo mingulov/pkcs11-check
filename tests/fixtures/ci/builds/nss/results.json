@@ -1,0 +1,214 @@
+{
+ "tool": "pkcs11-check",
+ "kind": "test-run",
+ "summary": {
+  "passed": 4,
+  "failed": 2,
+  "skipped": 2,
+  "xfailed": 3,
+  "xpassed": 0,
+  "error": 0,
+  "crashed": 0,
+  "timeout": 0,
+  "total": 11,
+  "incomplete": false
+ },
+ "units": [
+  {
+   "target": "src/pkcs11_check/testcases/test_session_state_machine.py",
+   "status": "failed",
+   "counts": {
+    "failed": 1
+   },
+   "tests": [
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_session_state_machine.py::TestSessionContextManager::test_open_close_session_works",
+     "outcome": "failed"
+    }
+   ]
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_mechanism.py",
+   "status": "passed",
+   "counts": {
+    "skipped": 1
+   }
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_mech_flags.py",
+   "status": "passed",
+   "counts": {
+    "skipped": 1
+   }
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_mech_encrypt.py",
+   "status": "passed",
+   "counts": {
+    "passed": 2
+   }
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_mech_sign.py",
+   "status": "passed",
+   "counts": {
+    "passed": 1
+   }
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_mech_wrap.py",
+   "status": "failed",
+   "counts": {
+    "failed": 1
+   },
+   "tests": [
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_mech_wrap.py::TestMechWrapRoundtrip::test_wrap_unwrap_aes_key[RSA_X_509]",
+     "outcome": "failed"
+    }
+   ]
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_cipher_known_answers.py",
+   "status": "passed",
+   "counts": {
+    "xfailed": 2
+   },
+   "tests": [
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_cipher_known_answers.py::test_cipher_in_parts[AES-CBC-15]",
+     "outcome": "xfailed"
+    },
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_cipher_known_answers.py::test_cipher_in_parts[AES-CBC-PAD-15]",
+     "outcome": "xfailed"
+    }
+   ]
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_call_order.py",
+   "status": "passed",
+   "counts": {
+    "passed": 1,
+    "xfailed": 1
+   },
+   "tests": [
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_call_order.py::test_second_search",
+     "outcome": "xfailed"
+    }
+   ]
+  }
+ ],
+ "run_ids": [
+  "20261230T081644285763Z-p8-8ecc8fb5"
+ ],
+ "provenance": {
+  "framework": {
+   "version": "0.5.1.dev0"
+  },
+  "platform": {
+   "system": "Linux",
+   "machine": "x86_64",
+   "os": {
+    "id": "fedora",
+    "version_id": "44"
+   }
+  },
+  "module": {
+   "manufacturer_id": "Mozilla Foundation",
+   "library_description": "NSS Internal Crypto Services",
+   "library_version": "3.135",
+   "slot": {
+    "firmware_version": "0.0",
+    "flags": 1,
+    "hardware_version": "3.135",
+    "manufacturer": "Mozilla Foundation"
+   },
+   "token": {
+    "firmware_version": "0.0",
+    "flags": 1547,
+    "hardware_version": "4.0",
+    "manufacturer": "Mozilla Foundation",
+    "model": "NSS 3",
+    "max_pin_length": 0,
+    "max_rw_session_count": 0,
+    "max_session_count": 0,
+    "min_pin_length": 0,
+    "total_private_memory": 0,
+    "total_public_memory": 0
+   },
+   "crypto_libraries": [
+    {
+     "file": "libfreeblpriv3.so",
+     "name": "NSS"
+    }
+   ],
+   "file": {
+    "basename": "libsoftokn3.so"
+   },
+   "mechanism_info": {
+    "CKM_AES_CBC": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 393984
+    },
+    "CKM_AES_CBC_PAD": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 393984
+    },
+    "CKM_AES_CTS": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 768
+    },
+    "CKM_AES_GCM": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 774
+    },
+    "CKM_DES3_CBC": {
+     "min_key_size": 24,
+     "max_key_size": 24,
+     "flags": 393984
+    },
+    "CKM_ECDSA": {
+     "min_key_size": 256,
+     "max_key_size": 521,
+     "flags": 28321792
+    },
+    "CKM_RSA_X_509": {
+     "min_key_size": 128,
+     "max_key_size": 4294967295,
+     "flags": 424704
+    },
+    "CKM_AES_KEY_WRAP_PAD": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 393984
+    }
+   }
+  },
+  "environment": {
+   "interface": "3.2",
+   "slots": 2
+  }
+ },
+ "run": {
+  "selection": {
+   "targets": [
+    "src/pkcs11_check/testcases/test_call_order.py",
+    "src/pkcs11_check/testcases/test_cipher_known_answers.py",
+    "src/pkcs11_check/testcases/test_mech_digest.py",
+    "src/pkcs11_check/testcases/test_mech_encrypt.py",
+    "src/pkcs11_check/testcases/test_mech_flags.py",
+    "src/pkcs11_check/testcases/test_mech_sign.py",
+    "src/pkcs11_check/testcases/test_mech_wrap.py",
+    "src/pkcs11_check/testcases/test_mechanism.py",
+    "src/pkcs11_check/testcases/test_session_state_machine.py"
+   ]
+  }
+ },
+ "coverage": {}
+}

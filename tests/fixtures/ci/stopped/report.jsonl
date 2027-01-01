@@ -1,0 +1,34 @@
+{"$report_type": "IsolatedUnitReport", "target": "src/pkcs11_check/testcases/test_session_info.py", "attempt": 0}
+{"pytest_version": "9.2.0", "$report_type": "SessionStart"}
+{"$report_type": "IsolatedUnitReport", "target": "src/pkcs11_check/testcases/test_session_info.py", "attempt": 0}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_a_second_session_is_refused_only_with_a_limit", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_a_second_session_is_refused_only_with_a_limit", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_a_second_session_is_refused_only_with_a_limit", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_rw_session_is_rw", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_rw_session_is_rw", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_rw_session_is_rw", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_is_not_rw", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_is_not_rw", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_is_not_rw", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_session_has_token", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_session_has_token", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_session_has_token", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_cannot_generate_token_objects", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_cannot_generate_token_objects", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_session_info.py::TestSessionInfo::test_ro_session_cannot_generate_token_objects", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"exitstatus": 0, "$report_type": "SessionFinish"}
+{"$report_type": "IsolatedUnitReport", "target": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py", "attempt": 0}
+{"pytest_version": "9.2.0", "$report_type": "SessionStart"}
+{"$report_type": "ProvenanceReport", "run_ids": ["20270101T132157026582Z-p810818-918fb4b2"]}
+{"$report_type": "IsolatedUnitReport", "target": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py", "attempt": 0}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-1]", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-1]", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-1]", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-224]", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-224]", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-224]", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-256]", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-256]", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-256]", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-384]", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "ProcessCutOff", "module_loaded": true, "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-384]"}

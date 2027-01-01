@@ -40,7 +40,7 @@ HONEST_API_NAMES = frozenset(
         "demand_zero_region",
         "demand_zero_buffer",
         "hostile_unbacked_region",
-        "_demand_readable_or_hostile",
+        "readable_or_hostile",
         "_honest_template_or_hostile",
     }
 )
@@ -166,8 +166,8 @@ def test_every_owned_probe_is_honest_or_reviewed_sound() -> None:
 def test_owned_demand_helpers_use_the_raw_region_api() -> None:
     """The F2 demand helpers must bottom out in F1's committed region API."""
     helpers = {
-        "arithmetic_overflow.py": ("_demand_readable_or_hostile", "_honest_template_or_hostile"),
-        "_ffi_length_base.py": ("_demand_readable_or_hostile",),
+        "arithmetic_overflow.py": ("_honest_template_or_hostile",),
+        "honeypot.py": ("readable_or_hostile",),
     }
     for mod, names in helpers.items():
         tree = _parse_probe_module(mod)
@@ -183,68 +183,17 @@ def test_owned_demand_helpers_use_the_raw_region_api() -> None:
             )
 
 
-def test_honest_threshold_matches_honeypot_candidates() -> None:
-    """``_MAX_HONEST_BYTES`` must equal the largest honeypot mapping, exactly."""
-    import pkcs11_check.testcases._probes._ffi_length_base as base
-    import pkcs11_check.testcases._probes.arithmetic_overflow as arith
-    import pkcs11_check.testcases._probes.honeypot as honeypot
-
-    largest = honeypot._HONEYPOT_SIZES[0]
-    assert arith._MAX_HONEST_BYTES == largest, (
-        f"arithmetic_overflow._MAX_HONEST_BYTES={arith._MAX_HONEST_BYTES:#x} "
-        f"!= honeypot largest candidate {largest:#x}"
-    )
-    assert base._MAX_HONEST_BYTES == largest, (
-        f"_ffi_length_base._MAX_HONEST_BYTES={base._MAX_HONEST_BYTES:#x} "
-        f"!= honeypot largest candidate {largest:#x}"
-    )
-
-
-def test_hostile_marker_is_single_valued_across_owned_files() -> None:
-    """The ``HOSTILE_CALLER:`` wire marker has one definition per probe family."""
-    for mod in ("arithmetic_overflow.py", "_ffi_length_base.py"):
-        tree = _parse_probe_module(mod)
-        values = [
-            node.value.value
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Assign)
-            for target in node.targets
-            if isinstance(target, ast.Name) and target.id == "HOSTILE_CALLER_PREFIX"
-            for value in [node.value]
-            if isinstance(node.value, ast.Constant)
-        ]
-        assert values == ["HOSTILE_CALLER:"], (
-            f"{mod}: HOSTILE_CALLER_PREFIX must be defined once as 'HOSTILE_CALLER:', "
-            f"got {values!r}"
-        )
-
-
-def _imported_from(tree: ast.Module, name: str) -> set[str]:
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                if alias.name == name:
-                    found.add(node.module or "")
-    return found
-
-
-def test_parent_tests_import_the_canonical_hostile_marker() -> None:
-    """Parent files match the probe family's marker constant, not a copy."""
-    arith_test = ast.parse(
-        (SECURITY_DIR / "test_arithmetic_overflow.py").read_text(encoding="utf-8"),
-        filename="test_arithmetic_overflow.py",
-    )
-    ffi_test = ast.parse(
-        (SECURITY_DIR / "test_ffi_length_boundary.py").read_text(encoding="utf-8"),
-        filename="test_ffi_length_boundary.py",
-    )
-    assert "pkcs11_check.testcases._probes.arithmetic_overflow" in _imported_from(
-        arith_test, "HOSTILE_CALLER_PREFIX"
-    ), "test_arithmetic_overflow.py must import HOSTILE_CALLER_PREFIX from its probe module"
-    assert "pkcs11_check.testcases._probes._ffi_length_base" in _imported_from(
-        ffi_test, "HOSTILE_CALLER_PREFIX"
-    ), "test_ffi_length_boundary.py must import HOSTILE_CALLER_PREFIX from _ffi_length_base"
+def test_the_hostile_marker_has_one_definition() -> None:
+    """Probe and parent use the same line, so none of them may have its own."""
+    owners = [
+        path.name
+        for path in sorted(SECURITY_DIR.parent.rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name) and target.id == "HOSTILE_CALLER_PREFIX"
+    ]
+    assert owners == ["honeypot.py"]
 
 
 def _test_functions(tree: ast.Module) -> dict[str, ast.FunctionDef]:
@@ -375,7 +324,7 @@ def test_hostile_capable_parents_route_through_the_marker_check() -> None:
     offenders: list[str] = []
     for name in sorted(HOSTILE_ARITHMETIC_TESTS):
         called = _called_names(arith_tests[name])
-        if "_observe_hostile_caller_robustness" not in called:
+        if "observe_hostile_caller_robustness" not in called:
             offenders.append(f"test_arithmetic_overflow.py:{name}: no hostile routing")
     for name in sorted(HOSTILE_FFI_TESTS):
         called = _called_names(ffi_tests[name])
@@ -383,7 +332,7 @@ def test_hostile_capable_parents_route_through_the_marker_check() -> None:
         # top, so calling it counts as routing; direct observers count too.
         routed = called & {
             "_classify_unhonorable_length_outcome",
-            "_observe_hostile_caller_robustness",
+            "observe_hostile_caller_robustness",
         }
         if not routed:
             offenders.append(f"test_ffi_length_boundary.py:{name}: no hostile routing")
@@ -402,9 +351,9 @@ def test_unhonorable_classifier_checks_the_hostile_marker_first() -> None:
         if isinstance(node, ast.FunctionDef) and node.name == "_classify_unhonorable_length_outcome"
     )
     called = _called_names(fn)
-    assert "_observe_hostile_caller_robustness" in called, (
+    assert "observe_hostile_caller_robustness" in called, (
         "_classify_unhonorable_length_outcome must delegate to "
-        "_observe_hostile_caller_robustness when the marker is present"
+        "observe_hostile_caller_robustness when the marker is present"
     )
     # The marker check must precede the crash/fail path: the observer call must
     # appear before the first assert_subprocess_completed call in body order.
@@ -412,14 +361,14 @@ def test_unhonorable_classifier_checks_the_hostile_marker_first() -> None:
     for sub in ast.walk(fn):
         if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
             if sub.func.id in {
-                "_observe_hostile_caller_robustness",
-                "_is_hostile_caller",
+                "observe_hostile_caller_robustness",
+                "is_hostile_caller",
                 "assert_subprocess_completed",
             }:
                 order.append(sub.func.id)
-    assert "_is_hostile_caller" in order, "classifier must call _is_hostile_caller"
+    assert "is_hostile_caller" in order, "classifier must call is_hostile_caller"
     first_observe = min(
-        i for i, name in enumerate(order) if name == "_observe_hostile_caller_robustness"
+        i for i, name in enumerate(order) if name == "observe_hostile_caller_robustness"
     )
     first_crash = min(
         (i for i, name in enumerate(order) if name == "assert_subprocess_completed"),

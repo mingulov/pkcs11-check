@@ -1,0 +1,6 @@
+testcases/characterization/probe_inventory.py::test_selected_slot_inventory
+testcases/characterization/probe_public_platform.py::test_token_metadata
+testcases/characterization_disposable/probe_aes.py::test_aes_public_known_answer[encrypt-aes_cbc_128_2blocks]
+testcases/characterization_disposable/probe_key_transport.py::test_classic_aes_transport[wrap-cbc]
+testcases/characterization_disposable/probe_key_transport.py::test_aes_transport_direction[pad-wrap]
+testcases/characterization_disposable/probe_cts.py::test_aes_cts_variant[128]

@@ -46,6 +46,7 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_tls_mac,
 )
 from pkcs11_check.raw.recipes import (
+    describe_call,
     describe_request,
     get_mechanism_info,
     pack_attrs,
@@ -1325,14 +1326,15 @@ def generate_key_from_recipe(
 
         def make(more: Mapping[Any, Any]) -> int:
             wanted = {**attrs, **more}
-            rv, key = _generate_key(rs, int(keygen_mech), mech, wanted, key_size, config.key_sizes)
             length = {} if key_size is None else {CKA_VALUE_LEN: key_size // 8}
+            request = describe_call("C_GenerateKey", mech, {**length, **wanted})
+            rv, key = _generate_key(rs, int(keygen_mech), mech, wanted, key_size, config.key_sizes)
             expect_rv(
                 rv,
                 CKR_OK,
                 context=entry.mech_name,
                 operation="C_GenerateKey",
-                request=("C_GenerateKey", int(keygen_mech), describe_request({**length, **wanted})),
+                request=request,
                 details=mech.describe(),
             )
             return key

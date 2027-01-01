@@ -578,6 +578,14 @@ def _is_operation(asked: Asked) -> bool:
     )
 
 
+def _without_the_parameter(asked: Asked) -> Kind:
+    """What is compared if the code cannot mean the data of the parameter.
+
+    Its numbers count where they are known: with another hash it is another request.
+    """
+    return asked[:4] if asked.params and _is_operation(asked) else asked[:3]
+
+
 def _names_the_object(request: tuple[object, ...]) -> bool:
     """Whether a template in ``request`` gives a label or ID, of which some modules allow one."""
     templates = request[-1] if request and isinstance(request[-1], tuple) else ()
@@ -720,7 +728,7 @@ def _accepted_unless(asked: Asked, rv: int) -> tuple[bool, tuple[Kind, ...]]:
     kind: Kind | None = None
     if int(rv) in _ABOUT_THE_MECHANISM:
         kind = None if asked.forbidden else asked.function_kind
-    elif not _may_be_about_the_parameter(rv) and asked[:3] in ever_accepted:
+    elif not _may_be_about_the_parameter(rv) and _without_the_parameter(asked) in ever_accepted:
         return True, ()
     elif may_contradict(rv) and _is_operation(asked):
         kind = asked[:4]

@@ -88,10 +88,13 @@ executed, and the split - not ASAN - decides the verdict:
   prints a `HOSTILE_CALLER:` marker and executes the target call with an
   explicitly unbacked (`honest=0`) huge length. The caller owns whatever
   happens next, so the parent routes the outcome to
-  `_observe_hostile_caller_robustness` - crash, hang, clean return, or bare
+  `observe_hostile_caller_robustness` - crash, hang, clean return, or bare
   exit code all land as a non-normative `EXTENDED` robustness note (a pass),
   never a conformance or security finding. The only loud path is a
   Python-traceback child exit, which is a probe bug (`AssertionError`).
+  The real buffer is small, but larger than any result: a module that only writes
+  its result must not damage the memory of the probe. If the child crashes after the
+  call has returned, the note says so.
 - **No-marker arms** (e.g. the message probes, which carry no marker): stay
   strict. A crash or hang with no marker is a hard crash-class finding via
   `assert_subprocess_completed`; read-vs-write attribution remains pending an
@@ -273,7 +276,26 @@ run, the process goes on without this, and the end of the run says that as well.
 `/proc/self/pagemap` is opened before the first call: a module may close its process to others
 (`PR_SET_DUMPABLE`), and could not be watched after that.
 
-What it cannot see:
+### Another process reads the memory
+
+A process with enough rights can read all the memory of a test process, and its reads look like
+those of the module. On the Linux runners of GitHub a program of GitHub does that (`provjobd`, which
+runs as root). It starts when a process asks for a block of 1 GiB or more, as some tests here and
+some modules do. GitHub does not say why.
+
+- Such a reader goes over whole blocks of memory, from one end to the other. A module that reads
+  beside its data does not. So this is no finding, and a real read beside a buffer still is one.
+- In the call in which it happened, a read by the module could be hidden. So the check `neighbours`
+  of that call is `partly` and not `done` (`raw/call_checks.py`).
+- After its first block of 1 GiB or more, a test process waits 50 milliseconds. Then the reader of
+  GitHub is ready before the call that gets this block.
+- The end of the run says that another process read the memory.
+
+A reader that stops in the middle of a block, or reads only single pages, cannot be told from the
+module. If such a finding makes no sense, run the test on another machine, or with `watch_memory`
+set to `false`.
+
+What the check cannot see:
 
 - A read in the rest of the page of the buffer itself, on the other side of it.
 - A read beside an output.

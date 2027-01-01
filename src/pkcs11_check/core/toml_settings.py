@@ -6,6 +6,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._settings_text import settings_text
+
 TOML_FILENAME = "pkcs11_check.toml"
 
 
@@ -16,8 +18,7 @@ def read_toml_settings(path: Path | None = None) -> dict[str, Any]:
     """
     target = path if path is not None else Path(TOML_FILENAME)
     try:
-        with open(target, "rb") as fh:
-            data = tomllib.load(fh)
+        data = tomllib.loads(settings_text(target.read_bytes()))
     except (OSError, ValueError):
         return {}
-    return dict(data) if isinstance(data, dict) else {}
+    return data

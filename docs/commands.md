@@ -82,7 +82,9 @@ The tests create objects on the second token and remove them again, all with a l
 
 ### Using several tokens at once
 
-A run normally uses one token. If you have several independent tokens of the same module, `--worker-config` lists them and `--workers N` shares the test files among up to N of them. This shortens a run when the provider, not the computer, is the slow part.
+A run normally uses one token. If you have several independent tokens of the same module, `--worker-config` lists them and `--workers N` shares the test files among up to N separate worker processes. Without `--worker-config`, `test --workers N` still uses one token and warns when N is greater than one. Workers share the files of one run, shards share a selection across jobs, and a matrix repeats the selection for each build or provider.
+
+You can load the same module in each worker and use `env` to select an independent store. Both workers may have `slot = 0` when the module sees a separate token in each store. See the [Haskoki setup example](../.github/haskoki/with-tokens.sh) for the disposable-store pattern.
 
 ```toml
 # workers.toml
@@ -102,6 +104,22 @@ pin_env = "LAB_B_PIN"
 ```bash
 uv run pkcs11-check test --module /path/to/module.so --worker-config workers.toml --workers 2
 ```
+
+**A module with only one token.** Many modules have one token for each configuration. Then give each worker its own configuration. Every worker sees one token, at the same slot, and they share nothing:
+
+```toml
+[[worker]]
+id = "first"
+slot = 0
+env = { MY_MODULE_CONF = "/lab/first/module.conf" }   # its own store too
+
+[[worker]]
+id = "second"
+slot = 0
+env = { MY_MODULE_CONF = "/lab/second/module.conf" }
+```
+
+This works because each worker starts processes of its own, which load the module with these variables. Initialize the tokens before the run, with different labels. Without `--worker-config` the option `--workers` changes nothing: one token is used, and a warning says so.
 
 | Setting | Meaning |
 |---|---|
@@ -537,8 +555,10 @@ manifest as a whole. Neither the text nor JSON status verifies bytes.
 
 For a **dedicated** public-data directory, see [read-only snapshot
 verification](ci-sharding.md#data-only-lookup-and-verification).
-`fetch-data --snapshot-key` computes a portable lookup key from bundled
-pins. `fetch-data --verify-snapshot --data-dir DIR` rechecks extracted
+`fetch-data --snapshot-key` prints a portable lookup key from bundled
+pins, alone on one line. If it cannot, it exits with 2 and the output is
+empty. Both commands take the names of several sources, such as
+`"cctv wycheproof"`. `fetch-data --verify-snapshot --data-dir DIR` rechecks extracted
 bytes without a download. For a restore add `--expect-receipt HEX`
 from a trusted parent. An older unstamped directory can still be current
 for fetch yet not qualify for transfer. On a miss prepare into a new empty
@@ -652,6 +672,10 @@ uv run pkcs11-check list-tests test_digest.py
 uv run pkcs11-check test --module ./module.so testcases/test_slot.py wycheproof
 ```
 
+The tests of this package never use the pytest settings of a project around them, such as
+`addopts` in its `pyproject.toml`. If you also name a test file of your own, the settings of
+your project apply to the whole run.
+
 If your current folder has a file or folder with that name, it is used. A node-id
 from `results.json` or a report, which has no slash at the start, works too.
 
@@ -758,7 +782,7 @@ uv run pkcs11-check merge-shards --plan plan shard-0 shard-1 -o combined \
   --expected-failures gaps.toml --fail-on-now-passing
 ```
 
-Version 1 is UTF-8 TOML (at most 1 MiB). Each case needs a unique `nodeid`,
+Version 1 is TOML (at most 1 MiB), in UTF-8 or as PowerShell 5 saves it. Each case needs a unique `nodeid`,
 a nonempty public `note` and exactly one of these reasons: `not_operational`,
 `nonspec_reject`, `honest_deviation`, `undeclared_capability`, `wrong_result`,
 `accepted_invalid`, `self_contradiction`, `crash`. Include all non-null signature
@@ -844,6 +868,12 @@ uv run pkcs11-check test -m /path/to/module.so --recover-cmd "systemctl restart 
 - **`cmd`** runs `--recover-cmd` (given alone, it implies `--recover-mode cmd`). The command is an **argv list, never a shell** (`shell=False`, tokenized with `shlex`), so provider output can never inject; no provider-derived data is interpolated. It gets no PIN and no key from the environment. Only use `cmd` when nothing else restarts the daemon.
 - Recovery is **liveness-gated, not a CK_RV allowlist**: it fires only when a fresh-subprocess liveness probe confirms the provider is actually unreachable, so a normal rejection (e.g. kryoptic's `CKR_DEVICE_ERROR`/`CKR_GENERAL_ERROR`) never triggers it and no finding is masked. Default is `off` (inert; runs are byte-identical).
 - Limitations: the probe is **reachability-only** (a daemon whose RPC front-end answers but whose crypto backend died is not detected: its real per-op results are recorded verbatim). A supervisor that restarts the daemon *before* the between-unit probe makes the brief outage invisible (the few units in that window keep their real observed failures). An unrecoverable daemon (recovery attempts or the global budget exhausted) aborts that provider's run honestly with a non-zero exit.
+
+## Run a CI check and compare saved reports
+
+`pkcs11-check ci` tests a module, compares it with an older report, and decides with one exit
+code. `pkcs11-check-report compare` makes the same report from saved files. See
+[Checks in CI](ci.md).
 
 ## Profile a configured test module
 

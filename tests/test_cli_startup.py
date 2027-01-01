@@ -22,6 +22,7 @@ from pkcs11_check.cli.app import app
 
 COMMANDS = (
     "test",
+    "ci",
     "profile",
     "scenario",
     "doctor",

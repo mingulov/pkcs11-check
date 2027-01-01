@@ -93,12 +93,13 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
 
     def test_hostile_mech_crash_is_observation_not_finding(self) -> None:
         _reset_notes()
-        test_ffi_alignment._observe_hostile_caller_robustness(
+        test_ffi_alignment.observe_hostile_caller_robustness(
             -11,
             "HOSTILE_CALLER:C_EncryptInit(misaligned CK_MECHANISM_PTR)\n",
             "",
             context="C_EncryptInit with misaligned CK_MECHANISM_PTR",
             input_desc=_MECH_DESC,
+            reference="P11C-0198-013",
             test_id="TestP11C0198_013HostileCallerObservation.test",
         )
         (note,) = _extended_notes()
@@ -110,12 +111,13 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
 
     def test_hostile_scalar_timeout_is_observation_not_hang_finding(self) -> None:
         _reset_notes()
-        test_ffi_alignment._observe_hostile_caller_robustness(
+        test_ffi_alignment.observe_hostile_caller_robustness(
             124,
             "HOSTILE_CALLER:C_GenerateKey(misaligned CK_ATTRIBUTE.pValue scalars)\n",
             f"partial\n{SUBPROCESS_TIMEOUT_MARKER}:10s\n",
             context="C_GenerateKey with misaligned CK_ATTRIBUTE.pValue scalars",
             input_desc=_SCALAR_DESC,
+            reference="P11C-0198-013",
             test_id="TestP11C0198_013HostileCallerObservation.test",
         )
         (note,) = _extended_notes()
@@ -126,7 +128,7 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
 
     def test_hostile_clean_reject_is_observation(self) -> None:
         _reset_notes()
-        test_ffi_alignment._observe_hostile_caller_robustness(
+        test_ffi_alignment.observe_hostile_caller_robustness(
             0,
             "HOSTILE_CALLER:C_GenerateKey(misaligned CK_ATTRIBUTE.pValue scalars)\n"
             "TARGET_RV:C_GenerateKey:0x00000007\n",
@@ -141,7 +143,7 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
 
     def test_hostile_ckr_ok_is_observation_not_accepted_invalid(self) -> None:
         _reset_notes()
-        test_ffi_alignment._observe_hostile_caller_robustness(
+        test_ffi_alignment.observe_hostile_caller_robustness(
             0,
             "HOSTILE_CALLER:C_EncryptInit(misaligned CK_MECHANISM_PTR)\n"
             "TARGET_RV:C_EncryptInit:0x00000000\n",
@@ -157,7 +159,7 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
     def test_hostile_prefers_target_rv_over_setup_rv(self) -> None:
         """SETUP_RV stays separate: the observation reports the hostile call."""
         _reset_notes()
-        test_ffi_alignment._observe_hostile_caller_robustness(
+        test_ffi_alignment.observe_hostile_caller_robustness(
             0,
             "SETUP_RV:C_GenerateKey:0\n"
             "HOSTILE_CALLER:C_EncryptInit(misaligned CK_MECHANISM_PTR)\n"
@@ -174,7 +176,7 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
     def test_hostile_traceback_exit_stays_loud(self) -> None:
         _reset_notes()
         with pytest.raises(AssertionError, match="hostile-path probe bug"):
-            test_ffi_alignment._observe_hostile_caller_robustness(
+            test_ffi_alignment.observe_hostile_caller_robustness(
                 1,
                 "HOSTILE_CALLER:C_EncryptInit(misaligned CK_MECHANISM_PTR)\n",
                 "Traceback (most recent call last):\nValueError: f12 probe bug\n",
@@ -185,12 +187,12 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
         assert _extended_notes() == []
 
     def test_is_hostile_caller_matches_marker_only(self) -> None:
-        assert test_ffi_alignment._is_hostile_caller(
+        assert test_ffi_alignment.is_hostile_caller(
             "SETUP_RV:C_GenerateKey:0\nHOSTILE_CALLER:x\nTARGET_RV:C_EncryptInit:0\n"
         )
-        assert not test_ffi_alignment._is_hostile_caller("TARGET_RV:C_GenerateKey:0\n")
-        assert not test_ffi_alignment._is_hostile_caller("SETUP_XFAIL:keygen rejected\n")
-        assert not test_ffi_alignment._is_hostile_caller("")
+        assert not test_ffi_alignment.is_hostile_caller("TARGET_RV:C_GenerateKey:0\n")
+        assert not test_ffi_alignment.is_hostile_caller("SETUP_XFAIL:keygen rejected\n")
+        assert not test_ffi_alignment.is_hostile_caller("")
 
 
 class TestP11C0198_013HostileRouting:  # noqa: N801 - embeds the P11C-0198-013 finding key

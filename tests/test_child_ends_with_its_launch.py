@@ -6,6 +6,8 @@ Without that a probe waited for a child that had no reason to end, and the other
 from __future__ import annotations
 
 import ast
+import io
+import os
 import subprocess
 import sys
 import time
@@ -16,6 +18,7 @@ from typing import Any
 import pytest
 
 import pkcs11_check
+from pkcs11_check.cli import _ci_process
 from pkcs11_check.core import doctor_probe, file_runner, operator_command
 from pkcs11_check.testcases import _throwaway_token
 from pkcs11_check.testcases._probes import runner
@@ -87,7 +90,14 @@ def _command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: Callable[...
     operator_command.run_operator_command(["stop"], seconds=5)
 
 
-@pytest.mark.parametrize("launch", [_probe, _login, _mint, _unit, _command])
+def _phase(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: Callable[..., Any]) -> None:
+    processes = _ci_process.Processes(io.BytesIO(), set())
+    processes.stopped_by = "SIGTERM"
+    monkeypatch.setattr(processes, "_hand_on", fail)
+    processes.run(["test"], os.environ)
+
+
+@pytest.mark.parametrize("launch", [_probe, _login, _mint, _unit, _command, _phase])
 @pytest.mark.parametrize("error", [OSError("no answer"), KeyboardInterrupt()], ids=["error", "^C"])
 def test_the_child_ends_when_the_wait_for_it_is_broken_off(
     tmp_path: Path,

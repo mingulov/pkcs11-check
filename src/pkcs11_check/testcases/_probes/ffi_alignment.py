@@ -53,15 +53,9 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes._emit import emit_setup_refused
+from pkcs11_check.testcases._probes.honeypot import HOSTILE_CALLER_PREFIX
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases._usable_sizes import AES, ask_for_aes_key, normal_size
-
-# Child->parent wire marker: the probe executed the provider call with
-# 1-byte-misaligned caller pointers. The parent must route such output as a
-# non-normative hostile-caller robustness observation, never as a conformance
-# or security finding (P11C-0198-013). Equal-valued to the ffi_length and
-# arithmetic_overflow families' constants.
-HOSTILE_CALLER_PREFIX = "HOSTILE_CALLER:"
 
 
 def _misaligned_ptr_to_struct(value: Any) -> tuple[Any, Any]:

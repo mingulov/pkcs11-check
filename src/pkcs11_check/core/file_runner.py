@@ -4679,6 +4679,10 @@ def _run_isolated_pytest_units_impl(
                 except (KeyboardInterrupt, WorkerStoppedError):
                     # The unit runs again after --resume, but what its tests showed stays.
                     if unit_jsonl_path is not None:
+                        # The process was stopped from outside, like one that the system kills.
+                        _collect_counters_for_attempt(
+                            unit, unit_jsonl_path, "crashed", -9, state=state
+                        )
                         earlier = [prior_cache_snapshot] if prior_cache_snapshot is not None else []
                         _write_unit_report_record_cache_from_jsonl_paths(
                             state_file, unit, [*earlier, unit_jsonl_path]

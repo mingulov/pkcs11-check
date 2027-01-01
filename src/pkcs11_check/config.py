@@ -17,6 +17,7 @@ from pydantic_settings import (
     TomlConfigSettingsSource,
 )
 
+from pkcs11_check.core._settings_text import settings_text
 from pkcs11_check.core.configuration_error import ConfigurationError as ConfigurationError
 from pkcs11_check.core.second_token import canonical_selector
 from pkcs11_check.core.time_factor import MOST as MOST_TIME_FACTOR
@@ -59,12 +60,8 @@ class _TomlFile(TomlConfigSettingsSource):
         except OSError as exc:
             reason = exc.strerror or type(exc).__name__
             raise ConfigurationError(f"{TOML_FILENAME} cannot be read: {reason}") from None
-        if data.startswith(b"\xef\xbb\xbf"):
-            raise ConfigurationError(
-                f"{TOML_FILENAME} starts with a byte order mark; save it as UTF-8 without one"
-            )
         try:
-            return tomllib.loads(data.decode("utf-8"))
+            return tomllib.loads(settings_text(data))
         except UnicodeDecodeError:
             raise ConfigurationError(f"{TOML_FILENAME} is not a UTF-8 text file") from None
         except RecursionError:

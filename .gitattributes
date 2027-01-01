@@ -13,3 +13,6 @@ tests/_node_id_roster.*.json text eol=lf
 # Pinned artifact-parity goldens are byte-canonical LF (regeneration
 # writes exact bytes; comparison is parse-based but churn is noise).
 tests/artifact_parity_goldens/*.json text eol=lf
+
+# Cut-down saved runs. A profile is bound to the exact bytes of its log.
+tests/fixtures/ci/** text eol=lf

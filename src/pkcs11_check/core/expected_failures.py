@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 import re
 import tomllib
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,8 @@ from typing import Any
 
 from pkcs11_check.classification import derive_verdict
 from pkcs11_check.core._secrets import FREE_TEXTS
+from pkcs11_check.core._settings_text import settings_text
+from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker,
@@ -127,7 +130,10 @@ def load_policy(path: Path) -> Policy:
         raw = stream.read(1024 * 1024 + 1)
     if len(raw) > 1024 * 1024:
         raise ValueError("expected failures: policy exceeds 1 MiB")
-    doc = tomllib.loads(raw.decode("utf-8"))
+    try:
+        doc = tomllib.loads(settings_text(raw))
+    except UnicodeDecodeError:
+        raise ValueError("expected failures: the list is not UTF-8 text") from None
     rows = doc.get("case")
     if (
         set(doc) != {"version", "case"}
@@ -385,6 +391,8 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
     epoch = 0
     launch = True
     by_the_runner = False
+    explained = 0
+    died: set[object] = set()
     previous: Any = None
     with report.open("rb") as stream:
         for line in stream:
@@ -402,6 +410,11 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
             kind = row.get("$report_type")
             if kind == "SessionStart" and previous == "IsolatedUnitReport" and launch:
                 sessions.process_is_over()  # the runner starts the next one only then
+            if kind == CUT_OFF_TYPE:  # The runner says which test ran when the process ended.
+                before = sessions.cut_off
+                sessions.process_is_over()
+                explained += sessions.cut_off - before
+                died.add(row.get("nodeid"))
             previous = kind
             by_the_runner |= kind == "IsolatedUnitReport"
             sessions.observe(row)
@@ -441,8 +454,10 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
     valid = (
         sessions.complete
         and _summary_allows(summary, needed)
-        # A process that crashed leaves an open session. The run must have counted each.
-        and sessions.cut_off <= summary.get("crashed", 0) + summary.get("timeout", 0)
+        # A process that crashed leaves an open session. The run must have counted each test
+        # that did it: one that crashes again on its own has two sessions.
+        and sessions.cut_off - explained + len(died)
+        <= summary.get("crashed", 0) + summary.get("timeout", 0)
     )
     cases = [
         {
@@ -463,3 +478,71 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
         if valid
         else None,
     }
+
+
+_NOT_REVIEWED = "not reviewed yet"
+_TO_BEGIN_WITH = """\
+# The failed tests of one run, for --known-failures.
+# Write into each `note` why the failure is accepted. Delete those that are not.
+version = 1
+"""
+
+
+def write_starter(report: Path, target: Path, listed: Collection[str] = ()) -> tuple[int, int]:
+    """Write the failed tests of ``report`` as a list to begin with, if there is one.
+
+    Return how many it has, and how many such a list cannot name: those without a
+    classification. ``listed`` has the tests of the list in use.
+    """
+    failed: dict[str, list[Any] | None] = {}
+    with report.open("rb") as stream:
+        for line in stream:
+            # A report has hundreds of megabytes, nearly all of it about other tests.
+            if b'"failed"' not in line or not isinstance(row := _record(line), dict):
+                continue
+            node = row.get("nodeid")
+            if isinstance(node, str) and map_report_record_outcome(row) in ("failed", "error"):
+                is_call = row.get("when") == "call" and node not in failed
+                failed[node] = _classifications(row) if is_call else None
+    entries = []
+    fresh = {node: found for node, found in failed.items() if _same_name(node) not in listed}
+    for node, found in fresh.items():
+        if text := _starter_entry(testcases_tail(node), _findings(found or [])):
+            entries.append(text)
+    if entries:
+        target.write_text("\n".join((_TO_BEGIN_WITH, *entries)), encoding="utf-8", newline="\n")
+    return len(entries), len(fresh) - len(entries)
+
+
+def _record(line: bytes) -> Any:
+    try:
+        return _strict_parse_json(line, "report")
+    except (ValueError, RecursionError):
+        return None
+
+
+def _starter_entry(node: str, findings: list[Any]) -> str:
+    """One ``[[case]]``, or nothing if a list may not have it."""
+    if not findings or not all(isinstance(each, dict) for each in findings):
+        return ""
+    ways = [{key: each[key] for key in _FIELDS if each.get(key) is not None} for each in findings]
+    case = {"nodeid": node, "note": _NOT_REVIEWED, **ways[0]}
+    try:
+        _entry({**case, **({"and": ways[1:]} if ways[1:] else {})}, 1)
+    except ValueError:
+        return ""
+    lines = []
+    for each in findings:
+        words = " ".join(str(each.get("summary", "")).split())
+        lines.append(f"# {words if len(words) <= 300 else words[:299] + '…'}")
+    for name, way in [("case", case), *(("case.and", way) for way in ways[1:])]:
+        lines += [f"[[{name}]]", *(f"{key} = {_toml(value)}" for key, value in way.items())]
+    return "\n".join(lines) + "\n"
+
+
+def _toml(value: Any) -> str:
+    """A text, a list or a table of texts. Their form in JSON is that of TOML."""
+    if isinstance(value, dict):
+        pairs = (f"{_toml(key)} = {_toml(text)}" for key, text in value.items())
+        return f"{{ {', '.join(pairs)} }}"
+    return json.dumps(value, ensure_ascii=False)

@@ -1,0 +1,24 @@
+{"$report_type": "IsolatedUnitReport", "target": "src/pkcs11_check/testcases/test_ec_import_coherence.py", "attempt": 0, "reason": "ECDSA not supported by module", "skipped": 4}
+{"$report_type": "IsolatedUnitReport", "target": "src/pkcs11_check/testcases/test_slot.py", "attempt": 0}
+{"pytest_version": "9.2.0", "$report_type": "SessionStart"}
+{"$report_type": "IsolatedUnitReport", "target": "src/pkcs11_check/testcases/test_slot.py", "attempt": 0}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_session_is_open", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_session_is_open", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_session_is_open", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_generate_random", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_generate_random", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_generate_random", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_generate_random_different_each_time", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_generate_random_different_each_time", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_generate_random_different_each_time", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_slot_has_mechanisms", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_slot_has_mechanisms", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_slot_has_mechanisms", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_aes_mechanism_available", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_aes_mechanism_available", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_aes_mechanism_available", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_rsa_mechanism_available", "when": "setup", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_rsa_mechanism_available", "when": "call", "outcome": "passed", "user_properties": []}
+{"$report_type": "TestReport", "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_rsa_mechanism_available", "when": "teardown", "outcome": "passed", "user_properties": []}
+{"exitstatus": 0, "$report_type": "SessionFinish"}
+{"$report_type": "ProvenanceReport", "run_ids": ["20270101T130338165149Z-p364667-ee8ece17"]}

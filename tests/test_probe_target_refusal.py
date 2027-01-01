@@ -69,7 +69,7 @@ def test_the_spawned_child_reports_an_unconfirmed_target(
 
     out = capsys.readouterr().out
     assert stopped.value.code == 10
-    assert "CHILD_TARGET:The token selected by --uri cannot be confirmed" in out
+    assert "CHILD_TARGET:The selected token cannot be confirmed" in out
     assert "CHILD_TARGET:" in probe._CHILD_RELAY_PREFIXES
 
 
