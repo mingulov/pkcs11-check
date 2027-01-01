@@ -180,16 +180,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Dates, clocks, certificates in several processes, copies, derived keys and key pairs add their own
 # sites. No unsafe state.
 # Additional keys of SP 800-108.
+# Additional keys of SP 800-108.
 _PINNED = CensusDigest(
-    total=3600,
-    candidate_total=2917,
-    file_total=459,
+    total=3607,
+    candidate_total=2924,
+    file_total=460,
     statuses=(
         ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 683),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1646),
+        ("unresolved", 1653),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -197,17 +198,17 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2684),
         ("safe_mechanism_free_readback", 4312),
-        ("unresolved", 5892),
+        ("unresolved", 5907),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="4e8d621ceef888dd4b1c92fa447653aedb40fec4474c4f065989896bf628cb76",
-    candidate_digest="b6e0d659d6d72f67dfc5d66979e17906db9caeb03ec3824b7b4fe3454060b1f4",
+    digest="9a4dc88f4c2536dba590f45d952ab582775cbab0b0680bfd26ef30d9fd8bcde3",
+    candidate_digest="15406c7611839179217f91f9172439bed3af3e2fcd01f414ae04ba9148260f70",
     direct_emitter_census=(
         ("assert_correct", 402),
-        ("classify", 624),
-        ("fail_as", 820),
-        ("record_as", 589),
+        ("classify", 625),
+        ("fail_as", 822),
+        ("record_as", 593),
         ("xfail_as", 553),
     ),
 )
