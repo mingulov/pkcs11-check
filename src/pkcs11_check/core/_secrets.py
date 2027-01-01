@@ -96,6 +96,14 @@ def _is_from_bytes(value: str) -> bool:
 _KEEP = "surrogatepass"  # a text with broken characters goes to bytes and back unchanged
 _HIDDEN = b"<redacted>"
 _LETTERS = rb"0-9A-Za-z\x80-\xff"
+#: How a module for Windows can write besides UTF-8: in wide characters, or in the code page of
+#: the computer. All are tried everywhere, because a log can come from another computer.
+_WIDE = ("utf-16-le", "utf-16-be")
+_CODE_PAGES = tuple(
+    f"cp{number}"
+    for number in (437, 737, 775, 850, 852, 855, 857, 860, 861, 862, 863, 864, 865, 866, 869)
+    + (874, 932, 936, 949, 950, *range(1250, 1259))
+)
 _ESCAPE = rb"\\{1,4}"  # each quotation of a quotation doubles the backslash
 _BETWEEN_BYTES = rb"[ \t]{0,3}(?:[,:;|-][ \t]{0,3})?(?:0x|" + _ESCAPE + rb"x)?"
 _SEPARATOR = re.compile(_BETWEEN_BYTES)
@@ -142,28 +150,75 @@ def _character(character: str) -> bytes:
     return rb"(?:" + b"|".join(forms) + rb")"
 
 
+def _encoded(text: str, encodings: Iterable[str]) -> Iterator[bytes]:
+    """``text`` in each encoding that has all its letters, if it is not as in UTF-8."""
+    plain = text.encode("utf-8", _KEEP)
+    for encoding in encodings:
+        with suppress(UnicodeEncodeError):
+            data = text.encode(encoding, _KEEP if encoding in _WIDE else "strict")
+            if data != plain:
+                yield data
+
+
+def _as_shown(data: bytes) -> bytes:
+    """A pattern for ``data`` as it is, and after it was read as UTF-8 or Latin-1 or quoted."""
+    replaced = "\N{REPLACEMENT CHARACTER}".encode()
+    return b"".join(
+        re.escape(each)
+        if each.isalnum()
+        else rb"(?:%b|%b%b)"
+        % (
+            re.escape(each)
+            + (b"|" + each.decode("latin-1").encode() + b"|" + replaced if each > b"\x7f" else b""),
+            _ESCAPE,
+            rb"x(?i:%02x)" % each[0],
+        )
+        for each in (data[at : at + 1] for at in range(len(data)))
+    )
+
+
 def _in_a_line(data: bytes) -> bytes:
     """A pattern for a dump of ``data`` without the end of a line in it."""
     return rb"(?i:" + _BETWEEN_BYTES.join(rb"%02x" % each for each in data) + rb")"
+
+
+def _not_beside(secret: Secret) -> bytes:
+    """What no letter of a longer word can be: a number can be a part of another one, and a
+    word a part of a name. Empty if the secret is long or has special characters."""
+    if not secret.text.isalnum() or (len(secret.text) >= 8 and not secret.text.isalpha()):
+        return b""
+    return rb"[" + _LETTERS + (rb"]" if secret.text.isdigit() else rb"_]")
 
 
 def _pattern_of(secret: Secret) -> bytes:
     text = b"".join(map(_character, secret.text))
     if secret.any_case:
         text = rb"(?i:" + text + rb")"
-    if secret.text.isalnum() and (len(secret.text) < 8 or secret.text.isalpha()):
-        # A number can be a part of another one, and a word a part of a name.
-        beside = _LETTERS if secret.text.isdigit() else _LETTERS + b"_"
-        text = rb"(?:(?<![" + beside + rb"])|" + _AFTER_AN_ESCAPE + rb")" + text
-        text += rb"(?![" + beside + rb"])"
+    text = (
+        rb"(?:"
+        + b"|".join([text, *map(_as_shown, set(_encoded(secret.text, _CODE_PAGES)))])
+        + rb")"
+    )
+    if letter := _not_beside(secret):
+        text = rb"(?:(?<!" + letter + rb")|" + _AFTER_AN_ESCAPE + rb")" + text
+        text += rb"(?!" + letter + rb")"
     return text + rb"|" + _in_a_line(secret.data)
 
 
+def _wide_pattern_of(secret: Secret) -> bytes:
+    """A pattern for ``secret`` in UTF-16 with the low or the high byte first."""
+    low, high = (_as_shown(data) for data in _encoded(secret.text, _WIDE))
+    if letter := _not_beside(secret):
+        low = rb"(?<!" + letter + rb"\x00)" + low + rb"(?!" + letter + rb")"
+        high = rb"(?<!" + letter + rb")" + high + rb"(?!\x00" + letter + rb")"
+    return low + rb"|" + high
+
+
 @lru_cache(maxsize=16)
-def _pattern(secrets: frozenset[Secret]) -> re.Pattern[bytes]:
+def _pattern(secrets: frozenset[Secret], wide: bool = False) -> re.Pattern[bytes]:
     """All in one, the longest first: one PIN can be a part of another one."""
     longest_first = sorted(secrets, key=lambda secret: (-len(secret.text), secret.text))
-    return re.compile(rb"|".join(map(_pattern_of, longest_first)))
+    return re.compile(rb"|".join(map(_wide_pattern_of if wide else _pattern_of, longest_first)))
 
 
 @lru_cache(maxsize=16)
@@ -181,6 +236,8 @@ def _places(data: bytes, secrets: Collection[Secret]) -> list[tuple[int, int]]:
         for place in _pattern(frozenset(secrets)).finditer(data)
         if not _is_ours(data, *place.span())
     ]
+    if b"\0" in data or rb"\x00" in data:
+        found += [hit.span() for hit in _pattern(frozenset(secrets), wide=True).finditer(data)]
     for secret in secrets:
         found += _dumps_in_lines(data, secret.data)
     places: list[tuple[int, int]] = []
@@ -307,6 +364,10 @@ class HideInParts:
     def __init__(self, secrets: Collection[Secret]) -> None:
         self._secrets = secrets
         self._texts = [secret.text.encode("utf-8", "surrogateescape") for secret in secrets]
+        #: The same in other encodings.
+        self._encoded = list(
+            {data for secret in secrets for data in _encoded(secret.text, _WIDE + _CODE_PAGES)}
+        )
         #: The first bytes and the most length of a text that a log can show with escapes.
         self._escaped = [
             (text[:1], 12 * len(text))
@@ -341,7 +402,7 @@ class HideInParts:
     def _possible_begin(self, data: bytes) -> int:
         """Where something begins that can become a PIN with the next part."""
         cut = len(data)
-        for text in self._texts:
+        for text in self._texts + self._encoded:
             sizes = range(min(len(text) - 1, len(data)), 0, -1)
             cut = min(cut, len(data) - next((n for n in sizes if data.endswith(text[:n])), 0))
         for first, length in self._escaped:

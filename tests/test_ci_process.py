@@ -100,6 +100,44 @@ def test_a_pin_in_two_parts_is_hidden(child: Any, capfdbinary: Any) -> None:
     assert log.getvalue() == b"login <redacted> ok\nthe PIN <redacted> was wrong\n"
 
 
+#: What a module or a console of Windows can write, with letters that each of them has.
+ENCODINGS = {
+    "utf-8": "G\xe4 \u4e2d \u044f",
+    "utf-16": "G\xe4 \u4e2d \u044f",
+    "utf-16-le": "G\xe4 \u4e2d \u044f",
+    "utf-16-be": "G\xe4 \u4e2d \u044f",
+    "cp437": "G\xe4",
+    "cp850": "G\xe4",
+    "cp1252": "G\xe4",
+    "cp866": "\u044f",
+    "cp1251": "\u044f",
+    "cp932": "\u4e2d \u044f",
+    "cp936": "\u4e2d \u044f",
+}
+
+
+@pytest.mark.parametrize("in_parts", [False, True], ids=["whole", "in parts"])
+@pytest.mark.parametrize("encoding", ENCODINGS)
+def test_output_in_each_encoding_arrives_and_hides_the_pin(
+    child: Any, capfdbinary: Any, encoding: str, in_parts: bool
+) -> None:
+    for pin in ("geheim12", "1234", f"pin-{ENCODINGS[encoding][-1]}-77"):
+        before, after = f"{ENCODINGS[encoding]} login ".encode(encoding), " ok\n".encode(encoding)
+        secret = pin.encode(encoding)
+        if encoding == "utf-16":  # only the beginning of the output has the mark
+            secret, after = secret[2:], after[2:]
+        parts = [before + secret[:3], secret[3:] + after] if in_parts else [before + secret + after]
+        child(f"import os, time\nfor one in {parts!r}:\n    os.write(1, one); time.sleep(0.2)\n")
+        log = io.BytesIO()
+        Processes(log, secret_values({"P11TEST_PIN": pin})).run([], os.environ)
+        # Nobody can tell the two kinds of UTF-16 apart, so half a letter beside it may go too.
+        shown = log.getvalue()
+        assert shown.startswith(before[:-1]) and shown.endswith(after[1:])
+        assert shown[len(before) - 1 :].strip(b"\0 ").startswith(b"<redacted>")
+        assert len(shown) == len(before + b"<redacted>" + after)
+        assert capfdbinary.readouterr().out == log.getvalue()
+
+
 def _obeyed(text: bytes) -> list[bytes]:
     """The lines that GitHub or Azure would take as a command."""
     return [
