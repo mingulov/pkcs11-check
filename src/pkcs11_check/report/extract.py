@@ -463,8 +463,12 @@ def _accumulate(
         group["unattributed_count"] += 1
 
 
-def _finalize(group: dict[str, Any]) -> dict[str, Any]:
+def _finalize(group: dict[str, Any], *, include_case_ids: bool = False) -> dict[str, Any]:
     """Turn accumulators into sorted, capped public fields."""
+    if include_case_ids:
+        group["case_ids"] = sorted(
+            {nodeid for entry in group["texts"].values() for nodeid in entry["_nodeids"]}
+        )
     group["texts"] = [
         {
             "text": entry["text"],
@@ -500,7 +504,7 @@ def _finalize(group: dict[str, Any]) -> dict[str, Any]:
 
 
 def extract_groups(
-    report_jsonl_path: str | Path, crashes: list[dict[str, Any]]
+    report_jsonl_path: str | Path, crashes: list[dict[str, Any]], *, include_case_ids: bool = False
 ) -> list[dict[str, Any]]:
     """Group classification findings from a report log plus crash findings.
 
@@ -694,7 +698,7 @@ def extract_groups(
     for crash in crashes:
         ingest(crash, _crash_nodeid(crash), name=str(crash.get("label")))
 
-    return [_finalize(group) for group in groups.values()]
+    return [_finalize(group, include_case_ids=include_case_ids) for group in groups.values()]
 
 
 def _crash_nodeid(crash: dict[str, Any]) -> str | None:

@@ -614,3 +614,46 @@ def test_a_known_answer_and_a_short_value_are_compared_exactly() -> None:
         later = _value_case(b"\xa2" * size, b"\x07" * size, **where)
         entry = {key: first[key] for key in gaps._FIELDS if first.get(key)}
         assert gaps._matches(first, entry) and not gaps._matches(later, entry)
+
+
+def test_a_list_to_begin_with_has_each_failed_test_as_the_review_compares_it(
+    tmp_path: Path,
+) -> None:
+    """Also one with two findings. Without a classification there is nothing to compare."""
+    two = _rows("failed", RAW + "two", reason="self_contradiction")
+    first = two[2]["user_properties"][0][1][0]
+    second = {
+        **first,
+        "summary": 'said "no"\nto it',
+        "params": {"set a": "ä"},
+        "expected_ckr": ["CKR_OK"],
+    }
+    two[2]["user_properties"][0][1].append(second)
+    rows = [
+        *_rows("failed", reason="self_contradiction"),
+        *two,
+        *_rows("failed", RAW + "unclassified", reason="unclassified"),
+        *_rows("passed", RAW + "passed"),
+        *_rows("xfailed", RAW + "xfailed"),
+    ]
+    report, target = tmp_path / "report.jsonl", tmp_path / "list.toml"
+    report.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    assert gaps.write_starter(report, target) == (2, 1)
+    policy = gaps.load_policy(target)
+    summary = {"total": 5, "incomplete": False, "failed": 3, "passed": 1, "xfailed": 1}
+    review = gaps.review_report(policy, report, summary)
+    assert [case["decision"] for case in review["cases"]] == ["expected", "expected"]
+    assert {case["note"] for case in review["cases"]} == {"not reviewed yet"}
+    target.unlink()
+    assert gaps.write_starter(report, target, policy.cases) == (0, 1)
+    assert not target.exists()
+
+
+def test_a_list_to_begin_with_leaves_out_a_test_that_failed_outside_of_its_call(
+    tmp_path: Path,
+) -> None:
+    rows = _rows("failed", reason="self_contradiction")
+    rows[3]["outcome"] = "failed"
+    report = tmp_path / "report.jsonl"
+    report.write_text("".join(json.dumps(row) + "\n" for row in rows) + "{", encoding="utf-8")
+    assert gaps.write_starter(report, tmp_path / "list.toml") == (0, 1)

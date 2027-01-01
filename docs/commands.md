@@ -82,7 +82,9 @@ The tests create objects on the second token and remove them again, all with a l
 
 ### Using several tokens at once
 
-A run normally uses one token. If you have several independent tokens of the same module, `--worker-config` lists them and `--workers N` shares the test files among up to N of them. This shortens a run when the provider, not the computer, is the slow part.
+A run normally uses one token. If you have several independent tokens of the same module, `--worker-config` lists them and `--workers N` shares the test files among up to N separate worker processes. Without `--worker-config`, `test --workers N` still uses one token and warns when N is greater than one. Workers share the files of one run, shards share a selection across jobs, and a matrix repeats the selection for each build or provider.
+
+You can load the same module in each worker and use `env` to select an independent store. Both workers may have `slot = 0` when the module sees a separate token in each store. See the [Haskoki setup example](../.github/haskoki/with-tokens.sh) for the disposable-store pattern.
 
 ```toml
 # workers.toml
@@ -864,6 +866,64 @@ uv run pkcs11-check test -m /path/to/module.so --recover-cmd "systemctl restart 
 - **`cmd`** runs `--recover-cmd` (given alone, it implies `--recover-mode cmd`). The command is an **argv list, never a shell** (`shell=False`, tokenized with `shlex`), so provider output can never inject; no provider-derived data is interpolated. It gets no PIN and no key from the environment. Only use `cmd` when nothing else restarts the daemon.
 - Recovery is **liveness-gated, not a CK_RV allowlist**: it fires only when a fresh-subprocess liveness probe confirms the provider is actually unreachable, so a normal rejection (e.g. kryoptic's `CKR_DEVICE_ERROR`/`CKR_GENERAL_ERROR`) never triggers it and no finding is masked. Default is `off` (inert; runs are byte-identical).
 - Limitations: the probe is **reachability-only** (a daemon whose RPC front-end answers but whose crypto backend died is not detected: its real per-op results are recorded verbatim). A supervisor that restarts the daemon *before* the between-unit probe makes the brief outage invisible (the few units in that window keep their real observed failures). An unrecoverable daemon (recovery attempts or the global budget exhausted) aborts that provider's run honestly with a non-zero exit.
+
+## Run a CI check and compare saved reports
+
+Build the module and prepare a disposable token first. Set `P11TEST_PIN` in the
+execution environment if the token needs a user PIN. Use a new report directory
+for every attempt.
+
+```bash
+pkcs11-check ci --module ./module.so --id linux-openssl --marker smoke \
+  --output-dir reports/pr --baseline reports/main
+pkcs11-check-report compare --output-dir reports/comparison \
+  --baseline reports/main reports/pr
+pkcs11-check-report compare --output-dir reports/peers reports/openssl reports/botan
+```
+
+`ci` works in phases: it checks the options, gets the test vectors of
+`--fetch-data`, runs the tests, and with `--profile full` measures the first
+token. It writes the decision into `ci.json`, `summary.md` and `page.md`, beside
+`results.json`, `report.jsonl` and `profile/`. The output of all phases is shown
+as it comes and kept in `log.txt`, without the PINs.
+
+- It runs in the folder where it is called. Relative paths and
+  `pkcs11_check.toml` work as with `test`.
+- `--fetch-data "wycheproof cctv"` takes several names, or `all`. The download
+  gets neither the PINs nor the settings of the module.
+- `--workers N` needs a `--worker-config` with at least N tokens. The list
+  replaces `--slot` and `--uri`.
+- `--profile full` needs complete tests and a token that is given by its slot.
+  It confirms first that this is still the token of the tests.
+- Each process confirms the token before it logs in. A token whose label and
+  serial number are no valid text cannot be confirmed, so `ci` refuses it; `test`
+  does not.
+- `--known-failures-starter` writes the failed tests into `known-failures.toml`,
+  as a first list for `--known-failures`.
+- After Ctrl-C or SIGTERM the running phase writes its results, and the decision
+  says that the run is incomplete. A second signal ends the phase at once. On
+  Windows this works for Ctrl-C only, because nothing can catch the end of a task.
+
+If no test ran, `ci` names the phase, the reason and what to do:
+
+```text
+== test: failed, PIN incorrect for slot 0. Check P11TEST_PIN, or pin_env of the worker. ...
+```
+
+The offline command uses saved evidence and is independent of provider setup.
+Without `--baseline`, two or more reports are peers. `--expected` takes a JSON
+list of variant IDs, and `--jobs-result` supplies the child job result when
+comparing a workflow matrix. A separate `--since` report adds context to the
+page. A strict `--require-baseline` requires comparable evidence for all
+previously measured cases. Use a separate output directory for comparisons.
+
+`--fail-on-findings auto` gates confirmed regressions and shows ordinary failures
+for review without a comparable baseline. `true` also gates unaccepted ordinary
+failures. `false` reports findings without gating on them. Setup errors, crashes,
+timeouts and incomplete required measurements fail under every findings policy.
+`ci` exits 0 for pass, 1 if something blocks, and 2 without a usable result, such as
+a wrong PIN. All three have a `ci.json`. Only an unknown option or an output folder
+that cannot be used has none.
 
 ## Profile a configured test module
 

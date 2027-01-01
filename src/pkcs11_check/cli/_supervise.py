@@ -151,6 +151,13 @@ def hand_off_tests(names: list[str]) -> None:
             (_Role.folder / _TESTS).write_text(json.dumps(names), encoding="utf-8")
 
 
+def program(*options: str) -> list[str]:
+    """How to start this program again, with ``options`` for Python."""
+    # As the interpreter was started: only ``python -m`` puts the current folder first.
+    safe = [] if sys.path[0] in ("", os.getcwd()) else ["-P"]
+    return [sys.executable, *options, *safe, "-m", "pkcs11_check"]
+
+
 def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
     """Do the command in a second process and return its exit code.
 
@@ -161,10 +168,8 @@ def supervise(finish: Callable[[dict[str, Any], int | None], int]) -> int:
     """
     with tempfile.TemporaryDirectory(prefix="pkcs11-check-run-") as raw:
         Path(raw, _RUNNING).touch()
-        # As the interpreter was started: only ``python -m`` puts the current folder first.
-        safe = [] if sys.path[0] in ("", os.getcwd()) else ["-P"]
         process = subprocess.Popen(
-            [sys.executable, *safe, "-m", "pkcs11_check", *sys.argv[1:]],
+            [*program(), *sys.argv[1:]],
             env={**os.environ, RUN_ENV: raw},
             close_fds=False,  # a shell gives ``<(...)`` to the command as an open file
         )
@@ -223,9 +228,9 @@ def _wait(process: subprocess.Popen[bytes]) -> tuple[int | None, bool, bool]:
     def pass_on(number: int, _frame: Any) -> None:
         if number == signal.SIGINT:
             now = time.monotonic()
-            if interrupts and now - interrupts[0] >= _ONE_INTERRUPT_S:
+            if interrupts and now - interrupts[0] >= ONE_INTERRUPT_S:
                 killed.append(True)
-                below.extend(_started_by(process.pid))
+                below.extend(started_by(process.pid))
                 process.kill()
                 return
             if not interrupts:
@@ -234,7 +239,7 @@ def _wait(process: subprocess.Popen[bytes]) -> tuple[int | None, bool, bool]:
             interrupts.append(now)
         else:
             stopped_by.append(number)
-            below.extend(_started_by(process.pid))
+            below.extend(started_by(process.pid))
         if sys.platform != "win32":  # Windows gives Ctrl-C to both processes
             process.send_signal(number)
 
@@ -264,7 +269,7 @@ def _wait(process: subprocess.Popen[bytes]) -> tuple[int | None, bool, bool]:
     return stopped_by[0] if ended else None, bool(interrupts), bool(killed)
 
 
-def _started_by(pid: int) -> list[int]:
+def started_by(pid: int) -> list[int]:
     """The processes that ``pid`` started, and those that they started."""
     if sys.platform == "win32":
         return []
@@ -287,7 +292,7 @@ def _started_by(pid: int) -> list[int]:
 
 
 #: Two interrupts in this time are one Ctrl-C that arrived twice.
-_ONE_INTERRUPT_S = 1.0
+ONE_INTERRUPT_S = 1.0
 
 
 def _take_one_interrupt() -> None:
@@ -298,7 +303,7 @@ def _take_one_interrupt() -> None:
 
     def interrupt(number: int, frame: Any) -> None:
         now = time.monotonic()
-        if now - last[0] >= _ONE_INTERRUPT_S:
+        if now - last[0] >= ONE_INTERRUPT_S:
             last[0] = now
             signal.default_int_handler(number, frame)
 

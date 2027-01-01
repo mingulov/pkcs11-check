@@ -22,6 +22,7 @@ from typing import Any
 import typer
 
 from pkcs11_check.cli import _second_token
+from pkcs11_check.cli._handoff import NO_IDENTITY
 from pkcs11_check.cli._second_token import SecondToken
 from pkcs11_check.cli._selection import _opt_arg
 from pkcs11_check.cli._target_options import _slot_is_explicit
@@ -77,13 +78,14 @@ class PreparedTarget:
     binding: str | None
 
 
-def _bind(target: WorkerTarget, module: Path, manifest: CapabilityManifest) -> str | None:
-    if target.uri is None:
-        return None
+def _bind(target: WorkerTarget, module: Path, manifest: CapabilityManifest) -> str:
     if manifest.selected_slot_id is None or manifest.target_identity is None:
+        if target.uri is None:
+            raise WorkerConfigError(f"worker {target.id}: its token {NO_IDENTITY}")
         raise WorkerConfigError(f"worker {target.id}: uri did not resolve to a token")
+    selector = target.uri or f"pkcs11:slot-id={manifest.selected_slot_id}"
     return encode_binding(
-        target.uri, module, manifest.slot_index, manifest.selected_slot_id, manifest.target_identity
+        selector, module, manifest.slot_index, manifest.selected_slot_id, manifest.target_identity
     )
 
 
@@ -111,10 +113,16 @@ class WorkerSet:
     """The targets one run uses, the first of them in the role of the only target."""
 
     def __init__(
-        self, targets: Sequence[WorkerTarget], unused: Sequence[WorkerTarget] = ()
+        self,
+        targets: Sequence[WorkerTarget],
+        unused: Sequence[WorkerTarget] = (),
+        *,
+        bind_slots: bool = False,
     ) -> None:
         self.targets = tuple(targets)
         self.unused = tuple(unused)
+        #: Whether each process confirms the token again also for a target that has a slot.
+        self._bind_slots = bind_slots
         self.failed: str | None = None
         self._endings: dict[str, str] = {}
         self._told: set[str] = set()
@@ -341,11 +349,11 @@ class WorkerSet:
                 )
         return manifest
 
-    @staticmethod
     def _ready(
-        target: WorkerTarget, module: Path, manifest: CapabilityManifest, path: Path
+        self, target: WorkerTarget, module: Path, manifest: CapabilityManifest, path: Path
     ) -> PreparedTarget:
-        binding = _bind(target, module, manifest)
+        confirmed = target.uri is not None or self._bind_slots
+        binding = _bind(target, module, manifest) if confirmed else None
         return PreparedTarget(target, manifest, path, manifest.slot_index, binding)
 
     @staticmethod
@@ -499,7 +507,12 @@ def _replaced(args: list[str], old: list[str], new: list[str]) -> list[str]:
 
 
 def open_worker_set(
-    ctx: typer.Context | None, path: Path | None, count: int, other_slot: str | None = None
+    ctx: typer.Context | None,
+    path: Path | None,
+    count: int,
+    other_slot: str | None = None,
+    *,
+    bind_slots: bool = False,
 ) -> WorkerSet | None:
     """Read the list for ``--workers``; None without a list."""
     if path is None:
@@ -520,4 +533,4 @@ def open_worker_set(
         targets = read_worker_config(path)
     except WorkerConfigError as exc:
         raise typer.BadParameter(str(exc), param_hint=_HINT) from None
-    return WorkerSet(targets[:count], unused=targets[count:])
+    return WorkerSet(targets[:count], unused=targets[count:], bind_slots=bind_slots)
