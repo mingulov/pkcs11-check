@@ -24,7 +24,6 @@ from pkcs11_check.classification import (
     Classification,
     fail_as,
     raise_strongest,
-    record_as,
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
@@ -115,6 +114,8 @@ def _judge_valid(case: MessageCase, answers: dict[str, int]) -> list[Classificat
         fail_if_code_calls_invalid(rv, function, label=label, mechanism=case.name)
         if rv == CKR_OPERATION_NOT_INITIALIZED:  # right after an accepted start
             step_accepted(case.rs, rv, function, case.entry.mech_id, what)
+        if not works:  # one record below says all
+            continue
         record = negative_rv_record(
             rv,
             _BAD_PARAMETER_RVS,
@@ -125,7 +126,7 @@ def _judge_valid(case: MessageCase, answers: dict[str, int]) -> list[Classificat
             "parameter is the reason",
         )
         records += [record] if record is not None else []
-        if works and record is None and what != "no parameter":
+        if record is None and what != "no parameter":
             note(
                 f"{function} ({case.name}) refuses the parameter that {case.direction.init} took, "
                 "and works without one. The standard does not say which form is right",
@@ -433,20 +434,13 @@ def _require_no_classic_operation(rs: Any, name: str, mechanism: str, after: str
     raise_strongest([each for each in records if each is not None])
 
 
-def _record_if_fits(rv: int, function: str, mechanism: str) -> bool:
-    """Whether the module said that the buffer is too small. Other tests judge the answer."""
-    if rv == CKR_BUFFER_TOO_SMALL:
-        return True
-    record_as(
-        "honest_deviation",
-        kind="lifecycle",
-        label=f"{mechanism}: {function} with a buffer that is too small",
-        operation=function,
-        mechanism=mechanism,
-        expected=CKR_BUFFER_TOO_SMALL,
-        actual=rv,
-    )
-    return False
+def _require_too_small(rv: int, function: str) -> None:
+    """Skip if the module did not say that the buffer is too small: another test judges that."""
+    if rv != CKR_BUFFER_TOO_SMALL:
+        pytest.skip(
+            f"{function} answered {ckr_name(rv)} for a buffer that is too small, so no message "
+            "waits for a larger one here"
+        )
 
 
 _STATES = pytest.mark.parametrize("state", ["started", "buffer-too-small"])
@@ -483,8 +477,7 @@ class TestClassicCallDuringMessages:
                 if state != "started":
                     answer = operation.one(first, room=1)
                     after = f"{way.message} with a buffer that is too small"
-                    if not _record_if_fits(answer.rv, way.message, case.name):
-                        return
+                    _require_too_small(answer.rv, way.message)
                 _require_no_classic_operation(rs, way.name.capitalize(), case.name, after)
                 if state == "started":
                     # After a buffer that was too small, another test asks for the next message.
@@ -519,8 +512,7 @@ class TestClassicCallDuringMessages:
                 given = to_ubyte_buf(data), len(data)
                 rv = int(rs.raw.C_SignMessage(rs.sh, None, 0, *given, out, byref(length)))
                 after = f"{one} with a buffer that is too small"
-                if not _record_if_fits(rv, one, scheme.name):
-                    return
+                _require_too_small(rv, one)
             _require_no_classic_operation(rs, name, scheme.name, after)
         finally:
             end_message(rs.raw, rs.sh, f"C_Message{name}Final")
