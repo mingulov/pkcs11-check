@@ -7,7 +7,7 @@ Tests:
   - CKA_KEY_TYPE matches the expected key type from the registry
   - CKA_LOCAL is True for generated keys (PKCS#11 spec requirement)
   - CKA_TOKEN matches the value requested in the template
-  - CKA_CLASS is correct (CKO_SECRET_KEY, CKO_PUBLIC_KEY, CKO_PRIVATE_KEY)
+  - CKA_CLASS is correct (CKO_SECRET_KEY, CKO_OTP_KEY, CKO_PUBLIC_KEY, CKO_PRIVATE_KEY)
   - CKA_SENSITIVE defaults to True for private keys (spec recommendation)
 
 These tests complement test_mech_keygen.py (which only checks handle validity)
@@ -29,6 +29,10 @@ from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
     CKA_LOCAL,
     CKA_TOKEN,
+    CKK_ACTI,
+    CKK_HOTP,
+    CKK_SECURID,
+    CKO_OTP_KEY,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
@@ -61,6 +65,10 @@ _ATTRIBUTE_READ_UNSUPPORTED_RVS = (
 )
 
 _ATTRIBUTE_READ_NONCLEAN_RVS = (CKR_ATTRIBUTE_VALUE_INVALID,)
+
+
+#: PKCS#11 v3.2, 6.53.8.1, 6.53.9.1 and 6.53.10.1: their keys have the class CKO_OTP_KEY.
+_OTP_KEYS = (CKK_SECURID, CKK_HOTP, CKK_ACTI)
 
 
 def _read_attr_safe(rs: RawSession, handle: int, attr_id: int, label: str) -> Any:
@@ -305,16 +313,7 @@ class TestKeyAttributes:
     def test_class_attribute(
         self, p11_module_session: RawSession, mech_keygen_entry: MechEntry
     ) -> None:
-        """CKA_CLASS must match the expected object class.
-
-        - Symmetric key -> CKO_SECRET_KEY (0x03)
-        - Asymmetric public key -> CKO_PUBLIC_KEY (0x02)
-        - Asymmetric private key -> CKO_PRIVATE_KEY (0x03 -- note: same integer as secret in v2;
-          in v3 they are distinct: CKO_SECRET_KEY=0x03, CKO_PRIVATE_KEY=0x03)
-
-        Actually: CKO_PUBLIC_KEY=0x02, CKO_PRIVATE_KEY=0x03, CKO_SECRET_KEY=0x03.
-        We disambiguate by checking config.is_keypair.
-        """
+        """CKA_CLASS is the one of a public, private or secret key, or of an OTP key."""
         rs = p11_module_session
         entry = mech_keygen_entry
         config = entry.config
@@ -362,7 +361,7 @@ class TestKeyAttributes:
                 cls_value = require_ulong_attr(cls, f"{entry.mech_name} CKA_CLASS")
                 assert_correct(
                     actual=cls_value,
-                    expected=int(CKO_SECRET_KEY),
+                    expected=int(CKO_OTP_KEY if config.key_type in _OTP_KEYS else CKO_SECRET_KEY),
                     label=f"{entry.mech_name}:CKA_CLASS readback",
                     operation="C_GetAttributeValue",
                     mechanism=f"CKM_{entry.mech_name}",
