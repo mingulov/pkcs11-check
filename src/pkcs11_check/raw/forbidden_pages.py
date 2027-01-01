@@ -106,6 +106,8 @@ class Pool:
         self._own = [own << 8 * self._first(slot) for slot in range(slots)]
         self._edges = 1, 1 << 8 * (pages - 1)
         self._zeros = bytes(self.room)
+        #: Another process read all of it, and it may be in the middle of its next round.
+        self._others_go_on = False
 
     def place(
         self, data: bytes, tag: object = None, side: Literal["end", "start"] = "end"
@@ -187,14 +189,20 @@ class Pool:
         """Whether another process reads all the pages, or has locked them (``mlockall``).
 
         It goes from one end to the other. So if one end was touched, this waits for the other one.
+        If that was so before, the beginning of its next round can be forgotten already. Then this
+        waits in any case, and the end of that round is enough.
         """
         until = time.monotonic() + _OTHERS_TAKE_SECONDS
         while True:
             # A new look: the last one may have passed the end just before it was touched.
             found = self._look()
             touched = [bool(found & edge) for edge in self._edges]
-            if all(touched) or not any(touched) or time.monotonic() > until:
-                return all(touched)
+            if all(touched) or self._others_go_on and any(touched):
+                self._others_go_on = True
+                return True
+            if not (self._others_go_on or any(touched)) or time.monotonic() > until:
+                self._others_go_on = False
+                return False
             time.sleep(0.0001)
 
     def give_back(self, regions: Iterable[Region]) -> list[Hit]:

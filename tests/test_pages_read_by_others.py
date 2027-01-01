@@ -106,6 +106,36 @@ def test_the_next_round_begins_while_the_last_one_is_forgotten(
     assert pool.take_hits() == []
 
 
+@pytest.mark.parametrize("backwards", [False, True])
+def test_the_rest_of_a_round_whose_beginning_is_forgotten(memory: int, backwards: bool) -> None:
+    """First there is no end of the memory, and then only the one where the round stops."""
+    pool = Pool(slots=8)
+    region = pool.place(b"data")
+    assert region is not None
+    os.pread(memory, len(pool._memory), pool._base)
+    assert pool.take_hits() == []
+    reader = Reader(pool, memory, [5, 0, 0, 1000], backwards=backwards)
+    del reader.pages[:12]
+    assert pool.take_hits() == []
+    assert pool.give_back([region]) == []
+
+
+def test_a_read_by_the_module_is_found_after_that_of_another(
+    memory: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(forbidden_pages, "_OTHERS_TAKE_SECONDS", 0.05)
+    pool = Pool(slots=8)
+    os.pread(memory, len(pool._memory), pool._base)
+    assert pool.take_hits() == []
+    for number in range(3):
+        region = pool.place(b"data", tag=number)
+        assert region is not None
+        ctypes.string_at(region.address + 4, 1)
+        assert [(hit.region.tag, hit.where) for hit in pool.give_back([region])] == [
+            (number, "behind")
+        ]
+
+
 def test_a_write_by_the_module_is_still_found_then(memory: int) -> None:
     pool = Pool(slots=8)
     region = pool.place(b"data", tag="now")
