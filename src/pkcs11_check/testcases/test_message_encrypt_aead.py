@@ -57,6 +57,7 @@ from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._client_iv import message_params, with_any_iv
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._message_operation import end_message, start_message
+from pkcs11_check.testcases._named_length import judge_named_length
 from pkcs11_check.testcases._unverified_plaintext import note_unverified_plaintext
 from pkcs11_check.testcases.conftest import (
     AEAD_CHANGED_DATA_RVS,
@@ -66,6 +67,7 @@ from pkcs11_check.testcases.conftest import (
     is_refusal_without_a_reason,
     negative_rv_record,
 )
+from pkcs11_check.testcases.test_call_order import judge_second_init
 from pkcs11_check.testcases.test_message_crypto import _require_message_functions
 
 pytestmark = [pytest.mark.message_based, pytest.mark.v30]
@@ -145,6 +147,8 @@ class Answer(NamedTuple):
     buffer: bytes = b""
     #: The IV of the message, which the module makes if it takes none of the client.
     iv: bytes = b""
+    #: The size of the output of each part.
+    sizes: tuple[int, ...] = ()
 
 
 _CASES = pytest.mark.parametrize(
@@ -183,8 +187,11 @@ class Operation:
     _unjudged: list[tuple[Answer, Text, str]] = field(default_factory=list)
 
     @contextmanager
-    def started(self) -> Iterator[None]:
-        """Start the operation, and end it. A test that ends it itself does not use this."""
+    def started(self, *, judge_end: bool = True) -> Iterator[None]:
+        """Start the operation, and end it. A test that ends it itself does not use this.
+
+        Without ``judge_end`` the answer to the end does not matter.
+        """
         self.start()
         self._running = True
         try:
@@ -198,7 +205,8 @@ class Operation:
         finally:
             self._running = False
         final = end_message(self.rs.raw, self.rs.sh, self.way.final)
-        expect_rv(final, CKR_OK, operation=self.way.final)
+        if judge_end:
+            expect_rv(final, CKR_OK, operation=self.way.final)
         for answer, text, label in self._unjudged:
             self._judge_by_decryption(answer, text, label)
 
@@ -225,6 +233,11 @@ class Operation:
         self._generator = generator
         packed = self._packed(FIRST, generator=generator)
         return start_message(self.rs.raw, self.rs.sh, self.way.init, packed, self.key)
+
+    def start_again(self) -> int:
+        """The answer to the same start while the operation is active."""
+        packed = self._packed(FIRST, generator=self._generator)
+        return int(getattr(self.rs.raw, self.way.init)(self.rs.sh, packed.byref(), self.key))
 
     def _packed(
         self, text: Text, *, tag: bytes = b"", generator: CKG = CKG_NO_GENERATE
@@ -283,39 +296,67 @@ class Operation:
 
         return self._send(message, send)
 
-    def in_parts(self, message: Message) -> Answer:
-        """One message in two parts."""
-        return self._send(message, partial(self._in_parts, message.text.aad))
+    def in_parts(
+        self, message: Message, before: Callable[[PackedMechanism, int, bytes], None] | None = None
+    ) -> Answer:
+        """One message in two parts. ``before`` may make a call of its own ahead of each part."""
+        return self._send(message, partial(self._in_parts, message.text.aad, before))
 
-    def _in_parts(self, aad: bytes, packed: PackedMechanism, data: bytes) -> Answer:
-        parameters = byref(packed.params), ctypes.sizeof(packed.params)
+    def next(
+        self,
+        packed: PackedMechanism,
+        part: bytes | None,
+        size: int,
+        *,
+        last: bool = False,
+        room: int | None = TAG_LEN + 64,
+        lacking: int = 0,
+    ) -> tuple[int, bytes, int]:
+        """C_*MessageNext for ``part`` with ``size`` bytes: the answer, the buffer and its length.
+
+        ``room`` is the stated size of the output buffer, or None for a call without a buffer. The
+        length of the parameter is ``lacking`` bytes too short.
+        """
+        # The buffer is larger than the module is told, so that a fault does no harm here.
+        out = to_ubyte_buf(bytes([_GUARD]) * (TAG_LEN + 128))
+        length = CK_ULONG(room or 0)
+        rv = int(
+            getattr(self.rs.raw, self.way.next)(
+                self.rs.sh,
+                byref(packed.params),
+                ctypes.sizeof(packed.params) - lacking,
+                None if part is None else to_ubyte_buf(part),
+                size,
+                None if room is None else out,
+                byref(length),
+                int(CKF_END_OF_MESSAGE) if last else 0,
+            )
+        )
+        return rv, bytes(out), length.value
+
+    def _in_parts(
+        self,
+        aad: bytes,
+        before: Callable[[PackedMechanism, int, bytes], None] | None,
+        packed: PackedMechanism,
+        data: bytes,
+    ) -> Answer:
         begin = getattr(self.rs.raw, self.way.begin)
+        parameters = byref(packed.params), ctypes.sizeof(packed.params)
         rv = int(begin(self.rs.sh, *parameters, to_ubyte_buf(aad), len(aad)))
         if rv != CKR_OK:
             return Answer(self.way.begin, rv)
-        collected = b""
-        for part, flags in (
-            (data[:FIRST_PART], 0),
-            (data[FIRST_PART:], int(CKF_END_OF_MESSAGE)),
-        ):
+        parts = []
+        for number, part in enumerate((data[:FIRST_PART], data[FIRST_PART:])):
+            if before is not None:
+                before(packed, number, part)
             # A module may keep what it has until the end, so each part gets room for all.
-            out = (ctypes.c_ubyte * (len(data) + TAG_LEN))()
-            length = CK_ULONG(len(out))
-            rv = int(
-                getattr(self.rs.raw, self.way.next)(
-                    self.rs.sh,
-                    *parameters,
-                    to_ubyte_buf(part),
-                    len(part),
-                    out,
-                    byref(length),
-                    flags,
-                )
-            )
+            rv, out, length = self.next(packed, part, len(part), last=number == 1)
             if rv != CKR_OK:
-                return Answer(self.way.next, rv, buffer=bytes(out))
-            collected += output_bytes(self.way.next, out, length.value)
-        return Answer(self.way.next, rv, self._output(packed, collected))
+                return Answer(self.way.next, rv, buffer=out)
+            parts.append(output_bytes(self.way.next, to_ubyte_buf(out), length))
+        sizes = tuple(len(part) for part in parts)
+        return Answer(self.way.next, rv, self._output(packed, b"".join(parts)), sizes=sizes)
 
     def must_be_right(self, answer: Answer, message: Message, what: str) -> None:
         """Judge the answer to a valid message; ``what`` says which one it was."""
@@ -547,6 +588,31 @@ def test_changed_message_between_good_ones(
     raise_strongest([r for r in records if r is not None])
 
 
+def _judge_small_buffer(
+    case: generated_iv.AeadCase, function: str, label: str, rv: int, buffer: bytes, room: int
+) -> None:
+    """``buffer`` was said to have ``room`` bytes, which is not enough."""
+    beyond = buffer[room:] != bytes([_GUARD]) * (len(buffer) - room)
+    if beyond or rv == CKR_OK:
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=label,
+            operation=function,
+            mechanism=case.name,
+            expected=CKR_BUFFER_TOO_SMALL,
+            actual=rv,
+            summary=f"{label}: the module wrote beyond the end of the buffer"
+            if beyond
+            else f"{label} returned CKR_OK, so the caller loses the end of the message",
+        )
+    fail_if_code_calls_invalid(rv, function, label=label, mechanism=case.name)
+    fail_for_a_vendor_code(rv, int(CKR_BUFFER_TOO_SMALL), label=label, operation=function)
+    classify_negative_rv(
+        rv, (CKR_BUFFER_TOO_SMALL,), label=label, operation=function, mechanism=case.name
+    )
+
+
 @_CASES
 @_WAYS
 def test_message_output_buffer_too_small(
@@ -558,41 +624,141 @@ def test_message_output_buffer_too_small(
         label = f"{case.name}: {way.message} with an output buffer that lacks one byte"
         with operation.started():
             answer = operation.one(first, room=room)
-            if answer.buffer[room:] != bytes([_GUARD]) * (len(answer.buffer) - room):
-                fail_as(
-                    "wrong_result",
-                    kind="crypto",
-                    label=label,
-                    operation=way.message,
-                    mechanism=case.name,
-                    actual=answer.rv,
-                    summary=f"{label}: the module wrote beyond the end of the buffer",
-                )
-            if answer.rv == CKR_OK:
-                fail_as(
-                    "wrong_result",
-                    kind="crypto",
-                    label=label,
-                    operation=way.message,
-                    mechanism=case.name,
-                    expected=CKR_BUFFER_TOO_SMALL,
-                    actual=answer.rv,
-                    summary=f"{label} returned CKR_OK, so the caller loses the end of the message",
-                )
-            fail_for_a_vendor_code(
-                answer.rv, int(CKR_BUFFER_TOO_SMALL), label=label, operation=way.message
-            )
-            classify_negative_rv(
-                answer.rv,
-                (CKR_BUFFER_TOO_SMALL,),
-                label=label,
-                operation=way.message,
-                mechanism=case.name,
-            )
+            _judge_small_buffer(case, way.message, label, answer.rv, answer.buffer, room)
             answer = operation.one(first)
             operation.must_be_right(
                 answer, first, f"{way.name}ed message after CKR_BUFFER_TOO_SMALL"
             )
+
+
+@_CASES
+@_WAYS
+def test_second_start(
+    p11_module_session: RawSession, case: generated_iv.AeadCase, way: Way
+) -> None:
+    """A process for messages is active, and the same function starts one again."""
+    with _ready(p11_module_session, case, way) as (operation, _):
+        with operation.started():
+            judge_second_init(way.init, operation.start_again())
+
+
+#: The same lengths as `FIRST`, and another IV, so that both can be encrypted with one key.
+_AGAIN = FIRST._replace(iv=bytes(range(0xA0, 0xAC)))
+
+
+def _whole_in_parts(operation: Operation, message: Message) -> Answer:
+    """A message in parts without any mistake: right, or the test ends here."""
+    way, case = operation.way, operation.case
+    answer = operation.in_parts(message)
+    if answer[:2] == (way.begin, CKR_FUNCTION_NOT_SUPPORTED):
+        _parts_missing(operation.rs, case, way)
+    operation.must_be_right(answer, message, f"{way.name}ed message in parts")
+    return answer
+
+
+@_CASES
+@_WAYS
+@pytest.mark.parametrize("asked", ["small-buffer", "length-query"])
+def test_a_part_without_output_comes_again(
+    p11_module_session: RawSession, case: generated_iv.AeadCase, way: Way, asked: str
+) -> None:
+    """C_*MessageNext "uses the convention described in Section 5.2 on producing output".
+
+    CKR_BUFFER_TOO_SMALL or a length query does not end the message, and the part does not count:
+    the same part is sent again with enough room, and the whole message is right.
+    """
+    rs = p11_module_session
+    with _ready(rs, case, way, FIRST, _AGAIN) as (operation, (first, again)):
+        if not _has_parts(rs, way):
+            _parts_missing(rs, case, way)
+        named: list[tuple[int, int]] = []
+        words = "a length query" if asked == "length-query" else "a buffer that lacks one byte"
+        label = f"{case.name}: {way.next} with {words}"
+        with operation.started():
+            sizes = _whole_in_parts(operation, first).sizes
+            if not any(sizes):
+                pytest.skip(f"{way.next} gives no output, so no buffer is too small")
+
+            def ask(packed: PackedMechanism, number: int, part: bytes) -> None:
+                # Without output, nobody can tell a length query from a part that was taken.
+                if not (needed := sizes[number]):
+                    return
+                last = number == len(sizes) - 1
+                if asked == "length-query":
+                    rv, _, size = operation.next(packed, part, len(part), last=last, room=None)
+                    what = Answer(way.next, rv)
+                    if rv != CKR_OK:
+                        operation.must_be_right(what, again, f"{way.next} with {words}")
+                else:
+                    room = needed - 1
+                    rv, out, size = operation.next(packed, part, len(part), last=last, room=room)
+                    _judge_small_buffer(case, way.next, label, rv, out, room)
+                named.append((size, needed))
+
+            answer = operation.in_parts(again, ask)
+            operation.must_be_right(
+                answer, again, f"{way.name}ed message in parts, after {words} for each part"
+            )
+    for size, needed in named:
+        judge_named_length(
+            size, needed, after=f"for {words}", operation=way.next, mechanism=case.name
+        )
+
+
+@_CASES
+@_WAYS
+@pytest.mark.parametrize("mistake", ["short-parameter", "no-data"])
+def test_an_error_ends_the_message(
+    p11_module_session: RawSession, case: generated_iv.AeadCase, way: Way, mistake: str
+) -> None:
+    """A C_*MessageNext "with flags=0 which results in an error other than CKR_BUFFER_TOO_SMALL
+    terminates the current message" operation (v3.2, 5.9.4 and 5.11.4).
+
+    Nothing is said here about the next message of the process: the text leaves that open.
+    """
+    rs = p11_module_session
+    with _ready(rs, case, way, FIRST, _AGAIN) as (operation, (first, again)):
+        if not _has_parts(rs, way):
+            _parts_missing(rs, case, way)
+        words = "without data" if mistake == "no-data" else "with a parameter that lacks one byte"
+        label = f"{case.name}: {way.next} after a call {words}"
+        refused: list[int] = []
+        with operation.started(judge_end=False):
+            _whole_in_parts(operation, first)
+
+            def err(packed: PackedMechanism, number: int, part: bytes) -> None:
+                if number == 0:
+                    return
+                if mistake == "no-data":
+                    rv, _, _ = operation.next(packed, None, len(part))
+                else:
+                    rv, _, _ = operation.next(packed, part, len(part), lacking=1)
+                if rv in (CKR_OK, CKR_BUFFER_TOO_SMALL):
+                    pytest.skip(f"a call {words} got {ckr_name(rv)}, so no error ended the message")
+                refused.append(rv)
+
+            answer = operation.in_parts(again, err)
+            if not refused:  # the message did not come so far, although the one before did
+                operation.must_be_right(answer, again, f"{way.name}ed message in parts")
+        if answer.rv == CKR_OK:
+            fail_as(
+                "self_contradiction",
+                kind="lifecycle",
+                label=label,
+                operation=way.next,
+                mechanism=case.name,
+                expected=CKR_OPERATION_NOT_INITIALIZED,
+                actual=answer.rv,
+                summary=f"{label} still works. That call got {ckr_name(refused[0])}, which ends "
+                "the message",
+            )
+        classify_negative_rv(
+            answer.rv,
+            (CKR_OPERATION_NOT_INITIALIZED,),
+            label=label,
+            operation=way.next,
+            mechanism=case.name,
+        )
 
 
 def _end_by_final(operation: Operation) -> tuple[str, int]:

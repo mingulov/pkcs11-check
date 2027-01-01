@@ -179,33 +179,34 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The texts for people say deviation.
 # The rules for sessions and for C_SessionCancel.
 # Calls of the dual functions without output.
+# Messages in parts: errors, small buffers, and a second start.
 _PINNED = CensusDigest(
-    total=3573,
-    candidate_total=2898,
+    total=3576,
+    candidate_total=2901,
     file_total=453,
     statuses=(
         ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 675),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1627),
+        ("unresolved", 1630),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 6944),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2668),
+        ("non_readback", 2669),
         ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5844),
+        ("unresolved", 5863),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="51fc85b726804e67a571309225d014d52f37950165762bf064e70c063a402fed",
-    candidate_digest="61dc8c8e5375eea94bb45cbb90c78490207a7704619573f2d749b8ef38e84090",
+    digest="a56e4001fc938057ce387096a14d484dfaa3e46865466849cff6916757a2124d",
+    candidate_digest="422b7d438e78a1bd729ca792acc4ce6676d349e6bddfba5d5c75412385e86964",
     direct_emitter_census=(
         ("assert_correct", 402),
         ("classify", 623),
-        ("fail_as", 810),
+        ("fail_as", 811),
         ("record_as", 583),
         ("xfail_as", 550),
     ),
