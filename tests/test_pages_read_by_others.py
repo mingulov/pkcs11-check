@@ -10,6 +10,7 @@ import ctypes
 import os
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -134,6 +135,38 @@ def test_a_read_by_the_module_is_found_after_that_of_another(
         assert [(hit.region.tag, hit.where) for hit in pool.give_back([region])] == [
             (number, "behind")
         ]
+
+
+def test_a_long_read_by_the_module_is_found_a_while_after_that_of_another(
+    memory: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It goes to the end of the memory, as the other process did."""
+    monkeypatch.setattr(forbidden_pages, "_OTHERS_TAKE_SECONDS", 0.05)
+    pool = Pool(slots=8)
+    os.pread(memory, len(pool._memory), pool._base)
+    assert pool.take_hits() == []
+    time.sleep(0.1)
+    for number in range(3):
+        region = pool.place(b"data", tag=number)
+        assert region is not None
+        ctypes.string_at(region.address, pool._base + len(pool._memory) - region.address)
+        (hit,) = pool.give_back([region])
+        assert (hit.region.tag, hit.where, hit.access) == (number, "behind", "read")
+
+
+def test_the_last_region_is_given_back_while_another_one_reads(memory: int) -> None:
+    pool = Pool(slots=3)
+    regions = [pool.place(b"data", tag=number) for number in range(3)]
+    take_hits = pool.take_hits
+
+    def and_then_it_reads() -> list[forbidden_pages.Hit]:
+        hits = take_hits()
+        os.pread(memory, len(pool._memory), pool._base)
+        return hits
+
+    pool.take_hits = and_then_it_reads  # type: ignore[method-assign]
+    assert pool.give_back([each for each in regions if each is not None]) == []
+    assert take_hits() == []
 
 
 def test_a_write_by_the_module_is_still_found_then(memory: int) -> None:

@@ -112,6 +112,8 @@ class Pool:
         self._zeros = bytes(self.room)
         #: Another process read all of it, and it may be in the middle of its next round.
         self._others_go_on = False
+        #: Until then one end of the memory is enough to know the other process.
+        self._trusted_until = 0.0
 
     def place(
         self, data: bytes, tag: object = None, side: Literal["end", "start"] = "end"
@@ -194,14 +196,18 @@ class Pool:
 
         It goes from one end to the other. So if one end was touched, this waits for the other one.
         If that was so before, the beginning of its next round can be forgotten already. Then this
-        waits in any case, and the end of that round is enough.
+        waits in any case, and the end of that round is enough. But not for long: a module that
+        reads far behind its data comes to an end of the memory as well.
         """
         until = time.monotonic() + _OTHERS_TAKE_SECONDS
         while True:
             # A new look: the last one may have passed the end just before it was touched.
             found = self._look()
             touched = [bool(found & edge) for edge in self._edges]
-            if all(touched) or self._others_go_on and any(touched):
+            now = time.monotonic()
+            if all(touched):
+                self._trusted_until = now + _OTHERS_TAKE_SECONDS
+            if any(touched) and now < self._trusted_until:
                 self._others_go_on = True
                 self._note_reader(touched)
                 return True
@@ -224,8 +230,9 @@ class Pool:
             self._check_open(region)
             hits += self._written_beside(region)
         hits += self.take_hits()
+        last_page = len(self._touched) - 1  # it is an end, see `_read_by_others`
         for first, last in _runs(sorted(region.slot for region in regions)):
-            self._forget(1 + first * self._span, (last + 1) * self._span)
+            self._forget(1 + first * self._span, min((last + 1) * self._span, last_page - 1))
         for region in regions:
             self._open.remove(region.slot)
             self._watched ^= self._own[region.slot]
