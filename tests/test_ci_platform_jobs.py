@@ -109,8 +109,8 @@ def test_nss_slot_0_runs_existing_files_and_counts_what_passed() -> None:
         for name in names.split(",")
     ] + ["security/test_operation_state_uaf.py"]
     assert len(files) == 11 and all((folder / file).is_file() for file in files)
-    # The left-out tests are the EdDSA ones, like those that the other slot leaves out, and four
-    # with a wrong answer to a question for the length.
+    # The left-out tests are the EdDSA ones, like those that the other slot leaves out, four
+    # with a wrong answer to a question for the length, and the dual functions without output.
     listing = (_ROOT / ".github/nss-smoke/slot0-deselected.txt").read_text(encoding="utf-8")
     nodes = [line for line in listing.splitlines() if not line.startswith("#")]
     wrong_lengths = [
@@ -119,8 +119,9 @@ def test_nss_slot_0_runs_existing_files_and_counts_what_passed() -> None:
         "TestMechSignRoundtrip::test_roundtrip[TLS_MAC]",
         "TestMechSignRoundtrip::test_tampered_data_fails_verify[TLS_MAC]",
     ]
-    others = [node for node in nodes if not node.endswith("[EDDSA]")]
-    assert len(nodes) == 7
+    dual = [node for node in nodes if "test_a_call_without_output_passes_nothing_on" in node]
+    others = [node for node in nodes if not node.endswith("[EDDSA]") and node not in dual]
+    assert (len(nodes), len(dual)) == (15, 8)
     assert [node.partition("::")[2] for node in others] == wrong_lengths
 
 
