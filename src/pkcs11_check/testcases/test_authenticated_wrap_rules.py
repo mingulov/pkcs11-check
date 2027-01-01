@@ -471,6 +471,22 @@ def _other_attribute(attribute: int, asked: Any, told: Any) -> Classification:
     )
 
 
+def _wrap_into(rs: Any, keys: WrapKeys, params: PackedMechanism, out: Any, size: Any) -> int:
+    """One call of C_WrapKeyAuthenticated with a buffer and a size of the caller."""
+    return int(
+        rs.raw.C_WrapKeyAuthenticated(
+            rs.sh,
+            params.byref(),
+            keys.wrapping,
+            keys.ordinary,
+            None,
+            0,
+            out,
+            ctypes.byref(size),
+        )
+    )
+
+
 def _wrap_rv(rs: Any, keys: WrapKeys, case: AeadCase, wrapping: int, key: int) -> int:
     """Wrap as the ordinary key was wrapped; only the keys are different."""
     try:
@@ -668,22 +684,7 @@ class TestWrongRequests:
         for generator in (CKG_NO_GENERATE, CKG_GENERATE):
             params, out = message_params(case, new_iv(), generator=generator), to_ubyte_buf(filled)
             size = CK_ULONG(needed - 1)
-
-            def send(params: PackedMechanism = params, out: Any = out, size: Any = size) -> int:
-                return int(
-                    rs.raw.C_WrapKeyAuthenticated(
-                        rs.sh,
-                        params.byref(),
-                        keys.wrapping,
-                        keys.ordinary,
-                        None,
-                        0,
-                        out,
-                        ctypes.byref(size),
-                    )
-                )
-
-            rv = send()
+            rv = _wrap_into(rs, keys, params, out, size)
             if rv not in OTHER_PARAMETERS:
                 break
         classify_negative_rv(
@@ -703,7 +704,8 @@ class TestWrongRequests:
                 + ("but wrote past the buffer" if past else f"and the size {size.value}"),
             )
         size.value = min(size.value, len(out))
-        expect_rv(send(), CKR_OK, operation=WRAP, context="the same call with enough room")
+        again = _wrap_into(rs, keys, params, out, size)
+        expect_rv(again, CKR_OK, operation=WRAP, context="the same call with enough room")
         sealed = Sealed(
             params.buffer_bytes(case.iv_buffer),
             output_bytes(WRAP, out, size.value),

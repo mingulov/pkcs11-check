@@ -56,6 +56,10 @@ def _raise_arguments_bad(*_args: Any, **_kwargs: Any) -> int:
     )
 
 
+def _raise_general_error(*_args: Any, **_kwargs: Any) -> int:
+    raise CkrAssertionError("the module gives no reason", int(CKR_GENERAL_ERROR))
+
+
 def _read_zeros(_raw: Any, _session: int, _obj: int, attrs: list[int]) -> dict[int, bytes]:
     return {attr: b"\x00" * 56 for attr in attrs}
 
@@ -264,12 +268,12 @@ def test_valid_xdh_derive_arguments_bad_is_xfail(
         xdh.test_xdh(_XdhSession(), None, vec_id, vec)
 
 
-def test_invalid_xdh_derive_arguments_bad_is_visible_xfail(
+def test_invalid_xdh_derive_with_a_wrong_code_is_a_deviation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An invalid vector's non-spec CKR_ARGUMENTS_BAD reject stays visible."""
+    """An invalid vector that is refused with CKR_GENERAL_ERROR stays visible."""
     monkeypatch.setattr(xdh, "provision_ec_private_key", _handle)
-    monkeypatch.setattr(xdh, "derive_key", _raise_arguments_bad)
+    monkeypatch.setattr(xdh, "derive_key", _raise_general_error)
     monkeypatch.setattr(xdh, "destroy_quietly", lambda *_args: None)
 
     vec = {
@@ -483,13 +487,8 @@ def test_acceptable_xdh_all_zero_shared_value_passes(
 def test_acceptable_xdh_reject_is_clean(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A non-spec acceptable-vector reject stays visible as an xfail."""
-    destroyed = _setup_success(
-        monkeypatch,
-        derive=lambda *_a, **_k: (_ for _ in ()).throw(
-            CkrAssertionError("acceptable XDH vector rejected", int(CKR_ARGUMENTS_BAD))
-        ),
-    )
+    """An acceptable vector that is refused with a wrong code stays visible as a deviation."""
+    destroyed = _setup_success(monkeypatch, derive=_raise_general_error)
 
     with pytest.raises(pytest.xfail.Exception):
         xdh.test_xdh(_XdhSession(), None, "synthetic:tc1-acceptable", _vector())

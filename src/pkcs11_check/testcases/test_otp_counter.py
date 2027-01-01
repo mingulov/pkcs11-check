@@ -11,6 +11,7 @@ A token may have keys that want the counter from the caller, and then these test
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -22,7 +23,7 @@ import pytest
 from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.time_factor import stretched
-from pkcs11_check.raw.recipes import create_object, destroy_quietly, read_attributes, to_ubyte_buf
+from pkcs11_check.raw.recipes import create_object, destroy_quietly, to_ubyte_buf
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_OTP_COUNTER,
@@ -73,6 +74,7 @@ from pkcs11_check.testcases._hotp import (
 from pkcs11_check.testcases._object_labels import new_tag
 from pkcs11_check.testcases._probes.otp_counter import passwords
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -121,9 +123,10 @@ def _create(rs: Any, attrs: Mapping[Any, Any]) -> int | None:
         raise
 
 
-def _told(rs: Any, key: int, attribute: Any) -> Any:
+def _number(rs: Any, key: int, attribute: int) -> int | None:
     """What the key says, or None: it need not have these attributes."""
-    return read_attributes(rs.raw, rs.sh, key, [attribute]).get(attribute)
+    told = read_or_none(rs.raw, rs.sh, key, attribute)
+    return None if told is None else int.from_bytes(told, sys.byteorder)
 
 
 def _key_that_counts(rs: Any, more: Mapping[Any, Any] | None = None) -> _Key:
@@ -141,7 +144,7 @@ def _key_that_counts(rs: Any, more: Mapping[Any, Any] | None = None) -> _Key:
         key = _create(rs, {**attrs, **given})
         if key is None:
             continue
-        needs = _told(rs, key, CKA_OTP_COUNTER_REQUIREMENT)
+        needs = _number(rs, key, CKA_OTP_COUNTER_REQUIREMENT)
         rv = start(rs.raw, rs.sh, key, [], "C_SignInit")
         if rv == CKR_OK:
             finish(rs.raw, rs.sh)  # ends the operation, and uses one password
@@ -234,10 +237,10 @@ def _in_order(counters: Sequence[int], where: str) -> None:
 class TestCounterOfTheKey:
     def test_each_password_has_a_new_counter(self, p11_raw_session: Any, counting: _Key) -> None:
         rs, where = p11_raw_session, "in one session"
-        before = _told(rs, counting.handle, CKA_OTP_COUNTER)
+        before = read_or_none(rs.raw, rs.sh, counting.handle, CKA_OTP_COUNTER)
         counters = _counters(counting, [_next(rs, counting) for _ in range(4)], where)
         _in_order(counters, where)
-        after = _told(rs, counting.handle, CKA_OTP_COUNTER)
+        after = read_or_none(rs.raw, rs.sh, counting.handle, CKA_OTP_COUNTER)
         if not before or not after:
             pytest.skip("the passwords are right, but the token does not show CKA_OTP_COUNTER")
         # The last one that was used, or the next one, also if the token leaves some out.
@@ -371,7 +374,7 @@ def _judge_length(value: bytes, digits: int, *, ignores: bool, what: str) -> Non
 
 
 def _ignores(rs: Any, key: int) -> bool:
-    return bool(_told(rs, key, CKA_OTP_COUNTER_REQUIREMENT) == CK_OTP_PARAM_IGNORED)
+    return bool(_number(rs, key, CKA_OTP_COUNTER_REQUIREMENT) == CK_OTP_PARAM_IGNORED)
 
 
 def _with_counter(counter: int) -> tuple[int, bytes]:
@@ -387,7 +390,7 @@ class TestWhatTheKeyAsksFor:
         if key is None:
             pytest.skip("the token takes no HOTP key with CKA_OTP_COUNTER_REQUIREMENT")
         try:
-            if _told(rs, key, need) != CK_OTP_PARAM_MANDATORY:
+            if _number(rs, key, need) != CK_OTP_PARAM_MANDATORY:
                 pytest.skip("the key does not say that it needs a counter")
             function, rv, _ = sign(rs.raw, rs.sh, key, [_with_counter(1)])
             expect_rv(rv, CKR_OK, operation=function, context="with the counter")
@@ -436,7 +439,7 @@ class TestWhatTheKeyAsksFor:
         if key is None:
             pytest.skip("the token takes no HOTP key")
         try:
-            digits = 8 if (_told(rs, key, CKA_OTP_LENGTH) or 6) != 8 else 6
+            digits = 8 if (_number(rs, key, CKA_OTP_LENGTH) or 6) != 8 else 6
             ignores = _ignores(rs, key)
             given = [_with_counter(1), (int(CK_OTP_OUTPUT_LENGTH), bytes(CK_ULONG(digits)))]
             function, rv, value = sign(rs.raw, rs.sh, key, given)
@@ -461,7 +464,7 @@ class TestWhatTheKeyAsksFor:
         try:
             rv = start(rs.raw, rs.sh, key, [_with_counter(1)], "C_VerifyInit")
             expect_rv(rv, CKR_OK, operation="C_VerifyInit", context="with the counter")
-            right = to_ubyte_buf(rfc4226(1, int(_told(rs, key, CKA_OTP_LENGTH) or 6)))
+            right = to_ubyte_buf(rfc4226(1, int(_number(rs, key, CKA_OTP_LENGTH) or 6)))
             rs.raw.C_Verify(rs.sh, None, 0, right, len(right))  # `test_otp` judges it
             function = "C_VerifyInit"
             rv = start(rs.raw, rs.sh, key, [], function)
