@@ -150,6 +150,10 @@ def _numbers(part: Any, *, name_objects: bool = True) -> tuple[object, ...]:
     return tuple(found)
 
 
+class _Number(ctypes.c_char * ctypes.sizeof(CK_ULONG)):  # type: ignore[misc]
+    """A parameter that is one number, see `mech_ulong`. An IV of this size is none."""
+
+
 def has_data(mechanism: Any) -> bool:
     """Whether the parameter of a CK_MECHANISM has data, such as an IV, that `_numbers` leaves out.
 
@@ -157,14 +161,15 @@ def has_data(mechanism: Any) -> bool:
     """
     storage = getattr(mechanism, "_storage", None)
     if isinstance(storage, ctypes.Array):
-        return ctypes.sizeof(storage) != ctypes.sizeof(CK_ULONG)
+        return not isinstance(storage, _Number)
     return _has_array(storage) or any(
         isinstance(part, ctypes.Array) for part in getattr(mechanism, "_owned", ())
     )
 
 
-#: The fields of mechanism parameters with the handle of an object: hKey, but not hash.
-_HANDLE_FIELD = re.compile("h[A-Z]|certificateHandle$|publicKey$")
+#: The fields of mechanism parameters with the handle of an object: hKey, but not hash. The last
+#: group is the one of X3DH and of the double ratchet.
+_HANDLE_FIELD = re.compile("h[A-Z]|certificateHandle$|publicKey$|p?([Pp]eer|[Oo]wn|[Ii]nitiator)_")
 #: The mechanisms whose whole parameter is the handle of an object.
 _ONLY_A_HANDLE = frozenset({int(CKM_CONCATENATE_BASE_AND_KEY)})
 
@@ -254,7 +259,7 @@ class PackedMechanism:
     def _all_numbers(self, *, name_objects: bool = True) -> tuple[object, ...]:
         """The numbers of the parameter and of the structures that it points to."""
         storage = self.storage
-        if isinstance(storage, ctypes.Array) and ctypes.sizeof(storage) == ctypes.sizeof(CK_ULONG):
+        if isinstance(storage, _Number):
             is_handle = self.ck.mechanism in _ONLY_A_HANDLE
             return (any(bytes(storage)) if is_handle and not name_objects else bytes(storage),)
         parts = [self.params, *(each for each in self._keepalive if each is not self.params)]
@@ -632,10 +637,15 @@ def mech_bytes(
     *,
     length: LengthArg | None = None,
 ) -> PackedMechanism:
-    data = bytes(value)
-    storage = _exact_byte_storage(data)
-    pointer_arg = PointerArg.to_storage(storage, origin="mech_bytes", native_length=len(data))
-    length_arg = length if length is not None else LengthArg.native(len(data))
+    return _mech_storage(mechanism_type, _exact_byte_storage(bytes(value)), length)
+
+
+def _mech_storage(
+    mechanism_type: CKM | int, storage: Any, length: LengthArg | None = None
+) -> PackedMechanism:
+    size = ctypes.sizeof(storage)
+    pointer_arg = PointerArg.to_storage(storage, origin="mech_bytes", native_length=size)
+    length_arg = length if length is not None else LengthArg.native(size)
     return PackedMechanism(
         CK_MECHANISM(mechanism_type, pointer_arg.pointer, length_arg.value),
         storage=storage,
@@ -655,23 +665,13 @@ def ck_ulong_bytes(value: int) -> bytes:
     return bytes(CK_ULONG(value))
 
 
-def mech_scalar(mechanism_type: CKM | int, ctype: type[Any], value: int) -> PackedMechanism:
-    """Pack a mechanism whose ``pParameter`` is a single scalar C value.
-
-    The parameter width and byte order are taken from ``ctype`` (e.g. ``CK_ULONG``,
-    ``CK_FLAGS``), so the packed ``ulParameterLen`` is always ``sizeof(ctype)`` for the
-    current ABI -- never a hardcoded literal.
-    """
-    return mech_bytes(mechanism_type, bytes(ctype(value)))
-
-
 def mech_ulong(mechanism_type: CKM | int, value: int) -> PackedMechanism:
     """Pack a mechanism whose ``pParameter`` is a single ``CK_ULONG``.
 
     Covers the ``*_MAC_GENERAL`` family (the CK_ULONG is the requested MAC length),
     ``CK_EXTRACT_PARAMS`` (a bit index), the XEdDSA hash type, etc.
     """
-    return mech_scalar(mechanism_type, CK_ULONG, value)
+    return _mech_storage(mechanism_type, _Number.from_buffer_copy(ck_ulong_bytes(value)))
 
 
 def _pack_bytes(
@@ -794,7 +794,6 @@ __all__ = [
     "attr_ulong",
     "ck_ulong_bytes",
     "mech_bytes",
-    "mech_scalar",
     "mech_simple",
     "mech_ulong",
     "template",
