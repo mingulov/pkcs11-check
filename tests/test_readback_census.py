@@ -169,35 +169,37 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # HKDF base key name their operation. No unsafe state is added or lost.
 # A fault in a side question, a session key in a read-only session and the default dates of a key
 # add three sites. No unsafe state.
+# Wrong parameters of messages, missing message flags, data of a wrong length and the verdict on
+# CKR_GENERAL_ERROR name their operation. No unsafe state is added or lost.
 _PINNED = CensusDigest(
-    total=3515,
-    candidate_total=2850,
-    file_total=439,
+    total=3533,
+    candidate_total=2867,
+    file_total=442,
     statuses=(
-        ("explicit_mechanism_grouping", 867),
+        ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 665),
+        ("non_readback", 666),
         ("safe_mechanism_free_readback", 345),
-        ("unresolved", 1582),
+        ("unresolved", 1597),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6605),
-        ("explicit_mechanism_readback", 387),
-        ("non_readback", 2651),
+        ("explicit_mechanism_grouping", 6943),
+        ("explicit_mechanism_readback", 391),
+        ("non_readback", 2655),
         ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5826),
+        ("unresolved", 5897),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="8f552d65293133b473f9b4552e6cdd7e0d66ec5a3171c55687a7f1280963a73c",
-    candidate_digest="51d401340151f33f4cc726de8a035471b1e542c08cdc5d8d70f622e34c160482",
+    digest="bf43b4ca67a2f081bde9efde16c9cbcc1315e585bef69a6e0f76f7e160890ced",
+    candidate_digest="fc23a5d6c057f7364646bbac7422e4f66bc65e2b830c89e02549c217343595eb",
     direct_emitter_census=(
-        ("assert_correct", 398),
+        ("assert_correct", 401),
         ("classify", 624),
-        ("fail_as", 798),
-        ("record_as", 578),
-        ("xfail_as", 543),
+        ("fail_as", 799),
+        ("record_as", 581),
+        ("xfail_as", 544),
     ),
 )
 
