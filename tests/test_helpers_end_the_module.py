@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.cli import info_cmd
-from pkcs11_check.core import metadata_probe, module_end
+from pkcs11_check.core import metadata_probe, module_end, module_unload
 from pkcs11_check.core.doctor_probe import run_login_probe_subprocess
 from pkcs11_check.core.preflight import CapabilityManifest, run_preflight_subprocess
 from pkcs11_check.raw.types_std import CKR_FUNCTION_FAILED, CKR_OK
@@ -257,7 +257,7 @@ def _module(rv: Any, *, own: bool = True) -> Any:
 def test_the_steps(
     monkeypatch: pytest.MonkeyPatch, rv: Any, text: str | None, steps: list[str] | None
 ) -> None:
-    monkeypatch.setattr(module_end, "unload_all", lambda: False)
+    monkeypatch.setattr(module_unload, "unload_all", lambda: False)
     module, told, blamed = _module(rv), list[str](), list[str]()
     module_end.to_close(module)
     module_end.close(told.append, blamed.append)
@@ -268,7 +268,7 @@ def test_the_steps(
 
 
 def test_a_module_that_somebody_else_started_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(module_end, "unload_all", lambda: pytest.fail("not ours"))
+    monkeypatch.setattr(module_unload, "unload_all", lambda: pytest.fail("not ours"))
     module, told = _module(CKR_OK, own=False), list[str]()
     module_end.to_close(module)
     module_end.close(told.append, told.append)

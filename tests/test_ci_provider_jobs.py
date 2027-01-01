@@ -29,7 +29,8 @@ _LEFT_OUT = {
     "bouncyhsm/left-out-tests.txt": 4,
     "nss-smoke/arm64-deselected.txt": 16,
     "nss-smoke/eddsa-deselected.txt": 3,
-    "nss-smoke/nss-3.120-deselected.txt": 13,
+    "nss-smoke/nss-3.120-deselected.txt": 8,
+    "nss-smoke/seed-deselected.txt": 5,
     "nss-smoke/slot0-deselected.txt": 15,
 }
 

@@ -50,10 +50,11 @@ def test_both_arm64_smoke_lanes_deselect_the_same_tests() -> None:
     lists = (
         ".github/nss-smoke/arm64-deselected.txt",
         ".github/nss-smoke/eddsa-deselected.txt",
+        ".github/nss-smoke/seed-deselected.txt",  # not for the NSS of Fedora, which has no SEED
     )
     linux = _run_text("smoke-nss-arm64", "arm64-deselected.txt")
     windows = _run_text("windows-arm64", "pkcs11-check test")
-    assert f"cp {lists[0]} " in linux and f"cat {lists[1]} >> " in linux
+    assert f"cp {lists[0]} " in linux and f"cat {lists[1]} >> " in linux and lists[2] not in linux
     assert f"Get-Content {', '.join(lists)}" in windows
     for listing in lists:
         for line in (_ROOT / listing).read_text(encoding="utf-8").splitlines():
@@ -90,7 +91,7 @@ def test_nss_on_linux_is_a_pinned_download_and_the_distribution_package() -> Non
     # The older version of the distribution runs the same tests in the same job.
     old = _run_text("smoke-nss-arm64", "nss-3.120-deselected.txt")
     assert "dpkg -L libnss3" in old and "LD_LIBRARY_PATH" not in old
-    assert "check_smoke_results.py" in old
+    assert "check_smoke_results.py" in old and "seed-deselected.txt" in old
     assert _selection(old) == _selection(_run_text("smoke-nss-arm64", "arm64-deselected.txt"))
     listing = (_ROOT / ".github/nss-smoke/nss-3.120-deselected.txt").read_text(encoding="utf-8")
     for line in listing.splitlines():

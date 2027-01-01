@@ -392,7 +392,9 @@ A program with plug-ins loads a module, uses it and takes it out of memory again
 there although all its functions work: a thread of the module still runs, or data that the module left
 in a thread has a clean-up function that is no longer there. So each test process does the same. After
 its last test it calls `C_Finalize`, writes all results, and then closes the module as often as it
-opened it.
+opened it. If the process still has a thread then that Python did not start, it waits until that
+thread has ended, but not longer than 0.3 seconds, times the time factor. So a thread of the module
+that wakes up in this time crashes the process, and one that sleeps longer is not noticed.
 
 If the process dies there, the results of its tests stay. The report gets one crash for the file, with
 the text "while the module was unloaded" or "after the module was unloaded", and the run fails. The

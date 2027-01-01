@@ -185,6 +185,7 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # one reader less in the HOTP tests
 # no read of the value of a sensitive key
 # merge of the right answers
+# a key of one byte may be refused
 # More refused derivations, wrapped data and HMAC keys: one table instead of the code
 # in four tests.
 # The attributes of generated domain parameters: one check for three attributes instead
@@ -202,7 +203,7 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6944),
+        ("explicit_mechanism_grouping", 6945),
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2689),
         ("safe_mechanism_free_readback", 4284),
@@ -210,8 +211,8 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="e19fa7f5c49e8fb3211032379ade29881e8168d895e030abebbb6a1b3c5310b1",
-    candidate_digest="4dcd3bfb8dbc536ecbe240384439e088bb98198696aceef77b9be6007f047737",
+    digest="3f9973bd3681ec9408b99bcfbc006b62b09d4b865f540955a2cb2733cbb2e891",
+    candidate_digest="c6e6ae95399f052c3ebb7f20d9762a66b0712b216d051eba22b69ce1049199dc",
     direct_emitter_census=(
         ("assert_correct", 397),
         ("classify", 629),
