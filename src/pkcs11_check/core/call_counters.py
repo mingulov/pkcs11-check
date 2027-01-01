@@ -2125,7 +2125,15 @@ def publish_test_window(nodeid: str, block: Mapping[str, Any] | None = None) -> 
         _inprog_entry_mech.clear()
         _inprog_exit_mech.clear()
         _dirty = True
-        _flush_locked()
+        # The journal has the window now. The older snapshot and the lines of the calls carry
+        # its number, so the collector leaves them out (see above), and the next snapshot
+        # comes after some more windows, when a segment is full, or at the end.
+        if not _uses_wal_locked() or _journal_len % _WINDOWS_PER_SNAPSHOT == 0:
+            _flush_locked()
+
+
+#: So many windows of tests go to the journal before the whole snapshot is written again.
+_WINDOWS_PER_SNAPSHOT = 64
 
 
 def reset_for_tests() -> None:
