@@ -624,7 +624,8 @@ jobs:
             --pin 1234 \
             --timeout 120 \
             --isolation auto \
-            --output json --output-file "$results" || status=$?
+            --output json --output-file "$results" \
+            --expected-failures .github/haskoki/expected-failures.toml || status=$?
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total 7900 --min-passed 3700
       - name: BouncyHSM on four slots of one server

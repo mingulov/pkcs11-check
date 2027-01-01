@@ -41,7 +41,9 @@ class _Module(ObjectStore):
         self.tries_new_pairs = False
 
     def C_GenerateKey(self, _sh: int, _mechanism: Any, template: Any, count: int, out: Any) -> int:
-        made = {int(ck.CKA_KEY_TYPE): ulong(int(ck.CKK_AES))} | parse(template, count)
+        generic = _mechanism._obj.mechanism == ck.CKM_GENERIC_SECRET_KEY_GEN
+        kind = ck.CKK_GENERIC_SECRET if generic else ck.CKK_AES
+        made = {int(ck.CKA_KEY_TYPE): ulong(int(kind))} | parse(template, count)
         return self.add(made, out, "C_GenerateKey")
 
     def C_GenerateKeyPair(self, _sh: int, mechanism: Any, *rest: Any) -> int:
@@ -57,7 +59,10 @@ class _Module(ObjectStore):
         config = MECHANISM_REGISTRY[mechanism._obj.mechanism]
         assert config.key_type is not None
         attributes = self.objects[key]
-        if c_ulong.from_buffer_copy(attributes[int(ck.CKA_KEY_TYPE)]).value != config.key_type:
+        right = {int(config.key_type)}
+        if config.key_type == ck.CKK_SHA256_HMAC:
+            right.add(int(ck.CKK_GENERIC_SECRET))
+        if c_ulong.from_buffer_copy(attributes[int(ck.CKA_KEY_TYPE)]).value not in right:
             return wrong
         return _OK if attributes.get(int(permission)) != b"\0" else _DENIED
 
@@ -73,6 +78,13 @@ class _Module(ObjectStore):
 
     def C_VerifyInit(self, _sh: int, mechanism: Any, key: int) -> int:
         return self._start(mechanism, key, ck.CKA_VERIFY)
+
+    def C_VerifySignatureInit(self, sh: int, mechanism: Any, key: int, *given: Any) -> int:
+        self.given = given
+        return self._start(mechanism, key, ck.CKA_VERIFY)
+
+    def C_VerifySignature(self, sh: int, _data: Any, _length: int) -> int:
+        return self._open(sh, *self.given)
 
     def C_SignRecoverInit(self, _sh: int, mechanism: Any, key: int) -> int:
         return self._start(mechanism, key, ck.CKA_SIGN_RECOVER)
@@ -148,6 +160,8 @@ _CASES = [
     (_entry(ck.CKM_EDDSA, "EDDSA"), "C_SignInit", "C_Sign"),
     (_entry(ck.CKM_DSA_SHA256, "DSA_SHA256"), "C_VerifyInit", "C_Verify"),
     (_entry(ck.CKM_ML_DSA, "ML_DSA"), "C_VerifyInit", "C_Verify"),
+    (_entry(ck.CKM_ML_DSA, "ML_DSA"), "C_VerifySignatureInit", "C_VerifySignature"),
+    (_entry(ck.CKM_SHA256_HMAC, "SHA256_HMAC"), "C_VerifySignatureInit", "C_VerifySignature"),
     (_entry(ck.CKM_ML_DSA, "ML_DSA"), "C_MessageSignInit", "C_SignMessage"),
     (_entry(ck.CKM_ECDSA, "ECDSA"), "C_MessageVerifyInit", "C_VerifyMessage"),
     (_RSA, "C_SignRecoverInit", "C_SignRecover"),
@@ -198,6 +212,7 @@ def test_a_module_that_uses_the_key_fails(
     module = _Module("never")
     if judge is refusals.refuses_another_type and then in (
         "C_Verify",
+        "C_VerifySignature",
         "C_VerifyMessage",
         "C_VerifyRecover",
         "C_Decrypt",

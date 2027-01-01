@@ -4805,7 +4805,7 @@ def unwrap_key_authenticated(
         len(aad),
         byref(key_handle),
     )
-    expect_rv(rv, CKR_OK, context="C_UnwrapKeyAuthenticated")
+    expect_rv(rv, CKR_OK, context="C_UnwrapKeyAuthenticated", operation="C_UnwrapKeyAuthenticated")
     return key_handle.value
 
 

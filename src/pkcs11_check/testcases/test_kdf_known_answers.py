@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF, HKDFExpand
 
@@ -21,24 +23,41 @@ from pkcs11_check.raw.pack_mechanisms import (
     mech_ike2_prf_plus_derive,
     mech_ike_prf_derive,
 )
-from pkcs11_check.raw.recipes import derive_key, destroy_quietly
+from pkcs11_check.raw.recipes import derive_key, destroy_object, destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_DERIVE,
     CKA_EXTRACTABLE,
     CKA_SENSITIVE,
     CKA_TOKEN,
+    CKF_HKDF_SALT_KEY,
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKK_HKDF,
+    CKK_SHA256_HMAC,
     CKM_HKDF_DERIVE,
     CKM_IKE1_EXTENDED_DERIVE,
     CKM_IKE1_PRF_DERIVE,
     CKM_IKE2_PRF_PLUS_DERIVE,
     CKM_IKE_PRF_DERIVE,
+    CKM_SHA3_224,
+    CKM_SHA3_256,
+    CKM_SHA3_384,
+    CKM_SHA3_512,
+    CKM_SHA224,
     CKM_SHA256,
+    CKM_SHA256_HMAC,
+    CKM_SHA384,
+    CKM_SHA512,
+    CKM_SHA512_224,
+    CKM_SHA512_256,
+    CKM_SHA_1,
+    CKR_ARGUMENTS_BAD,
+    CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_OBJECT_HANDLE_INVALID,
     CKR_OK,
 )
 from pkcs11_check.testcases._generated_key import import_refused
@@ -48,8 +67,10 @@ from pkcs11_check.testcases._known_answers import (
     acvp_selection,
     check_derivation,
     derived_key_attrs,
+    hash_choice,
     hkdf_base_key,
     import_base_key,
+    prf_plus,
     value_of,
     without_an_answer,
 )
@@ -83,14 +104,7 @@ def _check_ike(
 ) -> None:
     check_derivation(
         rs,
-        lambda: derive_key(
-            rs.raw,
-            rs.sh,
-            base,
-            parameter.ck.mechanism,
-            attrs=derived_key_attrs(len(expected)),
-            mech_param=parameter,
-        ),
+        _derivation(rs, base, parameter, len(expected)),
         expected,
         mechanism=f"CKM_{name}",
         source="ACVP kdf-components, IKE",
@@ -210,6 +224,163 @@ def test_ike1_extended(p11_module_session: Any, row: dict[str, Any]) -> None:
         )
         expected = value_of(row, "sKeyIdD")
         _check_ike(rs, keys[0], parameter, "IKE1_EXTENDED_DERIVE", expected, row["id"])
+
+
+@pytest.mark.parametrize("seed_data", [b"", b"seed data"], ids=["key", "key-and-data"])
+@pytest.mark.parametrize("name", ["SHA2-256", "SHA2-512"])
+def test_ike2_prf_plus_with_a_seed_key(
+    p11_module_session: Any, name: str, seed_data: bytes
+) -> None:
+    """v3.2, 6.64.5: S is the value of hSeedKey and then pSeedData. The key is optional."""
+    rs = p11_module_session
+    skip_unless_mechanism(rs, "IKE2_PRF_PLUS_DERIVE")
+    hash_name = name.replace("SHA2-", "sha")
+    base, seed = bytes(range(hashlib.new(hash_name).digest_size)), bytes(range(0x60, 0x8A))
+    with (
+        _keys(rs, (base, HMAC_OF[name][1]), (seed, CKK_GENERIC_SECRET)) as keys,
+        optional_choice(f"a seed key with {name} for CKM_IKE2_PRF_PLUS_DERIVE"),
+    ):
+        parameter = mech_ike2_prf_plus_derive(
+            CKM_IKE2_PRF_PLUS_DERIVE,
+            prf_mechanism=HMAC_OF[name][0],
+            seed_data=seed_data or None,
+            seed_key_handle=keys[1],
+        )
+        check_derivation(
+            rs,
+            _derivation(rs, keys[0], parameter, 100),
+            prf_plus(hash_name, base, seed + seed_data, 100),
+            mechanism="CKM_IKE2_PRF_PLUS_DERIVE",
+            source="HMAC in software, RFC 7296 section 2.13",
+            vector_id=f"{name}, seed key" + (" and seed data" if seed_data else ""),
+        )
+
+
+def _derivation(rs: Any, base: int, parameter: PackedMechanism, size: int) -> Callable[[], int]:
+    return lambda: derive_key(
+        rs.raw,
+        rs.sh,
+        base,
+        parameter.ck.mechanism,
+        attrs=derived_key_attrs(size),
+        mech_param=parameter,
+    )
+
+
+def _ike_with_second_key(mechanism: int, second: int) -> PackedMechanism:
+    """The flag says that there is a second key, whatever the handle."""
+    if mechanism == CKM_IKE_PRF_DERIVE:
+        return mech_ike_prf_derive(
+            CKM_IKE_PRF_DERIVE,
+            prf_mechanism=CKM_SHA256_HMAC,
+            initiator_nonce=b"i" * 32,
+            responder_nonce=b"r" * 32,
+            rekey=True,
+            new_key_handle=second,
+        )
+    parameter = mech_ike2_prf_plus_derive(
+        CKM_IKE2_PRF_PLUS_DERIVE,
+        prf_mechanism=CKM_SHA256_HMAC,
+        seed_data=HKDF_INFO,
+        seed_key_handle=second,
+    )
+    parameter.params.bHasSeedKey = 1
+    return parameter
+
+
+@pytest.mark.parametrize("handle", ["no-handle", "destroyed-key"])
+@pytest.mark.parametrize(
+    ("mechanism", "flag"),
+    [(CKM_IKE_PRF_DERIVE, "bRekey"), (CKM_IKE2_PRF_PLUS_DERIVE, "bHasSeedKey")],
+    ids=["new-key", "seed-key"],
+)
+def test_ike_with_a_second_key_that_is_not_there(
+    p11_module_session: Any, mechanism: Any, flag: str, handle: str
+) -> None:
+    """v3.2, 6.64.2: with bRekey "hNewKey must be present". A key without it is a weaker one.
+
+    The standard names no code, so each one fits that can mean the key or the parameter.
+    """
+    rs = p11_module_session
+    skip_unless_mechanism(rs, str(mechanism).removeprefix("CKM_"))
+    second_key = (bytes(range(0x60, 0x80)), CKK_GENERIC_SECRET)
+    with _keys(rs, (HKDF_FULL_SECRET, CKK_SHA256_HMAC), second_key) as keys:
+        with optional_choice(f"{flag} for {mechanism}"):
+            right = _derivation(rs, keys[0], _ike_with_second_key(mechanism, keys[1]), 32)()
+        destroy_quietly(rs.raw, rs.sh, right)
+        gone, rv = keys.pop(), int(CKR_OK)
+        destroy_object(rs.raw, rs.sh, gone)
+        parameter = _ike_with_second_key(mechanism, 0 if handle == "no-handle" else gone)
+        try:
+            made = _derivation(rs, keys[0], parameter, 32)()
+            destroy_quietly(rs.raw, rs.sh, made)
+        except CkrAssertionError as exc:
+            exc.had_wrong_data()
+            rv = exc.rv
+    classify_negative_rv(
+        rv,
+        (
+            CKR_MECHANISM_PARAM_INVALID,
+            CKR_KEY_HANDLE_INVALID,
+            CKR_OBJECT_HANDLE_INVALID,
+            CKR_ARGUMENTS_BAD,
+        ),
+        label=f"{mechanism}: {flag} is true and the key is not there ({handle})",
+        kind="crypto",
+        operation="C_DeriveKey",
+        mechanism=str(mechanism),
+    )
+
+
+#: Each hash that CK_HKDF_PARAMS can name, by its name in `hash_choice`.
+HKDF_HASHES: dict[str, tuple[int, hashes.HashAlgorithm]] = {
+    "SHA-1": (CKM_SHA_1, hashes.SHA1()),  # nosec B303
+    "SHA2-224": (CKM_SHA224, hashes.SHA224()),
+    "SHA2-256": (CKM_SHA256, hashes.SHA256()),
+    "SHA2-384": (CKM_SHA384, hashes.SHA384()),
+    "SHA2-512": (CKM_SHA512, hashes.SHA512()),
+    "SHA2-512/224": (CKM_SHA512_224, hashes.SHA512_224()),
+    "SHA2-512/256": (CKM_SHA512_256, hashes.SHA512_256()),
+    "SHA3-224": (CKM_SHA3_224, hashes.SHA3_224()),
+    "SHA3-256": (CKM_SHA3_256, hashes.SHA3_256()),
+    "SHA3-384": (CKM_SHA3_384, hashes.SHA3_384()),
+    "SHA3-512": (CKM_SHA3_512, hashes.SHA3_512()),
+}
+
+
+@pytest.mark.parametrize("name", HKDF_HASHES)
+def test_hkdf_with_each_hash_and_a_salt_key(p11_module_session: Any, name: str) -> None:
+    """Both steps, first with the salt as data and then with the same bytes as a key.
+
+    The base key is as long as the hash, and the new key is longer.
+    """
+    rs = p11_module_session
+    skip_unless_mechanism(rs, "HKDF_DERIVE")
+    mechanism, algorithm = HKDF_HASHES[name]
+    size = algorithm.digest_size
+    secret, salt = bytes(range(size)), bytes(range(0x40, 0x40 + size))
+    expected = HKDF(algorithm, size + 8, salt, HKDF_INFO).derive(secret)
+    with _keys(rs, (secret, CKK_GENERIC_SECRET), (salt, CKK_GENERIC_SECRET)) as keys:
+        ways: tuple[tuple[str, str | None, dict[str, Any]], ...] = (
+            ("salt as data", hash_choice(name, CKM_HKDF_DERIVE), {"salt": salt}),
+            (
+                "salt key",
+                f"a salt key (CKF_HKDF_SALT_KEY) with {name} for CKM_HKDF_DERIVE",
+                {"salt_type": int(CKF_HKDF_SALT_KEY), "salt_key": keys[1]},
+            ),
+        )
+        for words, choice, more in ways:
+            parameter = mech_hkdf(CKM_HKDF_DERIVE, hash_mech=mechanism, info=HKDF_INFO, **more)
+            label = f"CKM_HKDF_DERIVE with {name}, {words}"
+            with without_an_answer(label), optional_choice(choice, is_mechanism="salt" in more):
+                check_derivation(
+                    rs,
+                    _derivation(rs, keys[0], parameter, size + 8),
+                    expected,
+                    mechanism="CKM_HKDF_DERIVE",
+                    source="HKDF of `cryptography`",
+                    vector_id=f"{name}, {words}",
+                )
 
 
 #: RFC 5869 appendix A.1.

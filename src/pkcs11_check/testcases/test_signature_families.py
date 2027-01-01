@@ -22,7 +22,7 @@ from pkcs11_check.raw import key_login
 from pkcs11_check.raw.api import mechanism_flag_name
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import cut_short, output_bytes, output_of, to_ubyte_buf
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_SIGN,
@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
@@ -47,6 +48,10 @@ from pkcs11_check.testcases import _verify_signature_operation as verify_signatu
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._genuine_step import step_accepted
 from pkcs11_check.testcases._kept_keys import KeptKeys
+from pkcs11_check.testcases._key_pair_refusals import (
+    refuses_another_type,
+    refuses_without_permission,
+)
 from pkcs11_check.testcases._message_operation import (
     end_message,
     messages_in_parts_work,
@@ -69,6 +74,7 @@ from pkcs11_check.testcases.conftest import (
     fail_for_a_vendor_code,
     skip_without_function,
 )
+from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.test_call_order import judge_second_init
 
 pytestmark = [pytest.mark.sign, pytest.mark.full]
@@ -835,6 +841,85 @@ class TestVerifySignature:
         if step_accepted(rs, rv, verify_signature.START, scheme.mechanism, what):
             rv = verify_signature.verify(rs.raw, rs.sh, MESSAGES[0])
             step_accepted(rs, rv, "C_VerifySignature", scheme.mechanism, what)
+
+    @pytest.mark.negative
+    def test_a_key_that_is_gone_is_refused(self, signer: Signer) -> None:
+        """The handle had the key that made the signature, and worked with it before."""
+        rs = signer.rs
+        scheme = self._genuine(signer, ANY_FAMILY, "C_VerifySignature")
+        rv = verify_signature.verify(rs.raw, rs.sh, MESSAGES[0])
+        if not step_accepted(rs, rv, "C_VerifySignature", scheme.mechanism, "a genuine signature"):
+            return
+        key = signer.own_key(scheme)
+        for handle in {key.sign, key.verify}:
+            expect_rv(rs.raw.C_DestroyObject(rs.sh, handle), CKR_OK, operation="C_DestroyObject")
+        given = signer.signature(scheme, MESSAGES[0])
+        rv = verify_signature.start(rs.raw, rs.sh, scheme.packed(), key.verify, given)
+        if rv == CKR_OK:
+            verify_signature.abandon(rs.raw, rs.sh)
+        classify_negative_rv(
+            rv,
+            (CKR_KEY_HANDLE_INVALID,),
+            label=f"{verify_signature.START} with the handle of a destroyed key",
+            kind="lifecycle",
+            operation=verify_signature.START,
+            mechanism=scheme.name,
+        )
+
+    @pytest.mark.negative
+    def test_a_second_start_is_refused(self, signer: Signer) -> None:
+        """Section 5.1.6: an active operation "prevents Cryptoki from activating" another one.
+
+        A module that begins anew is told as for C_SignInit: the first operation is lost, and
+        the application did not ask for that with a NULL mechanism.
+        """
+        rs = signer.rs
+        scheme = self._genuine(signer, ANY_FAMILY, "C_VerifySignature")
+        given = to_ubyte_buf(signer.signature(scheme, MESSAGES[0]))
+        key, mechanism = signer.key(scheme).verify, scheme.packed()
+        # Not with `verify_signature.start`, which cancels an old operation and tries again.
+        rv = int(rs.raw.C_VerifySignatureInit(rs.sh, mechanism.byref(), key, given, len(given)))
+        verify_signature.abandon(rs.raw, rs.sh)
+        label = f"{scheme.name}: a second {verify_signature.START} in an active operation"
+        if rv == CKR_OK:
+            xfail_as(
+                "honest_deviation",
+                kind="lifecycle",
+                label=label,
+                operation=verify_signature.START,
+                mechanism=scheme.name,
+                expected=CKR_OPERATION_ACTIVE,
+                actual=rv,
+                summary=f"{label} answered CKR_OK, and the first operation is lost",
+            )
+        classify_negative_rv(
+            rv,
+            (CKR_OPERATION_ACTIVE,),
+            label=label,
+            operation=verify_signature.START,
+            mechanism=scheme.name,
+        )
+
+
+@pytest.mark.negative
+@pytest.mark.needs_function("C_VerifySignatureInit")
+class TestRegistryKeys:
+    """Every signature mechanism, as the tests of `test_mech_negative` for C_VerifyInit."""
+
+    def _ask(self, judge: Callable[[Any, MechEntry, str], None], rs: Any, entry: MechEntry) -> None:
+        if entry.config and entry.config.param_recipe.style == "otp":
+            pytest.skip("C_Sign gives a one-time password in a structure and not as a signature")
+        judge(rs, entry, verify_signature.START)
+
+    def test_registry_verify_signature_wrong_key_type(
+        self, p11_raw_session: Any, mech_sign_entry: MechEntry
+    ) -> None:
+        self._ask(refuses_another_type, p11_raw_session, mech_sign_entry)
+
+    def test_registry_verify_signature_without_flag(
+        self, p11_raw_session: Any, mech_sign_entry: MechEntry
+    ) -> None:
+        self._ask(refuses_without_permission, p11_raw_session, mech_sign_entry)
 
 
 #: start -> the flags that offer it, and the attribute that the key needs

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -164,6 +165,17 @@ def nonce_choice(mechanism: int, bits: int) -> str | None:
     module with the mechanism should take the one of the IETF, the others are extras.
     """
     return None if bits == 96 else f"a nonce of {bits} bits for {ckm_name(mechanism)}"
+
+
+def prf_plus(name: str, key: bytes, data: bytes, length: int) -> bytes:
+    """RFC 7296, section 2.13, with the HMAC of the hash ``name``."""
+    output = block = b""
+    number = 1
+    while len(output) < length:
+        block = hmac.digest(key, block + data + bytes([number]), name)
+        output += block
+        number += 1
+    return output[:length]
 
 
 def acvp_selection(name: str) -> list[dict[str, Any]]:

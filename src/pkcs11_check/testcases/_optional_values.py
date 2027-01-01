@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA_1,
     CKP_PKCS5_PBKD2_HMAC_SHA256,
     CKR_ARGUMENTS_BAD,
+    CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
 from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION
@@ -56,12 +57,15 @@ _MOST_ITERATIONS = 10_000_000
 
 
 @contextmanager
-def optional_choice(choice: str | None) -> Iterator[None]:
+def optional_choice(choice: str | None, *, is_mechanism: bool = False) -> Iterator[None]:
     """A skip if the request inside is refused because of a value that a token need not take.
 
     ``choice`` names this value, or is None if the token has to take it. CKR_ARGUMENTS_BAD says
     the same with fewer words: "the arguments supplied to the Cryptoki function were in some way
     not appropriate" (5.1.6). That counts for a call that gets the parameter.
+
+    ``is_mechanism``: the value is a mechanism itself, such as a hash. CKR_MECHANISM_INVALID fits
+    too then, "if an unknown mechanism was specified", although the outer mechanism worked before.
     """
     try:
         yield
@@ -69,7 +73,10 @@ def optional_choice(choice: str | None) -> Iterator[None]:
         about_it = exc.rv == CKR_MECHANISM_PARAM_INVALID or (
             exc.rv == CKR_ARGUMENTS_BAD and (exc.called or exc.operation) in FLAG_OF_FUNCTION
         )
-        if choice is not None and about_it and not exc.accepted_before:
+        refused = about_it and not exc.accepted_before
+        if is_mechanism and exc.rv == CKR_MECHANISM_INVALID:
+            refused = not exc.contradicts
+        if choice is not None and refused:
             pytest.skip(f"the token does not take {choice}: {ckr_name(exc.rv)}")
         raise
 

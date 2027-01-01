@@ -38,9 +38,33 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_TOKEN_RESOURCE_EXCEEDED,
+    CKR_UNWRAPPING_KEY_HANDLE_INVALID,
     CKR_WRAPPED_KEY_INVALID,
     CKR_WRAPPED_KEY_LEN_RANGE,
+    CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
+
+#: The code in the list of the function that says that this key cannot be used here.
+_UNUSABLE_KEY = {
+    "C_WrapKey": CKR_WRAPPING_KEY_HANDLE_INVALID,
+    "C_WrapKeyAuthenticated": CKR_WRAPPING_KEY_HANDLE_INVALID,
+    "C_UnwrapKey": CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+    "C_UnwrapKeyAuthenticated": CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+    "C_DeriveKey": CKR_KEY_HANDLE_INVALID,
+}
+
+
+def not_permitted_rvs(function: str) -> tuple[int, ...]:
+    """The right answers of ``function`` to a key whose permission for it is false.
+
+    CKR_KEY_FUNCTION_NOT_PERMITTED: "An attempt has been made to use a key for a cryptographic
+    purpose that the key's attributes are not set to allow it to do" (PKCS#11 v3.2, 5.1.6). The
+    lists of return values in 5.18.3 to 5.18.7 do not have it, so there it cannot be the only
+    right one: "the key handle specified to be used to wrap another key is not valid" is in them.
+    """
+    listed = _UNUSABLE_KEY.get(function)
+    return (CKR_KEY_FUNCTION_NOT_PERMITTED, *(() if listed is None else (listed,)))
+
 
 # Bad attribute template (create_object, generate_key with wrong attrs)
 TEMPLATE_ERRORS = (

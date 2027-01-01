@@ -3,6 +3,22 @@
 Each entry covers the changes since the previous release on PyPI. Dates are
 publication dates. Follow the links for compatibility notes and technical details.
 
+## [0.5.2] - 2027-01-02
+
+One command for CI, a faster run on Linux, and far fewer false alarms.
+
+- **CI:** `pkcs11-check ci` tests a module, compares it with an older report and gives one exit code. The GitHub action [p11lab/check](https://github.com/p11lab/check) uses it.
+- **Several builds side by side:** `pkcs11-check-report compare`.
+- **Faster:** a full run on Linux needs about a quarter less time.
+- **Deviation:** texts now use this word for what was an "expected failure". It is a finding to look at.
+- **Fewer false alarms:** curves, sizes and values that a module does not announce no longer count against it.
+- **Many more tests:** wrong key pairs, messages, sessions, dates, mapped memory, `fork`.
+- **PINs** are hidden in more encodings.
+
+**Upgrading:** some verdicts changed, so look at your list of known failures.
+
+[Release notes](docs/releases/0.5.2.md)
+
 ## [0.5.1] - 2026-12-30
 
 See a whole run on one page, and test the draft of PKCS #11 3.3.

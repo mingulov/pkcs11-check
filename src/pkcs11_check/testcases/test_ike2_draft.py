@@ -44,6 +44,7 @@ from pkcs11_check.testcases._known_answers import (
     derived_key_attrs,
     hash_choice,
     import_base_key,
+    prf_plus,
     value_of,
 )
 from pkcs11_check.testcases._optional_values import optional_choice
@@ -67,17 +68,6 @@ def base_secret(name: str) -> bytes:
 
 def prf(name: str, key: bytes, data: bytes) -> bytes:
     return hmac.digest(key, data, name)
-
-
-def prf_plus(name: str, key: bytes, data: bytes, length: int) -> bytes:
-    """RFC 7296, section 2.13."""
-    output = block = b""
-    number = 1
-    while len(output) < length:
-        block = prf(name, key, block + data + bytes([number]))
-        output += block
-        number += 1
-    return output[:length]
 
 
 def seed_of(secrets: Sequence[bytes]) -> bytes:
