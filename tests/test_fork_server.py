@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import textwrap
@@ -15,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.core import fork_server, process_log
+from pkcs11_check.core import fork_server, linux_process, prepared_processes, process_log
 from pkcs11_check.core.fork_server import ForkServer, ForkServers, start_server
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="a prepared process needs Linux")
@@ -159,6 +160,42 @@ def test_no_import_reads_another_variable(env: dict[str, str]) -> None:
     assert [name for name in names if not name.startswith(fork_server._AT_START)] == []
 
 
+_RANDOM = """
+    import gc, json, random, secrets, sys, tempfile, uuid
+    from pkcs11_check.core import fork_server
+    from pkcs11_check.testcases._object_labels import new_object_label, new_tag
+
+    assert "fork_server" in open("/proc/self/cmdline").read()
+    # One that a module made at its import would be the same in all copies. Only this gets a new
+    # start after a fork.
+    gc.unfreeze()
+    assert [each for each in gc.get_objects() if type(each) is random.Random] == [random._inst]
+    print(json.dumps([
+        random.getrandbits(64), random.Random().getrandbits(64), secrets.token_hex(8),
+        uuid.uuid4().hex, tempfile.mktemp(), new_object_label(), new_tag(),
+    ]), flush=True)
+    for _ in range(int(sys.argv[1])):
+        fork_server.start_helper([sys.executable, "-m", __spec__.name, "0"]).wait()
+"""
+
+
+def test_no_copy_has_the_random_numbers_or_labels_of_another(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    """Test processes and their helpers may work with one token at the same time."""
+    prepared = start_server(prepared_processes._IN_EACH_TEST_PROCESS, env)
+    assert prepared is not None
+    try:
+        command = [*_program(tmp_path, _RANDOM), "2"]
+        told = [_run(prepared, command, env=env) for _ in range(2)]
+    finally:
+        prepared.close()
+    assert [code for code, _, _ in told] == [0, 0], told
+    processes = [json.loads(line) for _, out, _ in told for line in out.splitlines()]
+    assert len(processes) == 6
+    assert [len(set(of_a_kind)) for of_a_kind in zip(*processes, strict=True)] == [6] * 7
+
+
 @pytest.mark.parametrize("number", [signal.SIGSEGV, signal.SIGKILL, signal.SIGABRT])
 def test_a_death_by_a_signal_is_seen_and_ends_nothing_else(
     server: ForkServer, env: dict[str, str], tmp_path: Path, number: signal.Signals
@@ -248,6 +285,218 @@ def test_what_a_copy_changes_stays_in_it(
         """,
     )
     assert [_run(server, command, env=env)[1] for _ in range(2)] == ["False 1 False\n"] * 2
+
+
+_HELPERS = """
+    import ctypes, errno, json, os, signal, sys, time
+    from pkcs11_check.core import fork_server
+
+    if sys.argv[1:] == ["helper"]:
+        print(os.getppid(), "fork_server" in open("/proc/self/cmdline").read(), flush=True)
+        os.kill(os.getpid(), signal.SIGSEGV)
+    if sys.argv[1:] == ["another"]:
+        sys.exit(5)
+
+    signals = []
+    signal.signal(signal.SIGCHLD, lambda *_: signals.append(1))
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def wait():  # as a module does that waits for all that it has started
+        return libc.wait(None), errno.errorcode[ctypes.get_errno()]
+
+    print(wait(), flush=True)
+    for name in ("helper", "another"):
+        started = fork_server.start_helper([sys.executable, "-m", __spec__.name, name])
+        print(started.wait(), len(signals), flush=True)
+    server = fork_server.of_this_process
+    os.kill(server.process, signal.SIGKILL)
+    while open(f"/proc/{server.process}/stat").read().rpartition(")")[2].split()[0] != "Z":
+        time.sleep(0.001)
+    print(wait(), len(signals))
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    print(fork_server.start_helper([sys.executable, "-m", __spec__.name, "another"]).wait())
+"""
+
+
+def test_a_module_does_not_see_what_forks_the_helpers_of_its_process(
+    server: ForkServer, env: dict[str, str], tmp_path: Path
+) -> None:
+    """It may wait for all its children, and leave a handler for ``SIGCHLD`` when it is gone."""
+    process = fork_server.start(
+        server, _program(tmp_path, _HELPERS), env=env, stdout=subprocess.PIPE, encoding="utf-8"
+    )
+    out, _ = process.communicate(timeout=60)
+    no_child = "(-1, 'ECHILD')"
+    assert out.splitlines() == [
+        no_child,
+        f"{process.pid} True",
+        f"{-signal.SIGSEGV} 1",
+        "5 2",
+        f"{no_child} 2",
+        "5",
+    ]
+
+
+def test_where_it_cannot_be_hidden_helpers_start_as_programs(
+    env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    command = _program(tmp_path, _HELPERS.partition("server =")[0])
+    wrong = tmp_path / "sitecustomize.py"  # the prepared process gets it with its path
+    wrong.write_text(
+        "from pkcs11_check.core import linux_process\nlinux_process._CLONE.clear()\n",
+        encoding="utf-8",
+    )
+    prepared = start_server(["json"], env)
+    assert prepared is not None
+    try:
+        code, out, _ = _run(prepared, command, env=env)
+    finally:
+        prepared.close()
+    assert code == 0 and out.splitlines()[1].endswith(" False")
+    assert [line.split()[0] for line in out.splitlines()[2:]] == [str(-signal.SIGSEGV), "5"]
+
+
+def test_a_copy_that_is_no_child_of_the_one_that_asks_runs_nothing(
+    server: ForkServer, env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Some systems do not give it the orphans. Nobody would see how such a copy ends."""
+    monkeypatch.setattr(linux_process, "set_option", lambda _option, _value: None)
+    runs = tmp_path / "runs"
+    command = _program(
+        tmp_path,
+        f"import os; print(1, file=open({str(runs)!r}, 'a')); os.kill(os.getpid(), 11)",
+    )
+    assert _run(server, command, env=env)[0] == -signal.SIGSEGV
+    assert server.failed
+    assert runs.read_text(encoding="utf-8") == "1\n"
+
+
+def test_a_command_runs_once_also_if_the_server_does_not_answer(
+    server: ForkServer, env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = tmp_path / "runs"
+    command = _program(tmp_path, f"print(1, file=open({str(runs)!r}, 'a'))")
+    assert _run(server, command, env=env)[0] == 0
+    monkeypatch.setattr(fork_server, "_ANSWER_S", 0.2)
+    os.kill(server.process, signal.SIGSTOP)
+    assert _run(server, command, env=env)[0] == 0
+    assert server.failed and not _runs(server.process)  # so it cannot fork later
+    assert runs.read_text(encoding="utf-8") == "1\n1\n"
+
+
+@pytest.mark.parametrize(
+    ("sent", "parent", "code"),
+    [
+        (b'{"module": "a"}\n', "os.getppid()", 7),
+        (b'{"module": "a"}\n', "os.getpid()", 0),
+        (b'{"module": "a', "os.getppid()", 0),
+        (b"", "os.getppid()", 0),
+        (None, "os.getppid()", 0),
+    ],
+    ids=["all is there", "another parent", "half a command", "no command", "nobody waits"],
+)
+def test_a_copy_without_the_one_that_asked_runs_nothing(
+    env: dict[str, str], sent: bytes | None, parent: str, code: int
+) -> None:
+    ours, its = socket.socketpair()
+    call = f"fork_server._become_child(0, {parent}, False, [1, 2, {its.fileno()}])"
+    with ours, its:
+        if sent is None:
+            ours.shutdown(socket.SHUT_RDWR)
+        else:
+            ours.sendall(sent)
+            ours.shutdown(socket.SHUT_WR)
+        ended = subprocess.run(
+            [
+                *(sys.executable, "-c"),
+                f"import os; from pkcs11_check.core import fork_server; {call}; os._exit(7)",
+            ],
+            env=env,
+            pass_fds=[its.fileno()],
+            check=False,
+        )
+    assert ended.returncode == code
+
+
+_SEARCH = """
+    import re, sys
+
+    def regions():
+        for line in open("/proc/self/maps"):
+            place, rights, *_ = line.split()
+            if rights.startswith("rw") and "[v" not in line:
+                yield [int(number, 16) for number in place.split("-")]
+
+    first, rest = (text.encode() for text in sys.argv[1:])  # so it is not in one piece here
+    with open("/proc/self/mem", "rb", 0) as memory:
+        for start, end in regions():
+            memory.seek(start)
+            part = memory.read(end - start)
+            if any(part.startswith(rest, each.end()) for each in re.finditer(first, part)):
+                sys.exit("found")
+"""
+
+
+def test_a_copy_has_no_pin_of_another_command(env: dict[str, str], tmp_path: Path) -> None:
+    """Each worker of a run has a token of its own, with its own PIN."""
+    mine, other = env | {"P11TEST_PIN": "my#own&PIN"}, env | {"P11TEST_PIN": "another%one"}
+    prepared = start_server(["json"], other)
+    assert prepared is not None
+    try:
+        nothing = _program(tmp_path, "pass")
+        assert [_run(prepared, nothing, env=other)[0] for _ in range(3)] == [0, 0, 0]
+        search = _program(tmp_path, _SEARCH)
+        assert _run(prepared, [*search, "my#own", "&PIN"], env=mine) == (1, "", "found\n")
+        assert _run(prepared, [*search, "another", "%one"], env=mine) == (0, "", "")
+    finally:
+        prepared.close()
+
+
+@pytest.mark.parametrize("name", ["PYTHONFAULTHANDLER", "PYTHONUNBUFFERED"])
+def test_what_a_variable_does_at_the_start_of_python_it_does_in_a_copy(
+    env: dict[str, str], tmp_path: Path, name: str
+) -> None:
+    command = _program(
+        tmp_path,
+        """
+        import faulthandler, sys
+        print(faulthandler.is_enabled(), sys.stdout.write_through, sys.stderr.write_through)
+        """,
+    )
+    env |= {name: "1"}
+    prepared = start_server(["json"], env)
+    assert prepared is not None
+    try:
+        usual, copied = (_run(each, command, env=env)[1] for each in (None, prepared))
+    finally:
+        prepared.close()
+    assert copied == usual and "True" in usual
+
+
+def test_a_copy_leaves_no_process_behind(
+    server: ForkServer, env: dict[str, str], tmp_path: Path
+) -> None:
+    """Else it would stay for the whole run if it became a child of the process that asked."""
+    command = _program(
+        tmp_path,
+        """
+        import os, sys, time
+        from pkcs11_check.core import fork_server
+        print(fork_server.of_this_process.process, flush=True)
+        while not os.path.exists("go on"):
+            time.sleep(0.001)
+        sys.exit(3)
+        """,
+    )
+    process = fork_server.start(server, command, env=env, cwd=tmp_path, stdout=subprocess.PIPE)
+    linux_process.set_option(linux_process.CHILD_SUBREAPER, 1)
+    try:
+        (tmp_path / "go on").touch()
+        out, _ = process.communicate(timeout=60)
+    finally:
+        linux_process.set_option(linux_process.CHILD_SUBREAPER, 0)
+    assert process.returncode == 3
+    assert not Path(f"/proc/{int(out)}").exists()
 
 
 def test_without_its_server_a_command_starts_as_a_program(

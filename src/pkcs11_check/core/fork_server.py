@@ -11,8 +11,13 @@ a real child of the caller: its parent in between ends at once, and the caller i
 system hands orphans to (``PR_SET_CHILD_SUBREAPER``). So waiting, signals, exit codes and resource
 usage are as with `subprocess`.
 
+The prepared process only forks. The copy itself tells the caller that it is there, and only then
+it gets its command. So no command runs twice, and no process has the PINs of another one in its
+memory.
+
 A command starts as a new program if anything about it does not fit: another interpreter or
-option, or another value of a variable that is only read when a process starts.
+option, or another value of a variable that is only read when a process starts. The same if no copy
+answers, or if the system gave it another parent.
 """
 
 from __future__ import annotations
@@ -33,11 +38,13 @@ import subprocess
 import sys
 import threading
 import time
+from array import array
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from typing import Any
 
 from pkcs11_check.core import linux_process, process_log
+from pkcs11_check.core.time_factor import stretched
 
 #: Set to 0 to start each process as a new program.
 SWITCH_ENV = "PKCS11_CHECK_FORK"
@@ -50,8 +57,12 @@ _AT_START = tuple(
 )
 #: And the end of others, like ``ASAN_OPTIONS``.
 _OF_A_SANITIZER = "SAN_OPTIONS"
-_LENGTH = struct.Struct("!I")
+#: What the prepared process gets for a fork: the number of the process that asks, and whether the
+#: copy has to begin a session.
+_ASKED = struct.Struct("!i?")
 _PID = struct.Struct("!i")
+#: So many seconds a copy may need to answer. At first the prepared process has to import.
+_ANSWER_S = 60.0
 
 
 def available() -> bool:
@@ -73,36 +84,35 @@ def _at_start(env: Mapping[str, str]) -> dict[str, str]:
 class Job:
     """What a copy has to do. Only the copy gets it."""
 
-    def __init__(self, request: dict[str, Any], stdout: int, stderr: int) -> None:
-        self.request, self.stdout, self.stderr = request, stdout, stderr
+    def __init__(self, command: dict[str, Any], stdout: int, stderr: int) -> None:
+        self.command, self.stdout, self.stderr = command, stdout, stderr
 
     def begin(self) -> None:
         """Be like a program that has just started."""
-        request = self.request
+        command = self.command
         os.dup2(self.stdout, 1)
         os.dup2(self.stderr, 2)
-        for file in {self.stdout, self.stderr} - {1, 2}:
-            os.close(file)
-        os.chdir(request["cwd"])
-        env = request["env"]
+        _close({self.stdout, self.stderr} - {1, 2})
+        os.chdir(command["cwd"])
+        env = command["env"]
         for name in [name for name in os.environ if name not in env]:
             del os.environ[name]
         for name in [name for name, value in env.items() if os.environ.get(name) != value]:
             os.environ[name] = env[name]
-        _forget_handlers()
         usual: Any = sys.__stdout__
-        through = request["unbuffered"]
+        through = command["unbuffered"] or bool(env.get("PYTHONUNBUFFERED"))
         standard: Any = sys
         standard.stdout = standard.__stdout__ = _text_file(1, usual, through)
         standard.stderr = standard.__stderr__ = _text_file(2, usual, through)
+        _forget_handlers()
         if not sys.flags.safe_path:
-            sys.path[0] = request["cwd"]  # with -m the first place is the current folder
-        sys.argv = [request["module"], *request["args"]]
+            sys.path[0] = command["cwd"]  # with -m the first place is the current folder
+        sys.argv = [command["module"], *command["args"]]
         process_log.started()
 
     def run(self) -> None:
-        sys.modules.pop(self.request["module"], None)  # a program runs it for the first time
-        runpy.run_module(self.request["module"], run_name="__main__", alter_sys=True)
+        sys.modules.pop(self.command["module"], None)  # a program runs it for the first time
+        runpy.run_module(self.command["module"], run_name="__main__", alter_sys=True)
 
 
 def _text_file(number: int, usual: Any, through: bool) -> Any:
@@ -118,72 +128,71 @@ def _text_file(number: int, usual: Any, through: bool) -> Any:
 def _forget_handlers() -> None:
     faulthandler.cancel_dump_traceback_later()
     faulthandler.disable()
+    if sys.flags.dev_mode or os.environ.get("PYTHONFAULTHANDLER"):
+        faulthandler.enable()
     for number in signal.valid_signals():
         if callable(signal.getsignal(number)):
             usual = signal.default_int_handler if number == signal.SIGINT else signal.SIG_DFL
             signal.signal(number, usual)
 
 
-def _receive(connection: socket.socket) -> Job | None:
-    """The next request, or None at the end of the process that makes them."""
-    data, files, _, _ = socket.recv_fds(connection, 1 << 16, 2)
-    if not data:
-        return None
-    while len(data) < _LENGTH.size or len(data) < _LENGTH.size + _LENGTH.unpack_from(data)[0]:
-        more = connection.recv(1 << 20)
-        if not more:
-            return None
-        data += more
+def _close(files: Iterable[int]) -> None:
     for file in files:
-        os.set_inheritable(file, False)
-    return Job(json.loads(data[_LENGTH.size :]), *files)
+        os.close(file)
+
+
+def _fork() -> int:
+    """`os.fork`, -1 if the system refuses it."""
+    try:
+        return os.fork()
+    except OSError:
+        return -1
 
 
 def serve(connection: socket.socket) -> Job:
     """Fork for each request. Returns only in a copy, and ends with the process that asks."""
     while True:
         try:
-            job = _receive(connection)
+            asked, files, _, _ = socket.recv_fds(connection, _ASKED.size, 3)
         except OSError:
-            job = None
-        if job is None:
+            asked = b""
+        if not asked:
             os._exit(0)
-        reader, writer = os.pipe()
-        try:
-            between = os.fork()
-        except OSError:
-            between = -1
-        if between == 0:
+        if (between := _fork()) == 0:
             first = os.getpid()
-            pid = os.fork()
-            if pid:
-                os.write(writer, _PID.pack(pid))
+            if _fork() != 0:
                 os._exit(0)
-            while os.getppid() == first:  # until the one that asks is the parent
-                time.sleep(0.0002)
-            if job.request["new_session"]:
-                os.setsid()
-            for each in (reader, writer):
-                os.close(each)
             connection.close()
-            return job
-        os.close(writer)
-        for file in (job.stdout, job.stderr):
-            os.close(file)
+            parent, new_session = _ASKED.unpack(asked)
+            return _become_child(first, parent, new_session, files)
+        _close(files)
         if between > 0:
             os.waitpid(between, 0)
-        answer = os.read(reader, _PID.size) or _PID.pack(0)
-        os.read(reader, 1)  # the copy has closed its end, so it has its parent and session
-        os.close(reader)
-        try:
-            connection.sendall(answer)
-        except OSError:
-            os._exit(0)
+
+
+def _become_child(first: int, parent: int, new_session: bool, files: list[int]) -> Job:
+    """Wait until the process that asks is the parent, say so, and get the command from it."""
+    for file in files:
+        os.set_inheritable(file, False)
+    while os.getppid() == first:
+        time.sleep(0.0002)
+    stdout, stderr, channel = files
+    with suppress(OSError, ValueError), socket.socket(fileno=channel) as caller:
+        if os.getppid() == parent:
+            if new_session:
+                os.setsid()
+            caller.sendall(_PID.pack(os.getpid()))
+            with caller.makefile("rb") as command:
+                return Job(json.loads(command.readline()), stdout, stderr)
+    os._exit(0)  # the one that asked is gone, does not wait any more or would not see the end
 
 
 def _is_simple() -> bool:
     """Only the one thread that forks exists after a fork, so there must be no other."""
-    return threading.active_count() == 1 and len(os.listdir("/proc/self/task")) == 1
+    try:
+        return threading.active_count() == 1 and len(os.listdir("/proc/self/task")) == 1
+    except OSError:
+        return False
 
 
 # -- the process that asks ----------------------------------------------------------------
@@ -201,26 +210,50 @@ class ForkServer:
     def fits(self, env: Mapping[str, str]) -> bool:
         return not self.failed and self._owner == os.getpid() and _at_start(env) == self._env
 
-    def fork(self, request: dict[str, Any], stdout: int, stderr: int) -> int:
+    def fork(self, command: Mapping[str, Any], new_session: bool, stdout: int, stderr: int) -> int:
         """The number of the new process, 0 if there is none."""
-        data = json.dumps(request).encode()
-        data = _LENGTH.pack(len(data)) + data
+        line = json.dumps(command).encode() + b"\n"
         with self._lock, _taking_orphans():
             try:
-                sent = socket.send_fds(self._connection, [data], [stdout, stderr])
-                self._connection.sendall(data[sent:])
-                answer = self._connection.recv(_PID.size, socket.MSG_WAITALL)
-                pid = int(_PID.unpack(answer)[0]) if len(answer) == _PID.size else 0
+                pid = self._ask(line, new_session, stdout, stderr)
             except OSError:
                 pid = 0
-        self.failed = self.failed or not pid
+        if not pid:
+            self.close()
         return pid
 
+    def _ask(self, line: bytes, new_session: bool, stdout: int, stderr: int) -> int:
+        ours, its = socket.socketpair()
+        with ours:  # when it is closed, a copy that has no command yet ends
+            ours.settimeout(stretched(_ANSWER_S))
+            with its:
+                files = array("i", [stdout, stderr, its.fileno()])
+                self._connection.sendmsg(
+                    [_ASKED.pack(os.getpid(), new_session)],
+                    [(socket.SOL_SOCKET, socket.SCM_RIGHTS, files)],
+                    socket.MSG_NOSIGNAL,  # a module can have changed what SIGPIPE does
+                )
+            answer = ours.recv(_PID.size)
+            if len(answer) < _PID.size:
+                return 0
+            pid = int(_PID.unpack(answer)[0])
+            try:
+                ours.sendall(line, socket.MSG_NOSIGNAL)
+            except OSError:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+                raise
+            return pid
+
     def close(self) -> None:
+        """End the prepared process. It has nothing to lose, and can be busy or stopped."""
+        if self.failed or self._owner != os.getpid():
+            return
         self.failed = True
         self._connection.close()
         with suppress(OSError):
-            os.waitpid(self.process, 0)
+            os.kill(self.process, signal.SIGKILL)
+            os.waitpid(self.process, linux_process.WAIT_ALSO_FOR_UNSEEN)
 
 
 _orphans = threading.Lock()
@@ -272,10 +305,11 @@ class Popen(subprocess.Popen[Any]):
     def _execute_child(self, args: Any, *rest: Any) -> None:
         given = dict(zip(_HANDED_TO["_execute_child"][1:], rest, strict=True))
         env = dict(os.environ) if given["env"] is None else given["env"]
-        request = _request(args, env, given) if self._server.fits(env) else None
-        if request is not None:
+        command = _command(args, env, given) if self._server.fits(env) else None
+        if command is not None:
             out, err = given["c2pwrite"], given["errwrite"]
-            pid = self._server.fork(request, 1 if out == -1 else out, 2 if err == -1 else err)
+            files = 1 if out == -1 else out, 2 if err == -1 else err
+            pid = self._server.fork(command, given["start_new_session"], *files)
             if pid:
                 self.pid, self._child_created = pid, True
                 pipes = [given[name] for name in _HANDED_TO["_close_pipe_fds"]]
@@ -310,7 +344,7 @@ _USUAL: dict[str, Any] = {
 }
 
 
-def _request(
+def _command(
     args: list[str], env: Mapping[str, str], given: Mapping[str, Any]
 ) -> dict[str, Any] | None:
     """What a copy has to know for a command like ``python -m MODULE``, None for another one."""
@@ -325,7 +359,6 @@ def _request(
         "unbuffered": unbuffered,
         "env": dict(env),
         "cwd": os.path.abspath(given["cwd"] or os.getcwd()),
-        "new_session": given["start_new_session"],
     }
 
 
@@ -375,7 +408,7 @@ def start_server(modules: Iterable[str], env: Mapping[str, str]) -> ForkServer |
     try:
         process = subprocess.Popen(
             command,
-            env=dict(env),
+            env=_at_start(env),  # the others are for one command, and a PIN can be among them
             pass_fds=[its.fileno()],
             start_new_session=True,
             stdout=subprocess.DEVNULL,
@@ -401,14 +434,15 @@ def fork_server_here() -> tuple[ForkServer | None, Job | None]:
     if not available() or not _is_simple():
         return None, None
     ours, its = socket.socketpair()
-    pid = os.fork()
+    pid = linux_process.fork_unseen()
     if pid:
         its.close()
-        return ForkServer(pid, ours, os.environ), None
+        return (ForkServer(pid, ours, os.environ) if pid > 0 else None), None
     ours.close()
     nothing = os.open(os.devnull, os.O_RDWR)
     for number in (1, 2):
         os.dup2(nothing, number)
+    _close({nothing} - {1, 2})
     return None, serve(its)
 
 
@@ -460,7 +494,11 @@ def _main() -> None:
         from pkcs11_check.core import fork_server
 
         fork_server.of_this_process = server
-    job.run()
+    try:
+        job.run()
+    finally:
+        if server is not None:
+            server.close()
 
 
 if __name__ == "__main__":
