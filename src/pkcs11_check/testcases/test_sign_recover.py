@@ -628,7 +628,8 @@ class TestSignRecoverRecipes:
             with skip_if_not_implemented(rs, "C_SignRecover", CKM_RSA_X_509, CKF_SIGN_RECOVER):
                 sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, b"\x01" * (size - 1))
             try:
-                signature = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, b"")
+                with skip_if_not_implemented(rs, "C_SignRecover", CKM_RSA_X_509, CKF_SIGN_RECOVER):
+                    signature = sign_recover_single(rs.raw, rs.sh, priv, CKM_RSA_X_509, b"")
             except CkrAssertionError as exc:
                 classify_negative_rv(
                     exc.rv,
