@@ -165,14 +165,12 @@ def compare(now: Report, wanted: Reference, *, only_shown: bool = False) -> Olde
     reasons += [one for one in old.run.problems if one != NO_LOG]
     if reasons:
         return Older(name, sha, old, reason=", ".join(reasons))
-    if only_shown:
-        return Older(name, sha, old)
     unknown = [what for what in must_be_same if bool(given[what]) != bool(earlier[what])]
     # Each run knows these two, so one without them is not as `test` has made it.
     unknown += [what for what in _KNOWN if not given[what] and not earlier[what]]
     parts = [what for what in unknown if what in (*_KNOWN, "crypto library")]
     others = [what for what in unknown if what not in parts]
-    worse = _worse(now.run, old.run)
+    worse = Worse() if only_shown else _worse(now.run, old.run)
     limits = _nobody_knows(parts) + _limits(now, old, name)
     if (number := worse.vanished_tests) > 0:
         limits.insert(0, f"{number} of its tests {'is' if number == 1 else 'are'} gone")

@@ -192,6 +192,17 @@ def test_a_baseline_without_a_whole_run_is_compared_in_part(
     assert made.headline == f"CI FAIL · compared in part with main: {says}"
 
 
+def test_what_is_missing_in_the_older_report_of_since_is_noted_and_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "out").mkdir()
+    request = CiRequest(since=Reference(SAVED / "stopped", "v1"))
+    made = publish(SAVED / "with-ecdsa", tmp_path / "out", request)
+    assert made.headline.startswith("CI PASS · -k ")
+    noted = json.loads((tmp_path / "out" / "ci.json").read_text(encoding="utf-8"))
+    assert any(one.startswith("v1: ") for one in noted["since"]["limits"])
+
+
 def test_a_baseline_that_was_stopped_is_compared_in_part(tmp_path: Path) -> None:
     """It has half of the tests, and who says "no regression" would be wrong."""
     (tmp_path / "out").mkdir()
