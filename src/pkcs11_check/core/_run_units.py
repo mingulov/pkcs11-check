@@ -12,8 +12,6 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
-from rich.markup import escape
-
 if TYPE_CHECKING:
     from pkcs11_check.core.test_selection import CaseSelection
 
@@ -209,6 +207,8 @@ def _counters_line(summary: Mapping[str, Any], *, partial: bool) -> str:
 
 def passed_line(unit: str, status: str, seconds: float, detail: Mapping[str, Any] | None) -> str:
     """The line of a file without a failure. Its deviations are named: it is no clean pass."""
+    from rich.markup import escape  # the offline commands run without it
+
     number = ((detail or {}).get("counts") or {}).get("xfailed")
     more = f", {deviations(number)}" if number else ""
     return f"[green]{status.upper()}[/green] {escape(unit)} ({seconds:.1f}s{more})"
