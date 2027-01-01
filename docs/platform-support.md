@@ -18,6 +18,8 @@ weaker guarantee; `n/a` = not applicable.
 | Subprocess tee / crash survival              | CI         | CI                 | CI             | POSIX    |
 | Crash detection (POSIX signal / NTSTATUS / ctypes SEH) | CI  | CI                 | CI             | POSIX    |
 | mmap demand-zero security probes             | CI         | n/a (skips clean)  | POSIX          | POSIX    |
+| Data beside pages without access             | CI         | supported          | POSIX          | POSIX    |
+| Signal handlers of the program               | CI         | n/a (skips clean)  | POSIX          | POSIX    |
 | SIGALRM teardown watchdog                    | CI         | n/a (subprocess deadline backstops) | POSIX | POSIX |
 | External key provisioning (opt-in)           | CI         | supported          | POSIX          | POSIX    |
 | Opt-in shell hooks (token mint)              | CI         | supported (`cmd /c`) | POSIX        | POSIX    |

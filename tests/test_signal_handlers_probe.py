@@ -13,6 +13,7 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.testcases import test_signal_handlers as handlers
 from tests.test_native_contract_fixture import contract_fixture_so as contract_fixture_so
+from tests.test_unload_at_exit import leaves_the_memory as leaves_the_memory
 from tests.test_unnamed_refusals import outcome
 
 NO_SKIP_OR_XFAIL = True
@@ -46,8 +47,8 @@ def test_a_module_that_gives_them_back(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux tells what is mapped")
-def test_a_handler_without_code(contract_fixture_so: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    result, _ = _judge(contract_fixture_so, monkeypatch, "random-signals-stay")
+def test_a_handler_without_code(leaves_the_memory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, _ = _judge(leaves_the_memory, monkeypatch, "random-signals-stay")
     assert result == "fail"
     (told,) = C.get_records()
     assert (told.reason, told.kind) == ("self_contradiction", "lifecycle")
