@@ -140,6 +140,15 @@ def test_options_that_cannot_work_are_refused_before_anything_starts(
     assert says in " ".join(processes.said)
 
 
+def test_a_setting_that_the_profile_refuses_is_found_before_the_tests(
+    processes: _Processes,
+) -> None:
+    Path("pkcs11_check.toml").write_text('other_slot = "1"\n', encoding="utf-8")
+    phases = _run(processes, profile="full")
+    assert not processes.calls and "other_slot" in phases["options"].message
+    assert _run(processes)["test"].status == "passed"
+
+
 def test_the_tests_get_the_options_that_were_given(processes: _Processes) -> None:
     phases = _run(processes, slot=0, marker="smoke", match="-aes", timeout=300, interface="3.0")
     assert phases["test"].status == "passed" and "profile" not in phases
@@ -274,6 +283,7 @@ def test_the_profile_gets_what_the_first_worker_had(
         "P11TEST_PIN": "0000",
         "P11TEST_SO_PIN": "3333",
         "P11TEST_RECOVER_CMD": "true",
+        "P11TEST_OTHER_SLOT": "1",
     }.items():
         monkeypatch.setenv(name, value)
     phases = _run(processes, worker_config=Path("workers.toml"), workers=2, profile="full")
@@ -283,6 +293,6 @@ def test_the_profile_gets_what_the_first_worker_had(
     assert "P11TEST_RECOVER_CMD" in tests and "P11TEST_SO_PIN" in tests
     assert profile["ONE_CONF"] == "of one" and profile["MODULE_CONF"] == "of the step"
     assert profile["P11TEST_PIN"] == "1111"
-    gone = {"ONE_PIN", "TWO_PIN", "P11TEST_SO_PIN", "P11TEST_RECOVER_CMD"}
+    gone = {"ONE_PIN", "TWO_PIN", "P11TEST_SO_PIN", "P11TEST_RECOVER_CMD", "P11TEST_OTHER_SLOT"}
     assert not gone & set(profile)
     assert os.environ["TWO_PIN"] == "2222"  # the caller has its variables back

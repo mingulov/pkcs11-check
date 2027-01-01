@@ -17,6 +17,7 @@ from typing import BinaryIO, Literal
 
 from pkcs11_check.cli._ci_process import Processes
 from pkcs11_check.cli._handoff import Handoff
+from pkcs11_check.config import TOML_FILENAME
 from pkcs11_check.config_layers import read_toml_settings
 from pkcs11_check.core._secrets import SECRET_SETTINGS, Secret, hide_pins, secret_values
 from pkcs11_check.core.crash_codes import death_text, is_crash_returncode
@@ -41,16 +42,20 @@ _LOADER = (
     "SOFTHSM2_CONF",
     "HASKOKI_CONFIG",
 )
-#: Settings of the tests that `profile` refuses, or that would choose other cases for it.
+#: Settings of the tests that `profile` refuses.
+_NOT_IN_A_PROFILE = (
+    "other_slot",
+    "wrap_key_value",
+    "allow_external_provision",
+    "external_provision_cmd",
+    "resume",
+    "stop_on_failure",
+)
 _ONLY_FOR_TESTS = (
     "PYTEST_ADDOPTS",
     "PKCS11_CHECK_SHARD_ALLOWED_NODEIDS",
     "P11TEST_RECOVER_CMD",
-    "P11TEST_OTHER_SLOT",
-    "P11TEST_ALLOW_EXTERNAL_PROVISION",
-    "P11TEST_EXTERNAL_PROVISION_CMD",
-    "P11TEST_RESUME",
-    "P11TEST_STOP_ON_FAILURE",
+    *(f"P11TEST_{name.upper()}" for name in _NOT_IN_A_PROFILE),
 )
 _CONFIGURATION = (
     "Check the configuration of the module, such as its file and the variable that names it. "
@@ -218,10 +223,18 @@ def _check_target(options: RunOptions, targets: tuple[WorkerTarget, ...]) -> Non
                 "Add a token for each worker to the list, or use fewer workers.",
             )
         by_uri = f"uri of worker {targets[0].id}" if targets[0].uri is not None else ""
-    if by_uri and options.profile == "full":
+    if options.profile == "off":
+        return
+    if by_uri:
         raise _RefusedError(
             f"--profile full needs a token that is given by its slot, not by {by_uri}",
             "Give the slot, or leave out --profile.",
+        )
+    settings = read_toml_settings()
+    if refused := [name for name in _NOT_IN_A_PROFILE if settings.get(name)]:
+        raise _RefusedError(
+            f"--profile full does not work with {', '.join(refused)} in {TOML_FILENAME}",
+            f"Remove it there. As the variable P11TEST_{refused[0].upper()} only the tests get it.",
         )
 
 
