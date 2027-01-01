@@ -289,7 +289,7 @@ def read_run(folder: Path) -> Run:
     profile, ending = read_profile(folder if is_profile else folder / "profile")
     if not is_profile:
         if ending and (other := _other_module(results, folder / "profile" / "results.json")):
-            profile, ending = None, replace(ending, problem=other)
+            profile, ending = None, Ending(problem=other)
         if not log.is_file():
             problems.append(NO_LOG)
         elif log_is_of_this_run(results, log) is False:
