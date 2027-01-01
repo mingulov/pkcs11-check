@@ -179,16 +179,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The texts for people say deviation.
 # Dates, clocks, certificates in several processes, copies, derived keys and key pairs add their own
 # sites. No unsafe state.
+# Tests of several additional SP 800-108 keys in one call add their own. No unsafe state.
 _PINNED = CensusDigest(
-    total=3588,
-    candidate_total=2906,
-    file_total=458,
+    total=3595,
+    candidate_total=2913,
+    file_total=459,
     statuses=(
         ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 682),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1635),
+        ("unresolved", 1642),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -196,17 +197,17 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2678),
         ("safe_mechanism_free_readback", 4312),
-        ("unresolved", 5833),
+        ("unresolved", 5848),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="463a5e1cb640204427721b3bec5bf2d5fb57809158f8246e4402ab766ff6a8e7",
-    candidate_digest="d8aa213ccb9c39cc9aa5cb1db91a654995a62115b7cd9007a61d1119c1ccd38a",
+    digest="a0a8eb43614dfb9b6cb550506485aee87c1ad7e4c86c9d6d051af97e06dbc1cc",
+    candidate_digest="2a93f17e94044324b5279504f9d6af25d6055624bf29ebc5f11fc2dcfc1c0b1d",
     direct_emitter_census=(
         ("assert_correct", 401),
-        ("classify", 624),
-        ("fail_as", 817),
-        ("record_as", 589),
+        ("classify", 625),
+        ("fail_as", 819),
+        ("record_as", 593),
         ("xfail_as", 552),
     ),
 )

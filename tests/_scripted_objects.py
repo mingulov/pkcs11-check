@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from ctypes import c_ulong, memmove, string_at
+from ctypes import POINTER, c_ulong, cast, memmove, string_at
 from types import SimpleNamespace
 from typing import Any
 
 from pkcs11_check.raw import known_state
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.types_std import (
+    CK_ATTRIBUTE,
+    CK_DERIVED_KEY,
+    CK_OBJECT_HANDLE,
+    CK_SP800_108_FEEDBACK_KDF_PARAMS,
+    CK_SP800_108_KDF_PARAMS,
     CK_UNAVAILABLE_INFORMATION,
     CKA_SENSITIVE,
     CKA_VALUE,
     CKF_WRITE_PROTECTED,
+    CKM_SP800_108_FEEDBACK_KDF,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
@@ -34,6 +40,20 @@ def parse(template: Any, count: int) -> Attributes:
     """Return the attributes of a CK_ATTRIBUTE array."""
     items = (template[i] for i in range(count))
     return {int(a.type): string_at(a.pValue, a.ulValueLen) if a.ulValueLen else b"" for a in items}
+
+
+def sp800_108_parameters(mechanism: Any) -> tuple[Any, list[tuple[Attributes, Any]]]:
+    """The parameters of a key derivation, and for each additional key its attributes and place."""
+    feedback = mechanism.mechanism == CKM_SP800_108_FEEDBACK_KDF
+    kind = CK_SP800_108_FEEDBACK_KDF_PARAMS if feedback else CK_SP800_108_KDF_PARAMS
+    params = kind.from_address(mechanism.pParameter)
+    keys = cast(params.pAdditionalDerivedKeys, POINTER(CK_DERIVED_KEY))
+    more = []
+    for each in keys[: params.ulAdditionalDerivedKeys]:
+        attributes = parse(cast(each.pTemplate, POINTER(CK_ATTRIBUTE)), each.ulAttributeCount)
+        place = cast(each.phKey, POINTER(CK_OBJECT_HANDLE)).contents
+        more.append((attributes, SimpleNamespace(_obj=place)))
+    return params, more
 
 
 class ObjectStore:

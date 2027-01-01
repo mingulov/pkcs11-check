@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_DEVICE_MEMORY,
     CKR_FUNCTION_FAILED,
+    CKR_GENERAL_ERROR,
     CKR_HOST_MEMORY,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
@@ -40,6 +41,7 @@ from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases._probes.session import ProbeContext
 from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKER
 from pkcs11_check.testcases.security import test_derive_value_len as subject
+from tests._scripted_objects import sp800_108_parameters, ulong
 from tests._skip_assert import assert_skips
 
 _FITTING = (
@@ -163,6 +165,18 @@ class _Module:
     def C_DestroyObject(self, _sh: int, handle: int) -> int:  # noqa: N802
         self.keys.pop(handle, None)
         return int(CKR_OK)
+
+
+class _TwoKeys(_Module):
+    """The additional key of an SP 800-108 derivation has the same template as the first one."""
+
+    def C_DeriveKey(self, *args: Any) -> int:  # noqa: N802
+        rv = super().C_DeriveKey(*args)
+        ((attributes, out),) = sp800_108_parameters(args[1]._obj)[1]
+        assert attributes[int(CKA_VALUE_LEN)] == ulong(self.asked[-1])
+        if rv == CKR_OK:
+            self._new(self.keys[args[5]._obj.value], out)
+        return rv
 
 
 @pytest.fixture(autouse=True)
@@ -320,3 +334,36 @@ def test_a_key_a_little_longer_than_the_secret(
     monkeypatch: pytest.MonkeyPatch, bugs: tuple[str, ...], expected: str
 ) -> None:
     assert _run(monkeypatch, _Module(*bugs), "ECDH1_DERIVE", subject._TOO_LONG) == expected
+
+
+@pytest.mark.skipif(ctypes.sizeof(CK_ULONG) < 8, reason="a key of this length is allowed there")
+@pytest.mark.parametrize("mechanism", subject.KDFS)
+@pytest.mark.parametrize(
+    ("bugs", "refusal", "expected"),
+    [
+        ((), CKR_KEY_SIZE_RANGE, "pass"),
+        ((), CKR_GENERAL_ERROR, "xfail"),
+        (("truncates",), CKR_OK, "fail"),
+        (("empty_key",), CKR_OK, "fail"),
+        (("crash",), CKR_OK, "fail"),
+        (("broken_after",), CKR_KEY_SIZE_RANGE, "fail"),
+    ],
+)
+def test_two_keys_whose_lengths_wrap_around(
+    monkeypatch: pytest.MonkeyPatch,
+    mechanism: str,
+    bugs: tuple[str, ...],
+    refusal: int,
+    expected: str,
+) -> None:
+    length = subject._WRAPS_AROUND
+    assert (2 * length * 8) % (int(_CK_ULONG_MAX) + 1) == 0
+    module = _TwoKeys(*bugs, refusal=refusal)
+    assert _run(monkeypatch, module, mechanism, length) == expected
+    assert module.huge_seen
+
+
+def test_a_length_that_sp800_108_allows_is_not_asked_for() -> None:
+    config = SimpleNamespace(module="fake", slot=0, pin=None)
+    test = subject.test_derive_with_huge_value_len
+    assert_skips(test, _TwoKeys(), config, subject.KDFS[0], 1 << 30, match="allows a key")
