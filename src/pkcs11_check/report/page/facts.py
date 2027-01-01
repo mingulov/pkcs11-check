@@ -8,6 +8,7 @@ from typing import Any
 
 from pkcs11_check.core.characterization.fields import _FLAG_NAMES
 from pkcs11_check.core.characterization.mechanisms import size_unit
+from pkcs11_check.provenance import data_commit
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.draft33 import DRAFT_MECHANISMS, VENDOR_DEFINED
 from pkcs11_check.report.page.run import Run, as_dict, as_list
@@ -101,6 +102,8 @@ class Module:
     slots: int | None
     file: dict[str, Any]
     system: str
+    #: Each set of test vectors with the revision that was downloaded; empty if it is missing.
+    data: dict[str, str]
 
 
 def size_text(value: int) -> str:
@@ -189,6 +192,25 @@ def _crypto(run: Run) -> list[str]:
     return [f"{text} {BUILD_MARK}"] if text else []
 
 
+def library_names(run: Run) -> frozenset[str]:
+    """The crypto libraries without their versions. A provider of OpenSSL is a part of it."""
+    loaded = as_list(as_dict(run.provenance.get("module")).get("crypto_libraries"))
+    names = [as_dict(one).get("name") for one in loaded]
+    built = as_dict(run.provenance.get("crypto_backend")).get("name")
+    found = {str(name) for name in names or [built] if name}
+    return frozenset(name for name in found if not any(name.startswith(f"{one} ") for one in found))
+
+
+def _data(run: Run) -> dict[str, str]:
+    sets = (as_dict(one) for one in as_list(run.provenance.get("test_data")))
+    return {
+        str(one.get("name")): str(data_commit(one) or one.get("commit") or "unknown")[:10]
+        if one.get("present")
+        else ""
+        for one in sets
+    }
+
+
 def joined_words(parts: Iterator[Any]) -> str:
     return " ".join(str(part) for part in parts if part)
 
@@ -224,6 +246,7 @@ def module_of(run: Run) -> Module:
             joined_words(system.get(key) for key in ("id", "version_id")) or platform.get("system"),
             platform.get("machine"),
         ),
+        data=_data(run),
     )
 
 

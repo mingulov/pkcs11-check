@@ -187,6 +187,11 @@ def _around(now: Run, before: Run, new: Module, old: Module) -> list[str]:
         for what, is_now, was in pairs
         if is_now != was and is_now and was and not _is_same_library(is_now, was)
     ]
+    found += [
+        f"test data {plain(name)} {plain(old.data[name] or 'missing')} → {plain(had or 'missing')}"
+        for name, had in new.data.items()
+        if name in old.data and old.data[name] != had
+    ]
     ours, theirs = chosen(now), chosen(before)
     # An older version does not record every setting.
     if any(ours[key] != theirs[key] for key in ours.keys() & theirs.keys()):

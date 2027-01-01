@@ -8,9 +8,10 @@ from typing import Any
 import pytest
 
 from pkcs11_check.report.page.compose import page
+from pkcs11_check.report.page.facts import library_names
 from pkcs11_check.report.page.problems import problems_of
 from pkcs11_check.report.page.run import read_run
-from tests._run_folders import finding, refused, run_folder
+from tests._run_folders import finding, module_facts, refused, run_folder
 
 OK = ("passed", None)
 REFUSED = ("failed", refused("C_Sign", "CKR_GENERAL_ERROR"))
@@ -75,3 +76,42 @@ def test_a_lost_pass_is_a_problem_and_a_known_failure_is_none(tmp_path: Path) ->
     earlier = {f"{name}{one}": "passed" for one in "abc"}
     (found,) = problems_of(now, earlier, lost={f"{name}b"}, known={f"{name}a"})
     assert (found.cause.outcome, found.cause.text) == ("skipped", "no CKM_X")
+
+
+def _with_data(folder: Path, **commits: str) -> Path:
+    data = [
+        {"name": name, "present": bool(commit), "commit": "the pin", "fetched_commit": commit}
+        for name, commit in commits.items()
+    ]
+    return run_folder(folder, {"test_a": OK}, provenance={"test_data": data})
+
+
+def test_other_test_data_is_named_as_a_reason_for_a_change(tmp_path: Path) -> None:
+    """What was downloaded counts, not what the version of pkcs11-check asks for."""
+    before = _with_data(tmp_path / "old", acvp="3adf0837732e", cctv="b88c4b206254", wycheproof="")
+    now = _with_data(tmp_path / "new", acvp="975de31e1111", cctv="", wycheproof="cb2308fa39a7")
+    assert (
+        "Not only the module is different: test data acvp 3adf083773 → 975de31e11, "
+        "test data cctv b88c4b2062 → missing, test data wycheproof missing → cb2308fa39. "
+    ) in page(read_run(now), read_run(before))
+    assert "Not only the module" not in page(read_run(now), read_run(now))
+
+
+@pytest.mark.parametrize(
+    ("libraries", "expected"),
+    [
+        ([{"name": "OpenSSL", "version": "3.5.5"}], {"OpenSSL"}),
+        ([{"name": "OpenSSL"}, {"name": "OpenSSL legacy provider"}], {"OpenSSL"}),
+        ([{"name": "Nettle"}, {"name": "OpenSSL"}], {"Nettle", "OpenSSL"}),
+        ([], set()),
+    ],
+)
+def test_the_libraries_have_their_names_without_a_version(
+    tmp_path: Path, libraries: list[dict[str, str]], expected: set[str]
+) -> None:
+    """A provider of OpenSSL is a part of it and not another library."""
+    module = module_facts(crypto_libraries=libraries)
+    assert (
+        library_names(read_run(run_folder(tmp_path / "a", {"test_a": OK}, module=module)))
+        == expected
+    )
