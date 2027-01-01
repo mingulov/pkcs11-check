@@ -27,6 +27,7 @@ import pytest
 from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_DERIVE,
@@ -38,7 +39,6 @@ from pkcs11_check.raw.types_std import (
     CKF_MESSAGE_ENCRYPT,
     CKF_MESSAGE_SIGN,
     CKF_MESSAGE_VERIFY,
-    CKF_MULTI_MESSAGE,
     CKM_AES_GCM,
     CKM_RSA_PKCS_OAEP,
     CKM_SHA256_RSA_PKCS,
@@ -61,6 +61,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
+from pkcs11_check.testcases._message_operation import require_messages_in_parts
 from pkcs11_check.testcases._probes._ffi_length_message import (
     SETUP_CONTRADICTION_PREFIX,
 )
@@ -848,8 +849,6 @@ class TestMessageApiLengthBoundary:
         info = get_mechanism_info(rs.raw, rs.slot_id, CKM_SHA256_RSA_PKCS)
         if not (info["flags"] & int(CKF_MESSAGE_SIGN)):
             pytest.skip("CKM_SHA256_RSA_PKCS does not advertise CKF_MESSAGE_SIGN")
-        if not (info["flags"] & int(CKF_MULTI_MESSAGE)):
-            pytest.skip("CKM_SHA256_RSA_PKCS does not advertise CKF_MULTI_MESSAGE")
 
         available = rs.raw.available_function_names()
         for fname in (
@@ -867,6 +866,7 @@ class TestMessageApiLengthBoundary:
             public_attrs={CKA_TOKEN: False},
             private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
         )
+        require_messages_in_parts(rs, mech_simple(CKM_SHA256_RSA_PKCS), priv, "Sign")
         destroy_returned_handles(rs, pub, priv)
 
         result = run_probe(
@@ -915,8 +915,6 @@ class TestMessageApiLengthBoundary:
         info = get_mechanism_info(rs.raw, rs.slot_id, CKM_SHA256_RSA_PKCS)
         if not (info["flags"] & int(CKF_MESSAGE_VERIFY)):
             pytest.skip("CKM_SHA256_RSA_PKCS does not advertise CKF_MESSAGE_VERIFY")
-        if not (info["flags"] & int(CKF_MULTI_MESSAGE)):
-            pytest.skip("CKM_SHA256_RSA_PKCS does not advertise CKF_MULTI_MESSAGE")
 
         available = rs.raw.available_function_names()
         for fname in (
@@ -934,6 +932,7 @@ class TestMessageApiLengthBoundary:
             public_attrs={CKA_VERIFY: True, CKA_TOKEN: False},
             private_attrs={CKA_SIGN: True, CKA_TOKEN: False},
         )
+        require_messages_in_parts(rs, mech_simple(CKM_SHA256_RSA_PKCS), pub, "Verify")
         destroy_returned_handles(rs, pub, priv)
 
         normal_data_len = 16

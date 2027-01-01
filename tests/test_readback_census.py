@@ -174,35 +174,37 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # A probe without enough memory is skipped and no longer a deviation, and so is a token with the
 # profile for certificates that has none yet: two sites less.
 # An EC key of a form that the token does not announce adds its own sites. No unsafe state.
+# Key pairs in the negative tests, DSA and DH pairs of known domains, announced key sizes, messages
+# with a wrong parameter, and older parameters for a wrap add their own sites. No unsafe state.
 _PINNED = CensusDigest(
-    total=3537,
-    candidate_total=2864,
-    file_total=446,
+    total=3565,
+    candidate_total=2891,
+    file_total=452,
     statuses=(
-        ("explicit_mechanism_grouping", 867),
+        ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 673),
+        ("non_readback", 674),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1595),
+        ("unresolved", 1620),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6605),
-        ("explicit_mechanism_readback", 387),
-        ("non_readback", 2659),
-        ("safe_mechanism_free_readback", 4317),
-        ("unresolved", 5712),
+        ("explicit_mechanism_grouping", 6943),
+        ("explicit_mechanism_readback", 391),
+        ("non_readback", 2663),
+        ("safe_mechanism_free_readback", 4311),
+        ("unresolved", 5805),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="3c7de5af967faa51e752470809aa2046ead6c9be40e8883df2ed8216887485bf",
-    candidate_digest="aeda5281b60381ca10796f4d835b2dd02ce13bb82c6d920b50599a23a597690e",
+    digest="ca34e8f938c3cef8dbb7e71794615235d2e90111e9473d542d7239d2152356a3",
+    candidate_digest="b17b9adeffcadb6f4b26812e608a0b074d54dd2eb4886fdad0d5367265cdc589",
     direct_emitter_census=(
-        ("assert_correct", 398),
+        ("assert_correct", 401),
         ("classify", 623),
-        ("fail_as", 806),
-        ("record_as", 581),
-        ("xfail_as", 544),
+        ("fail_as", 808),
+        ("record_as", 583),
+        ("xfail_as", 549),
     ),
 )
 

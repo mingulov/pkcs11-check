@@ -316,6 +316,10 @@ last_call = _LastCall()
 refused_mechanisms: set[tuple[str, int]] = set()
 #: The functions that answered CKR_FUNCTION_NOT_SUPPORTED in the current test, likewise.
 unsupported_functions: set[str] = set()
+#: The functions that answered CKR_GENERAL_ERROR in the current test, with the mechanism if it is
+#: known, likewise. The value tells whether a call of this process did, not only a probe.
+#: `_poor_codes` judges them if no result of the test does.
+general_errors: dict[tuple[str, int | None], bool] = {}
 #: The last mechanism and answer of each function that the current test called, and every
 #: mechanism that it used, in this order. A report says with them what a failure is about.
 #: A probe process does not tell which of its calls was the last, so all of them are there.

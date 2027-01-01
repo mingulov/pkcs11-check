@@ -8,9 +8,11 @@ refusal in bytes. Each test that went this way is a deviation, whatever its end 
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from .types_std import (
+    CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS,
     CK_SALSA20_CHACHA20_POLY1305_PARAMS,
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
@@ -73,6 +75,24 @@ def start_cipher(raw: Any, function: str, session: int, mechanism: Any, key: int
     return rv
 
 
+def settle_the_unit(mechanism: Any, function: str, send: Callable[[], int]) -> None:
+    """The same for the parameter of a message, which then stays in the unit of the module.
+
+    ``send`` sends a valid message with it by ``function`` and returns the answer.
+    """
+    params = mechanism.params
+    if not isinstance(params, CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS):
+        return
+    bits = int(params.ulNonceLen)
+    if send() not in WRONG_LENGTH_RVS or bits // 8 not in NONCE_BYTES:
+        return
+    params.ulNonceLen = bits // 8
+    if send() == CKR_OK:
+        _record_the_unit(mechanism, function, bits)
+    else:
+        params.ulNonceLen = bits
+
+
 def _record_the_unit(mechanism: Any, function: str, bits: int) -> None:
     """The form of the standard was refused, so a test that went on this way is a deviation."""
     from pkcs11_check.classification import record_wrong_step
@@ -90,5 +110,5 @@ def _record_the_unit(mechanism: Any, function: str, bits: int) -> None:
         actual=f"{bits // 8} bytes",
         summary=f"{name} takes the length of the nonce in bytes, not in bits; "
         "the test went on with bytes",
-        spec_ref="PKCS#11 v3.2, CK_SALSA20_CHACHA20_POLY1305_PARAMS",
+        spec_ref=f"PKCS#11 v3.2, {type(mechanism.params).__name__}",
     )

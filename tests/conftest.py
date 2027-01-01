@@ -175,6 +175,7 @@ def _every_fake_module_is_new() -> None:
     rv.ever_accepted.clear()
     rv.refused_mechanisms.clear()
     rv.unsupported_functions.clear()
+    rv.general_errors.clear()
     rv.calls_of_test.clear()
     rv.mechanisms_of_test.clear()
     rv.worked_in.clear()

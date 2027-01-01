@@ -45,7 +45,11 @@ from pkcs11_check.testcases import _verify_signature_operation as verify_signatu
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._genuine_step import step_accepted
 from pkcs11_check.testcases._kept_keys import KeptKeys
-from pkcs11_check.testcases._message_operation import end_message, start_message
+from pkcs11_check.testcases._message_operation import (
+    end_message,
+    messages_in_parts_work,
+    start_message,
+)
 from pkcs11_check.testcases._signature_policy import SIGNATURE_REJECT_RVS
 from pkcs11_check.testcases._signature_schemes import (
     ANY_FAMILY,
@@ -106,6 +110,33 @@ def _offered(signer: Signer, families: tuple[str, ...], *flags: int) -> list[Sch
         names = ", ".join(each.name for each in FAMILIES[families[0]])
         pytest.skip(f"the token lists none of these mechanisms with {wanted}: {names}")
     return found
+
+
+def _offered_in_parts(signer: Signer, family: str, flag: int, *more: int) -> list[Scheme]:
+    """`_offered` for messages in parts, which CKF_MULTI_MESSAGE promises.
+
+    A mechanism without that flag is taken as well if C_*MessageBegin works with it.
+    """
+    signs = flag == CKF_MESSAGE_SIGN
+    offered = [
+        scheme
+        for scheme in _offered(signer, (family,), flag, *more)
+        if (scheme.sign_parts if signs else scheme.verify_parts)
+    ]
+    if not offered:
+        what = "sign" if signs else "verify"
+        pytest.skip(f"the {family} mechanisms of the token {what} a message only as a whole")
+    promised = [
+        each for each in offered if signer.rs.has_mechanism_flag(each.mechanism, CKF_MULTI_MESSAGE)
+    ]
+    if promised:
+        return promised
+    for scheme in offered:
+        key = signer.key(scheme)
+        handle, kind = (key.sign, "Sign") if signs else (key.verify, "Verify")
+        if messages_in_parts_work(signer.rs, scheme.packed(), handle, kind):
+            return [scheme]
+    return _offered(signer, (family,), flag, CKF_MULTI_MESSAGE, *more)
 
 
 def _start(signer: Signer, function: str, schemes: list[Scheme], *signed: bytes) -> Scheme:
@@ -288,10 +319,7 @@ class TestMessageSignatures:
     ) -> None:
         """Two messages in parts in one operation: both signatures are checked."""
         rs = signer.rs
-        offered = _offered(signer, (family,), CKF_MESSAGE_SIGN, CKF_MULTI_MESSAGE)
-        schemes = [scheme for scheme in offered if scheme.sign_parts]
-        if not schemes:
-            pytest.skip(f"the {family} mechanisms of the token sign a message only as a whole")
+        schemes = _offered_in_parts(signer, family, CKF_MESSAGE_SIGN)
         _require_functions(rs, "C_SignMessageBegin", "C_SignMessageNext", "C_MessageSignFinal")
         scheme = _start(signer, "C_MessageSignInit", schemes)
         made = []
@@ -343,10 +371,7 @@ class TestMessageSignatures:
     ) -> None:
         """C_VerifyMessageNext: a genuine signature, and the same with another second part."""
         rs = signer.rs
-        offered = _offered(signer, (family,), CKF_MESSAGE_VERIFY, CKF_MULTI_MESSAGE, CKF_SIGN)
-        schemes = [scheme for scheme in offered if scheme.verify_parts]
-        if not schemes:
-            pytest.skip(f"the {family} mechanisms of the token verify a message only as a whole")
+        schemes = _offered_in_parts(signer, family, CKF_MESSAGE_VERIFY, CKF_SIGN)
         _require_functions(
             rs, "C_VerifyMessageBegin", "C_VerifyMessageNext", "C_MessageVerifyFinal"
         )

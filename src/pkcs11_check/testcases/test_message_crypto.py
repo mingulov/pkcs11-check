@@ -30,7 +30,6 @@ from pkcs11_check.raw.types_std import (
     CKF_MESSAGE_ENCRYPT,
     CKF_MESSAGE_SIGN,
     CKF_MESSAGE_VERIFY,
-    CKF_MULTI_MESSAGE,
     CKM_AES_CBC,
     CKM_SHA256_RSA_PKCS,
     CKR_DEVICE_ERROR,
@@ -45,7 +44,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._error_tuples import lists_refusal
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
-from pkcs11_check.testcases._message_operation import end_message
+from pkcs11_check.testcases._message_operation import end_message, require_messages_in_parts
 from pkcs11_check.testcases._named_length import fail_if_own_size_refused
 from pkcs11_check.testcases._signature_policy import (
     NON_CLEAN_SIGNATURE_REJECT_RVS,
@@ -535,7 +534,7 @@ class TestMessageEncryptDecrypt:
         _require_message_flags(
             rs,
             "AES_CBC",
-            (int(CKF_MESSAGE_ENCRYPT), int(CKF_MULTI_MESSAGE)),
+            (int(CKF_MESSAGE_ENCRYPT),),
             "multipart message encrypt",
         )
         _require_message_functions(rs, *MESSAGE_ENCRYPT_FUNCS)
@@ -547,6 +546,7 @@ class TestMessageEncryptDecrypt:
             iv = os.urandom(16)
             iv_buf = to_ubyte_buf(iv)
             packed = mech_bytes(CKM_AES_CBC, iv)
+            require_messages_in_parts(rs, packed, key, "Encrypt", iv_buf, len(iv))
             rv = rs.raw.C_MessageEncryptInit(rs.sh, packed.byref(), key)
             if rv != CKR_OK:
                 _handle_message_rv(rv, "C_MessageEncryptInit")
@@ -614,7 +614,7 @@ class TestMessageEncryptDecrypt:
         _require_message_flags(
             rs,
             "AES_CBC",
-            (int(CKF_MESSAGE_ENCRYPT), int(CKF_MESSAGE_DECRYPT), int(CKF_MULTI_MESSAGE)),
+            (int(CKF_MESSAGE_ENCRYPT), int(CKF_MESSAGE_DECRYPT)),
             "multipart message decrypt",
         )
         _require_message_functions(rs, *MESSAGE_DECRYPT_FUNCS)
@@ -627,6 +627,7 @@ class TestMessageEncryptDecrypt:
             iv = os.urandom(16)
             iv_buf = to_ubyte_buf(iv)
             cbc_param = mech_bytes(CKM_AES_CBC, iv)
+            require_messages_in_parts(rs, cbc_param, key, "Decrypt", iv_buf, len(iv))
             try:
                 ct = message_encrypt(
                     rs.raw, rs.sh, key, CKM_AES_CBC, plaintext, mech_param=cbc_param, msg_param=iv
@@ -824,12 +825,13 @@ class TestMessageSignVerify:
         _require_message_flags(
             rs,
             "SHA256_RSA_PKCS",
-            (int(CKF_MESSAGE_SIGN), int(CKF_MULTI_MESSAGE)),
+            (int(CKF_MESSAGE_SIGN),),
             "multipart message sign",
         )
         _require_message_functions(rs, *MESSAGE_SIGN_FUNCS)
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         try:
+            require_messages_in_parts(rs, mech_simple(CKM_SHA256_RSA_PKCS), priv, "Sign")
             sig = _message_sign_multipart(
                 rs, priv, CKM_SHA256_RSA_PKCS, [b"part one ", b"part two ", b"part three"]
             )
@@ -889,13 +891,14 @@ class TestMessageSignVerify:
         _require_message_flags(
             rs,
             "SHA256_RSA_PKCS",
-            (int(CKF_MESSAGE_VERIFY), int(CKF_MULTI_MESSAGE)),
+            (int(CKF_MESSAGE_VERIFY),),
             "multipart message verify",
         )
         _require_message_functions(rs, *MESSAGE_VERIFY_FUNCS)
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         parts = [b"part one ", b"part two ", b"part three"]
         try:
+            require_messages_in_parts(rs, mech_simple(CKM_SHA256_RSA_PKCS), pub, "Verify")
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"".join(parts))
             require_verified(
                 _message_verify_multipart(rs, pub, CKM_SHA256_RSA_PKCS, parts, signature),
@@ -915,13 +918,14 @@ class TestMessageSignVerify:
         _require_message_flags(
             rs,
             "SHA256_RSA_PKCS",
-            (int(CKF_MESSAGE_VERIFY), int(CKF_MULTI_MESSAGE)),
+            (int(CKF_MESSAGE_VERIFY),),
             "multipart message verify bad signature",
         )
         _require_message_functions(rs, *MESSAGE_VERIFY_FUNCS)
         pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
         parts = [b"correct data ", b"with multiple parts"]
         try:
+            require_messages_in_parts(rs, mech_simple(CKM_SHA256_RSA_PKCS), pub, "Verify")
             signature = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"".join(parts))
             bad_signature = signature[:-1] + bytes([signature[-1] ^ 0x01])
             result = _message_verify_multipart(

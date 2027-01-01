@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKF_MULTI_MESSAGE,
     CKM_AES_CBC,
     CKR_ARGUMENTS_BAD,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
@@ -238,16 +239,7 @@ def test_legs_skip_without_message_flags() -> None:
             {int(CKF_MESSAGE_ENCRYPT)},
             "CKF_MESSAGE_DECRYPT",
         ),
-        (
-            "test_message_encrypt_multipart",
-            {int(CKF_MESSAGE_ENCRYPT)},
-            "CKF_MULTI_MESSAGE",
-        ),
-        (
-            "test_message_decrypt_multipart",
-            {int(CKF_MESSAGE_ENCRYPT), int(CKF_MESSAGE_DECRYPT)},
-            "CKF_MULTI_MESSAGE",
-        ),
+        ("test_message_encrypt_multipart", {int(CKF_MULTI_MESSAGE)}, "CKF_MESSAGE_ENCRYPT"),
         ("test_message_encrypt_decrypt_roundtrip", set(), "CKF_MESSAGE_ENCRYPT"),
     ]
     for method, flags, flag_name in cases:
@@ -255,6 +247,25 @@ def test_legs_skip_without_message_flags() -> None:
         cls = test_message_crypto.TestMessageEncryptDecrypt()
         assert_skips(getattr(cls, method), _FakeRs(raw, flags), match=flag_name)
         assert raw.init_mechs == [], method
+
+
+@pytest.mark.parametrize("way", ["encrypt", "decrypt"])
+@pytest.mark.parametrize("works", [True, False])
+def test_multipart_without_its_flag_asks_the_module(way: str, works: bool) -> None:
+    """A module that only forgot CKF_MULTI_MESSAGE gets the test, another one a skip."""
+    raw = _FakeMessageRaw()
+    if not works:
+        raw._begin = lambda *_args: int(CKR_FUNCTION_NOT_SUPPORTED)  # type: ignore[method-assign]
+    flags = {int(CKF_DECRYPT), int(CKF_MESSAGE_ENCRYPT), int(CKF_MESSAGE_DECRYPT)}
+    test = getattr(test_message_crypto.TestMessageEncryptDecrypt(), f"test_message_{way}_multipart")
+    rs = _FakeRs(raw, flags)
+    if not works:
+        assert_skips(test, rs, match="CKF_MULTI_MESSAGE")
+        assert raw.nexts == []
+        return
+    raw._classic_decrypt = _PT_32
+    test(rs)
+    assert raw.nexts
 
 
 def test_multipart_encrypt_routes_data_through_next() -> None:

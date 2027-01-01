@@ -37,6 +37,7 @@ from .rv import (
     Asked,
     ObjectCall,
     ckr_name,
+    general_errors,
     last_call,
     note_accepted,
     note_call_of_test,
@@ -511,6 +512,7 @@ _OUT_LEN_OK_RVS = (int(CKR_OK), int(CKR_BUFFER_TOO_SMALL))
 _CKR_OK_INT = int(CKR_OK)
 _CKR_MECHANISM_INVALID_INT = int(CKR_MECHANISM_INVALID)
 _CKR_FUNCTION_NOT_SUPPORTED_INT = int(CKR_FUNCTION_NOT_SUPPORTED)
+_CKR_GENERAL_ERROR_INT = int(CKR_GENERAL_ERROR)
 
 
 def _coerce_len(value: Any) -> int | None:
@@ -1261,6 +1263,10 @@ class RawPKCS11:
             refused_mechanisms.add((name, counter_mech_id))
         elif result == _CKR_FUNCTION_NOT_SUPPORTED_INT:
             unsupported_functions.add(name)
+        elif result == _CKR_GENERAL_ERROR_INT and observed:
+            named = counter_mech_id is not None
+            used = counter_mech_id if named else operations.mechanism_of(name, args)
+            general_errors[(name, used)] = True
         if asked is not None and (work is not None or name in operations.CHANGES):
             operations.follow(name, args, asked, work, result)
         if mech_id is not None:

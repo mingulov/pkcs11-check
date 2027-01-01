@@ -196,7 +196,8 @@ files), also when the end result is right: a program that follows the standard w
 step. The report names the step, and all tests with the same step are one cause. Examples:
 
 - The nonce of ChaCha20-Poly1305 in bytes. `ulNonceLen` is the "length of nonce in bits". Many
-  modules count bytes and refuse 96. The tests then send 12, and check the ciphertext as usual.
+  modules count bytes and refuse 96. The tests then send 12, and check the ciphertext as usual. A
+  module that takes 96 as bytes and reads them all fails in `test_length_of_the_nonce_counts_bits`.
 - A module that says it follows v3.2, but refuses `CK_GCM_WRAP_PARAMS` or `CK_CCM_WRAP_PARAMS` and
   wants the older structure.
 - A refused clean-up: the module does not destroy an object that it made for the test.
@@ -240,6 +241,10 @@ C_GenerateKey with CKM_AES_KEY_GEN: a session key without a label is refused wit
 ```
 
 The end of the run lists the other templates that its tests used, and `provisioning.json` has them under `other_form`. [`profile`](profile.md) names them among the permitted choices.
+
+## CKR_GENERAL_ERROR for a refusal
+
+PKCS#11 keeps `CKR_GENERAL_ERROR` for an error that nobody can recover from, so a client may give up the token. A wrong length, parameter or key has a code of its own. So a test that wants a refusal and gets this code is a deviation (`nonspec_reject`), also where the test itself does not look at the code. If the test has another result already, or if a probe process made the call, there is a `not_recommended` note instead: many probes break the rules for a caller on purpose, and the standard says nothing about the answer then.
 
 ## Notes that name a client
 
