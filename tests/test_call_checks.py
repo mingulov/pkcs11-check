@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import threading
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -160,6 +161,23 @@ def test_a_later_use_is_not_a_fault_of_the_call_that_shows_it() -> None:
     first, second = seen.calls
     assert first.findings == first.late == second.findings == ()
     assert [each.how for each in second.late] == ["read later"]
+
+
+@watched
+def test_a_reader_from_outside_makes_the_answer_about_neighbours_uncertain() -> None:
+    """It hides what the module read, so a program must not trust that there was nothing."""
+    _one(_digests())
+    pool = forbidden_pages._idle[-1]._small
+
+    def somebody_reads_it_all(_data: Any, _out: Any) -> None:
+        with open("/proc/self/mem", "rb", buffering=0) as memory:
+            os.pread(memory.fileno(), len(pool._memory), pool._base)
+
+    call = _one(_digests(somebody_reads_it_all))
+    assert call.findings == call.late == ()
+    assert call.checks["neighbours"] == Check("partly", ("another process read the memory",))
+    assert call.checks["outputs"].state == call.checks["written"].state == "done"
+    assert _one(_digests()).checks["neighbours"] == Check("done")
 
 
 def test_a_check_that_is_switched_off() -> None:

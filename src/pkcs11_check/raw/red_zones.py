@@ -1685,6 +1685,16 @@ def _part_at(parts: dict[int, _Same], address: int, size: int) -> tuple[_Same, i
     return None
 
 
+def _has_reader() -> bool:
+    """Whether another process read the memory since the last look. The end of the run says so."""
+    if not forbidden_pages.take_reader():
+        return False
+    if not _state.told_of_reader:
+        _state.told_of_reader = True
+        _tell(HAS_READER)
+    return True
+
+
 def _is_only_zeros(hit: Hit) -> bool:
     """A module may have locked its data in memory (mlock), and a page more. That is no fault."""
     tag: Any = hit.region.tag
@@ -1703,6 +1713,8 @@ def _look_at_pages(name: str, inputs: _Inputs, rv: int, found: list[_Found]) -> 
     forbidden_pages.put_back(inputs.lent)
     if inputs.note is not None and inputs.regions:
         inputs.note.did("neighbours")
+    if _has_reader():
+        _leave_out(name, "another process read the memory", inputs.note, ("neighbours",))
     for hit in hits:
         if hit.where == "after the call":
             _add_late_use(hit, name, rv, inputs.note)
@@ -2029,9 +2041,7 @@ def take_findings() -> list[Finding]:
             hits = []
         for hit in hits:
             _add_late_use(hit, None, _OK)
-        if forbidden_pages.take_reader() and not _state.told_of_reader:
-            _state.told_of_reader = True
-            _tell(HAS_READER)
+        _has_reader()
     taken, _state.findings = _state.findings, []
     return taken
 
