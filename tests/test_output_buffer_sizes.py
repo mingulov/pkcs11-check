@@ -18,6 +18,7 @@ from pkcs11_check.testcases._probes import ckr_raw_buffer, large_output_buffer
 from pkcs11_check.testcases._probes.session import ProbeContext
 from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as raw_buffer
 from pkcs11_check.testcases.security import test_large_output_buffer as large
+from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
 from pkcs11_check.testcases.security.conftest import assert_subprocess_no_crash
 from tests._scripted_objects import ObjectStore, parse, through_the_call_layer
 from tests.test_unnamed_refusals import outcome
@@ -168,13 +169,18 @@ class Digests(Module):
         return 0
 
 
-def _judge_large(module: Any, which: str, capsys: pytest.CaptureFixture[str]) -> str:
-    large_output_buffer.measure(which, _context(module))
+def _judge_large(
+    module: Any,
+    which: str,
+    capsys: pytest.CaptureFixture[str],
+    size: int = large_output_buffer.LARGE,
+) -> str:
+    large_output_buffer.measure(which, _context(module), size)
     output = capsys.readouterr().out
 
     def judge() -> None:
         assert_subprocess_no_crash(0, output, "", context="x")
-        large._judge(output, function="C_Digest")
+        large._judge(output, function="C_Digest", size=size)
 
     return outcome(judge)
 
@@ -186,6 +192,63 @@ def _judge_large(module: Any, which: str, capsys: pytest.CaptureFixture[str]) ->
 )
 def test_a_buffer_of_64_mib(capsys: pytest.CaptureFixture[str], fault: str, wanted: str) -> None:
     assert _judge_large(Digests(fault), "digest", capsys) == wanted
+
+
+_FOUR_GIB = 1 << 32
+
+
+class CutsTheSize(Digests):
+    """It keeps the declared size in a number of 32 bits, with a sign or without one."""
+
+    def __init__(self, *, signed: bool) -> None:
+        super().__init__()
+        self.number = ctypes.c_int32 if signed else ctypes.c_uint32
+
+    def C_Digest(self, _s: int, data: Any, size: int, out: Any, length: Any) -> int:
+        if self.number(length._obj.value).value < 32:
+            length._obj.value = 32
+            return int(ck.CKR_BUFFER_TOO_SMALL)
+        return super().C_Digest(_s, data, size, out, length)
+
+
+@requires_64bit_ck_ulong
+@pytest.mark.parametrize(
+    ("signed", "size", "wanted"),
+    [
+        (False, _FOUR_GIB + 8, "fail"),
+        (False, _FOUR_GIB + 65536, "pass"),  # what is left is enough by chance
+        (True, _FOUR_GIB // 2 + 8, "fail"),
+        (True, _FOUR_GIB + 8, "fail"),
+    ],
+)
+def test_a_size_that_does_not_fit_in_32_bits(
+    capsys: pytest.CaptureFixture[str], signed: bool, size: int, wanted: str
+) -> None:
+    assert _judge_large(CutsTheSize(signed=signed), "digest", capsys, size) == wanted
+    told = [each.summary for each in C.get_records()]
+    assert ["cut to 32 bits" in each for each in told] == ([True] if wanted == "fail" else [])
+
+
+class ClearsTheRest(Digests):
+    """First the result, then zeros in all the memory behind it. That memory is its own to use."""
+
+    def C_Digest(self, _s: int, data: Any, size: int, out: Any, length: Any) -> int:
+        declared = length._obj.value
+        rv = super().C_Digest(_s, data, size, out, length)
+        ctypes.memset(ctypes.addressof(out.contents) + 32, 0, declared - 32)
+        return rv
+
+
+@requires_64bit_ck_ulong
+def test_a_module_may_clear_all_of_it(capsys: pytest.CaptureFixture[str]) -> None:
+    """The same memory stands behind most of the region, and the result must not be lost there."""
+    assert _judge_large(ClearsTheRest(), "digest", capsys, _FOUR_GIB + 8) == "pass"
+
+
+@requires_64bit_ck_ulong
+@pytest.mark.parametrize("fault", [WRONG_LENGTH, OTHER])
+def test_a_wrong_result_in_more_than_4_gib(capsys: pytest.CaptureFixture[str], fault: str) -> None:
+    assert _judge_large(Digests(fault), "digest", capsys, _FOUR_GIB + 8) == "fail"
 
 
 class Signatures(Module):
