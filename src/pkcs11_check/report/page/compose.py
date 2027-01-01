@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Sequence
 
 from pkcs11_check.core.compare_results import missing_results
@@ -287,11 +288,12 @@ def _outside_lines(module: Module) -> list[str]:
 def _not_tested(run: Run) -> Section:
     """Why tests did not run, and the functions that no test called."""
     found: dict[str, dict[str, int]] = {}
-    for case in run.cases.values():
-        if case.outcome == "skipped":
-            reasons = found.setdefault(classify_skip_reason(case.text), {})
-            text = said(without_names(case.text))
-            reasons[text] = reasons.get(text, 0) + 1
+    # Thousands of tests have the same reason.
+    skipped = Counter(case.text for case in run.cases.values() if case.outcome == "skipped")
+    for reason, number in skipped.items():
+        reasons = found.setdefault(classify_skip_reason(reason), {})
+        text = said(without_names(reason))
+        reasons[text] = reasons.get(text, 0) + number
     lines = []
     for category, title in _SKIPS.items():
         reasons = found.get(category, {})
