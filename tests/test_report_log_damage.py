@@ -350,3 +350,19 @@ def test_a_broken_line_makes_the_evidence_incomplete(tmp_path: Path) -> None:
     evidence = extract_quality_report_evidence_from_jsonl([broken])
 
     assert (evidence.status, evidence.malformed_records) == ("partial", 1)
+
+
+def test_without_the_quicker_parser_each_line_is_read_as_well(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit of an archive runs where no other package is installed, or an older one."""
+    log = _log_with(tmp_path, b'{"$report_type": "TestReport", "a": tru\n', 6)
+    expected = _results(log)
+    monkeypatch.setitem(sys.modules, "pydantic_core", None)
+    report_log._quick_readers.cache_clear()
+    try:
+        assert _results(log) == expected
+        assert not report_log.is_test_report_line(_BOUNDS[0] + _BOUNDS[1])
+        assert report_log.parse_report_log_line(b'{"a": 1}') == {"a": 1}
+    finally:
+        report_log._quick_readers.cache_clear()

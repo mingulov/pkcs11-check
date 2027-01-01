@@ -103,15 +103,21 @@ class SessionCompletionTracker:
         return self._exitstatuses[0] if self._exitstatuses else None
 
 
+def _refuse(_raw: bytes) -> Any:
+    raise ValueError("nobody here reads it quicker")
+
+
 @cache
 def _quick_readers() -> tuple[Callable[[bytes], Any], Callable[[bytes], dict[str, Any]]]:
     """Two readers of a whole line: one makes its record, the other one only the type of it.
 
     Both refuse every line that ``json.loads`` refuses, and some more. A process that only writes
-    records does not need them.
+    records does not need them. Without the package, or with an old one, both refuse every line.
     """
-    from pydantic_core import SchemaValidator, core_schema, from_json
-
+    try:
+        from pydantic_core import SchemaValidator, core_schema, from_json
+    except ImportError:
+        return _refuse, _refuse
     kind = core_schema.typed_dict_field(core_schema.any_schema(), required=False)
     only_type = core_schema.typed_dict_schema({REPORT_TYPE_KEY: kind}, extra_behavior="ignore")
     return from_json, SchemaValidator(only_type).validate_json
