@@ -76,49 +76,48 @@ and limits.
 ## Compare two SoftHSM2 versions
 
 `pkcs11-check` can diff two result sets, so you can ask "did upgrading the provider
-change anything?". Ubuntu and Debian package only SoftHSM2 2.6.1, so this example uses
-Fedora, which packages 2.6.1 (Fedora 43) and 2.7.0 (Fedora 44). Fedora 44's 2.7.0 is a
-release candidate - fine for demonstrating the comparison.
-
-One Dockerfile serves both versions; only the base image changes:
+change anything?". This example builds SoftHSM2 from its source, once the release 2.7.0 and
+once the main branch. One Dockerfile serves both; only `REF` changes:
 
 ```dockerfile
 # Save as Dockerfile.compare. Build once per version (commands below).
-ARG BASE=fedora:43
-FROM ${BASE}
+FROM python:3.13-slim
 
-RUN dnf install -y python3 python3-pip softhsm && dnf clean all
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates cmake g++ git libssl-dev make && rm -rf /var/lib/apt/lists/*
 
-RUN python3 -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
+ARG REF=2.7.0
+RUN git clone --depth 1 --branch "$REF" https://github.com/softhsm/SoftHSMv2 /src \
+    && cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/softhsm \
+         -DWITH_CRYPTO_BACKEND=openssl -DBUILD_TESTS=OFF \
+    && cmake --build /build -j"$(nproc)" && cmake --install /build
+
 RUN pip install --no-cache-dir pkcs11-check
 
-ENV SOFTHSM2_CONF=/etc/softhsm2.conf
-RUN mkdir -p /var/lib/softhsm/tokens /out \
-    && printf 'directories.tokendir = /var/lib/softhsm/tokens\nobjectstore.backend = file\nlog.level = ERROR\n' > "$SOFTHSM2_CONF" \
-    && softhsm2-util --init-token --free --label demo --pin 1234 --so-pin 5678
+ENV SOFTHSM2_CONF=/etc/softhsm2-demo.conf
+RUN mkdir -p /tokens /out \
+    && printf 'directories.tokendir = /tokens\nobjectstore.backend = file\nlog.level = ERROR\n' > "$SOFTHSM2_CONF" \
+    && /opt/softhsm/bin/softhsm2-util --init-token --free --label demo --pin 1234 --so-pin 5678 \
+    && find /opt/softhsm -name libsofthsm2.so | head -n1 > /etc/pkcs11-module-path
 
-# Fedora keeps the module under /usr/lib64; search both to stay distro-agnostic.
-RUN find /usr/lib64 /usr/lib -name libsofthsm2.so | head -n1 > /etc/pkcs11-module-path
-
-# Broader OFFLINE profile so coverage.json is substantive. The marker flag is --marker
-# (in this CLI -m is --module, not the marker expression).
-CMD ["bash","-lc","pkcs11-check test --module \"$(cat /etc/pkcs11-module-path)\" --pin 1234 --slot 0 --marker 'not (wycheproof or acvp or cctv or stress or fuzz or slow)' --output json --output-file /out/results.json"]
+# Without the large vector files, so that it ends soon. The option for markers is --marker
+# (-m is --module).
+CMD ["bash","-c","pkcs11-check test --module \"$(cat /etc/pkcs11-module-path)\" --pin 1234 --slot 0 --marker 'not (wycheproof or acvp or cctv or stress or fuzz or slow)' --output json --output-file /out/results.json"]
 ```
 
 Build both versions, run each into its own directory, then compare (add `:z` to the
 mounts on SELinux hosts):
 
 ```bash
-docker build -f Dockerfile.compare --build-arg BASE=fedora:43 -t pk-sh-2.6 .   # SoftHSM2 2.6.1
-docker build -f Dockerfile.compare --build-arg BASE=fedora:44 -t pk-sh-2.7 .   # SoftHSM2 2.7.0-rc
+docker build -f Dockerfile.compare --build-arg REF=2.7.0 -t pk-softhsm-2.7.0 .
+docker build -f Dockerfile.compare --build-arg REF=main  -t pk-softhsm-main .
 
-docker run --rm -v "$PWD/cmp/v2.6:/out" pk-sh-2.6
-docker run --rm -v "$PWD/cmp/v2.7:/out" pk-sh-2.7
+docker run --rm -v "$PWD/cmp/2.7.0:/out" pk-softhsm-2.7.0
+docker run --rm -v "$PWD/cmp/main:/out" pk-softhsm-main
 
-# Compare 2.6.1 (baseline) against 2.7.0 (candidate); see exit policies below.
-pkcs11-check compare-results  cmp/v2.6/results.json  cmp/v2.7/results.json
-pkcs11-check compare-coverage cmp/v2.6/coverage.json cmp/v2.7/coverage.json
+# Compare 2.7.0 (baseline) against main (candidate); see exit policies below.
+pkcs11-check compare-results  cmp/2.7.0/results.json  cmp/main/results.json
+pkcs11-check compare-coverage cmp/2.7.0/coverage.json cmp/main/coverage.json
 ```
 
 `compare-results` reports new failures, tests that no longer pass, lost target coverage, and

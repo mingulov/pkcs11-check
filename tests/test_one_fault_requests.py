@@ -180,9 +180,7 @@ def test_an_impossible_value_length_belongs_to_a_real_object(
     raw = Objects(answer)
     buffer = (ctypes.c_ubyte * 8)()
     region = SimpleNamespace(ptr=ctypes.cast(buffer, ctypes.c_void_p), honest=True)
-    monkeypatch.setattr(
-        arithmetic_overflow, "_demand_readable_or_hostile", lambda _n: (region, buffer)
-    )
+    monkeypatch.setattr(arithmetic_overflow, "readable_or_hostile", lambda _n: (region, buffer))
 
     def probe(_name: str, params: dict[str, Any], **_given: Any) -> SimpleNamespace:
         ctx: Any = SimpleNamespace(raw=raw, sh=1)

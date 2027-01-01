@@ -47,6 +47,7 @@ from pkcs11_check.core.policy_moves import (
     files_to_collect,
     id_items,
 )
+from pkcs11_check.core.pytest_settings import settings_for
 from pkcs11_check.core.test_selection import get_testcases_root
 
 _err = Console(stderr=True)
@@ -127,6 +128,7 @@ def _selected_pairs(
         interface=interface,
         slot=slot,
     )
+    args += settings_for(collect_targets)
     pairs = collect_pytest_nodeids_with_files(collect_targets, args, require_parseable=True)
     if not include_disabled:
         pairs = enabled_listing_pairs(pairs, stderr=_err)
@@ -173,6 +175,7 @@ def check_moves(
             interface=interface,
             slot=slot,
         )
+        args += settings_for(paths)
         return collect_pytest_nodeids_with_files(paths, args, require_parseable=True)
 
     named = files_to_collect([*expected, *disabled], moved, root)

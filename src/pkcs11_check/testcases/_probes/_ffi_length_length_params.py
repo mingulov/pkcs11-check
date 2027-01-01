@@ -2,7 +2,7 @@
 
 Moved verbatim from ffi_length.py (god-module split, 2026-07-17); dispatched via
 ffi_length._DISPATCH.  Mappable lengths are honestly backed
-(``_demand_readable_or_hostile``); un-mappable magnitudes print
+(``readable_or_hostile``); un-mappable magnitudes print
 ``HOSTILE_CALLER:`` before the provider call (TARGET_RV/SETUP_XFAIL lines kept).
 """
 
@@ -76,8 +76,6 @@ from pkcs11_check.testcases._generated_key import probe_secret_key_or_generate
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._probes._emit import emit_setup_xfail, note_large_request
 from pkcs11_check.testcases._probes._ffi_length_base import (
-    HOSTILE_CALLER_PREFIX,
-    _demand_readable_or_hostile,
     _derived_aes_key_template,
     _derived_secret_key_template,
     _import_derive_base_key,
@@ -85,8 +83,10 @@ from pkcs11_check.testcases._probes._ffi_length_base import (
     _SetupRejected,
 )
 from pkcs11_check.testcases._probes.honeypot import (
+    HOSTILE_CALLER_PREFIX,
     SETUP_XFAIL_PREFIX,
     HoneypotUnavailable,
+    readable_or_hostile,
 )
 from pkcs11_check.testcases._probes.session import ProbeContext
 from pkcs11_check.testcases._usable_sizes import AES, gen_aes_key, with_usable_size
@@ -111,7 +111,7 @@ def _run_aes_cbc_encrypt_data_malformed(ctx: ProbeContext, extra: dict[str, Any]
     _keepalive: object = None
     if not null_data:
         try:
-            region, _keepalive = _demand_readable_or_hostile(data_len)
+            region, _keepalive = readable_or_hostile(data_len)
         except HoneypotUnavailable as exc:
             print(f"{SETUP_XFAIL_PREFIX}{exc}")
             return
@@ -237,7 +237,7 @@ def _run_gcm_aad_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     aad_len = int(extra["aad_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(aad_len)
+        region, _keepalive = readable_or_hostile(aad_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -289,7 +289,7 @@ def _run_ccm_aad_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     aad_len = int(extra["aad_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(aad_len)
+        region, _keepalive = readable_or_hostile(aad_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -342,7 +342,7 @@ def _run_pbkdf2_nested_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     data_len = int(extra["data_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len)
+        region, _keepalive = readable_or_hostile(data_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -408,7 +408,7 @@ def _run_pbe_nested_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     data_len = int(extra["data_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len)
+        region, _keepalive = readable_or_hostile(data_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -464,7 +464,7 @@ def _run_tls_kdf_random_length(ctx: ProbeContext, extra: dict[str, Any]) -> None
     data_len = int(extra["data_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len)
+        region, _keepalive = readable_or_hostile(data_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -534,9 +534,7 @@ def _run_sp800_108_data_param_count(ctx: ProbeContext, extra: dict[str, Any]) ->
     # A data-param count of N advertises N CK_PRF_DATA_PARAM structs as
     # readable input; back the full byte extent honestly or mark hostile.
     try:
-        region, _keepalive = _demand_readable_or_hostile(
-            data_len * ctypes.sizeof(CK_PRF_DATA_PARAM)
-        )
+        region, _keepalive = readable_or_hostile(data_len * ctypes.sizeof(CK_PRF_DATA_PARAM))
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -591,7 +589,7 @@ def _run_sp800_108_additional_derived_key_count(ctx: ProbeContext, extra: dict[s
     # An additional-derived-key count of N advertises N CK_DERIVED_KEY
     # structs; back the full byte extent honestly or mark hostile.
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len * ctypes.sizeof(CK_DERIVED_KEY))
+        region, _keepalive = readable_or_hostile(data_len * ctypes.sizeof(CK_DERIVED_KEY))
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -700,7 +698,7 @@ def _run_rsa_oaep_source_data_length(ctx: ProbeContext, extra: dict[str, Any]) -
     data_len = int(extra["data_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len)
+        region, _keepalive = readable_or_hostile(data_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -761,7 +759,7 @@ def _run_gcm_iv_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     iv_len = int(extra["iv_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(iv_len)
+        region, _keepalive = readable_or_hostile(iv_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -851,7 +849,7 @@ def _run_ccm_nonce_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     nonce_len = int(extra["nonce_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(nonce_len)
+        region, _keepalive = readable_or_hostile(nonce_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -941,7 +939,7 @@ def _run_eddsa_context_length(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     ctx_len = int(extra["ctx_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(ctx_len)
+        region, _keepalive = readable_or_hostile(ctx_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return

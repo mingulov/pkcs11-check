@@ -25,8 +25,6 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import classify, fail_as, xfail_as
-from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode, is_external_kill
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.rv import ckr_name
@@ -63,13 +61,11 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
-from pkcs11_check.testcases._probes._ffi_length_base import HOSTILE_CALLER_PREFIX
 from pkcs11_check.testcases._probes._ffi_length_message import (
     SETUP_CONTRADICTION_PREFIX,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
-    SUBPROCESS_TIMEOUT_MARKER,
     pin_from_config,
 )
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -86,6 +82,10 @@ from pkcs11_check.testcases.conftest import (
     skip_if_start_refused,
 )
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
+from pkcs11_check.testcases.security._hostile_caller import (
+    is_hostile_caller,
+    observe_hostile_caller_robustness,
+)
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
     judge_refused_setup,
@@ -188,98 +188,6 @@ def _run_ffi_length_probe(
     return stdout
 
 
-# CPython traceback header (same line `runner._PYTHON_TRACEBACK` matches): a
-# hostile-path child exit carrying one is a probe bug, not provider behavior.
-_TRACEBACK_LINE = "Traceback (most recent call last)"
-
-
-def _is_hostile_caller(stdout: str) -> bool:
-    """Whether the child executed the provider call with an unbacked huge length."""
-    return any(line.startswith(HOSTILE_CALLER_PREFIX) for line in stdout.splitlines())
-
-
-def _observe_hostile_caller_robustness(
-    rc: int,
-    stdout: str,
-    stderr: str,
-    *,
-    label_op: str,
-    test_id: str,
-    rv_prefix: str = "TARGET_RV:",
-) -> None:
-    """Record a non-normative hostile-caller robustness observation; never fail.
-
-    The child passed an explicitly unbacked (``honest=0``) huge length that no
-    demand-zero mapping can back. Whatever the provider did -- crash, hang,
-    reject, or accept -- the caller owns the fault, so the outcome is an
-    ``EXTENDED`` compliance note, never a conformance or security finding.
-    The loud paths are a Python-traceback child exit, which is a probe bug, and a
-    child that something else killed, because its observation is missing.
-    """
-    if is_external_kill(rc):
-        # Something else ended the child, so nothing was observed: no note, a missing result.
-        assert_subprocess_completed(rc, stdout, stderr, context=label_op)
-    if is_crash_returncode(rc):
-        note(
-            f"hostile-caller robustness observation (non-normative): {label_op} "
-            f"with an explicitly unbacked huge length terminated the child "
-            f"({crash_detail_name(rc)}); out-of-contract caller input -- the caller "
-            "owns the fault, not the provider; not a conformance or security finding",
-            ComplianceLevel.EXTENDED,
-            reference="P11C-0198-010",
-            test_id=test_id,
-        )
-        return
-    if SUBPROCESS_TIMEOUT_MARKER in stderr:
-        note(
-            f"hostile-caller robustness observation (non-normative): {label_op} "
-            "with an explicitly unbacked huge length timed out without returning; "
-            "out-of-contract caller input -- the caller owns the fault, not the "
-            "provider; not a conformance or security finding",
-            ComplianceLevel.EXTENDED,
-            reference="P11C-0198-010",
-            test_id=test_id,
-        )
-        return
-    if rc == 0:
-        rv: int | None = None
-        for line in stdout.splitlines():
-            if line.startswith(rv_prefix):
-                try:
-                    rv = int(line.removeprefix(rv_prefix), 0)
-                except ValueError:
-                    rv = None
-                break
-        outcome = f"returned {ckr_name(rv)}" if rv is not None else "completed"
-        note(
-            f"hostile-caller robustness observation (non-normative): {label_op} "
-            f"with an explicitly unbacked huge length {outcome}; out-of-contract "
-            "caller input -- the caller owns the fault, not the provider; not a "
-            "conformance or security finding",
-            ComplianceLevel.EXTENDED,
-            reference="P11C-0198-010",
-            test_id=test_id,
-        )
-        return
-    if _TRACEBACK_LINE in stderr:
-        # Our probe code raised after printing the marker: a probe bug, loud
-        # (AssertionError, like _parse_prefixed_int protocol failures).
-        raise AssertionError(
-            f"{label_op}: hostile-path probe bug -- child exited {rc} with a "
-            f"Python traceback after printing the {HOSTILE_CALLER_PREFIX} marker; "
-            f"not provider behavior:\n{stderr[-1500:]}"
-        )
-    note(
-        f"hostile-caller robustness observation (non-normative): {label_op} "
-        f"with an explicitly unbacked huge length ended with exit code {rc} and "
-        "no Python traceback; out-of-contract caller input -- the caller owns "
-        "the fault, not the provider; not a conformance or security finding",
-        ComplianceLevel.EXTENDED,
-        reference="P11C-0198-010",
-        test_id=test_id,
-    )
-
-
 # ---------------------------------------------------------------------------
 # TestIsizeMaxDataLength
 # ---------------------------------------------------------------------------
@@ -318,10 +226,9 @@ def _classify_unhonorable_length_outcome(
     - other clean code -> xfail (nonspec_reject).
     """
     from pkcs11_check.testcases._probes.honeypot import SETUP_XFAIL_PREFIX
-    from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 
-    if _is_hostile_caller(stdout):
-        _observe_hostile_caller_robustness(rc, stdout, stderr, label_op=label_op, test_id=test_id)
+    if is_hostile_caller(stdout):
+        observe_hostile_caller_robustness(rc, stdout, stderr, context=label_op, test_id=test_id)
         return
 
     # No HOSTILE_CALLER marker: the child never executed the target call with an
@@ -1504,9 +1411,9 @@ class TestIsizeMaxOutputLength:
         )
         rc, stdout, stderr = result.returncode, result.stdout, result.stderr
         label_op = f"C_Sign(HMAC_SHA256, sig_len={out_len:#x})"
-        if _is_hostile_caller(stdout):
-            _observe_hostile_caller_robustness(
-                rc, stdout, stderr, label_op=label_op, test_id="test_sign_isize_output"
+        if is_hostile_caller(stdout):
+            observe_hostile_caller_robustness(
+                rc, stdout, stderr, context=label_op, test_id="test_sign_isize_output"
             )
             return
         assert_subprocess_no_crash(
@@ -1548,9 +1455,9 @@ class TestIsizeMaxOutputLength:
         )
         rc, stdout, stderr = result.returncode, result.stdout, result.stderr
         label_op = f"C_Digest(SHA256, digest_len={out_len:#x})"
-        if _is_hostile_caller(stdout):
-            _observe_hostile_caller_robustness(
-                rc, stdout, stderr, label_op=label_op, test_id="test_digest_isize_output"
+        if is_hostile_caller(stdout):
+            observe_hostile_caller_robustness(
+                rc, stdout, stderr, context=label_op, test_id="test_digest_isize_output"
             )
             return
         assert_subprocess_no_crash(
@@ -1592,9 +1499,9 @@ class TestIsizeMaxOutputLength:
         )
         rc, stdout, stderr = result.returncode, result.stdout, result.stderr
         label_op = f"C_Verify(HMAC_SHA256, sig_len={sig_len:#x})"
-        if _is_hostile_caller(stdout):
-            _observe_hostile_caller_robustness(
-                rc, stdout, stderr, label_op=label_op, test_id="test_verify_isize_sig_len"
+        if is_hostile_caller(stdout):
+            observe_hostile_caller_robustness(
+                rc, stdout, stderr, context=label_op, test_id="test_verify_isize_sig_len"
             )
             return
         assert_subprocess_no_crash(
@@ -1911,12 +1818,12 @@ class TestAesCbcEncryptDataMalformedParams:
         )
         rc, stdout, stderr = result.returncode, result.stdout, result.stderr
         label_op = f"C_DeriveKey(AES_CBC_ENCRYPT_DATA, {case_label})"
-        if _is_hostile_caller(stdout):
-            _observe_hostile_caller_robustness(
+        if is_hostile_caller(stdout):
+            observe_hostile_caller_robustness(
                 rc,
                 stdout,
                 stderr,
-                label_op=label_op,
+                context=label_op,
                 test_id="test_aes_cbc_encrypt_data_malformed_params",
             )
             return

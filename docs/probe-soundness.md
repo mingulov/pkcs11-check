@@ -88,10 +88,13 @@ executed, and the split - not ASAN - decides the verdict:
   prints a `HOSTILE_CALLER:` marker and executes the target call with an
   explicitly unbacked (`honest=0`) huge length. The caller owns whatever
   happens next, so the parent routes the outcome to
-  `_observe_hostile_caller_robustness` - crash, hang, clean return, or bare
+  `observe_hostile_caller_robustness` - crash, hang, clean return, or bare
   exit code all land as a non-normative `EXTENDED` robustness note (a pass),
   never a conformance or security finding. The only loud path is a
   Python-traceback child exit, which is a probe bug (`AssertionError`).
+  The real buffer is small, but larger than any result: a module that only writes
+  its result must not damage the memory of the probe. If the child crashes after the
+  call has returned, the note says so.
 - **No-marker arms** (e.g. the message probes, which carry no marker): stay
   strict. A crash or hang with no marker is a hard crash-class finding via
   `assert_subprocess_completed`; read-vs-write attribution remains pending an

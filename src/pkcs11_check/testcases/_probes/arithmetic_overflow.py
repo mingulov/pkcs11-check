@@ -78,11 +78,13 @@ from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._key_pairs import gen_pqc_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._probes._emit import emit_setup_xfail, note_large_request
 from pkcs11_check.testcases._probes.honeypot import (
+    HOSTILE_CALLER_PREFIX,
+    LARGEST_MAPPING,
     HoneypotUnavailable,
-    ZeroRegion,
     demand_zero_buffer,
     demand_zero_region,
     hostile_unbacked_region,
+    readable_or_hostile,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases._usable_sizes import AES, gen_aes_key, normal_size
@@ -98,47 +100,10 @@ _CK_ULONG_MAX: int = ctypes.c_ulong(-1).value
 # 32-bit boundary constant used in the GCM accumulation probe.
 _ULONG_32BIT_MAX = 0xFFFFFFFF
 
-# Child->parent wire marker: the probe executed the provider call with an
-# explicitly unbacked (honest=0) huge length. The parent must route such
-# output as a non-normative hostile-caller robustness observation, never as
-# a conformance or security finding. Equal-valued to the ffi_length family's
-# constant (pinned identical by tests/test_honest_region_contract.py).
-HOSTILE_CALLER_PREFIX = "HOSTILE_CALLER:"
-
-# Largest readable/writable byte range the demand-zero mapping can back.
-# Must equal honeypot._HONEYPOT_SIZES[0] exactly (pinned by
-# tests/test_honest_region_contract.py). Claimed lengths above this are
-# un-mappable magnitudes: the probe marks them hostile instead of executing
-# an under-backed provider call as a conformance probe.
-_MAX_HONEST_BYTES = 1 << 40
-
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
-
-def _demand_readable_or_hostile(claimed_len: int) -> tuple[ZeroRegion, Any]:
-    """Back a claimed readable byte range honestly, or mark it hostile.
-
-    Returns ``(region, keepalive)``: the caller passes ``region.ptr`` with
-    the claimed length and keeps ``keepalive`` referenced for the call.
-
-    * ``claimed_len <= _MAX_HONEST_BYTES``: ``demand_zero_region(claimed_len)``
-      (``keepalive`` is None; the process-lifetime mapping owns itself).
-      Raises :class:`HoneypotUnavailable` when this run cannot map the
-      range; the caller must print ``SETUP_XFAIL`` and never execute the
-      provider call.
-    * larger (un-mappable magnitudes): ``hostile_unbacked_region`` over a
-      fresh 16-byte buffer (``honest=0``, ``keepalive`` holds it); the
-      caller must print ``HOSTILE_CALLER:`` so the parent routes the
-      outcome as a non-normative hostile-caller robustness observation.
-    """
-    if claimed_len <= _MAX_HONEST_BYTES:
-        return demand_zero_region(claimed_len), None
-    small = (ctypes.c_ubyte * 16)(*range(16))
-    ptr = ctypes.cast(small, ctypes.POINTER(ctypes.c_ubyte))
-    return hostile_unbacked_region(ptr), small
 
 
 def _honest_template_or_hostile(count: int, first: CK_ATTRIBUTE) -> tuple[Any, Any, bool]:
@@ -147,7 +112,7 @@ def _honest_template_or_hostile(count: int, first: CK_ATTRIBUTE) -> tuple[Any, A
     Returns ``(template_ptr, keepalive, hostile)``: the caller passes
     ``template_ptr`` with ``count`` and keeps ``keepalive`` referenced.
 
-    * ``count * sizeof(CK_ATTRIBUTE) <= _MAX_HONEST_BYTES``: an honestly
+    * ``count * sizeof(CK_ATTRIBUTE) <= LARGEST_MAPPING``: an honestly
       mapped region with ``first`` copied to slot 0 (the tail stays
       demand-zero, so every advertised byte is mapped). Raises
       :class:`HoneypotUnavailable` when this run cannot map the extent;
@@ -158,7 +123,7 @@ def _honest_template_or_hostile(count: int, first: CK_ATTRIBUTE) -> tuple[Any, A
       non-normative hostile-caller robustness observation.
     """
     extent = count * ctypes.sizeof(CK_ATTRIBUTE)
-    if extent <= _MAX_HONEST_BYTES:
+    if extent <= LARGEST_MAPPING:
         region = demand_zero_region(extent)
         tmpl = ctypes.cast(region.ptr, ctypes.POINTER(CK_ATTRIBUTE))
         tmpl[0] = first
@@ -283,7 +248,7 @@ def _run_data_length_overflow(ctx: ProbeContext, extra: dict[str, Any]) -> None:
                 return
             raise
         try:
-            region, _keepalive = _demand_readable_or_hostile(data_len)
+            region, _keepalive = readable_or_hostile(data_len)
         except HoneypotUnavailable as exc:
             print(f"SETUP_XFAIL:{exc}", flush=True)
             return
@@ -397,7 +362,7 @@ def _run_mechanism_param_length_overflow(ctx: ProbeContext, extra: dict[str, Any
                 return
             raise
         try:
-            region, _keepalive = _demand_readable_or_hostile(_CK_ULONG_MAX)
+            region, _keepalive = readable_or_hostile(_CK_ULONG_MAX)
         except HoneypotUnavailable as exc:
             print(f"SETUP_XFAIL:{exc}", flush=True)
             return
@@ -1040,7 +1005,7 @@ def _run_attribute_value_len_overflow(ctx: ProbeContext, extra: dict[str, Any]) 
         return
     try:
         try:
-            region, _keepalive = _demand_readable_or_hostile(_CK_ULONG_MAX)
+            region, _keepalive = readable_or_hostile(_CK_ULONG_MAX)
         except HoneypotUnavailable as exc:
             print(f"SETUP_XFAIL:{exc}", flush=True)
             return

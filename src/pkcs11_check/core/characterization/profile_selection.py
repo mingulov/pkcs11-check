@@ -10,8 +10,7 @@ import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from contextvars import ContextVar
-from pathlib import Path, PurePath
+from pathlib import Path
 from typing import Any, Literal
 
 from pkcs11_check.core.characterization.codec import (
@@ -35,42 +34,6 @@ _NODE = re.compile(
     r"testcases/(?:characterization|characterization_disposable)/probe_\w+\.py::[^\x00-\x1f\x7f]+"
 )
 _MAX_NODE_BYTES = 64 * 1024
-
-
-_NATIVE_PYTEST_ROOT_ARGS: ContextVar[tuple[str, ...]] = ContextVar(
-    "profile_native_pytest_root_args", default=()
-)
-
-
-def profile_pytest_args(testcases_root: PurePath) -> tuple[str, ...]:
-    """The pytest settings of a Profile: its own ones, never those of the user's project.
-
-    Left alone, pytest looks for them above every path in its command line, so also above the
-    folder for the results. A ``pytest.ini`` or ``pyproject.toml`` there becomes its root. If this
-    package lies in another tree, a case is then named ``::test_x``, without its file, and the
-    plan has no such case. If it lies in the same tree, ``addopts`` and the like apply to it.
-    """
-    package = testcases_root.parent
-    return (
-        f"--config-file={Path(__file__).resolve().with_name('profile.ini')}",
-        f"--rootdir={package}",
-        f"--confcutdir={package}",
-    )
-
-
-@contextmanager
-def profile_pytest_root(testcases_root: PurePath) -> Iterator[None]:
-    """Give the test processes of this Profile the settings of :func:`profile_pytest_args`."""
-    token = _NATIVE_PYTEST_ROOT_ARGS.set(profile_pytest_args(testcases_root))
-    try:
-        yield
-    finally:
-        _NATIVE_PYTEST_ROOT_ARGS.reset(token)
-
-
-def native_profile_pytest_root_args() -> tuple[str, ...]:
-    """Return only the internal Profile's optional root binding, never a caller flag."""
-    return _NATIVE_PYTEST_ROOT_ARGS.get()
 
 
 _WIDE_SLOT_SCOPE_ENV = "PKCS11_CHECK_PROFILE_ALL_SLOTS"
