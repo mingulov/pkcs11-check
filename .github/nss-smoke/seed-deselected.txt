@@ -1,0 +1,7 @@
+# CKM_SEED_* works with a key of 15 bytes. SEED has keys of 16 bytes only. NSS has SEED if it is not
+# built without it: the packages of Ubuntu and MSYS2 have it, that of Fedora has not.
+src/pkcs11_check/testcases/test_mech_key_sizes.py::TestKeySizes::test_sign_refuses_other_key_sizes[SEED_MAC]
+src/pkcs11_check/testcases/test_mech_key_sizes.py::TestKeySizes::test_sign_refuses_other_key_sizes[SEED_MAC_GENERAL]
+src/pkcs11_check/testcases/test_mech_key_sizes.py::TestKeySizes::test_encrypt_refuses_other_key_sizes[SEED_CBC]
+src/pkcs11_check/testcases/test_mech_key_sizes.py::TestKeySizes::test_encrypt_refuses_other_key_sizes[SEED_CBC_PAD]
+src/pkcs11_check/testcases/test_mech_key_sizes.py::TestKeySizes::test_encrypt_refuses_other_key_sizes[SEED_ECB]
