@@ -815,6 +815,22 @@ def describe_request(*templates: Mapping[Any, Any] | None) -> tuple[object, ...]
     return tuple(_describe_template(each or {}) for each in templates)
 
 
+def describe_call(
+    function: str, mech: PackedMechanism, *templates: Mapping[Any, Any] | None, keys: object = ()
+) -> tuple[object, ...]:
+    """A request for a key with ``mech``, for `expect_rv`. Read it before the call is made.
+
+    Another hash, KDF or stage is another request, which a module need not offer.
+    """
+    return (
+        function,
+        int(mech.ck.mechanism),
+        keys,
+        mech.choices(),
+        describe_request(*templates),
+    )
+
+
 def _describe_template(attrs: Mapping[Any, Any]) -> tuple[object, ...]:
     by_size = attrs.get(CKA_CLASS) != CKO_SECRET_KEY or is_unobjectionable(attrs)
     return tuple(
@@ -1158,9 +1174,9 @@ def gen_secret_key(
     tmpl = template(*pack_attrs(attrs))
     mech = mechanism if isinstance(mechanism, PackedMechanism) else mech_simple(mechanism)
     sent, details = mech.byref(), mech.describe()  # before the module writes an IV there
+    asked = describe_call("C_GenerateKey", mech, attrs)
     key = CK_OBJECT_HANDLE(0) if handle is None else handle
     rv = raw.C_GenerateKey(sh, sent, tmpl.ptr, tmpl.count, byref(key))
-    asked = ("C_GenerateKey", int(mech.ck.mechanism), describe_request(attrs))
     _expect_made(rv, {"": attrs}, context=context, request=asked, details=details)
     made = None if CKA_PRIME_BITS in attrs else CKO_SECRET_KEY  # or domain parameters
     _note_key(
@@ -3758,18 +3774,18 @@ def unwrap_key(
     tmpl = template(*packed) if packed else None
     in_buf = to_ubyte_buf(wrapped_key)
     handle = CK_OBJECT_HANDLE(0)
+    used = key_for("C_UnwrapKey", int(unwrapping_key))
+    sent, asked = mech.byref(), describe_call("C_UnwrapKey", mech, attrs, keys=used)
+    details: tuple[object, ...] = (len(wrapped_key), *mech.describe())
     rv = raw.C_UnwrapKey(
         session,
-        mech.byref(),
+        sent,
         unwrapping_key,
         in_buf,
         len(wrapped_key),
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    used = key_for("C_UnwrapKey", int(unwrapping_key))
-    asked = ("C_UnwrapKey", int(mech.ck.mechanism), used, describe_request(attrs))
-    details: tuple[object, ...] = (len(wrapped_key), *mech.describe())
     if CKA_VALUE_LEN not in (attrs or {}):
         # The size of the wrapped key is not known: under RSA every blob is equally long.
         details = (*details, hashlib.sha256(wrapped_key).hexdigest())
@@ -3792,16 +3808,17 @@ def derive_key(
     packed = pack_attrs(attrs)
     tmpl = template(*packed)
     handle = CK_OBJECT_HANDLE(0)
+    used = key_for("C_DeriveKey", int(base_key))
+    sent, asked = mech.byref(), describe_call("C_DeriveKey", mech, attrs, keys=used)
+    details = mech.describe()
     rv = raw.C_DeriveKey(
         session,
-        mech.byref(),
+        sent,
         base_key,
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    used = key_for("C_DeriveKey", int(base_key))
-    asked = ("C_DeriveKey", int(mech.ck.mechanism), used, describe_request(attrs))
-    expect_rv(rv, CKR_OK, request=asked, details=mech.describe(), context="C_DeriveKey")
+    expect_rv(rv, CKR_OK, request=asked, details=details, context="C_DeriveKey")
     _note_key("C_DeriveKey", handle.value, attrs)
     return handle.value
 

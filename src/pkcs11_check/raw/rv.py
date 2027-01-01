@@ -578,6 +578,11 @@ def _is_operation(asked: Asked) -> bool:
     )
 
 
+def _tells_its_parameter(asked: Asked) -> bool:
+    """Whether the whole kind of ``asked`` is compared, with the numbers of its parameter."""
+    return bool(asked.params) and _is_operation(asked)
+
+
 def _names_the_object(request: tuple[object, ...]) -> bool:
     """Whether a template in ``request`` gives a label or ID, of which some modules allow one."""
     templates = request[-1] if request and isinstance(request[-1], tuple) else ()
@@ -720,7 +725,9 @@ def _accepted_unless(asked: Asked, rv: int) -> tuple[bool, tuple[Kind, ...]]:
     kind: Kind | None = None
     if int(rv) in _ABOUT_THE_MECHANISM:
         kind = None if asked.forbidden else asked.function_kind
-    elif not _may_be_about_the_parameter(rv) and asked[:3] in ever_accepted:
+    elif not (_may_be_about_the_parameter(rv) or _tells_its_parameter(asked)) and (
+        asked[:3] in ever_accepted
+    ):
         return True, ()
     elif may_contradict(rv) and _is_operation(asked):
         kind = asked[:4]
