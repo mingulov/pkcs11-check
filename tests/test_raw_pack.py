@@ -1243,6 +1243,10 @@ class TestAttrAutoDate:
         pa = attr_auto(int(CKA_START_DATE), self.TEST_DATE_BYTES)
         assert bytes(pa.storage[: len(self.TEST_DATE_BYTES)]) == self.TEST_DATE_BYTES
 
+    def test_bytes_that_are_no_date_are_sent_as_they_are(self) -> None:
+        pa = attr_auto(int(CKA_START_DATE), b"2026")
+        assert bytes(pa.storage) == b"2026"
+
     def test_date_rejects_bad_str(self) -> None:
         with pytest.raises(ValueError, match="YYYYMMDD"):
             attr_auto(int(CKA_START_DATE), "not-a-date")
