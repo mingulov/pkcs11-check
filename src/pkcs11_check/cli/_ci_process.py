@@ -61,16 +61,19 @@ class Processes:
             # A terminal would give Ctrl-C to both, and the process would get it twice.
             start_new_session=sys.platform != "win32",
         )
-        assert process.stdout is not None
-        reader = threading.Thread(target=self._read, args=(process.stdout,), daemon=True)
-        reader.start()
-        if self.stopped_by:  # the signal came while the process was made
-            self._hand_on(getattr(signal, self.stopped_by))
         try:
+            reader = threading.Thread(target=self._read, args=(process.stdout,), daemon=True)
+            reader.start()
+            if self.stopped_by:  # the signal came while the process was made
+                self._hand_on(getattr(signal, self.stopped_by))
             while process.returncode is None:
                 # Without a limit, Windows runs no handler until the process has ended.
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     process.wait(timeout=1 if sys.platform == "win32" else None)
+        except BaseException:
+            _kill_with_children(process)
+            process.wait()
+            raise
         finally:
             self._process = None
         reader.join(stretched(_GRACE_SECONDS))
@@ -107,11 +110,7 @@ class Processes:
         elif now - self._first_signal < _supervise.ONE_INTERRUPT_S:
             return  # the same one, which a wrapper sent as well
         elif self._process is not None:
-            below = _supervise.started_by(self._process.pid)
-            _kill_process_tree(self._process)
-            for pid in below:  # a test process has a session of its own
-                with contextlib.suppress(OSError):
-                    os.kill(pid, signal.SIGKILL)
+            _kill_with_children(self._process)
         else:
             signal.signal(number, signal.SIG_DFL)
             signal.raise_signal(number)
@@ -139,3 +138,12 @@ class Processes:
                 sink.flush()
             except (OSError, ValueError):  # a full disk, or nobody reads any more
                 self._sinks.remove(sink)
+
+
+def _kill_with_children(process: subprocess.Popen[bytes]) -> None:
+    """End a process and all below it: a test process has a session of its own."""
+    below = _supervise.started_by(process.pid)
+    _kill_process_tree(process)
+    for pid in below:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
