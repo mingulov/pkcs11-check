@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+from collections.abc import Iterator
 from io import StringIO
 from pathlib import Path
 
@@ -104,6 +106,7 @@ def test_the_parent_writes_the_record_of_the_timeout(
 def test_a_run_in_one_process_has_no_second_timer(monkeypatch: pytest.MonkeyPatch) -> None:
     """It would end the whole command, before the results are written."""
     monkeypatch.setattr(plugin, "_second_timer_output", None)
+    monkeypatch.setattr(plugin, "_second_timer_ends", None)
     started: list[object] = []
     monkeypatch.setattr(
         plugin.faulthandler, "dump_traceback_later", lambda *a, **_k: started.append(a)
@@ -112,4 +115,76 @@ def test_a_run_in_one_process_has_no_second_timer(monkeypatch: pytest.MonkeyPatc
     assert started == []
     monkeypatch.setattr(plugin, "_second_timer_output", sys.__stderr__)
     plugin._start_second_timer(5)
-    assert started == [(5 + plugin._SECOND_TIMER_DELAY,)]
+    ((seconds,),) = started
+    assert 0 <= seconds - 5 - plugin._SECOND_TIMER_DELAY <= 5
+
+
+class _Item:
+    nodeid = "test_a.py::test_x"
+
+    def get_closest_marker(self, name: str) -> None:
+        return None
+
+
+class _Settings:
+    method = "thread"
+    timeout = 30
+
+
+@pytest.fixture
+def second_timer(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """What happens to the timer that needs no lock, in a process that runs one file."""
+    seen: list[str] = []
+    monkeypatch.setenv(plugin.UNIT_CHILD_ENV, "1")
+    monkeypatch.setattr(plugin, "_second_timer_output", sys.__stderr__)
+    monkeypatch.setattr(plugin, "_second_timer_ends", None)
+    for name, what in (("dump_traceback_later", "set"), ("cancel_dump_traceback_later", "away")):
+        monkeypatch.setattr(plugin.faulthandler, name, lambda *a, _w=what, **k: seen.append(_w))
+    yield seen
+    plugin._stop_second_timer()
+
+
+def _start_and_end(item: _Item) -> None:
+    plugin.pytest_timeout_set_timer(item, _Settings())
+    plugin.pytest_runtest_logstart(item.nodeid, ("", 0, ""))
+    plugin.pytest_timeout_cancel_timer(item)
+
+
+def test_tests_that_follow_each_other_share_the_second_timer(second_timer: list[str]) -> None:
+    for _ in range(3):
+        _start_and_end(_Item())
+    assert second_timer == ["set"]
+
+
+def test_a_test_without_a_limit_has_no_second_timer(second_timer: list[str]) -> None:
+    """The one of the test before must not end it."""
+    _start_and_end(_Item())
+    plugin.pytest_runtest_logstart("test_a.py::test_without_limit", ("", 0, ""))
+    assert second_timer == ["set", "away"]
+
+
+def test_a_shorter_limit_sets_the_second_timer_again(second_timer: list[str]) -> None:
+    _start_and_end(_Item())
+    short = _Settings()
+    short.timeout = 3
+    item = _Item()
+    plugin.pytest_timeout_set_timer(item, short)
+    plugin.pytest_timeout_cancel_timer(item)
+    assert second_timer == ["set", "set"]
+
+
+def test_the_limit_of_a_test_that_ended_does_not_end_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expired: list[object] = []
+    over = threading.Event()
+    monkeypatch.setattr(plugin, "_on_timeout_expired", lambda i: (expired.append(i), over.set()))
+    limits = plugin._Watchdog()
+    first, second = object(), object()
+    ended = limits.watch(first, 0.2)
+    ended.cancel()
+    hangs = limits.watch(second, 0.5)
+    ended.cancel()  # late, and only for its own test
+    assert over.wait(10)
+    hangs.cancel()
+    assert expired == [second]

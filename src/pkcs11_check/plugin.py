@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import faulthandler
 import functools
+import gc
 import os
 import signal
 import sys
@@ -12,6 +13,7 @@ import threading
 import time
 import warnings
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 from typing import IO, Any
 
@@ -479,12 +481,131 @@ def _open_second_timer_output() -> None:
         _second_timer_output = os.fdopen(copy, "w", encoding="utf-8")
 
 
+class _Limit:
+    """The time limit of one test, until it is cancelled."""
+
+    def __init__(self, watchdog: _Watchdog, item: Any, seconds: float) -> None:
+        self._watchdog = watchdog
+        self.item = item
+        self.ends = time.monotonic() + seconds
+
+    def cancel(self) -> None:
+        self._watchdog.forget(self)
+
+
+class _Watchdog:
+    """One thread for the time limits of all tests, where each test had one of its own.
+
+    To start and to end a thread for every test costs more than many of the tests. This one
+    sleeps until the limit of the test that ran when it looked last, and then looks again.
+    """
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition(threading.Lock())
+        self._limit: _Limit | None = None
+        self._looks_at = float("inf")
+        self._pid: int | None = None
+
+    @property
+    def is_watching(self) -> bool:
+        return self._limit is not None
+
+    def watch(self, item: Any, seconds: float) -> _Limit:
+        limit = _Limit(self, item, seconds)
+        with self._changed:
+            self._limit = limit
+            if self._pid != os.getpid():  # no thread lives on in a forked process
+                self._pid, self._looks_at = os.getpid(), limit.ends
+                name = "pkcs11-check-timeout"
+                threading.Thread(target=self._run, name=name, daemon=True).start()
+            elif limit.ends < self._looks_at:
+                self._changed.notify()
+        return limit
+
+    def forget(self, limit: _Limit) -> None:
+        with self._changed:
+            if self._limit is limit:
+                self._limit = None
+
+    def _run(self) -> None:
+        while True:
+            with self._changed:
+                limit, now = self._limit, time.monotonic()
+                if limit is None or now < limit.ends:
+                    # Nobody wakes it for a later limit: it looks again when this one is over.
+                    self._looks_at = float("inf") if limit is None else limit.ends
+                    self._changed.wait(None if limit is None else limit.ends - now)
+                    continue
+                self._limit = None
+            _on_timeout_expired(limit.item)
+
+
+_watchdog = _Watchdog()
+
+
+#: The second timer is set this much later than it has to be, so that one setting serves all
+#: tests that start in the meantime: to set it ends a native thread and starts another one.
+_SECOND_TIMER_SLACK = 5.0
+#: When it ends the process, in the time of `time.monotonic`. None if it is not set.
+_second_timer_ends: float | None = None
+
+
 def _start_second_timer(seconds: float) -> None:
+    global _second_timer_ends
     if _second_timer_output is None:
         return
-    seconds += stretched(_SECOND_TIMER_DELAY)
-    child_progress.note_timeout_exit(seconds)
-    faulthandler.dump_traceback_later(seconds, exit=True, file=_second_timer_output)
+    now, slack = time.monotonic(), _SECOND_TIMER_SLACK
+    first = now + seconds + stretched(_SECOND_TIMER_DELAY)
+    if _second_timer_ends is None or not first <= _second_timer_ends <= first + slack:
+        _second_timer_ends = first + slack
+        left = _second_timer_ends - now
+        faulthandler.dump_traceback_later(left, exit=True, file=_second_timer_output)
+    child_progress.note_timeout_exit(_second_timer_ends - now)
+
+
+def _stop_second_timer() -> None:
+    global _second_timer_ends
+    if _second_timer_ends is not None:
+        faulthandler.cancel_dump_traceback_later()
+        _second_timer_ends = None
+
+
+#: So often, in seconds, the parent gets what the terminal reporter wrote while tests run.
+_OUTPUT_EVERY = 0.25
+
+
+@contextlib.contextmanager
+def _output_in_portions(config: pytest.Config) -> Iterator[None]:
+    """pytest sends each dot by itself, and each one wakes the process that reads them."""
+    writer = getattr(config.pluginmanager.get_plugin("terminalreporter"), "_tw", None)
+    if writer is None:
+        yield
+        return
+    send, sent = writer.flush, 0.0
+
+    def flush() -> None:
+        nonlocal sent
+        if (now := time.monotonic()) - sent >= _OUTPUT_EVERY:
+            sent = now
+            send()
+
+    writer.flush = flush
+    try:
+        yield
+    finally:
+        del writer.flush
+        send()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtestloop(session: pytest.Session) -> Any:
+    if not os.environ.get(UNIT_CHILD_ENV):
+        return (yield)
+    with _output_in_portions(session.config):
+        try:
+            return (yield)
+        finally:
+            _stop_second_timer()
 
 
 def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
@@ -499,11 +620,7 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
         if settings.method == "thread" and settings.timeout > 0:
             child_progress.note_timeout_exit(settings.timeout)
         return None
-    timer = threading.Timer(settings.timeout, _on_timeout_expired, (item,))
-    timer.name = f"pkcs11-check-timeout:{item.nodeid}"
-    timer.daemon = True
-    item._pkcs11_check_timeout_timer = timer
-    timer.start()
+    item._pkcs11_check_timeout_timer = _watchdog.watch(item, settings.timeout)
     _start_second_timer(settings.timeout)
     if item.get_closest_marker("timeout") is not None:
         child_progress.note_own_limit(settings.timeout)
@@ -516,8 +633,6 @@ def pytest_timeout_cancel_timer(item: Any) -> bool | None:
     if timer is None:
         return None
     timer.cancel()
-    if _second_timer_output is not None:
-        faulthandler.cancel_dump_traceback_later()
     with _timeout_disarm_lock:
         item._pkcs11_check_timeout_disarmed = True
         try:
@@ -1285,6 +1400,11 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     """Prepare a capability manifest after collection, never during module import."""
     _enforce_shard_allowlist(getattr(session, "items", ()))
     config = session.config
+    if os.environ.get(UNIT_CHILD_ENV):
+        # The tests of a large file are a million objects that live until the end. Without this
+        # Python looks at all of them again and again.
+        gc.collect()
+        gc.freeze()
     if config.getoption("collectonly", default=False):
         return
     if not any(_is_testcase_item(item) and _has_dynamic_markers(item) for item in session.items):
@@ -1333,6 +1453,8 @@ def pytest_runtest_logstart(nodeid: str, location: Any) -> None:
 
     set_active_item(nodeid)
     child_progress.note_test(nodeid)
+    if not _watchdog.is_watching:  # a test without a limit, after one that had one
+        _stop_second_timer()
 
 
 def pytest_runtest_logfinish(nodeid: str, location: Any) -> None:
