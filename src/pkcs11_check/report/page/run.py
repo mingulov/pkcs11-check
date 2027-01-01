@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,11 +19,14 @@ from pkcs11_check.core.report_log import (
     outcome_is_higher,
     user_property,
 )
-from pkcs11_check.report.page.measured import read_profile
+from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
+from pkcs11_check.report.page.measured import Ending, read_profile
+from pkcs11_check.report.page.text import count
 from pkcs11_check.report.sanitize import finding_text
 
 #: The outcomes that a report has to explain.
 BAD = frozenset({"failed", "error", "crashed", "timeout"})
+NO_LOG = "report.jsonl is missing, so the page has only the numbers"
 
 
 class NoRunError(ValueError):
@@ -49,6 +53,19 @@ class Run:
     profile: dict[str, Any] | None
     #: What is wrong with the files. The page says it, because a number may be missing.
     problems: list[str]
+    #: How the profile ended, or None without one.
+    ending: Ending | None = None
+
+    @property
+    def lost_workers(self) -> list[dict[str, Any]]:
+        """Workers whose token went away while the tests ran."""
+        return [as_dict(one) for one in as_list(self.results.get("lost_targets"))]
+
+    @property
+    def unconfirmed(self) -> frozenset[str]:
+        """The test files of these workers that nobody can trust."""
+        files = (one for lost in self.lost_workers for one in files_of(lost))
+        return frozenset(files)
 
     @property
     def summary(self) -> dict[str, int]:
@@ -75,6 +92,11 @@ def as_dict(value: object) -> dict[str, Any]:
 
 def as_list(value: object) -> list[Any]:
     return value if isinstance(value, list) else []
+
+
+def files_of(lost: Mapping[str, Any]) -> list[str]:
+    units = as_list(lost.get("unconfirmed_units"))
+    return list(dict.fromkeys(normalize_target(str(one)).partition("::")[0] for one in units))
 
 
 def _results(path: Path) -> dict[str, Any]:
@@ -158,6 +180,35 @@ def _add_from_results(results: dict[str, Any], cases: dict[str, Case]) -> None:
                 cases[name] = Case(name, outcome, [], str(test.get("longrepr") or ""))
 
 
+def _disagreement(results: dict[str, Any], log: dict[str, Case]) -> str:
+    """Numbers that contradict each other: a file is damaged, or is of another run."""
+    summary, files = (Counter[str]() for _ in range(2))
+    for unit in (
+        results["summary"],
+        *(as_dict(as_dict(u).get("counts")) for u in results["units"]),
+    ):
+        numbers = {key: unit[key] for key in RESULT_OUTCOME_KEYS if type(unit.get(key)) is int}
+        (summary if unit is results["summary"] else files).update(numbers)
+    if files:  # An older version did not count the tests of each file.
+        for key in RESULT_OUTCOME_KEYS:
+            if summary[key] != files[key]:
+                return (
+                    f"results.json does not fit itself: {count(summary[key], 'test')} {key} "
+                    f"in all, {files[key]} in its files"
+                )
+    seen = Counter(case.outcome for case in log.values())
+    # A test can have two results: its own one and a crash after it, or a crash and a second try.
+    twice = summary["crashed"] + summary["timeout"] + summary["error"]
+    for key in ("passed", "failed", "xfailed", "xpassed"):
+        if abs(summary[key] - seen[key]) > twice:
+            one = count(seen[key], "test")
+            return (
+                f"report.jsonl does not fit results.json: {one} {key} in the one, "
+                f"{summary[key]} in the other"
+            )
+    return ""
+
+
 def read_run(folder: Path) -> Run:
     """Read a folder with ``results.json``, or raise :class:`NoRunError`.
 
@@ -171,18 +222,19 @@ def read_run(folder: Path) -> Run:
     cases: dict[str, Case] = {}
     log = folder / "report.jsonl"
     is_profile = (folder / "profile-selection.json").is_file()
-    if is_profile:
-        profile = read_profile(folder, problems)
-    else:
-        profile = read_profile(folder / "profile", problems)
+    profile, ending = read_profile(folder if is_profile else folder / "profile", problems)
+    if not is_profile:
         if not log.is_file():
-            problems.append("report.jsonl is missing, so the page has only the numbers")
+            problems.append(NO_LOG)
         elif log_is_of_this_run(results, log) is False:
             problems.append("report.jsonl is from another run and was not used")
         else:
+            damage = len(problems)
             cases = _cases(log, problems)
+            if len(problems) == damage and (why := _disagreement(results, cases)):
+                problems.append(why)
         _add_from_results(results, cases)
-    return Run(folder, results, cases, profile, problems)
+    return Run(folder, results, cases, profile, problems, ending)
 
 
 def text_of(case: Case) -> str:

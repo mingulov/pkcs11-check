@@ -1,0 +1,2 @@
+testcases/characterization/probe_digest_families.py::test_digest_public_abc[single-md5]
+testcases/characterization_disposable/probe_rsa.py::test_rsa_encryption[decrypt-oaep-sha1-label]

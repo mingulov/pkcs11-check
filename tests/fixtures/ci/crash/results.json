@@ -1,0 +1,159 @@
+{
+ "tool": "pkcs11-check",
+ "kind": "test-run",
+ "contract_version": "1",
+ "summary": {
+  "passed": 1,
+  "failed": 3,
+  "skipped": 13,
+  "xfailed": 2,
+  "xpassed": 0,
+  "error": 0,
+  "crashed": 1,
+  "timeout": 0,
+  "crash_limited": 0,
+  "total": 20,
+  "child_crash": 0,
+  "child_timeout": 0,
+  "incomplete": false
+ },
+ "units": [
+  {
+   "target": "src/pkcs11_check/testcases/test_slot.py",
+   "status": "failed",
+   "returncode": 1,
+   "duration_s": 0.634,
+   "counts": {
+    "passed": 1,
+    "failed": 3,
+    "skipped": 2
+   },
+   "tests": [
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_slot_has_mechanisms",
+     "outcome": "failed",
+     "longrepr": "pkcs11_check.raw.rv.CkrAssertionError: Unexpected CK_RV CKR_FUNCTION_NOT_SUPPORTED; expected one of: CKR_OK\n    if not get_mechanism_list(rs.raw, rs.slot_id):\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)\n    raise error\nE   pkcs11_check.raw.rv.CkrAssertionError: Unexpected CK_RV CKR_FUNCTION_NOT_SUPPORTED; expected one of: CKR_OK"
+    },
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_aes_mechanism_available",
+     "outcome": "failed",
+     "longrepr": "pkcs11_check.raw.rv.CkrAssertionError: Unexpected CK_RV CKR_FUNCTION_NOT_SUPPORTED; expected one of: CKR_OK\n    mechanisms = get_mechanism_list(rs.raw, rs.slot_id)\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)\n    raise error\nE   pkcs11_check.raw.rv.CkrAssertionError: Unexpected CK_RV CKR_FUNCTION_NOT_SUPPORTED; expected one of: CKR_OK"
+    },
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_rsa_mechanism_available",
+     "outcome": "failed",
+     "longrepr": "pkcs11_check.raw.rv.CkrAssertionError: Unexpected CK_RV CKR_FUNCTION_NOT_SUPPORTED; expected one of: CKR_OK\n    mechanisms = get_mechanism_list(rs.raw, rs.slot_id)\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)\n    raise error\nE   pkcs11_check.raw.rv.CkrAssertionError: Unexpected CK_RV CKR_FUNCTION_NOT_SUPPORTED; expected one of: CKR_OK"
+    }
+   ],
+   "skip_reasons": {
+    "Module does not advertise an RNG: CKR_FUNCTION_NOT_SUPPORTED": 2
+   },
+   "_logical_skip_reasons": {
+    "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_generate_random": "Module does not advertise an RNG: CKR_FUNCTION_NOT_SUPPORTED",
+    "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_generate_random_different_each_time": "Module does not advertise an RNG: CKR_FUNCTION_NOT_SUPPORTED"
+   }
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_call_order.py",
+   "status": "crashed",
+   "returncode": 11,
+   "duration_s": 1.276,
+   "counts": {
+    "skipped": 11,
+    "xfailed": 2,
+    "crashed": 1
+   },
+   "tests": [
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_call_order.py::test_second_search",
+     "outcome": "xfailed",
+     "wasxfail": "second C_FindObjectsInit with an active operation returned CKR_OK: nobody knows which of the two goes on",
+     "longrepr": "_pytest.outcomes.XFailed: second C_FindObjectsInit with an active operation returned CKR_OK: nobody knows which of the two goes on\n    _judge_second_init(\"C_FindObjectsInit\", int(rs.raw.C_FindObjectsInit(rs.sh, None, 0)))\n    _accepted(function, label, \"nobody knows which of the two goes on\", CKR_OPERATION_ACTIVE)\n    xfail_as(\n    classify(reason, **kw)\n    raise_for_record(rec)\n    pytest.xfail(summary)\nE   _pytest.outcomes.XFailed: second C_FindObjectsInit with an active operation returned CKR_OK: nobody knows which of the two goes on"
+    },
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_call_order.py::test_end_of_a_search_without_init",
+     "outcome": "xfailed",
+     "wasxfail": "C_FindObjectsFinal without an active operation returned CKR_OK: it did nothing",
+     "longrepr": "_pytest.outcomes.XFailed: C_FindObjectsFinal without an active operation returned CKR_OK: it did nothing\n    _judge_without_init(\"C_FindObjectsFinal\", int(rs.raw.C_FindObjectsFinal(rs.sh)))\n    _accepted(function, label, \"it did nothing\", CKR_OPERATION_NOT_INITIALIZED)\n    xfail_as(\n    classify(reason, **kw)\n    raise_for_record(rec)\n    pytest.xfail(summary)\nE   _pytest.outcomes.XFailed: C_FindObjectsFinal without an active operation returned CKR_OK: it did nothing"
+    },
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_call_order.py::test_search_without_init",
+     "outcome": "crashed",
+     "evidence_type": "provider",
+     "returncode": -11,
+     "completion_verified": true,
+     "longrepr": "The test crashed again when it ran alone.\nThis call of the module had not returned: C_FindObjects\nFatal Python error: Segmentation fault\n\nThread 0x00007b64718dc6c0 [pkcs11-check-ti] (most recent call first):\n  File \"python/threading.py\", line 376 in wait\n  File \"python/threading.py\", line 671 in wait\n  File \"python/threading.py\", line 1384 in run\n  File \"python/threading.py\", line 1083 in _bootstrap_inner\n  File \"python/threading.py\", line 1045 in _bootstrap\n\nThread 0x00007b64721dd6c0 [pkcs11-check-ru] (most recent call first):\n  File \"src/pkcs11_check/plugin.py\", line 465 in watch\n  File \"python/threading.py\", line 1025 in run\n  File \"python/threading.py\", line 1083 in _bootstrap_inner\n  File \"python/threading.py\", line 1045 in _bootstrap\n\nCurrent thread 0x00007b647590e380 [python] (most recent call first):\n  File \"src/pkcs11_check/core/process_log.py\", line 303 in run\n  File \"src/pkcs11_check/core/process_log.py\", line 483 in run\n  File \"src/pkcs11_check/raw/red_zones.py\", line 1148 in _call\n  File \"src/pkcs11_check/raw/red_zones.py\", line 820 in call\n  File \"src/pkcs11_check/raw/api.py\", line 1246 in _invoke\n  File \"src/pkcs11_check/raw/api.py\", line 1174 in _call"
+    }
+   ],
+   "skip_reasons": {
+    "SHA256 not supported": 3,
+    "no AES mode for this test: AES_ECB, AES_CBC not supported": 2,
+    "Mechanism SHA256_HMAC lacks required capability CKF_SIGN": 2,
+    "Mechanism RSA_PKCS lacks required capability CKF_VERIFY": 1,
+    "Mechanism RSA_PKCS lacks required capability CKF_SIGN_RECOVER": 1,
+    "Mechanism RSA_PKCS lacks required capability CKF_VERIFY_RECOVER": 1,
+    "AES_KEY_GEN not supported by module": 1
+   },
+   "_logical_skip_reasons": {
+    "src/pkcs11_check/testcases/test_call_order.py::test_digest_after_an_update": "SHA256 not supported",
+    "src/pkcs11_check/testcases/test_call_order.py::test_cipher_after_an_update[C_Encrypt]": "no AES mode for this test: AES_ECB, AES_CBC not supported",
+    "src/pkcs11_check/testcases/test_call_order.py::test_cipher_after_an_update[C_Decrypt]": "no AES mode for this test: AES_ECB, AES_CBC not supported",
+    "src/pkcs11_check/testcases/test_call_order.py::test_sign_after_an_update": "Mechanism SHA256_HMAC lacks required capability CKF_SIGN",
+    "src/pkcs11_check/testcases/test_call_order.py::test_verify_after_an_update": "Mechanism SHA256_HMAC lacks required capability CKF_SIGN",
+    "src/pkcs11_check/testcases/test_call_order.py::test_second_init[C_VerifyInit]": "Mechanism RSA_PKCS lacks required capability CKF_VERIFY",
+    "src/pkcs11_check/testcases/test_call_order.py::test_second_init[C_SignRecoverInit]": "Mechanism RSA_PKCS lacks required capability CKF_SIGN_RECOVER",
+    "src/pkcs11_check/testcases/test_call_order.py::test_second_init[C_VerifyRecoverInit]": "Mechanism RSA_PKCS lacks required capability CKF_VERIFY_RECOVER",
+    "src/pkcs11_check/testcases/test_call_order.py::test_digest_key_without_init": "AES_KEY_GEN not supported by module",
+    "src/pkcs11_check/testcases/test_call_order.py::test_digest_key_that_is_not_secret[public]": "SHA256 not supported",
+    "src/pkcs11_check/testcases/test_call_order.py::test_digest_key_that_is_not_secret[private]": "SHA256 not supported"
+   }
+  }
+ ],
+ "run_ids": [
+  "20261230T082203675813Z-p10-8e85e24e"
+ ],
+ "provenance": {
+  "framework": {
+   "version": "0.5.1.dev0"
+  },
+  "platform": {
+   "system": "Linux",
+   "machine": "x86_64",
+   "os": {
+    "id": "debian",
+    "version_id": "13"
+   }
+  },
+  "module": {
+   "file": {
+    "basename": "libpkcs11-to-cmd.so",
+    "size_bytes": 567432,
+    "sha256": "9f3854c5d51f57a17a61f1f1b5b5f7f3204c47f557737bba62b18515016cf7ce"
+   },
+   "manufacturer_id": "pkcs11-to-cmd",
+   "library_description": "pkcs11-to-cmd",
+   "library_version": "1.0",
+   "crypto_libraries": [
+    {
+     "file": "libcrypto.so.3",
+     "name": "OpenSSL",
+     "version": "3.5.10"
+    }
+   ],
+   "mechanism_info": {}
+  },
+  "environment": {
+   "interface": "2.40",
+   "slots": 1,
+   "mechanisms": 0
+  }
+ },
+ "run": {
+  "started_at": "2026-12-30T08:22:03Z",
+  "finished_at": "2026-12-30T08:22:31Z",
+  "wall_seconds": 28.137,
+  "selection": {
+   "slot_index": 0
+  }
+ }
+}

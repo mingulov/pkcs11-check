@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,11 @@ from pkcs11_check.core.characterization.choices import module_choices
 from pkcs11_check.core.characterization.codec import ProfileError
 from pkcs11_check.core.characterization.coverage import coverage_summary, mechanism_matrix
 from pkcs11_check.core.characterization.native_profile import profile_report
+from pkcs11_check.core.characterization.profile_selection import (
+    SELECTION_FILE,
+    profile_node,
+    read_bound_selection,
+)
 from pkcs11_check.raw.rv import ckr_name
 
 #: An operation, as its flag in CK_MECHANISM_INFO and as a column of the page.
@@ -205,13 +211,52 @@ def document(profile: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def read_profile(folder: Path, problems: list[str]) -> dict[str, Any] | None:
-    """The measurement in a folder, or None. A damaged one is a problem and not an end."""
+@dataclass(frozen=True)
+class Ending:
+    """How the measurements ended. One that got an unexpected answer is a result too."""
+
+    missing: int = 0
+    """Planned measurements without a result, because the profile was cut off."""
+    failed: int = 0
+    crashed: int = 0
+    timeout: int = 0
+    problem: str = ""
+    """Why nobody can say it."""
+
+
+def _ending(folder: Path, profile: dict[str, Any]) -> Ending:
+    died = {
+        profile_node(str(one.get("node"))): bool(one.get("timeout"))
+        for one in profile["source"]["ended_early"]
+    }
+    ends: dict[str, str] = {}
+    for attempt in profile["attempts"]:
+        node, end = profile_node(attempt["node"]), attempt["collection"]
+        # After a crash the measurement is tried again on its own.
+        if end != "incomplete" or node not in ends:
+            ends[node] = end
+    done = {node for node, end in ends.items() if end != "incomplete"} | died.keys()
+    failed = [node for node, end in ends.items() if end not in ("passed", "skipped", "incomplete")]
+    try:
+        planned = read_bound_selection(folder / SELECTION_FILE, profile["source"])
+    except (ProfileError, ValueError, OSError) as exc:
+        return Ending(problem=f"its plan cannot be used: {exc}")
+    return Ending(
+        missing=len(planned - done),
+        failed=len(set(failed) - died.keys()),
+        crashed=sum(not hung for hung in died.values()),
+        timeout=sum(died.values()),
+    )
+
+
+def read_profile(folder: Path, problems: list[str]) -> tuple[dict[str, Any] | None, Ending | None]:
+    """The measurement in a folder and how it ended. A damaged one is a problem, not an end."""
     log = folder / "report.jsonl"
     if not log.is_file():
-        return None
+        return None, None
     try:
-        return document(profile_report(log))
+        profile = profile_report(log)
+        return document(profile), _ending(folder, profile)
     except (ProfileError, ValueError, KeyError, TypeError, AttributeError) as exc:
         problems.append(f"the profile cannot be used ({exc})")
-        return None
+        return None, Ending(problem=str(exc))

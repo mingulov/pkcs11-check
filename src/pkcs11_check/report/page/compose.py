@@ -7,6 +7,7 @@ from collections.abc import Iterable
 
 from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.quality_audit import classify_skip_reason
+from pkcs11_check.core.run_metrics import only_a_time_limit_is_open
 from pkcs11_check.report.page.causes import Cause, causes
 from pkcs11_check.report.page.changes import Change, Changes, change_text, changes_of
 from pkcs11_check.report.page.crash import places_text
@@ -21,7 +22,7 @@ from pkcs11_check.report.page.mechanisms import (
     test_results,
     title_of,
 )
-from pkcs11_check.report.page.run import BAD, Run, as_dict
+from pkcs11_check.report.page.run import BAD, Run, as_dict, files_of
 from pkcs11_check.report.page.text import (
     code,
     count,
@@ -71,7 +72,17 @@ def _numbers(run: Run) -> str:
 def not_complete(run: Run) -> list[str]:
     """Why a number on the page can be too small."""
     found = list(missing_results(run.results))
-    if run.results["summary"].get("incomplete") and not found:
+    for lost in run.lost_workers:
+        files = files_of(lost)
+        what = count(len(files), "file is", "files are")
+        named = ", ".join(files[:_TESTS]) + (", …" if len(files) > _TESTS else "")
+        text = f"worker {lost.get('id')}: {lost.get('reason') or 'its token is gone'}"
+        found.append(f"{text}, {what} not confirmed ({named})" if files else text)
+    if run.ending and run.ending.missing:
+        found.append(f"{count(run.ending.missing, 'measurement')} of the profile without a result")
+    # After a time limit alone each test has a result, and the page shows the one that hung.
+    limit = only_a_time_limit_is_open(run.results)
+    if run.results["summary"].get("incomplete") and not found and not limit:
         found.append("the run stopped before its end")
     return found + run.problems
 
