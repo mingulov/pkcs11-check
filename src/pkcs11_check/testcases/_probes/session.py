@@ -34,6 +34,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from types import SimpleNamespace
 from typing import Any
 
 from pkcs11_check.core import changed_pins
@@ -51,7 +52,13 @@ from pkcs11_check.core.cleanup_evidence import (
     record_cleanup_outcome,
 )
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
-from pkcs11_check.raw import probe_lines, red_zones, without_login, write_protection
+from pkcs11_check.raw import (
+    probe_lines,
+    red_zones,
+    types_std,
+    without_login,
+    write_protection,
+)
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
@@ -173,6 +180,21 @@ def mechanism_can(ctx: ProbeContext, mechanism: int, flag: int) -> bool:
     except Exception:
         return False
     return bool(int(info.flags) & flag)
+
+
+def as_session(ctx: ProbeContext, sh: int) -> Any:
+    """What the session fixtures give to a test, for helpers that the tests use too."""
+
+    def number(name: str) -> int:
+        return int(getattr(types_std, f"CKM_{name}"))
+
+    return SimpleNamespace(
+        raw=ctx.raw,
+        sh=sh,
+        slot_id=ctx.slot_id,
+        has_mechanism=lambda name: mechanism_advertised(ctx, number(name)),
+        has_mechanism_flag=lambda name, flag: mechanism_can(ctx, number(name), flag),
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -1,14 +1,26 @@
-"""The one line that a probe prints for the test: ``RESULT:{...}``."""
+"""The one line that a probe prints for the test, ``RESULT:{...}``, and where ``fork`` exists."""
 
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
+
+import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.conftest import skip_refused
+
+# os.fork() is POSIX-only. On Windows/Wine `os.fork` does not exist, so a fork-based
+# probe raises AttributeError and exits 1 - which the isolated runner would otherwise
+# record as a (false) module crash. Skip such tests where fork is absent; fork-safety is
+# a POSIX concept, so no coverage is lost on platforms that cannot fork.
+requires_fork = pytest.mark.skipif(
+    not hasattr(os, "fork"),
+    reason="os.fork() is POSIX-only; fork-safety is inapplicable on this platform",
+)
 
 
 def result_of(child: Any, context: str) -> dict[str, Any]:

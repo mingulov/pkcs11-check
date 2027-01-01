@@ -9,10 +9,8 @@ from __future__ import annotations
 
 import json
 import os
-from types import SimpleNamespace
 from typing import Any
 
-from pkcs11_check.raw import types_std
 from pkcs11_check.raw.bootstrap import get_slot_ids, login_user, open_session, resolve_slot_id
 from pkcs11_check.raw.recipes import destroy_object
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
@@ -26,8 +24,7 @@ from pkcs11_check.testcases._own_objects import OwnObjects, named
 from pkcs11_check.testcases._probes.session import (
     Level,
     ProbeContext,
-    mechanism_advertised,
-    mechanism_can,
+    as_session,
     probe_main,
 )
 
@@ -48,19 +45,8 @@ def _swap(ctx: ProbeContext, extra: dict[str, Any], done: dict[str, Any]) -> Non
     if len(found) == 1:
         destroy_object(raw, sh, found[0])
         done["step"] = "create"
-
-        def number(name: str) -> int:
-            return int(getattr(types_std, f"CKM_{name}"))
-
-        session = SimpleNamespace(
-            raw=raw,
-            sh=sh,
-            slot_id=slot_id,
-            has_mechanism=lambda name: mechanism_advertised(ctx, number(name)),
-            has_mechanism_flag=lambda name, flag: mechanism_can(ctx, number(name), flag),
-        )
         labels = [bytes.fromhex(each) for each in extra["new"]]
-        objects = OwnObjects(session, token=True, labels=iter(labels))
+        objects = OwnObjects(as_session(ctx, sh), token=True, labels=iter(labels))
         done["made"] = sum(len(objects.make([extra["kind"]])) for _ in labels)
     done["step"] = "done"
     print("RESULT:" + json.dumps(done), flush=True)  # a crash in C_Finalize must not lose it

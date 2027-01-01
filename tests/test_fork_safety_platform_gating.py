@@ -10,8 +10,8 @@ fake crash.
 
 Since the fork logic now lives in ``_probes/subprocess_safety.py`` (dispatched on
 ``extra["probe"]``), this AST guard: (1) discovers which probe dispatch keys have handlers
-that call ``os.fork``, then (2) fails on any parent test in ``test_subprocess_safety.py``
-that references such a key (i.e. launches a fork-using probe) without the guard. It mirrors
+that call ``run_in_fork``, and which other probes do, then (2) fails on any parent test that
+references such a key (i.e. launches a fork-using probe) without the guard. It mirrors
 ``tests/test_security_64bit_value_gating.py`` and catches the gap once on a POSIX dev box
 rather than as a flood of false crashes under Wine.
 """
@@ -21,23 +21,21 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 _SRC = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testcases"
-_PARENT = _SRC / "test_subprocess_safety.py"
+_PARENTS = _SRC / "test_subprocess_safety.py", _SRC / "test_new_start.py"
 _PROBE = _SRC / "_probes/subprocess_safety.py"
 
 
-def _calls_os_fork(func: ast.FunctionDef) -> bool:
-    """True if the function body calls ``os.fork(...)``."""
-    for node in ast.walk(func):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "fork"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "os"
-        ):
-            return True
-    return False
+def _calls_fork(node: ast.AST) -> bool:
+    """True if the code calls ``run_in_fork(...)``, the only place with ``os.fork``."""
+    return any(
+        isinstance(each, ast.Call)
+        and isinstance(each.func, ast.Name)
+        and each.func.id == "run_in_fork"
+        for each in ast.walk(node)
+    )
 
 
 def _fork_probe_keys() -> set[str]:
@@ -46,9 +44,13 @@ def _fork_probe_keys() -> set[str]:
     fork_funcs = {
         node.name
         for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and _calls_os_fork(node)
+        if isinstance(node, ast.FunctionDef) and _calls_fork(node)
     }
-    keys: set[str] = set()
+    keys = {
+        path.stem
+        for path in _PROBE.parent.glob("*.py")
+        if path != _PROBE and _calls_fork(ast.parse(path.read_text(encoding="utf-8")))
+    }
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assign):
             continue
@@ -82,13 +84,20 @@ def _is_fork_guarded(decorators: list[ast.expr]) -> bool:
     return False
 
 
-def test_fork_based_tests_skip_without_os_fork() -> None:
+def test_only_one_probe_function_forks() -> None:
+    forks = [p.name for p in _PROBE.parent.glob("*.py") if "os.fork()" in p.read_text("utf-8")]
+    assert forks == [_PROBE.name]
+
+
+@pytest.mark.parametrize("parent", _PARENTS, ids=lambda path: path.stem)
+def test_fork_based_tests_skip_without_os_fork(parent: Path) -> None:
     fork_keys = _fork_probe_keys()
     # Guard against a vacuous pass: the probe must actually host fork handlers.
-    assert fork_keys, "expected the subprocess_safety probe to expose fork-using handlers"
+    assert fork_keys == {"fork_after_initialize", "forked_child"}
 
-    tree = ast.parse(_PARENT.read_text(encoding="utf-8"))
+    tree = ast.parse(parent.read_text(encoding="utf-8"))
     offenders: list[str] = []
+    assert any(key in parent.read_text(encoding="utf-8") for key in fork_keys)
 
     for cls in ast.walk(tree):
         if not isinstance(cls, ast.ClassDef):
