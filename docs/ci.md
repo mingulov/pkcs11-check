@@ -44,12 +44,28 @@ Each of them has a `ci.json`. Only after an unknown option, or if the output fol
 there is none, and the exit code is 2.
 
 A run is `incomplete` if a phase or the profile was cut off, a token was lost, a test has no
-result, or the profile is of another module or another version of it than the tests. It never
-passes, and it should not be the baseline of a later run. The results that it has are shown all
-the same.
+result, the profile is of another module or another version of it than the tests, or the module
+did not get its own library (see below). It never passes, and it should not be the baseline of a
+later run. The results that it has are shown all the same.
 
 The heading of a run with nothing to look at has the tests that were chosen, and their numbers. The
 page says which `--fail-on-findings` was used, and when there was no baseline.
+
+## A module with its own OpenSSL
+
+Python loads OpenSSL too. If that is a shared library, as in the Python of most Linux systems, the
+loader gives the module this one, because the name `libcrypto.so.3` is the same. The `RPATH` of the
+module does not count then, and the tests are about a wrong library. `test` and `doctor` warn about
+it with both paths, and `ci` fails. Use a Python that has its OpenSSL inside:
+
+```bash
+uv tool install --managed-python pkcs11-check
+```
+
+On macOS this Python has its OpenSSL inside as well. On Windows it does not: there a module can get
+the `libcrypto-3-x64.dll` of Python if its own one has the same name, and nothing warns. Link OpenSSL
+into the module there, or give its file another name. Only Linux is checked, and only the
+libraries that the system loads together with the module.
 
 ## What blocks
 

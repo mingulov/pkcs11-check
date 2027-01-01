@@ -1175,6 +1175,7 @@ _MERGE_FIRST_KEY_PATHS: tuple[tuple[str, ...], ...] = (
     ("module", "slot"),
     ("module", "token"),
     ("module", "crypto_libraries"),
+    ("module", "replaced_libraries"),
     ("module", "mechanism_info"),
 )
 
@@ -1479,9 +1480,8 @@ def assemble(
 ) -> dict[str, Any]:
     """Assemble the full provenance dict from all sources; omit any absent source.
 
-    ``module_identity`` is a hoisted ``module_file_identity`` result: when the
-    caller already hashed the file (e.g. for a usability gate), passing it
-    skips the second read. ``None`` with a ``module_path`` hashes as before.
+    ``module_identity`` is the result of ``module_file_identity``, if the caller has it
+    already. ``None`` with a ``module_path`` reads the file.
     ``mechanism_info`` is what the check before the run read with C_GetMechanismInfo.
     """
     prov: dict[str, Any] = {

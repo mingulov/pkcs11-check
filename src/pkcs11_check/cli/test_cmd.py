@@ -74,7 +74,13 @@ from pkcs11_check.config_layers import (
     read_toml_settings,
     resolve_config_rows,
 )
-from pkcs11_check.core import changed_pins, device_gone, metadata_probe, process_log
+from pkcs11_check.core import (
+    changed_pins,
+    device_gone,
+    metadata_probe,
+    process_log,
+    replaced_libraries,
+)
 from pkcs11_check.core._counters_durability import (
     COUNTERS_DIR_ENV,
     CountersBarrierPlan,
@@ -602,16 +608,10 @@ def _collect_module_reported_info(
 ) -> dict[str, Any] | None:
     """Run the bounded metadata child; return its raw payload or None (best-effort).
 
-    Skipped (no spawn) when the module path is unknown, when the census
-    already proved the module dead (crashed/timed out: probing again would
-    duplicate the crash evidence or double a hang), or when the module file
-    itself is unusable (the file block already records that absence). Never
-    raises: a failure warns (clean refusals + process anomalies) or stays
-    silent (load failures the census already characterizes) and the
-    run proceeds without module-reported keys. ``KeyboardInterrupt``
-    propagates. ``module_usable`` is the hoisted file-gate verdict (None
-    hashes here, as before); the CLI passes the verdict it already computed
-    so the module is hashed once per run (CX5).
+    Nothing is started if the module has no path or no usable file, or if the check before the
+    run has seen it crash or hang: that would only repeat it. A failure never raises. It warns,
+    or is silent if that check has told it already, and the run goes on without these keys.
+    ``module_usable`` says whether the file can be read, None if nobody has looked yet (CX5).
     """
     module_path = getattr(manifest, "module_path", None)
     if not module_path:
@@ -669,7 +669,7 @@ def _collect_module_reported_info(
     if result.died_later is not None:
         on_warning(f"module metadata child {result.died_later}; slot and token facts omitted")
     if result.status == "ok" and result.info is not None:
-        return result.info
+        return result.info | replaced_libraries.told(Path(module_path), on_warning)
     if result.status == "non_ok":
         rv = f"0x{result.rv:08x}" if isinstance(result.rv, int) else "unknown"
         on_warning(f"C_GetInfo refused with {rv}; module-reported provenance omitted")

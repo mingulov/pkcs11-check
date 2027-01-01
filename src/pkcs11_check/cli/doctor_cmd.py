@@ -24,6 +24,7 @@ from pkcs11_check.cli._selection import warn_unknown_variables
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.config import ConfigurationError
 from pkcs11_check.config_layers import load_config
+from pkcs11_check.core import replaced_libraries
 from pkcs11_check.core.doctor_probe import TOKEN_NOT_INITIALIZED, run_login_probe_subprocess
 from pkcs11_check.core.preflight import asking_for_token_flags, run_preflight_subprocess
 from pkcs11_check.core.target_binding import encode_binding
@@ -99,6 +100,44 @@ def _corpus_state(path: Path) -> str:
     return "unknown" if unreadable else "empty"
 
 
+def _vector_lines() -> None:
+    """3. Vector data, per source (informational).
+
+    Bundled KATs need no fetch; each optional corpus is observed on its own -- one missing
+    source never claims another suite's state.
+    """
+    from pkcs11_check.testcases.data import ACVP_DIR, KAT_DIR, WYCHEPROOF_DIR
+
+    _line(
+        _OK,
+        "vector data (bundled KAT)",
+        "present" if KAT_DIR.is_dir() else "bundled KAT directory missing",
+    )
+    for label, corpus_dir, fetch_name in (
+        ("wycheproof corpus", WYCHEPROOF_DIR, "wycheproof"),
+        ("acvp corpus", ACVP_DIR, "acvp"),
+    ):
+        state = _corpus_state(corpus_dir)
+        if state == "local files found":
+            _line(_OK, label, "local files found")
+        elif state == "empty":
+            _line(
+                _SKIP,
+                label,
+                f"empty directory — its suite will be skipped. "
+                f"Run `pkcs11-check fetch-data {fetch_name}` (optional).",
+            )
+        elif state == "missing":
+            _line(
+                _SKIP,
+                label,
+                f"not fetched — its suite will be skipped. "
+                f"Run `pkcs11-check fetch-data {fetch_name}` (optional).",
+            )
+        else:
+            _line(_SKIP, label, f"state unknown ({corpus_dir})")
+
+
 def _strip_exception_class(message: str) -> str:
     """U8: drop a leading 'XxxError: ' so users read the message, not the class."""
     match = re.match(r"[A-Za-z_][A-Za-z0-9_.]*Error: ", message)
@@ -140,6 +179,10 @@ def doctor_command(
         console.print("\n  Next: check the path (and `file <module>` for the arch).")
         raise typer.Exit(code=3)
     _line(_OK, "module file", "exists")
+    replaced: list[str] = []
+    replaced_libraries.told(module, replaced.append)
+    for text in replaced:
+        _line(_WARN, "library of the module", text)
 
     # 2. Module loads + C_Initialize + slots (crash-safe preflight).
     manifest_fd, manifest_raw = tempfile.mkstemp(prefix="pkcs11-check-doctor-", suffix=".json")
@@ -250,39 +293,7 @@ def doctor_command(
             "(`pkcs11-check info` shows each)",
         )
 
-    # 3. Vector data, per source (informational). Bundled KATs need no
-    # fetch; each optional corpus is observed on its own -- one missing
-    # source never claims another suite's state.
-    from pkcs11_check.testcases.data import ACVP_DIR, KAT_DIR, WYCHEPROOF_DIR
-
-    _line(
-        _OK,
-        "vector data (bundled KAT)",
-        "present" if KAT_DIR.is_dir() else "bundled KAT directory missing",
-    )
-    for label, corpus_dir, fetch_name in (
-        ("wycheproof corpus", WYCHEPROOF_DIR, "wycheproof"),
-        ("acvp corpus", ACVP_DIR, "acvp"),
-    ):
-        state = _corpus_state(corpus_dir)
-        if state == "local files found":
-            _line(_OK, label, "local files found")
-        elif state == "empty":
-            _line(
-                _SKIP,
-                label,
-                f"empty directory — its suite will be skipped. "
-                f"Run `pkcs11-check fetch-data {fetch_name}` (optional).",
-            )
-        elif state == "missing":
-            _line(
-                _SKIP,
-                label,
-                f"not fetched — its suite will be skipped. "
-                f"Run `pkcs11-check fetch-data {fetch_name}` (optional).",
-            )
-        else:
-            _line(_SKIP, label, f"state unknown ({corpus_dir})")
+    _vector_lines()
 
     # 4. Session and PIN (a single, lockout-aware login attempt; none without a PIN).
     what = "token + PIN" if pin_value else "session"
@@ -337,6 +348,11 @@ def doctor_command(
         console.print(
             "[yellow]The module works, but not every mechanism can be described[/yellow], see the "
             "item marked ! above. You can run `pkcs11-check test ...`."
+        )
+    elif ok and replaced:
+        console.print(
+            "[yellow]The module works, but the tests do not run it with its own library[/yellow], "
+            "see the item marked ! above."
         )
     elif ok and not pin_missing:
         console.print("[green]All checks passed.[/green] You can run `pkcs11-check test ...`.")

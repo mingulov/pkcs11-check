@@ -8,6 +8,7 @@ from collections.abc import Iterable, Sequence
 
 from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.quality_audit import classify_skip_reason
+from pkcs11_check.core.replaced_libraries import words
 from pkcs11_check.core.run_metrics import only_a_time_limit_is_open, run_is_incomplete
 from pkcs11_check.report.page.causes import Cause, causes, without_names
 from pkcs11_check.report.page.changes import Change, Changes, change_text, changes_of
@@ -24,7 +25,7 @@ from pkcs11_check.report.page.mechanisms import (
     title_of,
 )
 from pkcs11_check.report.page.problems import Problem, problems_of
-from pkcs11_check.report.page.run import BAD, Run, as_dict, files_of, with_skipped_files
+from pkcs11_check.report.page.run import BAD, Run, as_dict, as_list, files_of, with_skipped_files
 from pkcs11_check.report.page.text import (
     Section,
     code,
@@ -80,9 +81,15 @@ def profile_gaps(run: Run) -> list[str]:
     return [text for text in (gap, run.ending.problem) if text]
 
 
+def replaced_libraries(run: Run) -> list[str]:
+    """The libraries of the module that another one took the place of: it was tested with these."""
+    told = as_list(as_dict(run.provenance.get("module")).get("replaced_libraries"))
+    return [words(as_dict(one)) for one in told]
+
+
 def tests_gaps(run: Run) -> list[str]:
-    """Why a number of the tests can be too small."""
-    found = list(missing_results(run.results))
+    """Why a number of the tests can be too small, or is not about this module as it is."""
+    found = replaced_libraries(run) + list(missing_results(run.results))
     for lost in run.lost_workers:
         files = files_of(lost)
         what = count(len(files), "file is", "files are")

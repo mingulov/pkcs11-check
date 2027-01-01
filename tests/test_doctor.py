@@ -12,6 +12,7 @@ import pytest
 import typer
 
 from pkcs11_check.cli import doctor_cmd
+from pkcs11_check.core import replaced_libraries
 from pkcs11_check.core.doctor_probe import LoginProbe, probe_login, run_login_probe_subprocess
 from pkcs11_check.core.preflight import CapabilityManifest
 
@@ -53,6 +54,20 @@ def test_all_ok_with_pin_exits_0(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     _patch(monkeypatch, _manifest("ok"), LoginProbe("ok"))
     # exit 0 means no typer.Exit raised
     doctor_cmd.doctor_command(module=mod, interface="auto", slot=0, pin="1234", timeout=10)
+
+
+def test_another_library_than_the_own_one_is_told(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = tmp_path / "m.so"
+    mod.write_bytes(b"\x7fELF")
+    _patch(monkeypatch, _manifest("ok"), LoginProbe("ok"))
+    found = [{"own": "/own/libcrypto.so.3", "used": "/usr/lib/libcrypto.so.3"}]
+    monkeypatch.setattr(replaced_libraries, "replaced_libraries", lambda module: found)
+    doctor_cmd.doctor_command(module=mod, interface="auto", slot=0, pin="1234", timeout=10)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "/own/libcrypto.so.3" in said and "/usr/lib/libcrypto.so.3" in said
+    assert "--managed-python" in said and "All checks passed" not in said
 
 
 def test_wrong_pin_exits_1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

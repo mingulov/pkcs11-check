@@ -533,6 +533,26 @@ def test_the_profile_has_to_be_of_the_module_of_the_tests(
     assert "measurement" not in made.kinds, "what it measured is of no use here"
 
 
+@pytest.mark.parametrize("policy", ["auto", "true", "false"])
+def test_a_run_with_another_library_than_the_own_one_never_passes(
+    tmp_path: Path, policy: str
+) -> None:
+    run = saved_run(tmp_path / "run", "with-ecdsa")
+    path = run / "results.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    own, used = "~/openssl/lib/libcrypto.so.3", "/usr/lib/x86_64-linux-gnu/libcrypto.so.3"
+    data["provenance"]["module"]["replaced_libraries"] = [{"own": own, "used": used}]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    made = _made(run, fail_on_findings=policy)
+    assert made.decision.headline.startswith("CI FAIL · INCOMPLETE · the module runs with")
+    assert made.outputs["usable-as-baseline"] == "false"
+    for text in (made.page, made.summary):
+        words = text.replace("\\", "")
+        assert own in words and used in words
+        assert "**What to do:** Install pkcs11-check with a Python" in text
+        assert "`uv tool install --managed-python pkcs11-check`" in text
+
+
 def test_a_profile_of_the_same_module_is_used(tmp_path: Path) -> None:
     run = saved_run(tmp_path / "run", "with-ecdsa", profile=True)
     data = json.loads((run / "results.json").read_text(encoding="utf-8"))

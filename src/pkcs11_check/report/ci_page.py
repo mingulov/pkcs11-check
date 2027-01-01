@@ -5,11 +5,18 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator, Sequence
 
+from pkcs11_check.core.replaced_libraries import REMEDY
 from pkcs11_check.report.ci_compare import NO_NAME
 from pkcs11_check.report.ci_evidence import Seen
 from pkcs11_check.report.ci_request import SummaryForm
 from pkcs11_check.report.ci_verdict import Level, Point
-from pkcs11_check.report.page.compose import cause_line, numbers, sections, since_section
+from pkcs11_check.report.page.compose import (
+    cause_line,
+    numbers,
+    replaced_libraries,
+    sections,
+    since_section,
+)
 from pkcs11_check.report.page.facts import module_of, rows, selection_text
 from pkcs11_check.report.page.run import Run, as_dict
 from pkcs11_check.report.page.text import Section, code, count, joined, plain, table
@@ -176,6 +183,8 @@ def _next_step(seen: Seen) -> list[str]:
     first = next((kind for kind in kinds if kind in _NEXT or kind in _FAILED), "")
     step = _NEXT.get(first, _REPEAT if first else "")
     hint = next((one.hint for one in seen.phases if one.status != "passed" and one.hint), "")
+    if seen.run and replaced_libraries(seen.run):
+        hint = f"{REMEDY}."
     if hint and (seen.run is None or first == "incomplete"):
         step = _advice(hint)
     return ["", f"**What to do:** {step}"] if step else []
