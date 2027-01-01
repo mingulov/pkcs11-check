@@ -1,6 +1,6 @@
 """Another process may read all the memory of this one. That is no read by the module.
 
-Tools for debugging do it, and so does a service on the computers of GitHub: it reads each mapping
+Tools for debugging do it, and so does a process on the runners of GitHub: it reads each mapping
 of a process from its first page to its last one, through ``/proc/PID/mem``.
 """
 
@@ -82,6 +82,27 @@ def test_regions_that_start_again_in_the_middle_of_such_a_read(memory: int) -> N
     del reader.pages[:9]
     reader.steps = [5, 1000]
     pool.start_again()
+    assert pool.take_hits() == []
+
+
+@pytest.mark.parametrize("end_of_call", ["take_hits", "start_again"])
+def test_the_next_round_begins_while_the_last_one_is_forgotten(
+    memory: int, monkeypatch: pytest.MonkeyPatch, end_of_call: str
+) -> None:
+    """The end of that round is forgotten as well, so only pages in the middle tell of it."""
+    pool = Pool(slots=8)
+    for slot in range(4):
+        assert pool.place(b"data", tag=slot) is not None
+    os.pread(memory, len(pool._memory), pool._base)
+    forget, late = pool._forget, [12]
+
+    def and_read_again(first: int, last: int) -> None:
+        forget(first, last)
+        if late and first <= late[0] <= last:
+            os.pread(memory, 1, pool._base + late.pop() * PAGE)
+
+    monkeypatch.setattr(pool, "_forget", and_read_again)
+    getattr(pool, end_of_call)()
     assert pool.take_hits() == []
 
 

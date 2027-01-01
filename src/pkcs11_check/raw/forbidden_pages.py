@@ -25,7 +25,7 @@ What is not seen:
   start. A write there is found when the region is given back, if it is not of zeros.
 - Which call did it, if threads make calls at the same time.
 - A read by the module at the time when another process reads all the memory of this one, through
-  ``/proc/PID/mem``. Debuggers do that, and a service on the computers of GitHub: it reads each
+  ``/proc/PID/mem``. Debuggers do that, and a process on the runners of GitHub: it reads each
   mapping from the first page to the last. So there is one page more at each end, next to no
   buffer, and if both were read then it was not the module (`Pool._read_by_others`).
 """
@@ -151,15 +151,28 @@ class Pool:
         """
         if not self._look():
             return []
-        others = self._read_by_others()
-        touched = self._look().to_bytes(len(self._touched), "little")
-        pages = [page for page, one in enumerate(touched) if one]
-        if others:
+        pages = self._forget_reads() if self._read_by_others() else self._pages()
+        return [self._hit(first, last) for first, last in _runs(pages)]
+
+    def _forget_reads(self) -> list[int]:
+        """Forget the pages that were only read, and return the others.
+
+        The other process may be in its next round already, and what it reads meanwhile can stay
+        in the middle, with both ends forgotten. So this goes on until nothing is left.
+        """
+        until = time.monotonic() + _OTHERS_TAKE_SECONDS
+        while True:
+            pages = self._pages()
             read = [page for page in pages if not self._is_written(page)]
             for first, last in _runs(read):
                 self._forget(first, last)
-            pages = sorted(set(pages) - set(read))
-        return [self._hit(first, last) for first, last in _runs(pages)]
+            if not read or time.monotonic() > until:
+                return [page for page in pages if page not in read]
+
+    def _pages(self) -> list[int]:
+        """The numbers of the pages that `_look` has found."""
+        found = self._look().to_bytes(len(self._touched), "little")
+        return [page for page, one in enumerate(found) if one]
 
     def _is_written(self, page: int) -> bool:
         return not self._zeros.startswith(self._memory[page * PAGE : (page + 1) * PAGE])
@@ -209,6 +222,7 @@ class Pool:
         self._forget(0, len(self._touched) - 1)
         self._open.clear()
         self._watched = self._all
+        self._forget_reads()
 
     def _check_open(self, region: Region) -> None:
         if region.slot not in self._open or self._regions[region.slot] is not region:
