@@ -8,9 +8,11 @@ refusal in bytes. ``test_length_of_the_nonce_counts_bits`` reports such a module
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from .types_std import (
+    CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS,
     CK_SALSA20_CHACHA20_POLY1305_PARAMS,
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
@@ -73,6 +75,24 @@ def start_cipher(raw: Any, function: str, session: int, mechanism: Any, key: int
     return rv
 
 
+def settle_the_unit(mechanism: Any, send: Callable[[], int]) -> None:
+    """The same for the parameter of a message, which then stays in the unit of the module.
+
+    ``send`` sends a valid message with it and returns the answer.
+    """
+    params = mechanism.params
+    if not isinstance(params, CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS):
+        return
+    bits = int(params.ulNonceLen)
+    if send() not in WRONG_LENGTH_RVS or bits // 8 not in NONCE_BYTES:
+        return
+    params.ulNonceLen = bits // 8
+    if send() == CKR_OK:
+        _note_the_unit(mechanism)
+    else:
+        params.ulNonceLen = bits
+
+
 def _note_the_unit(mechanism: Any) -> None:
     """Say once in each test that it did not use the form of the standard."""
     from pkcs11_check.compliance import ComplianceLevel, get_notes, note
@@ -86,5 +106,5 @@ def _note_the_unit(mechanism: Any) -> None:
     note(
         description,
         ComplianceLevel.STANDARD,
-        reference="PKCS#11 v3.2, CK_SALSA20_CHACHA20_POLY1305_PARAMS",
+        reference=f"PKCS#11 v3.2, {type(mechanism.params).__name__}",
     )

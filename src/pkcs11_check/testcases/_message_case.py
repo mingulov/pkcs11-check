@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from pkcs11_check.raw.nonce_units import settle_the_unit
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -306,6 +307,7 @@ def message_case(rs: Any, entry: MechEntry, direction: Direction) -> Iterator[Me
     if direction in (ENCRYPT, DECRYPT) and _is_aead_message(entry):
         case = _aead_case(rs, entry, direction)
         try:
+            settle_the_unit(case.packed, lambda: case.one(case.parameter)[0])
             yield case
         finally:
             destroy_quietly(rs.raw, rs.sh, case.key)

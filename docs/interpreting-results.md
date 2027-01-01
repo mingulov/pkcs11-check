@@ -190,7 +190,7 @@ The same goes for three more things that a token does not offer:
 
 ## Nonce length of ChaCha20-Poly1305 in bytes
 
-PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bits. Many modules count bytes and refuse 96. The tests ask with bits first. After a refusal they ask with bytes and stay with the unit that works, so the cipher itself is tested. The deviation is one expected failure of `test_length_of_the_nonce_counts_bits`, and each test that used bytes has a note. A module that takes the 96 as bytes and reads them all, although only 12 are there, fails in that test.
+PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bits. Many modules count bytes and refuse 96. The tests ask with bits first. After a refusal they ask with bytes and stay with the unit that works, so the cipher itself is tested. The deviation is one expected failure of `test_length_of_the_nonce_counts_bits`, and each test that used bytes has a note, also with a message. A module that takes the 96 as bytes and reads them all, although only 12 are there, fails in that test.
 
 ## Draft of PKCS #11 3.3
 
@@ -231,7 +231,7 @@ The end of the run lists the other templates that its tests used, and `provision
 
 ## CKR_GENERAL_ERROR for a refusal
 
-PKCS#11 keeps `CKR_GENERAL_ERROR` for an error that nobody can recover from, so a client may give up the token. A wrong length, parameter or key has a code of its own. So a test that wants a refusal and gets this code is an expected failure (`nonspec_reject`), also where the test itself does not look at the code. If the test has another result already, or if a probe process made the call, there is a `not_recommended` note instead: many probes break the rules for a caller on purpose, and the standard says nothing about the answer then.
+PKCS#11 keeps `CKR_GENERAL_ERROR` for an error that nobody can recover from, so a client may give up the token. A wrong length, parameter or key has a code of its own. So a test that wants a refusal and gets this code is a deviation (`nonspec_reject`), also where the test itself does not look at the code. If the test has another result already, or if a probe process made the call, there is a `not_recommended` note instead: many probes break the rules for a caller on purpose, and the standard says nothing about the answer then.
 
 ## Notes that name a client
 

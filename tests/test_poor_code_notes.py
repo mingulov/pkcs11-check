@@ -1,5 +1,5 @@
 # ruff: noqa: N802 - the functions of a module
-"""A refusal with CKR_GENERAL_ERROR is an expected failure, also if the test would pass."""
+"""A refusal with CKR_GENERAL_ERROR is a deviation, also if the test would pass."""
 
 from __future__ import annotations
 
@@ -129,7 +129,7 @@ def test_a_call_in_a_probe_process_counts(tmp_path: Path) -> None:
     [("passed", "xfail", False), ("skipped", "skipped", True), ("failed", "failed", False)],
 )
 def test_the_outcome_in_the_report(ended: str, outcome: str, noted: bool) -> None:
-    """A green test becomes an expected failure. Another result stays, and gets a note."""
+    """A green test becomes a deviation. Another result stays, and gets a note."""
     path = Path("src/pkcs11_check/testcases/test_otp.py")
     item: Any = SimpleNamespace(nodeid=f"{path}::test_x", path=path, fspath=path, stash={})
     _sign(ERROR)

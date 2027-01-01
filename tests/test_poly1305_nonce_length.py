@@ -11,7 +11,12 @@ import pytest
 from pkcs11_check import classification
 from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw import recipes, red_zones
-from pkcs11_check.raw.pack_mechanisms import mech_chacha20_poly1305, mech_salsa20_poly1305
+from pkcs11_check.raw.nonce_units import settle_the_unit
+from pkcs11_check.raw.pack_mechanisms import (
+    mech_chacha20_poly1305,
+    mech_chacha20_poly1305_message,
+    mech_salsa20_poly1305,
+)
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_SALSA20_CHACHA20_POLY1305_PARAMS,
@@ -20,6 +25,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
+    CKR_GENERAL_ERROR,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
@@ -219,3 +225,22 @@ def test_one_test_reports_the_unit(
     records = classification.get_records()
     assert [each.reason for each in records] == ([] if reason is None else [reason])
     assert all(text in str(each.summary) for each in records)
+
+
+@pytest.mark.parametrize(
+    ("takes", "refusal", "left", "noted"),
+    [
+        (96, CKR_MECHANISM_PARAM_INVALID, 96, False),
+        (12, CKR_MECHANISM_PARAM_INVALID, 12, True),
+        (12, CKR_DATA_LEN_RANGE, 12, True),
+        (0, CKR_MECHANISM_PARAM_INVALID, 96, False),
+        (12, CKR_GENERAL_ERROR, 96, False),  # says nothing about the length
+    ],
+)
+def test_the_unit_for_a_message(takes: int, refusal: int, left: int, noted: bool) -> None:
+    parameter = mech_chacha20_poly1305_message(CKM_CHACHA20_POLY1305, bytes(12))
+    settle_the_unit(
+        parameter, lambda: CKR_OK if int(parameter.params.ulNonceLen) == takes else refusal
+    )
+    assert parameter.params.ulNonceLen == left
+    assert bool(get_notes()) == noted
