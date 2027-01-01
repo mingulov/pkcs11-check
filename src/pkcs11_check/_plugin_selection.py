@@ -26,7 +26,7 @@ from pkcs11_check._plugin_state import (
 from pkcs11_check._plugin_state import (
     _SELECTION_TELEMETRY_KEY as _SELECTION_TELEMETRY_KEY,
 )
-from pkcs11_check.config import ConfigurationError
+from pkcs11_check.core.configuration_error import ConfigurationError
 from pkcs11_check.core.preflight import (
     FIRST_LOOK_SECONDS,
     CapabilityManifest,

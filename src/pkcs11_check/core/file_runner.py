@@ -28,8 +28,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
-from pkcs11_check.config_layers import read_toml_settings
-from pkcs11_check.core import changed_pins, never_called, process_log
+from pkcs11_check.core import changed_pins, fork_server, never_called, process_log
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -351,6 +350,9 @@ from pkcs11_check.core._run_units import (
     CrashStatus as CrashStatus,
 )
 from pkcs11_check.core._run_units import (
+    FileKeys as FileKeys,
+)
+from pkcs11_check.core._run_units import (
     FileRunResult as FileRunResult,
 )
 from pkcs11_check.core._run_units import (
@@ -506,6 +508,7 @@ from pkcs11_check.core.characterization.profile_auth import (
     native_profile_user,
     profile_user_setup_unverified,
 )
+from pkcs11_check.core.checked_settings import FOLDER_ENV as CHECKED_SETTINGS_ENV
 from pkcs11_check.core.child_progress import (
     CUT_OFF_TYPE,
     PROGRESS_ENV,
@@ -533,6 +536,7 @@ from pkcs11_check.core.collection_errors import (
 )
 from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
+from pkcs11_check.core.fork_server import IMPORTS_OF, ForkServers
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
@@ -561,6 +565,7 @@ from pkcs11_check.core.report_log import (
 from pkcs11_check.core.request_history import describe_changes, settle_run
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
 from pkcs11_check.core.time_factor import stretched
+from pkcs11_check.core.toml_settings import read_toml_settings
 from pkcs11_check.provenance import (
     known_run_ids,
     mixed_data_sets,
@@ -1973,7 +1978,12 @@ def _run_subprocess_tee(
     """
     if (remaining := seconds_remaining()) is not None and remaining <= 0:
         raise ProfileBudgetExpiredError
-    proc = subprocess.Popen(
+    # Pytest changes the asserts of the plugins that it finds by itself, when it imports them.
+    plugins_are_named = env.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
+    servers = _FORK_SERVERS_CTX.get() if plugins_are_named else None
+    server = servers.get(env) if servers is not None else None
+    proc = fork_server.start(
+        server,
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -2165,6 +2175,16 @@ def _observation_claims_timeout(observation: Mapping[str, object]) -> bool:
     return _termination(observation).get("kind") == "timeout"
 
 
+_FORK_SERVERS_CTX: contextvars.ContextVar[ForkServers | None] = contextvars.ContextVar(
+    "fork_servers", default=None
+)
+#: What every test process imports before it reads its test file.
+_IN_EACH_TEST_PROCESS = (
+    "pytest",
+    "pytest_timeout",
+    "pkcs11_check.plugin",
+    f"{IMPORTS_OF}pkcs11_check.testcases.conftest",
+)
 #: Where the report logs of the test processes are during a run. Nobody else can write there:
 #: some files have a name that anybody can derive from the one of a log.
 _LOG_FOLDER_CTX: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -2415,6 +2435,7 @@ def _run_outer_tee(
         env.pop(PROGRESS_ENV, None)
     if (folder := _LOG_FOLDER_CTX.get()) is not None:
         env[DEVICE_GONE_ENV] = str(_device_gone_file(folder, lane.worker.id if lane else ""))
+        env[CHECKED_SETTINGS_ENV] = str(folder)
     # Passed only when set (default False == absent): keeps the legacy call
     # shape for the many fixed-signature test doubles of the tee.
     tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
@@ -3936,9 +3957,9 @@ def _run_isolated_pytest_units_impl(
         for unit, nodeids in (deselect_by_file or {}).items()
     }
     tests_by_file: dict[str, list[str]] = {}
+    file_keys = FileKeys()
     for item in collected_items or ():
-        file_key = normalize_policy_file_key(item.file_path)
-        tests_by_file.setdefault(file_key, []).append(name_in_file(item.nodeid))
+        tests_by_file.setdefault(file_keys[item.file_path], []).append(name_in_file(item.nodeid))
     file_test_counts = {file_key: len(tests) for file_key, tests in tests_by_file.items()}
     if unit_test_counts:
         for k, v in unit_test_counts.items():
@@ -6034,9 +6055,13 @@ def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
             prefix="pkcs11-check-logs-", ignore_cleanup_errors=True
         ) as folder:
             logs = _LOG_FOLDER_CTX.set(folder)
+            servers = ForkServers(_IN_EACH_TEST_PROCESS)
+            forks = _FORK_SERVERS_CTX.set(servers)
             try:
                 return _run_isolated_pytest_units_impl(*args, **kwargs)
             finally:
+                _FORK_SERVERS_CTX.reset(forks)
+                servers.close()
                 _LOG_FOLDER_CTX.reset(logs)
     finally:
         _SHARD_BINDING_CTX.reset(token)

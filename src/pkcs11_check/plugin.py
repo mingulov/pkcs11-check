@@ -881,13 +881,13 @@ def _use_settings(config: pytest.Config) -> None:
     The buffers of the calls of this run stand next to pages that nobody may touch, and the
     module leaves the memory at the end.
     """
-    from pkcs11_check.config import ConfigurationError
-    from pkcs11_check.config_layers import load_selection_config
+    from pkcs11_check.core.checked_settings import load_settings
+    from pkcs11_check.core.configuration_error import ConfigurationError
     from pkcs11_check.core.time_factor import use_time_factor
     from pkcs11_check.raw import red_zones
 
     try:
-        settings = load_selection_config()
+        settings = load_settings("no module")
     except ConfigurationError:
         return  # the fixture with the settings says what is wrong
     config.add_cleanup(use_time_factor(settings.time_factor))
@@ -937,7 +937,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
     if config.getoption("p11_module", default=None):
         from pkcs11_check.core._durability_io import durability_dir
-        from pkcs11_check.core.provider_workers import WORKER_ENV
+        from pkcs11_check.core.worker_env import WORKER_ENV
         from pkcs11_check.raw.rv import share_requests
         from pkcs11_check.raw.shared_objects import share_objects
 
@@ -1489,7 +1489,7 @@ _SECRETS = pytest.StashKey[set[Secret]]()
 
 def _secrets_of(config: pytest.Config) -> set[Secret]:
     """The PINs and keys of the user, from each place that a run takes them from."""
-    from pkcs11_check.config_layers import read_toml_settings
+    from pkcs11_check.core.toml_settings import read_toml_settings
 
     if (known := config.stash.get(_SECRETS, None)) is None:
         options = {

@@ -121,13 +121,16 @@ def test_the_child_ends_when_the_wait_for_it_is_broken_off(
 #: Functions that start a process and leave its end to others, with who ends it.
 _ENDED_ELSEWHERE = {
     "cli/_supervise.py:supervise": "the run itself: _wait passes signals and Ctrl-C on to it",
+    "core/fork_server.py:start": "any command: its caller has it, as from subprocess.Popen",
+    "core/fork_server.py:start_server": "the prepared process: it ends when the one that asks does",
     "testcases/_probes/several_processes.py:__init__": "a worker: its group calls kill()",
 }
 
 
 def _starts_a_process(function: ast.AST) -> bool:
     return any(
-        isinstance(node, ast.Call) and ast.unparse(node.func) == "subprocess.Popen"
+        isinstance(node, ast.Call)
+        and ast.unparse(node.func) in ("subprocess.Popen", "fork_server.start")
         for node in ast.walk(function)
     )
 

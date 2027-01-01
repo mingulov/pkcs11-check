@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Literal, final
 
 from pkcs11_check.classification import xfail_as
+from pkcs11_check.core import fork_server
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -1328,7 +1329,8 @@ def _launch_probe(
         # turn a finished probe into a timeout.
         with (
             child_output() as files,
-            subprocess.Popen(
+            fork_server.start(
+                fork_server.of_this_process,
                 cmd,
                 stdout=files.stdout,
                 stderr=files.stderr,

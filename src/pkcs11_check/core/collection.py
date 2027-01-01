@@ -1398,14 +1398,16 @@ def _refuse_ambiguous_items(items: list[CollectedPytestItem]) -> None:
     # needed once some head is about to acquire a second file. Until then only
     # the head index is kept (healthy space scales with distinct files, not
     # selectors); the complete earlier prefix is reconstructed from its
-    # singleton head sets before the second file is inserted. Every row is
+    # singleton head sets before the second file is inserted. Every path is
     # still resolved exactly once, in order, so a late I/O error surfaces and
     # an exact collision still outranks a head-only one.
     heads: dict[str, set[str]] = {}
     owners: dict[str, set[str]] | None = None
+    resolved_paths: dict[str, str] = {}
     for index, item in enumerate(items):
         nodeid = normalize_nodeid(item.nodeid)
-        resolved = str(Path(item.file_path).resolve())
+        if (resolved := resolved_paths.get(item.file_path, "")) == "":
+            resolved = resolved_paths[item.file_path] = str(Path(item.file_path).resolve())
         files = heads.setdefault(nodeid.partition("::")[0], set())
         if owners is None and files and resolved not in files:
             owners = {}
