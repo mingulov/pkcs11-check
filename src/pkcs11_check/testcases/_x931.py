@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import hashlib
 
+from pkcs11_check.testcases.mechanism_registry import MechConfig
+
 _X931_TRAILER_IDS = {
     "sha1": 0x33,
     "sha256": 0x34,
@@ -99,3 +101,14 @@ def verify_x931_signature(sig: bytes, e: int, n: int, message: bytes, hash_name:
         m = n - m
     recovered = m.to_bytes(k, "big")
     return check_x931_block(recovered, k, message, hash_name)
+
+
+def data_to_sign(config: MechConfig, message: bytes) -> bytes:
+    """What the mechanism takes for ``message``: some take only a digest or mu of it."""
+    if config.input_constraint == "prehash":
+        return hashlib.sha256(message).digest()
+    if config.input_constraint == "x931":
+        return x931_sign_input(message, "sha256")
+    if config.input_constraint == "mu":
+        return hashlib.sha512(message).digest()  # any 64 bytes can be a mu
+    return message

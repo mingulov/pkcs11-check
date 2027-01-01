@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_OK,
 )
+from pkcs11_check.testcases import _key_pair_refusals as refusals
 from pkcs11_check.testcases import test_mech_negative as neg
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import get_config
@@ -132,7 +133,7 @@ def test_encrypt_without_flag_uses_keygen_mech_and_reaches_init(
     """AES-XTS encrypt permission setup must generate via CKM_AES_XTS_KEY_GEN
     and reach C_EncryptInit -- not self-xfail inside C_GenerateKey(CKM_AES_XTS)."""
     raw = _PermissionCaptureRaw()
-    monkeypatch.setattr(neg, "read_attributes", lambda *_args, **_kwargs: {CKA_ENCRYPT: False})
+    monkeypatch.setattr(refusals, "read_attributes", lambda *_args, **_kwargs: {CKA_ENCRYPT: False})
     monkeypatch.setattr(neg, "destroy_quietly", lambda *_args, **_kwargs: None)
 
     neg.TestMissingPermission().test_registry_encrypt_without_flag(
@@ -156,7 +157,7 @@ def test_encrypt_without_flag_resolves_aes_cbc_generator(
     """AES-CBC encrypt permission setup must generate via CKM_AES_KEY_GEN
     and reach C_EncryptInit."""
     raw = _PermissionCaptureRaw()
-    monkeypatch.setattr(neg, "read_attributes", lambda *_args, **_kwargs: {CKA_ENCRYPT: False})
+    monkeypatch.setattr(refusals, "read_attributes", lambda *_args, **_kwargs: {CKA_ENCRYPT: False})
     monkeypatch.setattr(neg, "destroy_quietly", lambda *_args, **_kwargs: None)
 
     neg.TestMissingPermission().test_registry_encrypt_without_flag(
@@ -178,7 +179,7 @@ def test_sign_without_flag_resolves_blake2_generator(
     """BLAKE2b-512 sign permission setup must generate via the typed BLAKE2
     keygen with the typed key type, and reach C_SignInit."""
     raw = _PermissionCaptureRaw()
-    monkeypatch.setattr(neg, "read_attributes", lambda *_args, **_kwargs: {CKA_SIGN: False})
+    monkeypatch.setattr(refusals, "read_attributes", lambda *_args, **_kwargs: {CKA_SIGN: False})
     monkeypatch.setattr(neg, "destroy_quietly", lambda *_args, **_kwargs: None)
 
     neg.TestMissingPermission().test_registry_sign_without_flag(

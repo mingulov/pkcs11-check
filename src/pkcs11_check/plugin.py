@@ -318,15 +318,12 @@ from pkcs11_check.fixtures import (  # noqa: F401
     p11_session,
 )
 from pkcs11_check.markers import MARKER_DEFINITIONS
+from pkcs11_check.raw import types_std
 from pkcs11_check.raw.types_std import (
     CKF_DERIVE,
     CKF_DIGEST,
     CKF_GENERATE,
     CKF_GENERATE_KEY_PAIR,
-    CKF_MESSAGE_DECRYPT,
-    CKF_MESSAGE_ENCRYPT,
-    CKF_MESSAGE_SIGN,
-    CKF_MESSAGE_VERIFY,
 )
 from pkcs11_check.testcases.mechanism_selection import (
     AEAD_ROUNDTRIP,
@@ -353,10 +350,13 @@ _LEGACY_FLAG_BY_FIXTURE: dict[str, int] = {
     "mech_digest_entry": int(CKF_DIGEST),
     "mech_keygen_entry": int(CKF_GENERATE) | int(CKF_GENERATE_KEY_PAIR),
     "mech_derive_entry": int(CKF_DERIVE),
-    "mech_message_encrypt_entry": int(CKF_MESSAGE_ENCRYPT),
-    "mech_message_decrypt_entry": int(CKF_MESSAGE_DECRYPT),
-    "mech_message_sign_entry": int(CKF_MESSAGE_SIGN),
-    "mech_message_verify_entry": int(CKF_MESSAGE_VERIFY),
+    **{
+        f"mech_{use.lower()}_entry": int(getattr(types_std, f"CKF_{use}"))
+        for use in (
+            *("MESSAGE_ENCRYPT", "MESSAGE_DECRYPT", "MESSAGE_SIGN", "MESSAGE_VERIFY"),
+            *("SIGN_RECOVER", "VERIFY_RECOVER"),
+        )
+    },
     "mech_any_entry": 0,
 }
 
