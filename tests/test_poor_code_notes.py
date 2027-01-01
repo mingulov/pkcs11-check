@@ -150,7 +150,9 @@ def test_the_outcome_in_the_report(ended: str, outcome: str, noted: bool) -> Non
 
 def test_the_call_of_a_probe_leaves_the_test_green(tmp_path: Path) -> None:
     path = tmp_path / "calls.json"
-    path.write_text(json.dumps({"call_counters": [["lib.so", "C_Sign", ERROR, 1]]}), "utf-8")
+    path.write_text(
+        json.dumps({"call_counters": [["lib.so", "C_Sign", ERROR, 1]]}), encoding="utf-8"
+    )
     note_uses_in_probe(str(path))
     judge_general_errors(is_green=True)
     assert len(_notes()) == 1 and not C.get_records()
