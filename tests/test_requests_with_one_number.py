@@ -75,7 +75,7 @@ def test_no_handle_is_another_request_than_a_handle() -> None:
 def test_a_wrong_address_or_length_is_not_read() -> None:
     """A test may give both on purpose."""
     mech = mech_ulong(ck.CKM_CONCATENATE_BASE_AND_KEY, 9)
-    mech.ck.pParameter, mech.ck.ulParameterLen = 8, 1 << 40
+    mech.ck.pParameter, mech.ck.ulParameterLen = 8, 1 << 30  # fits in 32 bits
     assert may_name_an_object(mech.ck)
 
 
