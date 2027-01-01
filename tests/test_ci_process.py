@@ -138,7 +138,9 @@ def test_the_phases_work_in_the_folder_of_the_caller(tmp_path: Path) -> None:
 
 def test_files_of_the_checkout_are_not_loaded_in_place_of_ours(tmp_path: Path) -> None:
     """Without this a ``typer.py`` of the project would run, with the PIN in its environment."""
-    (tmp_path / "typer.py").write_text("raise SystemExit('the file of the project ran')")
+    (tmp_path / "typer.py").write_text(
+        "raise SystemExit('the file of the project ran')", encoding="utf-8"
+    )
     (tmp_path / "module.so").touch()
     command = _command(tmp_path, "")
     del command["env"]["CI_TEST_PHASE"]
@@ -158,7 +160,8 @@ def test_the_download_and_the_analysis_get_no_pin_and_no_loader_setting(tmp_path
         "OPENSSL_CONF": "x",
     }
     (tmp_path / "workers.toml").write_text(
-        '[[worker]]\nid = "one"\nslot = 0\npin_env = "TOKEN_PIN"\nenv = { MODULE_CONF = "y" }\n'
+        '[[worker]]\nid = "one"\nslot = 0\npin_env = "TOKEN_PIN"\nenv = { MODULE_CONF = "y" }\n',
+        encoding="utf-8",
     )
     run = _run(
         tmp_path,

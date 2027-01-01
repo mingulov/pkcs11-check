@@ -26,7 +26,9 @@ def _stand_ins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     def run(_: Any, arguments: list[str], environment: dict[str, str]) -> int:
         given = dict(a[2:].split("=", 1) for a in arguments if "=" in a)
-        Path(given["output-file"]).write_text('{"summary": {"incomplete": false}}')
+        Path(given["output-file"]).write_text(
+            '{"summary": {"incomplete": false}}', encoding="utf-8"
+        )
         return 0
 
     monkeypatch.setattr(_ci_process.Processes, "run", run)
@@ -38,7 +40,10 @@ def _ci(*arguments: str, code: int = 0) -> dict[str, Any]:
     )
     assert result.exit_code == code, result.output
     file = Path("out/ci.json")
-    return {"output": result.output, **(json.loads(file.read_text()) if file.exists() else {})}
+    return {
+        "output": result.output,
+        **(json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}),
+    }
 
 
 def test_the_decision_gets_the_choices_of_the_user() -> None:
@@ -136,8 +141,8 @@ _FAILED = {
 
 def test_a_first_list_of_known_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     def run(_: Any, arguments: list[str], environment: dict[str, str]) -> int:
-        Path("out/results.json").write_text('{"summary": {"incomplete": false}}')
-        Path("out/report.jsonl").write_text(json.dumps(_FAILED) + "\n")
+        Path("out/results.json").write_text('{"summary": {"incomplete": false}}', encoding="utf-8")
+        Path("out/report.jsonl").write_text(json.dumps(_FAILED) + "\n", encoding="utf-8")
         return 1
 
     monkeypatch.setattr(_ci_process.Processes, "run", run)

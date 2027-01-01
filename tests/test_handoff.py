@@ -96,7 +96,10 @@ def test_without_the_option_nothing_is_written(tmp_path: Path, monkeypatch: Any)
 
 def test_a_token_that_was_replaced_gets_no_pin(demo: _Demo) -> None:  # noqa: F811
     assert _one("--slot", "0").exit_code == 0
-    assert json.loads(Path("handoff.json").read_text())["target"]["identity"] == "caller"
+    assert (
+        json.loads(Path("handoff.json").read_text(encoding="utf-8"))["target"]["identity"]
+        == "caller"
+    )
     assert len(demo.logins) == len(demo.runs) == 1
     demo.failing["caller"] = {"target_identity": "another token"}
     result = _one("--slot", "0")

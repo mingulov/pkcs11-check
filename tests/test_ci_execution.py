@@ -101,6 +101,7 @@ def _own_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _run(processes: _Processes, **changes: Any) -> dict[str, Phase]:
     given = {"module": Path("module.so"), "output_dir": Path("out").absolute(), **changes}
+    given["module"] = given["module"].absolute()  # as the command has it
     options = RunOptions(**given)
     targets = read_targets(options)
     with without_provider_settings(targets) as environment:

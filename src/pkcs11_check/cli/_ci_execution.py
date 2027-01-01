@@ -172,8 +172,11 @@ def _check(options: RunOptions, targets: tuple[WorkerTarget, ...]) -> None:
     """Refuse what cannot work, before a download or a login."""
     if not options.module.is_file():
         what = "is not a file" if options.module.exists() else "does not exist"
+        name = options.module
+        with contextlib.suppress(ValueError):  # the report may be public, so as short as it was
+            name = name.relative_to(Path.cwd())
         raise _RefusedError(
-            f"the module {options.module} {what}",
+            f"the module {name} {what}",
             "Check --module, and that the build made it. A relative path starts in the folder "
             "where `ci` runs.",
         )

@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 import typer
 
 from pkcs11_check import __version__
-from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli._choices import InterfaceChoice, absolute_path
 from pkcs11_check.cli._ci_execution import (
     Execution,
     RunOptions,
@@ -94,7 +94,9 @@ def _run(options: RunOptions, starter: bool, request: Callable[..., CiRequest]) 
 
 
 def ci_command(
-    module: Annotated[Path, typer.Option(help="Path to the PKCS #11 module")],
+    module: Annotated[
+        Path, typer.Option(callback=absolute_path, help="Path to the PKCS #11 module")
+    ],
     output_dir: Annotated[Path, typer.Option(help="New or empty folder for the report")],
     variant_id: Annotated[str, typer.Option("--id", help="Name of this build")] = "default",
     slot: Annotated[

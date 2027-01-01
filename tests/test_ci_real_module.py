@@ -39,7 +39,9 @@ def _token(folder: Path, name: str) -> Path:
     """A token of its own store. Return the configuration, with the folder as the user gave it."""
     (folder / name / "tokens").mkdir(parents=True)
     conf = folder / name / "softhsm2.conf"
-    conf.write_text(f"directories.tokendir = {folder / name / 'tokens'}\nlog.level = ERROR\n")
+    conf.write_text(
+        f"directories.tokendir = {folder / name / 'tokens'}\nlog.level = ERROR\n", encoding="utf-8"
+    )
     command = [_util(), "--module", MODULE, "--init-token", "--slot", "0", "--label", name]
     subprocess.run(
         [*command, "--pin", PIN, "--so-pin", SO_PIN],
@@ -62,7 +64,7 @@ def _call(folder: Path, *arguments: str, **env: str) -> dict[str, Any]:
 
 def _ci(folder: Path, *arguments: str, code: int = 0, **env: str) -> dict[str, Any]:
     call = _call(folder, f"--module={MODULE}", *arguments, **env)
-    run = subprocess.run(**call, capture_output=True, text=True, timeout=900, check=False)
+    run = subprocess.run(**call, capture_output=True, encoding="utf-8", timeout=900, check=False)
     assert run.returncode == code, run.stdout + run.stderr
     assert (folder / "out" / "log.txt").read_text(encoding="utf-8") == run.stdout
     for path in (folder / "out").rglob("*"):
@@ -168,7 +170,7 @@ def test_a_library_that_is_not_for_pkcs11(tmp_path: Path) -> None:
 def test_an_interrupted_run_keeps_what_it_has(tmp_path: Path, name: str) -> None:
     _token(tmp_path, "a")
     call = _call(tmp_path, f"--module={MODULE}", "--match=session", "--profile=full")
-    process = subprocess.Popen(**call, stdout=subprocess.PIPE, text=True)
+    process = subprocess.Popen(**call, stdout=subprocess.PIPE, encoding="utf-8")
     assert process.stdout is not None
     for line in process.stdout:
         if line.startswith("PASSED "):
@@ -188,7 +190,7 @@ def test_an_interrupted_run_keeps_what_it_has(tmp_path: Path, name: str) -> None
 def test_a_token_that_was_replaced_before_the_profile_gets_no_login(tmp_path: Path) -> None:
     _token(tmp_path, "a")
     call = _call(tmp_path, f"--module={MODULE}", FEW, "--profile=full")
-    process = subprocess.Popen(**call, stdout=subprocess.PIPE, text=True)
+    process = subprocess.Popen(**call, stdout=subprocess.PIPE, encoding="utf-8")
     assert process.stdout is not None
     for line in process.stdout:
         if line.startswith("== test: done"):
