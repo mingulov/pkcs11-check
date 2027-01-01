@@ -32,8 +32,8 @@ parents grouping their lettered children.
 
 - **QC2** (`#52.2`): §6.43 byte-operation inheritance. Downgrade
   requests refuse with `CKR_TEMPLATE_INCONSISTENT` and create no object.
-  A module that takes the request and protects the key all the same is an
-  expected failure (§4.1.1 says "should fail"), a weaker key is a failure;
+  A module that takes the request and protects the key all the same is a
+  deviation (§4.1.1 says "should fail"), a weaker key is a failure;
   two-key history/protection derives from BOTH sources via the
   mechanism's own rule; short-child and HKDF scope legs included.
   Production: `testcases/test_misc_kdf.py`. Contracts:
@@ -51,7 +51,7 @@ parents grouping their lettered children.
   empty templates are compatibility observations. Production:
   `testcases/test_keymgmt.py`.
 - **QC3b** (`#55.3`): table-driven forbidden rows attempted via Copy and
-  via Set; clean refusal passes, ignored input xfails, actual forbidden
+  via Set; clean refusal passes, ignored input is a deviation, actual forbidden
   mutation fails proved by an independent functional leg. Includes the
   private-exponent verify legs (readback by integer identity).
   Production: `testcases/security/test_api_security.py`.
@@ -241,7 +241,7 @@ and land on its tests, plus this entry for the meaning.
   match the `batch3a`/`batch3b` stems.
 - `D2` file and `test_d2a_*`/`test_d2b_*`: import-skip audit
   Category-D row 2 (XDH/ECDH valid-vector private import is the
-  spec path; broad CKR becomes xfail). File:
+  spec path; broad CKR becomes a deviation). File:
   `tests/test_import_skip_xfail_d2.py`.
 - Durability-loop row codes (`test_d1a_*`, `test_d1b_*`,
   `test_d2a_redelivery_*`, `test_d2b_fresh_*`, `test_e1_*`,

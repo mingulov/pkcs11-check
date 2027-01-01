@@ -1,12 +1,16 @@
-# Interpreting results - why xfail and skip counts are large
+# Interpreting results - why deviation and skip counts are large
 
-A run collects ~110k+ items per module. Most are **skipped** (mechanism not advertised) and most **xfail** is `not_operational`. A high xfail count is **not** a pile of crypto deviations.
+A **deviation** is a result that is not what the standard asks for, but is no proven failure. It is
+still a finding to look at, and no pass. The files and pytest call it `xfailed`, and the verdict in
+a record is `xfail`.
+
+A run collects ~110k+ items per module. Most are **skipped** (mechanism not advertised) and most **deviations** are `not_operational`. A high number of them is **not** a pile of crypto deviations.
 
 ## Why fail counts can also be large
 
-The same systemic amplification that inflates xfail also inflates `fail`: one provider trait can turn into thousands of failed vectors. A single capability gap - for example, a module that mishandles an out-of-range EC curve or key size across an entire vector file - multiplies into thousands of `fail` entries.
+The same systemic amplification that inflates the deviations also inflates `fail`: one provider trait can turn into thousands of failed vectors. A single capability gap - for example, a module that mishandles an out-of-range EC curve or key size across an entire vector file - multiplies into thousands of `fail` entries.
 
-Both xfail and fail are recorded findings - a difference from the checked expectation - not defects in pkcs11-check. This is current behavior and may change.
+Both deviations and failures are recorded findings - a difference from the checked expectation - not defects in pkcs11-check. This is current behavior and may change.
 
 ## Which X.509 fields came from the template?
 
@@ -144,7 +148,7 @@ The v0.2.0 preservation guarantee covers findings already serialized to authorit
 
 ### The per-node-id differential (how release validation is actually done)
 
-Aggregate PASS/FAIL/xfail counts cannot answer the only question that matters at release time: *did this release keep finding what the last one found?* Two releases can report near-identical totals while a hundred findings were silently traded for a hundred others. The evidence that answers it is a **per-(provider, node-id) differential** against a real baseline round.
+Total numbers of passes, failures and deviations cannot answer the only question that matters at release time: *did this release keep finding what the last one found?* Two releases can report near-identical totals while a hundred findings were silently traded for a hundred others. The evidence that answers it is a **per-(provider, node-id) differential** against a real baseline round.
 
 Index each round's `results/<provider>-shard-N/report.jsonl` into `(provider, node-id) -> {outcome, classification reasons}` (`core/report_log.iter_classification_occurrences` is the shared parser for the classification side), then diff two indexes and read three things:
 
@@ -168,13 +172,13 @@ For ordinary pytest `TestReport` records, `counts` describes logical testcases, 
 
 Collection, harness, process, finalization, recovery, and other file-level diagnostics are not ordinary testcase outcomes. Any counts they contribute remain separately additive. Grouped at-source classification reports are also occurrence reports: their `count` is the number of serialized classification occurrences, not a distinct-testcase count.
 
-`--output junit` remains unit-oriented: one isolated unit is one `<testcase>`. `--junit-file` has one for each test, a skipped one with its reason. A test that has a second record, such as a failed teardown after its xfail, is one `<testcase>` with the worst outcome and the other record in its `<system-out>`. A completed xfail is retained as public finding evidence in that testcase's `<system-out>` with its count and, when available, nodeid, outcome, and reason; it does not become a JUnit failure or change the existing exit/CI coloring policy. A genuinely all-skipped unit uses `<skipped type="skip">`; a mixed pass/skip unit is not marked wholly skipped.
+`--output junit` remains unit-oriented: one isolated unit is one `<testcase>`. `--junit-file` has one for each test, a skipped one with its reason. A test that has a second record, such as a failed teardown after its deviation, is one `<testcase>` with the worst outcome and the other record in its `<system-out>`. A deviation is retained as public finding evidence in that testcase's `<system-out>` with its count and, when available, nodeid, outcome, and reason; it does not become a JUnit failure or change the existing exit/CI coloring policy. A genuinely all-skipped unit uses `<skipped type="skip">`; a mixed pass/skip unit is not marked wholly skipped.
 
 `IsolatedUnitReport` records delimit retained source chunks and identify their scheduled owner. Their zero-based `attempt` is an ingestion-order marker; on a legacy seeded shard it is only a seed-local boundary, not a recovered historical attempt ID. Physical-file grouping uses collected owner aliases to reconcile equivalent nodeid spellings. Resume remains continuation-only, and daemon-recovery attempts superseded from the active aggregate remain archived in `attempt_history` and `recovery_events` rather than being folded back into the active testcase summary.
 
 ## `not_operational` is mostly a capability gap, amplified by vector count
 
-The dominant `not_operational` pattern is an advertised **mechanism** (e.g. `CKM_ECDSA`, `CKM_ECDH`, `CKM_RSA_PKCS`) exercised with an **unsupported curve or key size** (brainpoolP224r1, Montgomery, RSA-1024). PKCS#11 has no per-curve capability flag, so the harness can only discover this by trying; a clean rejection of an unsupported curve whose size is in the announced range is conformant, but it is recorded as a deviation and multiplied by the entire wycheproof/ACVP vector file - so one capability gap becomes thousands of `not_operational` xfails (the same curve produced the identical ~12k count across unrelated modules).
+The dominant `not_operational` pattern is an advertised **mechanism** (e.g. `CKM_ECDSA`, `CKM_ECDH`, `CKM_RSA_PKCS`) exercised with an **unsupported curve or key size** (brainpoolP224r1, Montgomery, RSA-1024). PKCS#11 has no per-curve capability flag, so the harness can only discover this by trying; a clean rejection of an unsupported curve whose size is in the announced range is conformant, but it is recorded as a deviation and multiplied by the entire wycheproof/ACVP vector file - so one capability gap becomes thousands of `not_operational` deviations (the same curve produced the identical ~12k count across unrelated modules).
 
 A use that the flags of `C_GetMechanismInfo` do not offer is not in this bucket. If a token has `CKM_RSA_PKCS` without `CKF_SIGN` and refuses `C_SignInit` with `CKR_MECHANISM_INVALID`, the test is a skip that names the flag. The call is always made, so what a token does without the flag still counts.
 
@@ -186,7 +190,7 @@ The same goes for three more things that a token does not offer:
 - a key derivation function of `CKM_ECDH1_DERIVE` other than `CKD_NULL`, if the token refuses it with `CKR_MECHANISM_PARAM_INVALID`. The standard says that the supported values of a parameter vary from token to token. Any other code stays a deviation.
 - a nonce of ChaCha20 or ChaCha20-Poly1305 that has not the usual 96 bits, but the 64 bits of the original or the 192 bits of XChaCha20, if `C_EncryptInit` refuses it with `CKR_MECHANISM_PARAM_INVALID`.
 
-**Read the reasoned buckets, not the raw xfail total:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
+**Read the reasoned buckets, not the raw number of deviations:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 
 ## Nonce length of ChaCha20-Poly1305 in bytes
 
@@ -208,7 +212,7 @@ For the keys of SSH the draft has no number yet, so [you name it](configuration.
 What these results mean:
 
 - A wrong result, a crash or an undefined code is a failure.
-- Any other difference from the draft is a deviation (xfail), because the draft can still change.
+- Any other difference from the draft is a deviation, because the draft can still change.
 - What an algorithm itself asks for is no question of the draft: a FrodoKEM or composite key has to agree with the published algorithm.
 - A module that follows v3.2 gets no remark for a rule of the draft.
 - A module can use a number of the draft for something else. Then its flags do not fit, and the tests are skipped with `the module uses its number ... for another mechanism`.
@@ -231,7 +235,7 @@ The end of the run lists the other templates that its tests used, and `provision
 
 ## Notes that name a client
 
-A compliance note or an XFAIL that starts with "Client compatibility" names a client, such as OpenSSL with pkcs11-provider or NSS, that cannot go on after an answer of the module. Where no known client uses the mechanism, it describes the kind of client instead. A note alone is no violation: the standard allows the answer and the test passes. Read it as "this client will not work with this module" and decide whether that client matters to you. Wrong output or a lost operation in the same test is a failure for every client.
+A compliance note or a deviation that starts with "Client compatibility" names a client, such as OpenSSL with pkcs11-provider or NSS, that cannot go on after an answer of the module. Where no known client uses the mechanism, it describes the kind of client instead. A note alone is no violation: the standard allows the answer and the test passes. Read it as "this client will not work with this module" and decide whether that client matters to you. Wrong output or a lost operation in the same test is a failure for every client.
 
 ## HKDF inventories and input-specific checks
 
@@ -269,11 +273,11 @@ diagnostics alongside this raw evidence.
 
 `pkcs11-check test --ckr-strict ...` (or pytest with `--ckr-strict`) only
 changes the judgment of checks that hand the flag to the CKR table
-assertion. It converts no other XFAIL to FAIL, selects no extra tests,
+assertion. It turns no other deviation into a failure, selects no extra tests,
 and certifies no provider.
 
 Concretely, a table row can judge `CKR_FUNCTION_FAILED` where the spec
-prefers `CKR_MECHANISM_INVALID` as XFAIL by default (`nonspec_reject`)
+prefers `CKR_MECHANISM_INVALID` as a deviation by default (`nonspec_reject`)
 and FAIL in strict mode (`self_contradiction`): one observed return code,
 two judgments, both worth reviewing. Other checks judge for themselves,
 and a table entry may allow success or record leniency in both modes.

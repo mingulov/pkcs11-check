@@ -568,7 +568,7 @@ directory before planning. Never re-fetch on a worker of an existing plan.
 
 | Option | Meaning |
 |---|---|
-| `--ckr-strict` | Makes only the return-code checks described in [What `--ckr-strict` changes](interpreting-results.md#what---ckr-strict-changes) fail instead of xfail |
+| `--ckr-strict` | Makes only the return-code checks described in [What `--ckr-strict` changes](interpreting-results.md#what---ckr-strict-changes) fail instead of being a deviation |
 | `--thread-safe` | Also run the tests in which two threads use one session at the same time. The standard leaves that undefined, so only a crash, a hang and a wrong result fail. Not possible with `--shard-plan` |
 | `--time-factor N` | Multiply every time limit and every waiting time by N, for a slow module such as a simulator. See [A slow module](configuration.md#a-slow-module) |
 | `--junit-file PATH` | Also write JUnit XML, with a case for each test; needs `--output json`. With `--output junit`, an isolated run has one case for each file or test that had a process of its own |
@@ -628,7 +628,7 @@ supported, and the collection itself shifts with corpus, module, and configurati
 selectors. A nonempty `--match` wins over `--category`, while `--marker` filters
 separately. A bare keyword such as `256` can catch a vector number from another curve,
 and one curve can be spelled both `P-256` and `secp256r1`. Read the actual IDs before
-scoping a run, and keep exclusions apart from SKIP, XFAIL, and FAIL.
+scoping a run, and keep exclusions apart from skips, deviations and failures.
 
 ### Preview what the selected tests may do to a token
 
@@ -717,7 +717,7 @@ another file is `unresolved` and that file is not looked at, unless you name it
 as a target. For example:
 
 ```text
-change: expected failures (gaps.toml): testcases/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
+change: reviewed list (gaps.toml): testcases/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
   current: testcases/digest/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
   not observed any more: a run reports not_observed until the entry has the current ID
 ```
@@ -758,7 +758,7 @@ uv run pytest src/pkcs11_check/testcases --p11-module ./module.so \
 ## Review known findings without deselecting tests
 
 Use `--expected-failures gaps.toml` to check a short reviewed list against a
-run's own JSON report. It does **not** select tests or mark them with xfail.
+run's own JSON report. It does **not** select tests or turn them into deviations.
 Keep separate lists for different providers/configurations and review the
 run provenance. Use the full node ID including parameters and the stable
 classification fields from the failing call. Example for an arithmetic
@@ -825,7 +825,7 @@ Read `results.json.expected_failures` separately from `summary`:
   successful review.
 
 The block identifies the exact policy and analyzed report bytes by SHA-256.
-Raw failures, xfails, quality metrics, worker receipts and existing nonzero
+Raw failures, deviations, quality metrics, worker receipts and existing nonzero
 exit codes stay visible. The remaining counts are **not** an overall CI
 verdict: do not ignore diagnostics, incomplete evidence or nonzero exits.
 Without these options the review is absent.
@@ -913,15 +913,15 @@ uv run pkcs11-check compare-results base.json curr.json --require-complete # for
 
 `compare-results` exits 1 when the candidate regresses (new failures, a test that begins to fail or crash in a file that was already red, lost coverage of a
 previously-exercised target (a file with only skipped tests is none), an increase in the failure or crash/timeout count, an
-unrecognized unit status, or a test that passed and is xfailed or skipped now). A file that is
+unrecognized unit status, or a test that passed and is a deviation or skipped now). A file that is
 no `results.json` ends with exit 2.
 
 A test that has no result now, in a file that both runs have, is listed under a heading of its
 own, and so is a failing or crashed file that is gone. Test sets change between versions, so
 this alone keeps exit 0, but the last line then says how many results are missing instead of
 `NO REGRESSIONS`. A test that gets better is no regression. It is listed too, by name. A test
-that failed and is xfailed now has a heading of its own: the module still deviates from the
-standard. So has a test that is skipped now, because it says nothing any more. Also listed is a test that is xfailed now and was skipped or absent before, for example because a new
+that failed and is a deviation now has a heading of its own: the module still deviates from the
+standard. So has a test that is skipped now, because it says nothing any more. Also listed is a test that is a deviation now and was skipped or absent before, for example because a new
 version of the module has a new mechanism but refuses to use it.
 
 `results.json` has no names for tests that passed. They come from the `report.jsonl` in the
@@ -1059,7 +1059,7 @@ that this version does not know (a file without one is from an earlier release a
 `results.json`, or the `quality.json` next to it, is from another run than the report log: give
 the files of one run directory. Files of an earlier release do not name their run. They are
 still combined, with a warning and a line `NOT PROVEN` in the report, also after
-`merge-shards`. If the log lacks failures or xfails that `results.json` has, for example because
+`merge-shards`. If the log lacks failures or deviations that `results.json` has, for example because
 the copy ends early, there is a warning and a line `INCOMPLETE` in the report. The two lists then
 name the missing tests, and `<provider>.jsonl` lacks them. The exit code stays 0. The report names one
 version of pkcs11-check only if it ran all the tests. Otherwise it says `mixed`, with the
@@ -1089,7 +1089,7 @@ has only a profile. A part that nobody recorded is not on the page.
 | Problems | The failures by cause: many tests can fail for one reason. Each cause has the function, the answer, the number of tests, one example and the command to run it again. A crash also has its place in the module and the last words of the process. |
 | Module and token | Versions, crypto library, flags, PIN length, sessions, memory. A value that cannot be right has a warning. The label and the serial number of the token are not shown. |
 | Mechanisms | One table for each family, post-quantum first: key sizes, what was tried, the results, and the failures and deviations. |
-| Deviations from the standard | The xfailed tests by kind and cause, each to look at. |
+| Deviations from the standard | The tests that `results.json` calls `xfailed`, by kind and cause, each to look at. |
 | Not tested | The skipped tests by reason, and the functions that no test called. |
 
 Flags and mechanisms that are not in the published standard keep their number: from the draft of

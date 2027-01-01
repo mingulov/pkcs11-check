@@ -554,7 +554,7 @@ Limits that keep this honest:
   that list. It does not say the provider cannot perform the operation, and
   it is never counted as a measurement, a match, a refusal or a pass.
 - A record is accepted only from the skipped call of the exact attempt, never
-  from setup, teardown, a passed or failed call, or an expected failure, and
+  from setup, teardown, a passed or failed call, or a deviation, and
   never next to a digest measurement or when a mechanism inventory recorded in
   the same session scope of the report contradicts it. An inventory from another
   shard or session is ignored. Rejected records are counted as invalid
