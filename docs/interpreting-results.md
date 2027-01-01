@@ -229,9 +229,9 @@ C_GenerateKey with CKM_AES_KEY_GEN: a session key without a label is refused wit
 
 The end of the run lists the other templates that its tests used, and `provisioning.json` has them under `other_form`. [`profile`](profile.md) names them among the permitted choices.
 
-## Notes about CKR_GENERAL_ERROR
+## CKR_GENERAL_ERROR for a refusal
 
-A `not_recommended` note that a function answered `CKR_GENERAL_ERROR` says that the module has a poor code there. PKCS#11 keeps this one for an error that nobody can recover from, so a client may give up the token, while a wrong length, parameter or key has a code of its own. Every test notes it that gets this code from a function with such an input, unless its result already says so. Any function may return the code, so the note alone is no violation.
+PKCS#11 keeps `CKR_GENERAL_ERROR` for an error that nobody can recover from, so a client may give up the token. A wrong length, parameter or key has a code of its own. So a test that wants a refusal and gets this code is an expected failure (`nonspec_reject`), also where the test itself does not look at the code. If the test has another result already, or if a probe process made the call, there is a `not_recommended` note instead: many probes break the rules for a caller on purpose, and the standard says nothing about the answer then.
 
 ## Notes that name a client
 

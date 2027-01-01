@@ -253,7 +253,7 @@ def note_uses_in_probe(path: str) -> None:
         if code == CKR_FUNCTION_NOT_SUPPORTED:
             unsupported_functions.add(function)
         if code == CKR_GENERAL_ERROR:
-            general_errors[(function, used)] = None
+            general_errors.setdefault((function, used), False)
         if code != CKR_OK:
             continue
         note_works(function)

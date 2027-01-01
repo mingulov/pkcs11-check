@@ -390,9 +390,12 @@ def _attach_compliance_notes_to_report(item: pytest.Item, report: Any) -> None:
         notes = item.stash[_EARLY_TEARDOWN_NOTES]
         del item.stash[_EARLY_TEARDOWN_NOTES]
     if general_errors:
-        from pkcs11_check.testcases._poor_codes import note_general_errors
+        from pkcs11_check.testcases._poor_codes import judge_general_errors
 
-        note_general_errors(str(report.longrepr or "") if report.failed else "")
+        judge_general_errors(
+            str(report.longrepr or "") if report.failed else "",
+            is_green=when == "call" and report.passed,
+        )
     notes.extend(_take_compliance_notes(item))
     user_properties = getattr(report, "user_properties", None)
     if isinstance(user_properties, list):

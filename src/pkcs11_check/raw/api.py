@@ -1266,7 +1266,7 @@ class RawPKCS11:
         elif result == _CKR_GENERAL_ERROR_INT and observed:
             named = counter_mech_id is not None
             used = counter_mech_id if named else operations.mechanism_of(name, args)
-            general_errors[(name, used)] = None
+            general_errors[(name, used)] = True
         if asked is not None and (work is not None or name in operations.CHANGES):
             operations.follow(name, args, asked, work, result)
         if mech_id is not None:
