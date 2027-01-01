@@ -73,7 +73,7 @@ def test_the_second_process_gets_what_the_first_one_checked(
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     if text:
-        Path("pkcs11_check.toml").write_text(text)
+        Path("pkcs11_check.toml").write_text(text, encoding="utf-8")
 
     checked = load_settings("lib/module.so", **given)
     again = load_settings("lib/module.so", **given)
@@ -81,7 +81,7 @@ def test_the_second_process_gets_what_the_first_one_checked(
     assert isinstance(checked, P11TestConfig)
     assert _values(again) == _values(checked)
     assert PIN not in repr(again)
-    assert all(PIN not in path.read_text() for path in _written(run))
+    assert all(PIN not in path.read_text(encoding="utf-8") for path in _written(run))
 
 
 @pytest.mark.parametrize(
@@ -113,7 +113,7 @@ def test_other_settings_are_checked_again(run: Path, monkeypatch: pytest.MonkeyP
     assert second(slot=2).slot == 2
     monkeypatch.setenv("P11TEST_STRESS_SECONDS", "7")
     assert second().stress_seconds == 7
-    Path("pkcs11_check.toml").write_text("idle_seconds = 9\n")
+    Path("pkcs11_check.toml").write_text("idle_seconds = 9\n", encoding="utf-8")
     assert second().idle_seconds == 9
     assert second().stress_seconds == 7
     assert load_settings("another.so").module == Path("another.so").absolute()
@@ -132,7 +132,7 @@ def test_a_broken_result_is_checked_again(run: Path) -> None:
     load_settings("module.so", slot=5)
     (written,) = _written(run)
     for text in ("", "{", "[]", '{"values": {}, "paths": 5}'):
-        written.write_text(text)
+        written.write_text(text, encoding="utf-8")
         assert load_settings("module.so", slot=5).slot == 5
 
 
@@ -152,7 +152,9 @@ def test_the_second_process_does_not_load_the_library_for_the_check(run: Path) -
         "print('pydantic' in sys.modules)\n"
     )
     said = [
-        subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+        subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, encoding="utf-8", check=True
+        )
         for _ in range(2)
     ]
 
