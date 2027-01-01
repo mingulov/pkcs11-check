@@ -852,7 +852,7 @@ def size_asked(
     key_type = given if isinstance(given, int) else None
     if bits is None and (mechanism is not None or key_type is None):
         return None
-    return SizeAsked(function, mechanism, key_type, bits)
+    return SizeAsked(function, mechanism, key_type, bits, named_curve(attrs.get(CKA_EC_PARAMS)))
 
 
 def _announced_bits(attrs: Mapping[int, object]) -> int | None:
@@ -862,7 +862,7 @@ def _announced_bits(attrs: Mapping[int, object]) -> int | None:
     prime, and for the post-quantum keys the public key, also if ``attrs`` describe a private one.
     """
     if (curve := attrs.get(CKA_EC_PARAMS)) is not None:
-        return curve_bits(curve) if isinstance(curve, bytes) else None
+        return curve_bits(curve)
     if isinstance(prime := attrs.get(CKA_PRIME), bytes):
         return len(prime.lstrip(b"\0")) * 8
     key_type = attrs.get(CKA_KEY_TYPE)

@@ -6,14 +6,10 @@ behavior is documented in the README and the rest of `docs/`.
 
 ## Planned / under consideration
 
-- *Easier scoping-out of unsupported curves and mechanisms.* PKCS#11 has no
-  per-curve capability flag, so the suite finds an unsupported EC curve within
-  the announced range of sizes only by trying it; a clean rejection is recorded as a
-  `not_operational` deviation, and across a whole vector file one capability gap
-  becomes thousands of `not_operational` xfails (see
-  [interpreting-results.md](interpreting-results.md)). Today
-  `--expected-failures` compares such results with a reviewed list (see
-  [commands.md](commands.md)), but the cases still run. A simpler way to
+- *Easier scoping-out of unsupported curves and mechanisms.* No flag of PKCS#11
+  can announce a single curve, so the suite finds a missing one only by trying
+  it, with each vector (see
+  [interpreting-results.md](interpreting-results.md)). A simpler way to
   tell a run which curves / key sizes / mechanisms a module implements would
   skip those families up front. This is run scoping (what to exercise), supplied
   per run by the user - not a shipped per-provider allowlist - so result

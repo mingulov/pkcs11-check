@@ -176,13 +176,13 @@ Collection, harness, process, finalization, recovery, and other file-level diagn
 
 `IsolatedUnitReport` records delimit retained source chunks and identify their scheduled owner. Their zero-based `attempt` is an ingestion-order marker; on a legacy seeded shard it is only a seed-local boundary, not a recovered historical attempt ID. Physical-file grouping uses collected owner aliases to reconcile equivalent nodeid spellings. Resume remains continuation-only, and daemon-recovery attempts superseded from the active aggregate remain archived in `attempt_history` and `recovery_events` rather than being folded back into the active testcase summary.
 
-## `not_operational` is mostly a capability gap, amplified by vector count
+## What a token does not offer is a skip
 
-The dominant `not_operational` pattern is an advertised **mechanism** (e.g. `CKM_ECDSA`, `CKM_ECDH`, `CKM_RSA_PKCS`) exercised with an **unsupported curve or key size** (brainpoolP224r1, Montgomery, RSA-1024). PKCS#11 has no per-curve capability flag, so the harness can only discover this by trying; a clean rejection of an unsupported curve whose size is in the announced range is conformant, but it is recorded as a deviation and multiplied by the entire wycheproof/ACVP vector file - so one capability gap becomes thousands of `not_operational` deviations (the same curve produced the identical ~12k count across unrelated modules).
+A test of something that the token does not offer is a skip, and its reason names what is missing. The call is always made: only a refusal is compared with what the token announces.
 
-A use that the flags of `C_GetMechanismInfo` do not offer is not in this bucket. If a token has `CKM_RSA_PKCS` without `CKF_SIGN` and refuses `C_SignInit` with `CKR_MECHANISM_INVALID`, the test is a skip that names the flag. The call is always made, so what a token does without the flag still counts.
-
-A key size outside the range of `C_GetMechanismInfo` is not in this bucket either. If a token announces `CKM_SHA256_RSA_PKCS` for 2048 to 2048 bits and refuses a key of 3072 bits, for example with `CKR_KEY_SIZE_RANGE`, the test is a skip that names the range. For an EC key the size is that of the curve. An import names no mechanism: then it is the one that the test names, or no mechanism for such keys may announce the size. A refused size within the range stays a deviation.
+- A use without its flag. If a token has `CKM_RSA_PKCS` without `CKF_SIGN` and refuses `C_SignInit` with `CKR_MECHANISM_INVALID`, the skip names the flag.
+- A key size outside the range of `C_GetMechanismInfo`. If a token announces `CKM_SHA256_RSA_PKCS` for 2048 to 2048 bits and refuses a key of 3072 bits, the skip names the range. An import names no mechanism: then it is the one that the test names, or no mechanism for such keys may announce the size. A refused size within the range stays a deviation (`not_operational`).
+- An elliptic curve. The range counts the bits of its field, and a curve over a binary field needs `CKF_EC_F_2M`. No flag can announce a single curve, so a refused curve within the range is a skip too. The code for it has to be right: `test_code_for_a_refused_curve` asks for each curve once and wants `CKR_CURVE_NOT_SUPPORTED`. Another code is one deviation for each curve, and not one for each vector. It stays a deviation if the token makes keys on this curve, if it took the key and refuses to use it, or if it answers `CKR_GENERAL_ERROR` or `CKR_DEVICE_ERROR`.
 
 The same goes for three more things that a token does not offer:
 

@@ -17,8 +17,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
 from pkcs11_check.classification import fail_as, record_as, xfail_as
-from pkcs11_check.raw.der import decode_ec_point
-from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.der import decode_ec_point, encode_ec_point
+from pkcs11_check.raw.ec import WEIERSTRASS_CURVES, curve_bits, encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bytes
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, sign_single
 from pkcs11_check.raw.rv import (
@@ -26,10 +26,12 @@ from pkcs11_check.raw.rv import (
     ckr_name,
 )
 from pkcs11_check.raw.types_std import (
+    CKA_DERIVE,
     CKA_EC_PARAMS,
     CKA_EC_POINT,
     CKA_KEY_TYPE,
     CKA_TOKEN,
+    CKA_VERIFY,
     CKF_GENERATE_KEY_PAIR,
     CKF_SIGN,
     CKK_EC,
@@ -45,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
 )
+from pkcs11_check.testcases._announced_sizes import CURVE_REFUSALS, outside
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import (
     assert_exact_dss_width_or_classify,
@@ -58,6 +61,8 @@ from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     assert_correct,
+    import_ec_private_key_negotiated,
+    import_ec_public_key_negotiated,
     is_known_error,
     reject_or_classify,
     route_in_range_not_operational,
@@ -573,6 +578,88 @@ OTHER_FAMILIES = [
     for curve in _OWN_CURVES.values()
     if curve != _OWN_CURVES[name]
 ]
+
+
+#: The curves of which `cryptography` can make a public key.
+_LIBRARY_CURVES = {
+    name.lower(): each
+    for name, each in vars(ec).items()
+    if isinstance(each, type) and issubclass(each, ec.EllipticCurve)
+}
+
+
+def _make_a_pair(rs: Any, curve: str) -> tuple[int, ...]:
+    if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
+        return ()
+    return gen_ec_keypair(rs.raw, rs.sh, encode_named_curve_parameters(curve))
+
+
+def _import_a_private_key(rs: Any, curve: str) -> tuple[int, ...]:
+    parameters = encode_named_curve_parameters(curve)
+    two = (2).to_bytes(((curve_bits(parameters) or 0) + 7) // 8)
+    key = import_ec_private_key_negotiated(
+        rs, ec_params=parameters, value=two, attrs={CKA_DERIVE: True}, purpose="EC private key"
+    )
+    return (key,)
+
+
+def _import_a_public_key(rs: Any, curve: str) -> tuple[int, ...]:
+    if curve not in _LIBRARY_CURVES:
+        return ()
+    public = ec.derive_private_key(2, _LIBRARY_CURVES[curve]()).public_key()
+    point = public.public_numbers()
+    key = import_ec_public_key_negotiated(
+        rs,
+        ec_params=encode_named_curve_parameters(curve),
+        ec_point=encode_ec_point(point.x, point.y, (public.key_size + 7) // 8),
+        attrs={CKA_VERIFY: True},
+        purpose="EC public key",
+    )
+    return (key,)
+
+
+@pytest.mark.parametrize("curve", WEIERSTRASS_CURVES)
+def test_code_for_a_refused_curve(p11_raw_session: Any, curve: str) -> None:
+    """v3.2, 6.3: an attempt to create or generate a key of an unsupported curve "should fail with
+    the error code CKR_CURVE_NOT_SUPPORTED".
+
+    A token cannot announce a single curve. So the many tests with vectors of a curve skip if it
+    is refused with a code for a wrong template, and this one judges the code.
+    """
+    rs = p11_raw_session
+    if not any(map(rs.has_mechanism, ("EC_KEY_PAIR_GEN", "ECDSA", "ECDH1_DERIVE"))):
+        pytest.skip("the token has no mechanism for these curves")
+
+    def refusal(ask: Any, asked_curve: str) -> CkrAssertionError | None:
+        try:
+            keys = ask(rs, asked_curve)
+        except CkrAssertionError as exc:
+            return exc
+        for key in keys:
+            destroy_quietly(rs.raw, rs.sh, key)
+        return None
+
+    refused = []
+    for ask in (_make_a_pair, _import_a_private_key, _import_a_public_key):
+        if (exc := refusal(ask, curve)) is None:
+            continue
+        function = exc.called or exc.operation
+        usual = refusal(ask, "secp256r1")
+        if usual is not None and usual.rv == exc.rv:
+            refused.append(f"{function}: {ckr_name(exc.rv)}, and the same for secp256r1")
+            continue
+        text = outside(rs, exc)
+        refused.append(text or f"{function}: {ckr_name(exc.rv)}")
+        if text is None:
+            reject_or_classify(
+                exc,
+                CURVE_REFUSALS,
+                label=f"{function} with a key on {curve}",
+                kind="metadata",
+                operation=function,
+            )
+    if refused:
+        pytest.skip(f"the token does not take {curve}: {'; '.join(refused)}")
 
 
 class TestECKeygen:

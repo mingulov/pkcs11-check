@@ -78,7 +78,6 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA_SHA224,
     CKM_PUB_KEY_FROM_PRIV_KEY,
     CKO_PUBLIC_KEY,
-    CKR_CURVE_NOT_SUPPORTED,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_OK,
     CKR_PUBLIC_KEY_INVALID,
@@ -142,10 +141,7 @@ _CURVES: dict[str, ec.EllipticCurve] = {
 }
 
 #: The object identifiers 1.3.132.0.1 and 1.3.132.0.15.
-_SMALL_COFACTOR_CURVES = {
-    "K-163": bytes.fromhex("06052b81040001"),
-    "B-163": bytes.fromhex("06052b8104000f"),
-}
+_SMALL_COFACTOR_CURVES = {"K-163": "sect163k1", "B-163": "sect163r2"}
 
 _Kdf = Callable[[hashes.HashAlgorithm, int, bytes, bytes], bytes]
 
@@ -287,26 +283,21 @@ def test_cofactor_ecdh_on_a_prime_curve(
 def test_cofactor_ecdh_on_a_curve_with_the_cofactor_2(
     p11_module_session: Any, p11_config: Any, row: dict[str, Any]
 ) -> None:
-    """Binary curves, which few modules have. No module can announce its curves."""
+    """Binary curves, which few modules have."""
     rs = p11_module_session
     if not rs.has_mechanism("ECDH1_COFACTOR_DERIVE"):
         pytest.skip("CKM_ECDH1_COFACTOR_DERIVE not supported")
-    try:
-        _check_ecdh(
-            rs,
-            p11_config,
-            CKM_ECDH1_COFACTOR_DERIVE,
-            parameters=_SMALL_COFACTOR_CURVES[row["curve"]],
-            private=value_of(row, "privateIut"),
-            peer=b"\4" + value_of(row, "publicServerX") + value_of(row, "publicServerY"),
-            expected=value_of(row, "z"),
-            source="ACVP KAS-ECC-CDH-Component",
-            vector_id=row["id"],
-        )
-    except CkrAssertionError as exc:
-        if exc.rv != CKR_CURVE_NOT_SUPPORTED or exc.accepted_before:
-            raise
-        pytest.skip(f"the token does not have the curve {row['curve']}: CKR_CURVE_NOT_SUPPORTED")
+    _check_ecdh(
+        rs,
+        p11_config,
+        CKM_ECDH1_COFACTOR_DERIVE,
+        parameters=encode_named_curve_parameters(_SMALL_COFACTOR_CURVES[row["curve"]]),
+        private=value_of(row, "privateIut"),
+        peer=b"\4" + value_of(row, "publicServerX") + value_of(row, "publicServerY"),
+        expected=value_of(row, "z"),
+        source="ACVP KAS-ECC-CDH-Component",
+        vector_id=row["id"],
+    )
 
 
 @pytest.mark.parametrize(

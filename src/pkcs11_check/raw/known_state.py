@@ -13,7 +13,7 @@ import itertools
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
-from .ec import curve_bits
+from .ec import curve_bits, named_curve
 from .types_std import (
     CKA_ALWAYS_AUTHENTICATE,
     CKA_APPLICATION,
@@ -240,6 +240,11 @@ def size_in_bits(facts: object) -> int | None:
         return curve_bits(facts[1])
     size = facts[3] if len(facts) > 3 else None
     return size if isinstance(size, int) else None
+
+
+def curve_of(facts: object) -> str | None:
+    """The name of the curve of such a key."""
+    return named_curve(facts[1]) if isinstance(facts, tuple) and len(facts) > 1 else None
 
 
 def key_for(function: str, handle: int, place: int = 0) -> tuple[object, ...] | None:
