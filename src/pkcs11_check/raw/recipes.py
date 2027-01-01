@@ -2265,8 +2265,8 @@ def _is_template_like(at: int) -> bool:
 #: TRUE) so single-byte flag reads stay sound.
 _PATTERN_PERIOD = 256
 _PATTERN_CHUNK = _PATTERN_PERIOD * 256
-_PATTERN_BLOCK = bytes((0xA5 + i) & 0xFF for i in range(_PATTERN_CHUNK))
-_PATTERN_BLOCK_ALT = bytes(b ^ 0xFF for b in _PATTERN_BLOCK)
+_PATTERN_BLOCK = bytes((0xA5 + i) & 0xFF for i in range(_PATTERN_PERIOD)) * 256
+_PATTERN_BLOCK_ALT = bytes(b ^ 0xFF for b in _PATTERN_BLOCK[:_PATTERN_PERIOD]) * 256
 #: Larger than every key and certificate of the tests.
 _MOST_COMPARED = 16 * 1024
 

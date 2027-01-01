@@ -62,7 +62,6 @@ def test_duplicate_skip_identifies_input_not_coverage(
     path = tmp_path / _SOURCE
     path.touch()
     monkeypatch.setattr(selection, "get_testcases_root", lambda: tmp_path)
-    monkeypatch.setattr(plugin, "get_testcases_root", lambda: tmp_path)
     monkeypatch.setattr(plugin, "_BASELINE_DESELECTED_COUNT", None)
     baseline = tmp_path / "disabled.txt"
     baseline.write_text(_FIRST + "\n" if disabled else "", encoding="utf-8")

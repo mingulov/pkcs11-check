@@ -22,7 +22,6 @@ from cryptography.hazmat.primitives.asymmetric import rsa as _crypto_rsa
 from cryptography.hazmat.primitives.serialization import Encoding as _Encoding
 from cryptography.hazmat.primitives.serialization import PublicFormat as _PublicFormat
 from cryptography.x509 import ObjectIdentifier as _CryptoObjectIdentifier
-from pydantic import SecretStr
 
 from pkcs11_check.classification import classify, raise_for_record, record_as, xfail_as
 from pkcs11_check.core.call_counters import counted_bucket
@@ -1358,11 +1357,11 @@ def _configured_rsa_material(
     )
 
 
-def _kek_bytes_or_none(value: SecretStr | str | None) -> bytes | None:
+def _kek_bytes_or_none(value: Any) -> bytes | None:
     """Decode configured-KEK hex (SecretStr from real configs, str from doubles)."""
     if value is None:
         return None
-    hexstr = value.get_secret_value() if isinstance(value, SecretStr) else value
+    hexstr = value if isinstance(value, str) else value.get_secret_value()
     return bytes.fromhex(hexstr)
 
 

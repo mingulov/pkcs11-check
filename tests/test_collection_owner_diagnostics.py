@@ -1,9 +1,9 @@
 """Ownership validation refuses ambiguous collection rows with stable diagnostics.
 
 A node id (or file head) observed under two resolved files is refused before
-planning, with an exact message naming the collision. Resolution still runs
-once per row, in order: a late exact collision outranks an earlier head-only
-one, and a late lookup failure is never hidden behind one.
+planning, with an exact message naming the collision. Each spelling of a file is
+resolved once, in the order of the rows: a late exact collision outranks an earlier
+head-only one, and a late lookup failure is never hidden behind one.
 """
 
 from __future__ import annotations
@@ -63,13 +63,11 @@ def test_repeated_rows_and_alias_spellings_pass_through(tmp_path: Path) -> None:
     assert [(row.nodeid, row.file_path, row.markers) for row in rows] == before
 
 
-def test_changed_ownership_for_one_spelling_refuses(tmp_path: Path) -> None:
-    rows = [_row("::test_a", tmp_path / "source.py") for _ in range(2)]
-    with (
-        pytest.raises(AmbiguousCollectionError, match="one id cannot name tests from two files"),
-        patch.object(Path, "resolve", side_effect=[tmp_path / "a.py", tmp_path / "b.py"]),
-    ):
-        collection._refuse_ambiguous_items(rows)
+def test_one_spelling_is_looked_up_once_and_has_one_owner(tmp_path: Path) -> None:
+    rows = [_row(f"source.py::test_{i}", tmp_path / "source.py") for i in range(3)]
+    rows.append(_row("other.py::test_a", tmp_path / "other.py"))
+    with patch.object(Path, "resolve", side_effect=[tmp_path / "a.py", tmp_path / "b.py"]):
+        collection._refuse_ambiguous_items(rows)  # a third look-up would end it
 
 
 def test_late_lookup_failure_beats_earlier_collision(tmp_path: Path) -> None:

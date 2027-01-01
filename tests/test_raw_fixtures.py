@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from pkcs11_check import raw_fixtures as rf
+from pkcs11_check._plugin_state import Running
 from pkcs11_check.fixtures import RawSession, p11_module_session, p11_raw_session
 from pkcs11_check.raw.recipes import create_object, get_mechanism_list
 
@@ -241,20 +242,25 @@ class _NodeForModuleSession:
         return None
 
 
+def _begin_module_session(holder: _HolderForModuleSession, test: Any) -> tuple[Any, Any]:
+    """The fixture and its session, as ``test`` gets it."""
+    config = SimpleNamespace(rv_trace=False, rv_trace_compact=None)
+    with patch.object(Running, "test", test):
+        gen = p11_module_session.__wrapped__(holder, config)
+        return gen, next(gen)
+
+
 def _run_wrapped_module_session(
     *,
     fast_marker: bool,
     call_failed: bool = False,
 ) -> _HolderForModuleSession:
     holder = _HolderForModuleSession()
-    request = SimpleNamespace(node=_NodeForModuleSession(fast_marker=fast_marker))
-    config = SimpleNamespace(rv_trace=False, rv_trace_compact=None)
-    gen = p11_module_session.__wrapped__(holder, config, request)
-
-    session = next(gen)
+    test = _NodeForModuleSession(fast_marker=fast_marker)
+    gen, session = _begin_module_session(holder, test)
     assert session.sh == 7
     if call_failed:
-        setattr(request.node, "_pkcs11_module_session_call_failed", True)
+        setattr(test, "_pkcs11_module_session_call_failed", True)
     with pytest.raises(StopIteration):
         next(gen)
     return holder
@@ -272,12 +278,9 @@ def test_p11_module_session_without_fast_marker_keeps_health_check() -> None:
 
 
 def test_p11_module_session_exposes_health_metrics_on_raw_session() -> None:
-    holder = _HolderForModuleSession()
-    request = SimpleNamespace(node=_NodeForModuleSession(fast_marker=False))
-    config = SimpleNamespace(rv_trace=False, rv_trace_compact=None)
-    gen = p11_module_session.__wrapped__(holder, config, request)
-
-    session = next(gen)
+    gen, session = _begin_module_session(
+        _HolderForModuleSession(), _NodeForModuleSession(fast_marker=False)
+    )
 
     assert session.module_session_health_metrics == {"checks": 1, "duration_s": 0.25}
     with pytest.raises(StopIteration):

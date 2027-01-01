@@ -4,7 +4,7 @@ from __future__ import annotations
 
 COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
     # (relpath, enclosing scope) -> (expected CDLL-call count, justification)
-    ("cli/_supervise.py", "_end_with_parent"): (1, "the C library's prctl; no PKCS#11 module"),
+    ("core/linux_process.py", "_prctl"): (1, "the C library's prctl; no PKCS#11 module"),
     ("core/interface_comparison.py", "Exports.__init__"): (
         1,
         "`info --compare-interfaces`: Exports._call records every exported function as a pair",
