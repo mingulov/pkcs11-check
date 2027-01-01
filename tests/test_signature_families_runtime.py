@@ -502,11 +502,8 @@ def test_a_token_without_the_mechanisms_is_told_so() -> None:
 
 
 def test_mechanisms_for_whole_messages_are_not_asked_for_parts() -> None:
-    """Without CKF_MULTI_MESSAGE, and with a mechanism that takes a digest."""
+    """A mechanism that takes a digest has no parts."""
     token = _Token()
-    one = _signer(token, lambda _mechanism, flag: flag != CKF_MULTI_MESSAGE)
-    with pytest.raises(pytest.skip.Exception, match="CKF_MULTI_MESSAGE"):
-        _MESSAGES.test_each_message_in_parts_gets_its_own_signature(one, "HMAC")
     raw_only = FAMILIES["ECDSA"][-1].mechanism
     digest = _signer(token, lambda mechanism, _flag: mechanism == raw_only)
     with pytest.raises(pytest.skip.Exception, match="only as a whole"):
@@ -514,6 +511,28 @@ def test_mechanisms_for_whole_messages_are_not_asked_for_parts() -> None:
     with pytest.raises(pytest.skip.Exception, match="only as a whole"):
         _FIRST.test_another_part_is_refused(digest, "ECDSA")
     assert token.calls == []
+
+
+@pytest.mark.parametrize("name", ["sign", "verify"])
+def test_without_the_flag_for_parts_the_module_is_asked(name: str) -> None:
+    """A module that only forgot CKF_MULTI_MESSAGE gets the test, another one a skip."""
+    test = {
+        "sign": _MESSAGES.test_each_message_in_parts_gets_its_own_signature,
+        "verify": _MESSAGES.test_verify_message_in_parts_refuses_another_part,
+    }[name]
+
+    def lists(_mechanism: int, flag: int) -> bool:
+        return flag != CKF_MULTI_MESSAGE
+
+    assert _run(test, _Token(), "HMAC", lists=lists) == []
+    faulty = _run(test, _Token("wrong", "vn"), "HMAC", lists=lists)
+    assert [each[2] for each in faulty] == ["fail"]
+    token = _Token()
+    for begin in ("C_SignMessageBegin", "C_VerifyMessageBegin"):
+        setattr(token, begin, lambda *_args: int(CKR_FUNCTION_NOT_SUPPORTED))
+    with pytest.raises(pytest.skip.Exception, match="CKF_MULTI_MESSAGE"):
+        test(_signer(token, lists), "HMAC")
+    assert not token.active
 
 
 def test_a_promised_function_that_is_missing_is_an_expected_failure() -> None:

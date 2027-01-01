@@ -10,8 +10,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from pkcs11_check.classification import record_as
 from pkcs11_check.raw import key_login
+from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.operations import last_start
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.recipes import _cancel_operation, request_session_reopen
@@ -20,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKF_MESSAGE_ENCRYPT,
     CKF_MESSAGE_SIGN,
     CKF_MESSAGE_VERIFY,
+    CKF_MULTI_MESSAGE,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
@@ -83,3 +87,36 @@ def end_message(raw: Any, session: int, function: str) -> int:
     elif rv != CKR_OPERATION_NOT_INITIALIZED:
         _cancel_operation(raw, session, int(_FLAGS[function]))
     return rv
+
+
+def messages_in_parts_work(
+    rs: Any, packed: PackedMechanism, key: int, kind: str, *parameter: Any
+) -> bool:
+    """Whether CKF_MULTI_MESSAGE promises messages in parts, or C_*MessageBegin works without it.
+
+    ``kind`` is Encrypt, Decrypt, Sign or Verify. ``parameter`` is the pointer and the length for
+    the message, if it needs them. The operation is ended again. A module that only forgot the
+    flag gets the same tests so, and `test_message_flags` says that the flag is missing.
+    """
+    if rs.has_mechanism_flag(int(packed.ck.mechanism), int(CKF_MULTI_MESSAGE)):
+        return True
+    begin = getattr(rs.raw, f"C_{kind}MessageBegin", None)
+    if begin is None or start_message(rs.raw, rs.sh, f"C_Message{kind}Init", packed, key) != CKR_OK:
+        return False
+    try:
+        data = (None, 0) if kind in ("Encrypt", "Decrypt") else ()
+        return bool(begin(rs.sh, *(parameter or (None, 0)), *data) == CKR_OK)
+    finally:
+        # The message is not complete, so Final may refuse: that ends the operation as well.
+        end_message(rs.raw, rs.sh, f"C_Message{kind}Final")
+
+
+def require_messages_in_parts(
+    rs: Any, packed: PackedMechanism, key: int, kind: str, *parameter: Any
+) -> None:
+    """Skip if the module neither promises messages in parts nor takes one."""
+    if not messages_in_parts_work(rs, packed, key, kind, *parameter):
+        name = ckm_name(int(packed.ck.mechanism))
+        pytest.skip(
+            f"{name} does not advertise CKF_MULTI_MESSAGE, and C_{kind}MessageBegin refuses it"
+        )
