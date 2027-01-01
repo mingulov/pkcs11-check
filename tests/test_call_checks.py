@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import mmap
 import os
 import threading
 from collections.abc import Callable, Iterator
@@ -16,6 +17,7 @@ from pkcs11_check.raw import call_checks, forbidden_pages, known_state, red_zone
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.call_checks import CallChecks, Check
 from pkcs11_check.raw.types_std import CK_ULONG
+from pkcs11_check.testcases._probes import honeypot
 from tests.test_watched_memory import OK, SESSION, _address, _bytes, _module
 
 DONE, OFF, NOTHING = Check("done"), Check("off"), Check("nothing")
@@ -169,15 +171,41 @@ def test_a_reader_from_outside_makes_the_answer_about_neighbours_uncertain() -> 
     _one(_digests())
     pool = forbidden_pages._idle[-1]._small
 
-    def somebody_reads_it_all(_data: Any, _out: Any) -> None:
-        with open("/proc/self/mem", "rb", buffering=0) as memory:
-            os.pread(memory.fileno(), len(pool._memory), pool._base)
-
-    call = _one(_digests(somebody_reads_it_all))
+    call = _one(_digests(lambda _data, _out: _read_by_somebody(pool)))
     assert call.findings == call.late == ()
     assert call.checks["neighbours"] == Check("partly", ("another process read the memory",))
     assert call.checks["outputs"].state == call.checks["written"].state == "done"
     assert _one(_digests()).checks["neighbours"] == Check("done")
+
+
+def _read_by_somebody(pool: Any) -> None:
+    with open("/proc/self/mem", "rb", buffering=0) as memory:
+        os.pread(memory.fileno(), len(pool._memory), pool._base)
+
+
+@watched
+@pytest.mark.parametrize("make", [honeypot.demand_zero_region, honeypot.output_region])
+def test_a_reader_that_a_very_large_block_attracts_is_over_before_the_call(
+    monkeypatch: pytest.MonkeyPatch, make: Any
+) -> None:
+    """A program on the runners of GitHub reads a process when it asks for 1 GiB or more."""
+    _one(_digests())
+    pool = forbidden_pages._idle[-1]._small
+    readers: list[threading.Timer] = []
+    mapped = mmap.mmap
+
+    def attract(number: int, size: int, **options: Any) -> mmap.mmap:
+        if size >= 1 << 30 and not readers:
+            readers.append(threading.Timer(0.01, _read_by_somebody, [pool]))
+            readers[0].start()
+        return mapped(number, size, **options)
+
+    monkeypatch.setattr(honeypot, "_honeypot_ptr", None)
+    monkeypatch.setattr(honeypot.mmap, "mmap", attract)
+    region = make((1 << 32) + 8)
+    call = _one(_digests(lambda _data, _out: readers[0].join()))
+    assert region is not None
+    assert call.checks["neighbours"] == Check("done")
 
 
 def test_a_check_that_is_switched_off() -> None:

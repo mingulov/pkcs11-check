@@ -40,6 +40,7 @@ import ctypes
 import re
 import sys
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import suppress
@@ -1897,6 +1898,7 @@ class _State:
     #: What is only read stands next to pages that nobody may touch.
     watches_pages: bool = False
     told_of_reader: bool = False
+    waited_for_reader: bool = False
     #: The number of the last call, see `_next_turn`.
     turn: int | None = None
     #: Outputs have a pattern in them before the call, and how many had one in this test.
@@ -2032,18 +2034,24 @@ def _add_finding(finding: Finding, note: CallChecks | None = None) -> None:
 
 def take_findings() -> list[Finding]:
     """The findings since the last call."""
-    if _state.was_called and _state.watches_pages:
-        _state.was_called = False
-        try:
-            hits = forbidden_pages.take_late_hits()
-        except OSError as error:
-            _stop_watching(error)
-            hits = []
-        for hit in hits:
-            _add_late_use(hit, None, _OK)
-        _has_reader()
+    _look_for_late_uses()
     taken, _state.findings = _state.findings, []
     return taken
+
+
+def _look_for_late_uses() -> None:
+    """Note what touched the pages since the last call, and forget it."""
+    if not (_state.was_called and _state.watches_pages):
+        return
+    _state.was_called = False
+    try:
+        hits = forbidden_pages.take_late_hits()
+    except OSError as error:
+        _stop_watching(error)
+        return
+    for hit in hits:
+        _add_late_use(hit, None, _OK)
+    _has_reader()
 
 
 def end_of_test() -> None:
@@ -2065,6 +2073,19 @@ def watch_memory(wanted: bool = True, tell: Callable[[str], bool] = _nobody) -> 
     _state.tell = tell
     _state.fills_outputs = wanted
     _state.watches_pages = wanted and forbidden_pages.available()
+
+
+def let_a_reader_finish() -> None:
+    """After the first request of this process for 1 GiB or more, before the next call.
+
+    On the runners of GitHub a program then reads the memory of the process, once, and is ready
+    after 10 to 30 ms (measured in 120 processes). Without the wait, the check of the very call
+    that gets the large block would be uncertain there.
+    """
+    if _state.watches_pages and not _state.waited_for_reader:
+        _state.waited_for_reader = True
+        time.sleep(0.05)
+        _look_for_late_uses()
 
 
 #: For the end of a run, which says why.

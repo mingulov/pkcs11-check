@@ -26,6 +26,7 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any
 
+from pkcs11_check.raw.red_zones import let_a_reader_finish
 from pkcs11_check.testcases._probes._emit import note_large_region
 
 SETUP_XFAIL_PREFIX = "SETUP_XFAIL:"
@@ -75,6 +76,13 @@ class ZeroRegion:
     ptr: ctypes.POINTER(ctypes.c_ubyte)  # type: ignore[valid-type]
     mapped_length: int
     honest: int = 1
+
+
+def _is_ready(size: int) -> None:
+    """A new region can be given to the module."""
+    note_large_region()
+    if size >= _HONEYPOT_SIZES[-1]:
+        let_a_reader_finish()
 
 
 class HoneypotUnavailable(RuntimeError):  # noqa: N818
@@ -149,7 +157,7 @@ def demand_zero_region(minimum_length: int = 0) -> ZeroRegion:
         _honeypot_size = size
         one = (ctypes.c_ubyte * 1).from_buffer(mm)
         _honeypot_ptr = ctypes.cast(one, ctypes.POINTER(ctypes.c_ubyte))
-        note_large_region()
+        _is_ready(size)
         return ZeroRegion(ptr=_honeypot_ptr, mapped_length=size, honest=1)
     if last_exc is None:
         raise HoneypotUnavailable(
@@ -311,5 +319,5 @@ def output_region(length: int, *, own_start: bool = False) -> OutputRegion:
             count = 0
     else:
         count = 0
-    note_large_region()
+    _is_ready(length)
     return OutputRegion(mapping, view, length, own_from=count * _REPEATED_BYTES)
