@@ -88,6 +88,11 @@ def known_sources() -> tuple[str, ...]:
     return ("all", *_load_manifest(), profiles.NAME)
 
 
+def split_sources(text: str) -> list[str]:
+    """Several names, separated by spaces or commas."""
+    return list(dict.fromkeys(text.replace(",", " ").split()))
+
+
 def _manifest_sha256() -> str:
     """SHA-256 of the sources.toml bytes: the CI cache key (#132)."""
     return hashlib.sha256(SOURCES_TOML.read_bytes()).hexdigest()
@@ -722,40 +727,39 @@ def _print_checksums() -> None:
             console.print(f'  archive_sha256 = "{h}"\n')
 
 
-def _snapshot_status(
-    source: str,
-    *,
-    lookup_only: bool,
-    verify: bool,
-    expected: str | None,
-    data_dir: Path | None,
-    status: bool,
-    checksums: bool,
-    force: bool,
-    output: str,
+def _snapshot_pins(source: str) -> dict[str, dict[str, object]]:
+    """The pins of the chosen sources. ``all`` is each source of the manifest."""
+    pins, chosen = _load_manifest(), split_sources(source)
+    if not chosen or any(name not in pins for name in chosen if name != "all"):
+        raise ValueError("unknown source")
+    return pins if "all" in chosen else {name: pins[name] for name in chosen}
+
+
+def _print_snapshot_key(source: str, *, alone: bool) -> None:
+    """The key alone on one line, as a shell needs it, or nothing."""
+    from pkcs11_check.core.corpus_snapshot import lookup
+
+    try:
+        if not alone:
+            raise ValueError("it takes only the names of the sources")
+        key = lookup(_snapshot_pins(source))["cache_key"]
+    except (OSError, ValueError, TypeError) as exc:
+        typer.echo(f"Error: --snapshot-key: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(key)
+
+
+def _verify_snapshot(
+    source: str, data_dir: Path | None, expected: str | None, *, alone: bool
 ) -> None:
-    from pkcs11_check.core.corpus_snapshot import SnapshotMissError, lookup, verify_snapshot
+    from pkcs11_check.core.corpus_snapshot import SnapshotMissError, verify_snapshot
 
     result: dict[str, object]
     try:
-        if (
-            lookup_only == verify
-            or source != "all"
-            or status
-            or checksums
-            or force
-            or output != "rich"
-            or (expected is not None and not verify)
-            or (verify and data_dir is None)
-        ):
-            raise ValueError("use a dedicated --data-dir when verifying")
-        sources = _load_manifest()
-        if verify and data_dir is not None:
-            result = verify_snapshot(
-                data_dir, sources, marker=_FETCH_LOCK_MARKER, expected=expected
-            )
-        else:
-            result = lookup(sources)
+        if not alone or data_dir is None:
+            raise ValueError("invalid flags")
+        pins = _snapshot_pins(source)
+        result = verify_snapshot(data_dir, pins, marker=_FETCH_LOCK_MARKER, expected=expected)
     except SnapshotMissError as exc:
         result = dict(schema=1, status="miss", reason=str(exc))
     except (OSError, ValueError, TypeError, RecursionError):
@@ -763,14 +767,16 @@ def _snapshot_status(
         # restored receipt or unavailable directory is an ordinary miss.
         result = dict(schema=1, status="invalid", reason="invalid snapshot flags or source pins")
     typer.echo(json.dumps(result, sort_keys=True))
-    if result["status"] != "verified" and result["status"] != "lookup":
+    if result["status"] != "verified":
         raise typer.Exit(code=1 if result["status"] == "miss" else 2)
 
 
 def fetch_data_command(
-    source: str = typer.Argument("all", help="Source name or 'all'"),
+    source: str = typer.Argument(
+        "all", help="Source name or 'all'. The two snapshot options take several: 'cctv wycheproof'"
+    ),
     snapshot_key: bool = typer.Option(
-        False, "--snapshot-key", help="Print a portable lookup key (JSON); never fetch"
+        False, "--snapshot-key", help="Print a portable lookup key, alone on one line; never fetch"
     ),
     verify_snapshot: bool = typer.Option(
         False, "--verify-snapshot", help="Check a dedicated --data-dir (JSON); never fetch"
@@ -793,18 +799,13 @@ def fetch_data_command(
     ),
 ) -> None:
     """Download third-party test vectors."""
-    if snapshot_key or verify_snapshot or expect_receipt is not None:
-        _snapshot_status(
-            source,
-            lookup_only=snapshot_key,
-            verify=verify_snapshot,
-            expected=expect_receipt,
-            data_dir=data_dir,
-            status=status,
-            checksums=checksums,
-            force=force,
-            output=output,
-        )
+    alone = not (status or checksums or force or output != "rich")
+    if verify_snapshot or expect_receipt is not None:
+        alone = alone and verify_snapshot and not snapshot_key
+        _verify_snapshot(source, data_dir, expect_receipt, alone=alone)
+        return
+    if snapshot_key:
+        _print_snapshot_key(source, alone=alone)
         return
     if output == "json" and not status:
         console.print("[red]Error:[/red] --output json requires --status")

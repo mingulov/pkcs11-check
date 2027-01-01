@@ -25,9 +25,8 @@ from pkcs11_check.core.expected_failures import load_policy
 from pkcs11_check.core.pkcs11_uri import URIError, parse_pkcs11_uri
 from pkcs11_check.core.time_factor import ENV as TIME_FACTOR_ENV
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget, read_worker_config
-from pkcs11_check.report.ci_request import Phase
+from pkcs11_check.report.ci_request import LOG_FILE, Phase
 
-LOG_FILE = "log.txt"
 _PINS = tuple(f"P11TEST_{name.upper()}" for name in SECRET_SETTINGS)
 #: How the system finds the module and its libraries, and how the module finds its token.
 _LOADER = (
@@ -124,7 +123,9 @@ class RunOptions:
     @property
     def sources(self) -> list[str]:
         """The names of --fetch-data, separated by spaces or commas."""
-        return list(dict.fromkeys((self.fetch_data or "").replace(",", " ").split()))
+        from pkcs11_check.cli.fetch_cmd import split_sources
+
+        return split_sources(self.fetch_data or "")
 
 
 def open_log(output: Path) -> BinaryIO:
@@ -243,6 +244,7 @@ def _check_target(options: RunOptions, targets: tuple[WorkerTarget, ...]) -> Non
 
 def _check_vectors(options: RunOptions) -> None:
     from pkcs11_check.cli.fetch_cmd import known_sources
+    from pkcs11_check.testcases.data import has_files
 
     known = known_sources()
     if unknown := [name for name in options.sources if name not in known]:
@@ -252,7 +254,7 @@ def _check_vectors(options: RunOptions) -> None:
         )
     folder = options.data_dir
     if folder is not None and not options.sources:
-        if not any((folder / name).is_dir() for name in known):
+        if not any(has_files(folder / name) for name in known):
             raise _RefusedError(
                 f"there are no test vectors in {folder}",
                 "Add --fetch-data, or leave out --data-dir to run without vectors.",

@@ -22,6 +22,7 @@ Ported verbatim from scripts/compare-results.py with these targeted hardening ch
 
 from __future__ import annotations
 
+import functools
 import json
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping
@@ -81,6 +82,7 @@ def status_class(status: str) -> StatusClass:
     return "unknown"
 
 
+@functools.lru_cache(maxsize=1024)  # A log has the same test several times in a row.
 def normalize_target(target: str) -> str:
     """Key a unit target testcases-root-relative for cross-checkout comparison.
 

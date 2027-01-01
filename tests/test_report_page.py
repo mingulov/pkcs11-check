@@ -410,17 +410,17 @@ def test_worse_one_way_is_better_the_other_way(
 ) -> None:
     now, before = _pair(tmp_path, old, new)
     text = _page(now, before, since="v1.3.0")
-    assert "### Since v1.3.0" in text and "**1 worse** · 0 better" in text
+    assert "### Since v1.3.0: 1 worse · 0 better · 0 new mechanisms · 0 gone" in text
     assert way in text
     back = _page(before, now)
-    assert "0 worse · **1 better**" in back
+    assert "0 worse · 1 better" in back
     assert " → ".join(reversed(way.split(" → "))) in back
 
 
 @pytest.mark.parametrize(
     ("old", "new", "totals"),
     [
-        (("skipped", "no"), ("failed", WRONG), "**1 worse** · 0 better"),
+        (("skipped", "no"), ("failed", WRONG), "1 worse · 0 better"),
         (("skipped", "no"), ("xfailed", REFUSED), "0 worse · 0 better"),
         (("skipped", "no"), OK, "0 worse · 0 better"),
         (("failed", WRONG), ("skipped", "no"), "0 worse · 0 better"),
@@ -489,18 +489,16 @@ def test_the_tests_and_the_profile_give_one_line_for_one_change(tmp_path: Path) 
     now, before = (read_run(one) for one in _pair(tmp_path, OK, ("failed", WRONG)))
     _with_profile(before, _measured(ENCRYPT={"right": 2}))
     _with_profile(now, _measured(ENCRYPT={"wrong": 2}))
-    assert "**1 worse** · 0 better" in page(now, before)
+    assert "1 worse · 0 better" in page(now, before)
 
 
 @pytest.mark.parametrize(
     ("old", "new", "totals"),
     [
-        pytest.param({"right": 2}, {"right": 1, "wrong": 1}, "**1 worse** · 0 better", id="wrong"),
-        pytest.param(
-            {"right": 2}, {"right": 1, "refused": 1}, "**1 worse** · 0 better", id="refused"
-        ),
+        pytest.param({"right": 2}, {"right": 1, "wrong": 1}, "1 worse · 0 better", id="wrong"),
+        pytest.param({"right": 2}, {"right": 1, "refused": 1}, "1 worse · 0 better", id="refused"),
         pytest.param({"right": 26}, {"right": 22}, "0 worse · 0 better", id="only fewer cases"),
-        pytest.param({"wrong": 1}, {"right": 1}, "0 worse · **1 better**", id="repaired"),
+        pytest.param({"wrong": 1}, {"right": 1}, "0 worse · 1 better", id="repaired"),
     ],
 )
 def test_changes_of_the_profile(
@@ -544,7 +542,7 @@ def test_new_and_gone_mechanisms(tmp_path: Path) -> None:
     info = {"CKM_AES_GCM": {"flags": 0x300}, "CKM_AES_CCM": {"flags": 0x300}}
     now, before = _pair(tmp_path, OK, OK, module=module_facts(mechanism_info=info))
     text = _page(now, before)
-    assert "**1 new mechanism** · **1 gone**" in text
+    assert "1 new mechanism · 1 gone" in text
     assert "- Post-quantum: `ML_DSA`" in text and "- AES: `AES_CCM`" in text
 
 

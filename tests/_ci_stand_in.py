@@ -2,7 +2,8 @@
 
 ``python _ci_stand_in.py ci ...`` is the real command and its real phases. With the variable
 ``CI_TEST_PHASE`` each phase is that Python file instead, which gets the same arguments. The
-decision only notes what it was given, in ``ci.json``.
+decision only notes what it was given, in ``ci.json``. With ``CI_TEST_SLOW_REPORT`` the decision is
+the real one, and its whole report takes longer than each test waits.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import ModuleType
@@ -36,11 +38,23 @@ def finish(output: Path, request: CiRequest) -> Decision:
 def install() -> None:
     bundle = ModuleType("pkcs11_check.report.ci_bundle")
     bundle.finish = finish  # type: ignore[attr-defined]
+    bundle.provisional = lambda *_: None  # type: ignore[attr-defined]
     sys.modules[bundle.__name__] = bundle
 
 
+def _never_done(*_: object) -> None:
+    sys.stdout.write("the whole report begins\n")
+    sys.stdout.flush()
+    time.sleep(600)
+
+
 if __name__ == "__main__":
-    install()
+    if os.environ.get("CI_TEST_SLOW_REPORT"):
+        from pkcs11_check.report import ci_bundle
+
+        ci_bundle.finish = _never_done  # type: ignore[assignment]
+    else:
+        install()
     if phase := os.environ.get("CI_TEST_PHASE"):
         _supervise.program = lambda *options: [sys.executable, *options, phase]
     from pkcs11_check.cli.app import main

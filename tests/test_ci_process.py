@@ -17,6 +17,8 @@ import pytest
 from pkcs11_check.cli import _supervise
 from pkcs11_check.cli._ci_process import Processes, _CommandsOff
 from pkcs11_check.core._secrets import secret_values
+from pkcs11_check.report.ci_bundle import publish
+from pkcs11_check.report.ci_request import CiRequest
 
 STAND_IN = Path(__file__).with_name("_ci_stand_in.py")
 PIN = "73914682"
@@ -305,9 +307,11 @@ while time.monotonic() < end: time.sleep(1)
 """
 
 
-def _started(tmp_path: Path, code: str, *args: str) -> tuple[subprocess.Popen[bytes], bytes]:
+def _started(
+    tmp_path: Path, code: str, *args: str, **env: str
+) -> tuple[subprocess.Popen[bytes], bytes]:
     process = subprocess.Popen(
-        **_command(tmp_path, code, *args), stdout=subprocess.PIPE, start_new_session=True
+        **_command(tmp_path, code, *args, **env), stdout=subprocess.PIPE, start_new_session=True
     )
     assert process.stdout is not None
     for line in process.stdout:
@@ -363,3 +367,58 @@ def test_a_wrapper_that_sends_the_signal_twice_does_not_cut_the_results_off(
     process.communicate(timeout=30)
     assert (tmp_path / "out" / "results.json").is_file()
     assert _phases(tmp_path)["test"]["status"] == "interrupted"
+
+
+_COUNTS = """
+def results(incomplete=False):
+    unit = {"target": "test_a.py", "counts": {"passed": 7}}
+    data = {"tool": "pkcs11-check", "units": [unit], "run_ids": ["one"]}
+    data["summary"] = {"passed": 7, "total": 7, "incomplete": incomplete}
+    out.write_text(json.dumps(data))
+"""
+
+
+def _outputs(tmp_path: Path) -> dict[str, str]:
+    text = (tmp_path / "out" / "outputs.txt").read_text(encoding="ascii")
+    return dict(line.split("=", 1) for line in text.splitlines())
+
+
+def _again(tmp_path: Path) -> str:
+    """What `compare` says about the files that were left."""
+    output = tmp_path / "again"
+    output.mkdir()
+    return publish(tmp_path / "out", output, CiRequest()).headline
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot send these signals")
+def test_a_run_that_was_killed_never_looks_like_a_whole_one(tmp_path: Path) -> None:
+    """Also if the tests were done: `kill -9` in the profile leaves good results behind."""
+    code = f"{_COUNTS}\nresults()\nprint('ready')\ntime.sleep(5)"
+    process, _ = _started(tmp_path, code, CI_TEST_SLOW_REPORT="1")
+    os.killpg(process.pid, signal.SIGKILL)
+    process.communicate(timeout=15)
+    outputs = _outputs(tmp_path)
+    assert (outputs["result"], outputs["incomplete"]) == ("fail", "true")
+    assert outputs["finished"] == "false" and outputs["usable-as-baseline"] == "false"
+    assert _again(tmp_path).startswith("CI FAIL · INCOMPLETE · run: it did not end")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot send these signals")
+def test_a_cancelled_run_has_a_decision_before_its_whole_report(tmp_path: Path) -> None:
+    """GitHub sends the second signal after 7.5 seconds, and ends all 2.5 seconds later."""
+    process, _ = _started(tmp_path, _COUNTS + _WAITS, CI_TEST_SLOW_REPORT="1")
+    process.send_signal(signal.SIGINT)
+    assert process.stdout is not None
+    assert any(line.startswith(b"the whole report begins") for line in process.stdout)
+    time.sleep(_supervise.ONE_INTERRUPT_S)
+    process.send_signal(signal.SIGTERM)
+    process.communicate(timeout=15)
+    assert process.returncode == -signal.SIGTERM
+    outputs = _outputs(tmp_path)
+    assert (outputs["result"], outputs["finished"], outputs["passed"]) == ("fail", "false", "7")
+    assert outputs["headline"] == "CI FAIL - INCOMPLETE - test: stopped by SIGINT"
+    assert _phases(tmp_path)["test"]["status"] == "interrupted"
+    for name in ("page.md", "summary.md"):
+        text = (tmp_path / "out" / name).read_text(encoding="utf-8")
+        assert "7 passed" in text and "pkcs11-check-report compare" in text
+    assert _again(tmp_path).startswith("CI FAIL · INCOMPLETE · test: stopped by SIGINT")

@@ -12,6 +12,7 @@ from pkcs11_check.core._file_replace import write_whole_text
 from pkcs11_check.core._json_input import read_json_object
 from pkcs11_check.core._run_guard import run_artifact_guard
 from pkcs11_check.provenance import known_run_ids
+from pkcs11_check.report.ci_request import LOG_FILE
 
 SCHEMA = "pkcs11-check/ci/1"
 CI_FILE = "ci.json"
@@ -35,15 +36,26 @@ def report_output(output: Path, inputs: Sequence[Path]) -> Iterator[Path]:
         yield output
 
 
-def saved_notes(folder: Path, results: Mapping[str, Any]) -> dict[str, Any]:
-    """The ``ci.json`` of a saved report, or nothing if it has none of this run."""
+def saved_notes(folder: Path, results: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+    """The ``ci.json`` of a saved report, and why it cannot be used.
+
+    Without one the report is of another command, such as ``test``, and nothing is wrong.
+    """
+    path = folder / CI_FILE
+    if not path.exists():
+        made = (folder / LOG_FILE).exists()
+        return {}, f"{CI_FILE} is missing, and {LOG_FILE} shows that there was one" if made else ""
     try:
-        notes = read_json_object(folder / CI_FILE)
+        notes = read_json_object(path)
     except ValueError:
-        return {}
-    ids = known_run_ids(results.get("run_ids"))
-    same = notes.get("schema") == SCHEMA and known_run_ids(notes.get("run_ids")) == ids
-    return notes if same else {}
+        return {}, f"{CI_FILE} is damaged"
+    if notes.get("schema") != SCHEMA:
+        return {}, f"{CI_FILE} has another format"
+    ids = notes.get("run_ids")
+    # While the run goes on, nobody knows its ID.
+    if ids is not None and known_run_ids(ids) != known_run_ids(results.get("run_ids")):
+        return {}, f"{CI_FILE} is from another run"
+    return notes, ""
 
 
 def _output(value: object) -> str:
@@ -61,12 +73,12 @@ def write_files(
     outputs: Mapping[str, object],
     receipt: Mapping[str, Any],
 ) -> None:
-    """Write the four files. ``ci.json`` comes last: with it, all of them are there."""
+    """Write the four files. ``outputs.txt`` comes last: a CI job goes by it."""
     lines = (f"{key}={_output(value)}\n" for key, value in outputs.items())
     for name, text in (
         ("page.md", page),
         ("summary.md", summary),
-        ("outputs.txt", "".join(lines)),
         (CI_FILE, json.dumps(receipt, indent=2, allow_nan=False) + "\n"),
+        ("outputs.txt", "".join(lines)),
     ):
         write_whole_text(output / name, text, newline="\n")

@@ -66,9 +66,7 @@ def _write_starter(options: RunOptions, processes: Processes) -> None:
 
 def _run(options: RunOptions, starter: bool, request: Callable[..., CiRequest]) -> int:
     """Do the phases, write the decision whatever became of them, and return the exit code."""
-    from pkcs11_check.report.ci_bundle import (
-        finish,
-    )
+    from pkcs11_check.report.ci_bundle import finish, provisional
 
     targets = read_targets(options)
     secrets = secrets_of(os.environ, targets)
@@ -80,10 +78,13 @@ def _run(options: RunOptions, starter: bool, request: Callable[..., CiRequest]) 
             processes = Processes(log, secrets)
             with processes.signals():
                 execution = Execution(options, targets, processes, environment)
-                phases = execution.run()
+                begun = (Phase("run", "interrupted", message="it did not end"),)
+                provisional(options.output_dir, request(begun, execution.has_pin))
+                wanted = request(execution.run(), execution.has_pin)
+                provisional(options.output_dir, wanted)
+                decision = finish(options.output_dir, wanted)
                 if starter:
                     _write_starter(options, processes)
-                decision = finish(options.output_dir, request(phases, execution.has_pin))
                 processes.say(f"== {decision.headline}")
                 processes.say(f"   {options.output_dir / 'page.md'}")
     except (OSError, ValueError) as exc:

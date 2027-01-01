@@ -28,6 +28,10 @@ _LEVELS: dict[Level, str] = {
     "note": "note",
 }
 _REPEAT = "Repeat a test with its command: put in the path of the module and set `P11TEST_PIN`."
+_NOTICE = (
+    "The run ended before its page was made. `pkcs11-check-report compare REPORT --output-dir NEW` "
+    "makes it from the files in this folder."
+)
 #: What to do about the first point of a kind.
 _NEXT = {
     "incomplete": "The run has to end first. `log.txt` has the output of each phase.",
@@ -37,7 +41,8 @@ _NEXT = {
     "known-failure-changed": "Look at the changed failures, and correct them or the list.",
     "new-failure": f"{_REPEAT} A failure that you accept belongs into the list of known failures.",
     "not-compared": "Make a report of the baseline under the same conditions to see regressions.",
-    "tests-gone": "Look whether these tests are gone on purpose.",
+    "compared-partly": "Look whether what is missing is gone on purpose. A whole report of `ci` "
+    "has all that a comparison needs.",
     "nothing-tested": "Look at the reasons below: most need a PIN, test vectors or a mechanism.",
 }
 
@@ -53,6 +58,12 @@ def summary_text(seen: Seen, form: SummaryForm) -> str:
         return page
     lines = [*_heading(seen), *_reasons(seen), *_first(seen), *_next_step(seen)]
     return short(lines, _sections(seen, shown=_FIRST), _end(seen))
+
+
+def notice_text(seen: Seen) -> str:
+    """What stands in place of both until they are made."""
+    lines = [*_heading(seen), *point_lines(seen.verdict.points), "", _NOTICE]
+    return whole(lines, [], _end(seen))
 
 
 def fits(page: str) -> bool:
@@ -108,6 +119,8 @@ def _heading(seen: Seen) -> list[str]:
         f"{code(sha)}{kind}" if sha else "",
         *(f"compared with {plain(one.name)}" for one in older if not one.reason),
         plain(facts.get("build") or ""),
+        "" if seen.baseline or seen.run is None else "without a baseline",
+        "" if seen.run is None else f"`--fail-on-findings {seen.verdict.policy}`",
     ]
     if seen.run is None:
         build.append(code(facts.get("module") or ""))

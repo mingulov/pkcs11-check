@@ -2,22 +2,39 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 
 from pkcs11_check.core.compare_results import normalize_target
 from pkcs11_check.core.expected_failures import load_policy, review_report
 from pkcs11_check.core.run_metrics import child_subprocess_findings
-from pkcs11_check.report.ci_compare import NO_NAME, Older, Report, compare, open_report
+from pkcs11_check.report.ci_compare import (
+    NO_NAME,
+    Older,
+    Report,
+    compare,
+    gaps_of,
+    not_compared,
+    open_report,
+    saved_phases,
+    unfinished,
+)
 from pkcs11_check.report.ci_files import saved_notes
-from pkcs11_check.report.ci_request import CiRequest, Phase, PhaseStatus
+from pkcs11_check.report.ci_request import CiRequest, Phase
 from pkcs11_check.report.ci_verdict import Evidence, Side, Verdict, decide
-from pkcs11_check.report.page.compose import profile_gaps, tests_gaps
+from pkcs11_check.report.page.compose import numbers
+from pkcs11_check.report.page.facts import selection_text
 from pkcs11_check.report.page.problems import RAN, Problem, problems_of
-from pkcs11_check.report.page.run import NO_LOG, Run, as_dict, as_list, with_skipped_files
-from pkcs11_check.report.page.text import without_folders
+from pkcs11_check.report.page.run import (
+    NO_LOG,
+    Run,
+    as_dict,
+    read_numbers,
+    with_skipped_files,
+)
+from pkcs11_check.report.page.text import one_line, without_folders
 
 _OUTCOMES = ("passed", "failed", "xfailed", "xpassed", "error", "crashed", "timeout")
 
@@ -47,8 +64,8 @@ def look(folder: Path, request: CiRequest) -> Seen:
     except ValueError as exc:
         # A run that could not begin has no results, but ci.json can say why.
         report, problem = None, str(exc)
-    notes = report.notes if report else saved_notes(folder, {})
-    phases = request.phases if request.phases is not None else tuple(_saved_phases(notes))
+    notes = report.notes if report else saved_notes(folder, {})[0]
+    phases = request.phases if request.phases is not None else saved_phases(notes)
     given = {key: value for key, value in request.facts.items() if value is not None}
     facts = {"variant_id": NO_NAME, **as_dict(notes.get("facts")), **given}
     if request.variant_id != NO_NAME:
@@ -60,9 +77,44 @@ def look(folder: Path, request: CiRequest) -> Seen:
     except (OSError, ValueError) as exc:
         problem = f"the list of known failures cannot be used: {exc}"
     if report is None or problem:
-        why = next((_words(one) for one in phases if one.status in ("failed", "interrupted")), "")
-        return _unusable(facts, phases, why or problem, request)
-    return _judge(Report(report.run, facts), phases, request, known, unusable)
+        return _unusable(facts, phases, next(iter(unfinished(phases)), problem), request)
+    return _judge(replace(report, facts=facts), phases, request, known, unusable)
+
+
+def glance(folder: Path, request: CiRequest) -> Seen:
+    """The same in an instant, for a run that is not at its end or may not get the time for it."""
+    phases = request.phases or ()
+    if not unfinished(phases):
+        phases += (Phase("report", "interrupted", message="it was not finished"),)
+    try:
+        run = read_numbers(folder)
+    except ValueError:
+        run = None
+    baseline, since = (
+        not_compared(one, one.missing or "the run ended before") if one else None
+        for one in (request.baseline, request.since)
+    )
+    crashed, timeout, errors = (
+        run.number(key) if run else 0 for key in ("crashed", "timeout", "error")
+    )
+    evidence = Evidence(
+        missing=tuple(unfinished(phases)),
+        ran=1,  # Or nobody knows it yet.
+        crashed=crashed,
+        timeout=timeout,
+        errors=errors,
+        baseline=Side(baseline.name, baseline.reason) if baseline else None,
+        since=Side(since.name, since.reason) if since else None,
+    )
+    return Seen(
+        {"variant_id": request.variant_id, **request.facts},
+        phases,
+        decide(evidence, request.fail_on_findings, require_baseline=request.require_baseline),
+        run,
+        evidence,
+        baseline=baseline,
+        since=since,
+    )
 
 
 def unreadable(exc: Exception, request: CiRequest) -> Seen:
@@ -77,19 +129,6 @@ def _unusable(
 ) -> Seen:
     evidence = Evidence(error=why)
     return Seen(facts, phases, decide(evidence, request.fail_on_findings), evidence=evidence)
-
-
-def _words(phase: Phase) -> str:
-    return f"{phase.name}: {phase.message or phase.status}"
-
-
-def _saved_phases(notes: Mapping[str, Any]) -> Iterator[Phase]:
-    for one in map(as_dict, as_list(notes.get("phases"))):
-        if one.get("status") in get_args(PhaseStatus):
-            words = (str(one.get(key) or "") for key in ("message", "hint"))
-            seconds = one.get("seconds")
-            time = float(seconds) if isinstance(seconds, (int, float)) else 0.0
-            yield Phase(str(one.get("name")), one["status"], time, *words)
 
 
 def _units(run: Run, status: str) -> int:
@@ -117,20 +156,18 @@ def _review(run: Run | None, path: Path | None) -> tuple[list[dict[str, Any]], s
     return list(review["cases"]), ""
 
 
-def _missing(run: Run, phases: Sequence[Phase], request: CiRequest, *, profile: bool) -> list[str]:
-    """Each part of the run that has no result."""
-    found = [_words(one) for one in phases if one.status in ("failed", "interrupted")]
-    # A saved report can be only the numbers. A run that has just ended has to have its log.
-    live = request.phases is not None
-    found += [gap for gap in tests_gaps(run) if live or gap != NO_LOG]
-    if profile:
-        found += [
-            _words(one) for one in phases if one.name == "profile" and one.status == "skipped"
-        ]
-        found += profile_gaps(run)
-        if run.ending is None and not any("profile: " in one for one in found):
-            found.append("profile: it left no results")
-    return found
+def _scope(run: Run) -> str:
+    numbers_of = numbers(run).replace(" · ", ", ")
+    known = ", only known failures" if run.number("failed") else ""
+    return f"{one_line(selection_text(run))}: {numbers_of}{known}"
+
+
+def _own_result(notes: Mapping[str, Any]) -> str:
+    """The heading that a saved report got, if it had a whole decision and did not pass."""
+    result = notes.get("result")
+    if result not in ("fail", "error") or notes.get("finished") is False:
+        return ""
+    return one_line(notes.get("headline") or result)
 
 
 def _judge(
@@ -141,7 +178,12 @@ def _judge(
     unusable: str,
 ) -> Seen:
     run = report.run
-    profile = request.profile_requested or report.facts.get("profile") == "full"
+    # A folder with a profile says that somebody wanted one, also if nothing else does.
+    profile = (
+        request.profile_requested
+        or report.facts.get("profile") == "full"
+        or (run.folder / "profile").is_dir()
+    )
     baseline = compare(report, request.baseline) if request.baseline else None
     since = compare(report, request.since, only_shown=True) if request.since else None
     decided = {normalize_target(one["nodeid"]): one["decision"] for one in known}
@@ -167,21 +209,29 @@ def _judge(
     other = [name for name in failed if counts(name) and name not in {*regressions, *changed}]
     new = [name for name in other if worse and worse.earlier.get(name) in ("", "skipped")]
     helpers = child_subprocess_findings(run.results["units"])
+    unnamed_helpers = max(0, run.number("child_crash", "child_timeout") - len(helpers))
     ending = run.ending if profile else None
+    gaps = gaps_of(report, phases, profile=profile)
+    # A saved report can be only the numbers. A run that has just ended has to have its log.
+    saved = request.phases is None
     evidence = Evidence(
-        missing=tuple(_missing(run, phases, request, profile=profile)),
+        scope=_scope(run),
+        missing=tuple(gap for gap in gaps if not saved or gap != NO_LOG),
+        no_log=NO_LOG if saved and NO_LOG in gaps else "",
+        own=_own_result(report.notes) if saved else "",
         ran=run.number(*_OUTCOMES) + _units(run, "crashed") + _units(run, "timeout"),
         crashed=max(run.number("crashed"), _units(run, "crashed")),
         timeout=max(run.number("timeout"), _units(run, "timeout")),
         errors=run.number("error"),
-        helpers=sum(normalize_target(name) not in accepted for name, _ in helpers),
+        helpers=sum(normalize_target(name) not in accepted for name, _ in helpers)
+        + unnamed_helpers,
         profile_crashes=ending.crashed + ending.timeout if ending else 0,
         regressions=len(regressions) + (worse.unnamed if worse else 0),
         gone=worse.gone if worse else (),
         new_failures=len(new),
         old_failures=len(other) - len(new) + nameless,
-        vanished=worse.vanished_tests if worse else 0,
-        limits=baseline.limits if baseline and compared else (),
+        limits=baseline.limits if baseline else (),
+        unsure=baseline.unsure if baseline else (),
         has_list=request.known_failures is not None and not unusable,
         list_problem=unusable,
         changed=len(changed),

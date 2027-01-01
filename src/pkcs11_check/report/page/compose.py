@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Sequence
 
 from pkcs11_check.core.compare_results import missing_results
 from pkcs11_check.core.quality_audit import classify_skip_reason
-from pkcs11_check.core.run_metrics import only_a_time_limit_is_open
+from pkcs11_check.core.run_metrics import only_a_time_limit_is_open, run_is_incomplete
 from pkcs11_check.report.page.causes import Cause, causes, without_names
 from pkcs11_check.report.page.changes import Change, Changes, change_text, changes_of
 from pkcs11_check.report.page.crash import places_text
@@ -90,7 +91,8 @@ def tests_gaps(run: Run) -> list[str]:
         found.append(f"{text}, {what} not confirmed ({named})" if files else text)
     # After a time limit alone each test has a result, and the page shows the one that hung.
     limit = only_a_time_limit_is_open(run.results)
-    if run.results["summary"].get("incomplete") and not found and not limit:
+    units = map(as_dict, run.results["units"])
+    if run_is_incomplete(run.results["summary"], units) and not found and not limit:
         found.append("the run stopped before its end")
     return found + run.problems
 
@@ -200,9 +202,9 @@ def since_section(run: Run, before: Run, since: str) -> Section:
             for family, some in by_family(ones).items()
         ]
 
-    out = [_totals(changes)]
+    out: list[str] = []
     if changes.around:
-        out += ["", f"⚠️ Not only the module is different: {', '.join(changes.around)}. "]
+        out += [f"⚠️ Not only the module is different: {', '.join(changes.around)}. "]
         out[-1] += "A change can come from there."
     if changes.worse:
         out += ["", "**Worse**", "", *listed(changes.worse)]
@@ -217,7 +219,8 @@ def since_section(run: Run, before: Run, since: str) -> Section:
             f"{changes.no_longer_tested} ran only before",
         )
         out += ["", joined(*moved)]
-    return Section(f"Since {since}", out)
+    totals = _totals(changes).replace("**", "")
+    return Section(f"Since {since}: {totals}", out or ["Nothing is different."])
 
 
 def _module_section(now: Module, before: Module | None, since: str) -> Section:
@@ -286,11 +289,12 @@ def _outside_lines(module: Module) -> list[str]:
 def _not_tested(run: Run) -> Section:
     """Why tests did not run, and the functions that no test called."""
     found: dict[str, dict[str, int]] = {}
-    for case in run.cases.values():
-        if case.outcome == "skipped":
-            reasons = found.setdefault(classify_skip_reason(case.text), {})
-            text = said(without_names(case.text))
-            reasons[text] = reasons.get(text, 0) + 1
+    # Thousands of tests have the same reason.
+    skipped = Counter(case.text for case in run.cases.values() if case.outcome == "skipped")
+    for reason, number in skipped.items():
+        reasons = found.setdefault(classify_skip_reason(reason), {})
+        text = said(without_names(reason))
+        reasons[text] = reasons.get(text, 0) + number
     lines = []
     for category, title in _SKIPS.items():
         reasons = found.get(category, {})

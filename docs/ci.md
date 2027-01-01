@@ -27,6 +27,10 @@ phases. It runs in the folder where it is called, and `pkcs11_check.toml` counts
   valid text is refused; `test` takes it.
 - After Ctrl-C or SIGTERM the results so far are written, and the run is incomplete. A second
   signal ends the phase at once. On Windows only Ctrl-C works like that.
+- A short decision is there at any time: `fail` and `incomplete`, with the numbers of the tests as
+  soon as they are known. It is for a run that is killed: GitHub gives a cancelled step 10 seconds,
+  and the whole report of a large run can take longer. `finished=false` in `outputs.txt` means that
+  `pkcs11-check-report compare` still has to make the page.
 
 ## Results
 
@@ -39,9 +43,13 @@ phases. It runs in the folder where it is called, and `pkcs11_check.toml` counts
 Each of them has a `ci.json`. Only after an unknown option, or if the output folder cannot be used,
 there is none, and the exit code is 2.
 
-A run is `incomplete` if a phase or the profile was cut off, a token was lost, or a test has no
-result. It never passes, and it should not be the baseline of a later run. The results that it
-has are shown all the same.
+A run is `incomplete` if a phase or the profile was cut off, a token was lost, a test has no
+result, or the profile is of another module or another version of it than the tests. It never
+passes, and it should not be the baseline of a later run. The results that it has are shown all
+the same.
+
+The heading of a run with nothing to look at has the tests that were chosen, and their numbers. The
+page says which `--fail-on-findings` was used, and when there was no baseline.
 
 ## What blocks
 
@@ -57,12 +65,13 @@ has are shown all the same.
 | The list cannot be applied, for example because the log is not whole | fail | fail | shown |
 | A crash, no answer in time, or an error around a test | fail | fail | fail |
 | The run is incomplete, or the profile that was asked for | fail | fail | fail |
-| Tests of the baseline are gone | review | review | shown |
+| Only a part could be compared with the baseline | review | review | shown |
 | Every test was skipped | review | review | review |
 | The baseline cannot be compared | review | review | review |
 | The same with `--require-baseline` | fail | fail | fail |
 | A measurement of the profile got an unexpected answer | shown | shown | shown |
 | The report of `--since` cannot be compared | shown | shown | shown |
+| One of several builds had failed when its report was made | fail | fail | fail |
 
 A crash blocks also if the baseline has it too. With `--known-failures` a failure of the baseline
 that is not in the list is for review, and a new one blocks. A test that saw a crash in a helper
@@ -81,9 +90,17 @@ Otherwise the page says `NOT COMPARED` and why. Another version of the same cryp
 compared and named. To compare builds with different libraries, give both the same
 `--backend-family`.
 
+The heading says `compared in part`, and never "no regression", if
+
+- tests of the baseline are gone, or the baseline is a run that did not end or is damaged;
+- one of both has no `report.jsonl`, so most passed tests have no name;
+- one of both has no list of mechanisms, so nobody knows whether one is gone;
+- nobody knows the file name of the module or the version of pkcs11-check of one of both, or only
+  one of them names its crypto library.
+
 A report of `pkcs11-check test` or of the old action can be a baseline too. It does not have all
-of these facts, and the page says which are unknown. `--require-baseline` needs them all, and a
-result for each test of the baseline.
+other facts, such as the PIN, and the page says which are unknown. `--require-baseline` needs them
+all, and a whole comparison.
 
 ## Files
 
@@ -97,7 +114,7 @@ result for each test of the baseline.
 | `profile/` | The measurements of `--profile full` |
 | `log.txt` | The output of each phase |
 
-`outputs.txt` has `result`, `incomplete`, `regressions`, `passed`, `failed`, `crashed`,
+`outputs.txt` has `result`, `incomplete`, `finished`, `regressions`, `passed`, `failed`, `crashed`,
 `timeout`, `skipped`, `xfailed`, `error`, `total`, `baseline-status`, `since-status`,
 `usable-as-baseline` and `headline`. A number that nobody knows is empty. The two statuses are
 `none`, `compared` or `not-compared`.
@@ -113,12 +130,18 @@ pkcs11-check-report compare openssl botan aws-lc --output-dir compared
 
 With one report it takes the same options about older reports and about what blocks.
 
+A report of `ci` has to have its `ci.json`. If that is damaged, has another format, is from another
+run, or is missing beside `log.txt`, the run is incomplete. A report of `pkcs11-check test` has none
+and needs none. If `report.jsonl` is missing, a single report is judged by its numbers, and the page
+says so. The result that the report had when it was made is shown if it was not `pass`.
+
 ## Several builds side by side
 
 Several reports are builds side by side: providers, or one module with several crypto libraries.
 None of them is the older one, and their order does not matter. Each build has its own result
-under `--fail-on-findings` and `--known-failures`, and one that fails blocks. A difference
-between builds is for review and never blocks.
+under `--fail-on-findings` and `--known-failures`, and one that fails blocks. So does one that had
+failed when its report was made, for example against its own baseline. A difference between builds
+is for review and never blocks.
 
 The page has for these builds:
 
@@ -137,7 +160,8 @@ choice of tests.
 
 `--expected '["openssl", "botan"]'` names all builds that have to be there, and `--jobs-result`
 is the result of the jobs that made them. The name of a build is its `--id`, or else its folder.
-The comparison is `incomplete` and fails if
+Without `--expected` the page says that only the given reports were looked at. The comparison is
+`incomplete` and fails if
 
 - a build is missing, is there twice, or nobody expected it;
 - the jobs did not end with `success`;
@@ -157,7 +181,7 @@ numbers in `outputs.txt` are the sums of all builds.
 | A crash, no answer in time, an error around a test, or an incomplete run, with `false` | pass | fail |
 | One of these, and the baseline has it too or is missing | pass | fail |
 | An error around a test, without a baseline | pass | fail |
-| A new test fails, with `auto` | fail | review |
+| A new test fails, or one that was skipped before, with `auto` | fail | review |
 | A failure that the baseline has too, with `true` | pass | fail |
 | A mechanism is gone, but no test that passed | pass | fail |
 | Tests that passed are gone | fail | review |
@@ -165,6 +189,8 @@ numbers in `outputs.txt` are the sums of all builds.
 | A profile that was asked for and was cut off | pass | fail |
 | The baseline is of another version of pkcs11-check | compared, never blocks | not compared |
 | The baseline has another crypto library or other tests | compared | not compared |
+| The file of the module has another name | compared | not compared |
+| Another `--interface` or `--id`, or a PIN in only one of both | compared | not compared |
 | The baseline is a damaged file | fail | review |
 
 A run that is not compared is judged like one without a baseline.
