@@ -28,7 +28,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
-from pkcs11_check.core import changed_pins, never_called, process_log
+from pkcs11_check.core import changed_pins, fork_server, never_called, process_log
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -536,6 +536,7 @@ from pkcs11_check.core.collection_errors import (
 )
 from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
+from pkcs11_check.core.fork_server import IMPORTS_OF, ForkServers
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
@@ -1977,7 +1978,12 @@ def _run_subprocess_tee(
     """
     if (remaining := seconds_remaining()) is not None and remaining <= 0:
         raise ProfileBudgetExpiredError
-    proc = subprocess.Popen(
+    # Pytest changes the asserts of the plugins that it finds by itself, when it imports them.
+    plugins_are_named = env.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
+    servers = _FORK_SERVERS_CTX.get() if plugins_are_named else None
+    server = servers.get(env) if servers is not None else None
+    proc = fork_server.start(
+        server,
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -2169,6 +2175,16 @@ def _observation_claims_timeout(observation: Mapping[str, object]) -> bool:
     return _termination(observation).get("kind") == "timeout"
 
 
+_FORK_SERVERS_CTX: contextvars.ContextVar[ForkServers | None] = contextvars.ContextVar(
+    "fork_servers", default=None
+)
+#: What every test process imports before it reads its test file.
+_IN_EACH_TEST_PROCESS = (
+    "pytest",
+    "pytest_timeout",
+    "pkcs11_check.plugin",
+    f"{IMPORTS_OF}pkcs11_check.testcases.conftest",
+)
 #: Where the report logs of the test processes are during a run. Nobody else can write there:
 #: some files have a name that anybody can derive from the one of a log.
 _LOG_FOLDER_CTX: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -6035,9 +6051,13 @@ def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
             prefix="pkcs11-check-logs-", ignore_cleanup_errors=True
         ) as folder:
             logs = _LOG_FOLDER_CTX.set(folder)
+            servers = ForkServers(_IN_EACH_TEST_PROCESS)
+            forks = _FORK_SERVERS_CTX.set(servers)
             try:
                 return _run_isolated_pytest_units_impl(*args, **kwargs)
             finally:
+                _FORK_SERVERS_CTX.reset(forks)
+                servers.close()
                 _LOG_FOLDER_CTX.reset(logs)
     finally:
         _SHARD_BINDING_CTX.reset(token)

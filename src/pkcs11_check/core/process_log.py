@@ -215,6 +215,12 @@ _TEST_ENV = "PYTEST_CURRENT_TEST"
 _started_by = os.environ.get(_TEST_ENV, "")
 
 
+def started() -> None:
+    """This process is new, though it has the modules of another one (``fork_server``)."""
+    global _started_by
+    _started_by = os.environ.get(_TEST_ENV, "")
+
+
 def _about() -> dict[str, Any]:
     """What the environment says about this process at its first call."""
     env = os.environ

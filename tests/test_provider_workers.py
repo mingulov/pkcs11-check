@@ -150,6 +150,9 @@ def _stable(value: Any) -> Any:
             r"\1",
             value,
         )
+        # The last lines of a stack say how its process was started: as a program or as a copy
+        # of a prepared one (`fork_server`).
+        value = re.sub(r"(\[\.\.\. )\d+( characters left out.*\n).*\n(?:  .*\n)*", r"\1N\2", value)
         # After a timeout; the line is filled up with ~, so its ends depend on the number.
         value = re.sub(r"~* (Stack of \S+) \(\d+\) ~*", r"~ \1 (N) ~", value)
         value = re.sub(r"pkcs11-check-logs-\w{8}", "logs", value)
