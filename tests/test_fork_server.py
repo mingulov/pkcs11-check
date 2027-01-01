@@ -82,7 +82,7 @@ _TELL = """
 def test_a_copy_finds_what_a_program_finds(
     server: ForkServer, env: dict[str, str], tmp_path: Path, new_session: bool
 ) -> None:
-    command = [*_program(tmp_path, _TELL), "one", "--two=ü"]
+    command = [*_program(tmp_path, _TELL), "one", os.fsdecode("--two=ü".encode())]
     env |= {"P11TEST_PIN": "a secret", "PYTEST_ADDOPTS": "-p x", process_log._TEST_ENV: "a test"}
     told = []
     for each in (None, server):
@@ -196,10 +196,11 @@ def test_no_copy_has_the_random_numbers_or_labels_of_another(
     assert [len(set(of_a_kind)) for of_a_kind in zip(*processes, strict=True)] == [6] * 7
 
 
-@pytest.mark.parametrize("number", [signal.SIGSEGV, signal.SIGKILL, signal.SIGABRT])
+@pytest.mark.parametrize("name", ["SIGSEGV", "SIGKILL", "SIGABRT"])  # not all are on Windows
 def test_a_death_by_a_signal_is_seen_and_ends_nothing_else(
-    server: ForkServer, env: dict[str, str], tmp_path: Path, number: signal.Signals
+    server: ForkServer, env: dict[str, str], tmp_path: Path, name: str
 ) -> None:
+    number = signal.Signals[name]
     command = _program(tmp_path, f"import os; os.kill(os.getpid(), {int(number)})")
     assert _run(server, command, env=env)[0] == -number
     assert _run(server, _program(tmp_path, "print(1)"), env=env)[:2] == (0, "1\n")
