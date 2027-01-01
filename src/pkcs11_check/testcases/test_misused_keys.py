@@ -118,6 +118,7 @@ _WORDS = {
     "ed25519": "an Ed25519 pair",
     "ml-dsa": "an ML-DSA pair",
     "slh-dsa": "an SLH-DSA pair",
+    "dsa": "a DSA pair",
     "ml-kem": "an ML-KEM pair",
 }
 #: The kind of key of each family of signatures.
@@ -128,8 +129,9 @@ _SIGNS_WITH = {
     "EDDSA": "ed25519",
     "ML_DSA": "ml-dsa",
     "SLH_DSA": "slh-dsa",
+    "DSA": "dsa",
 }
-_FAMILY_OF_PAIR = {"ed25519": "EDDSA", "ml-dsa": "ML_DSA", "slh-dsa": "SLH_DSA"}
+_FAMILY_OF_PAIR = {"ed25519": "EDDSA", "ml-dsa": "ML_DSA", "slh-dsa": "SLH_DSA", "dsa": "DSA"}
 _SECRET = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
 
 

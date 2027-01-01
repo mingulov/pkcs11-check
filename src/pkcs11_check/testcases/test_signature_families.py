@@ -1,9 +1,9 @@
 """C_MessageSign*, C_MessageVerify* and C_VerifySignature* with every family of signatures.
 
 A module may handle one kind of key right and another one wrong, so each question is asked once
-for RSA PKCS #1 v1.5, RSA-PSS, ECDSA, EdDSA, ML-DSA, SLH-DSA and HMAC, with the first mechanism
-of the family that the token offers. A client relies on two answers: that a signature belongs
-to the message it gave, and that a genuine signature of another message is refused.
+for RSA PKCS #1 v1.5, RSA-PSS, ECDSA, EdDSA, ML-DSA, SLH-DSA, DSA and HMAC, with the first
+mechanism of the family that the token offers. A client relies on two answers: that a signature
+belongs to the message it gave, and that a genuine signature of another message is refused.
 
 The keys are made once for the whole file.
 """

@@ -15,11 +15,18 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_BASE,
     CKA_EC_POINT,
     CKA_MODULUS,
+    CKA_PRIME,
     CKA_PUBLIC_EXPONENT,
+    CKA_SUBPRIME,
     CKA_VALUE,
     CKF_VERIFY,
+    CKK_DSA,
+    CKM_DSA,
+    CKM_DSA_SHA1,
+    CKM_DSA_SHA256,
     CKM_ECDSA,
     CKM_ECDSA_SHA256,
     CKM_ECDSA_SHA384,
@@ -42,7 +49,8 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _ec_export, _usable_sizes
 from pkcs11_check.testcases import _signature_schemes as schemes
-from pkcs11_check.testcases._local_verify import MalformedSignature
+from pkcs11_check.testcases._known_domains import known_domain
+from pkcs11_check.testcases._local_verify import MalformedSignature, dsa_local
 from pkcs11_check.testcases._usable_sizes import EC, ML_DSA, with_usable_size
 
 _DATA, _OTHER = schemes.MESSAGES[:2]
@@ -112,6 +120,30 @@ def test_ecdsa(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
         _judge(check, CKM_ECDSA, sign(ec.ECDSA(utils.Prehashed(hashes.SHA256()))))
         with pytest.raises(MalformedSignature):
             check(schemes.Scheme(int(CKM_ECDSA_SHA256)), _DATA, bytes(2 * curve.size - 1))
+
+
+@pytest.mark.parametrize(("largest", "bits", "size"), [(1024, 1024, 20), (3072, 2048, 32)])
+def test_dsa(monkeypatch: pytest.MonkeyPatch, largest: int, bits: int, size: int) -> None:
+    """With the domain parameters that fit what the module takes."""
+    domain = known_domain(CKK_DSA, largest)
+    p, q, g = (int.from_bytes(domain[each], "big") for each in (CKA_PRIME, CKA_SUBPRIME, CKA_BASE))
+    assert p.bit_length() == bits
+    x, k = 0x411602CB19A6, 0x7BDB6B0FF756E1BB
+    _tell(monkeypatch, {CKA_VALUE: pow(g, x, p).to_bytes(bits // 8, "big")})
+
+    def sign(digest: bytes) -> bytes:
+        r = pow(g, k, p) % q
+        s = pow(k, -1, q) * (int.from_bytes(digest[:size], "big") + x * r) % q
+        return r.to_bytes(size, "big") + s.to_bytes(size, "big")
+
+    check = schemes._dsa_check(_RS, 1, domain)
+    _judge(check, CKM_DSA_SHA256, sign(hashlib.sha256(_DATA).digest()))
+    _judge(check, CKM_DSA_SHA1, sign(hashlib.sha1(_DATA).digest()))  # noqa: S324
+    _judge(check, CKM_DSA, sign(_DATA))
+    with pytest.raises(MalformedSignature):
+        check(schemes.Scheme(int(CKM_DSA)), _DATA, bytes(2 * size - 1))
+    _tell(monkeypatch, {})
+    assert schemes._dsa_check(_RS, 1, domain)(schemes.Scheme(int(CKM_DSA)), _DATA, b"") is None
 
 
 def test_eddsa(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -219,3 +251,21 @@ def test_the_hash_that_fits_the_curve_comes_first(only: str, first: int) -> None
     listed = signer.listed("ECDSA", int(CKF_VERIFY))
     assert listed[0].name == f"CKM_ECDSA_SHA{first}"
     assert len(listed) == len(schemes.FAMILIES["ECDSA"])
+
+
+def test_dsa_agrees_with_the_published_signature() -> None:
+    """RFC 6979, A.2.1: SHA-1 and the message "sample"."""
+    domain = known_domain(CKK_DSA, 1024)
+    public = bytes.fromhex(
+        "5df5e01ded31d0297e274e1691c192fe5868fef9e19a84776454b100cf16f653"
+        "92195a38b90523e2542ee61871c0440cb87c322fc4b4d2ec5e1e7ec766e1be8d"
+        "4ce935437dc11c3c8fd426338933ebfe739cb3465f4d3668c5e473508253b1e6"
+        "82f65cbdc4fae93c2ea212390e54905a86e2223170b44eaa7da5dd9ffcfb7f3b"
+    )
+    key = (domain[CKA_PRIME], domain[CKA_SUBPRIME], domain[CKA_BASE], public)
+    signature = bytes.fromhex(
+        "2e1a0c2562b2912caaf89186fb0f42001585da5529efb6b0aff2d7a68eb70ca313022253b9a88df5"
+    )
+    assert dsa_local(key, hashlib.sha1(b"sample").digest(), signature)  # noqa: S324
+    assert not dsa_local(key, hashlib.sha1(b"other").digest(), signature)  # noqa: S324
+    assert not dsa_local(key, bytes(20), bytes(40))

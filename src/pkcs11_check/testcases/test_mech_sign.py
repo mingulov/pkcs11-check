@@ -9,7 +9,8 @@ Key types covered:
 - RSA-PKCS, RSA-PSS, RSA-X9.31, SHA*-RSA-PKCS, SHA*-RSA-PKCS-PSS: RSA keypair
 - ECDSA, ECDSA-SHA*, EdDSA: EC keypair
 - ML-DSA, SLH-DSA: PQC keypair
-- DSA/GOSTR/KEA: require domain parameters -- skipped
+- DSA: keypair of published domain parameters
+- GOSTR/KEA: require domain parameters -- skipped
 
 The tampered-data test verifies that C_Verify returns False (CKR_SIGNATURE_INVALID
 or CKR_SIGNATURE_LEN_RANGE) when the data does not match the signature.

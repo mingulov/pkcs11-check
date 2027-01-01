@@ -518,6 +518,45 @@ def test_an_rsa_pair_comes_from_the_generation_of_the_entry(
     assert sent._obj.mechanism == int(mechanism)  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize(
+    ("name", "largest", "bits"),
+    [
+        ("DSA_SHA256", 1024, 1024),
+        ("DSA_SHA256", 3072, 2048),
+        ("DSA_SHA256", 0, 2048),
+        ("DH_PKCS_DERIVE", 10000, 2048),
+        ("X9_42_DH_DERIVE", 10000, 2048),
+    ],
+)
+def test_a_pair_with_known_domain_parameters(name: str, largest: int, bits: int) -> None:
+    mechanism = getattr(types_std, f"CKM_{name}")
+    config = get_config(mechanism)
+    assert config is not None
+    assert config.keygen_mech is not None
+    fake_raw = _FakeRaw()
+    rs = SimpleNamespace(raw=fake_raw, sh=7, has_mechanism=lambda _name: True)
+    entry = MechEntry(int(mechanism), name, 0, 512, largest, config)
+    uses = {types_std.CKA_VERIFY: False}, {types_std.CKA_SIGN: False}
+    assert helpers.gen_keypair_for_mech(rs, entry, config, uses=uses) == (101, 102)
+    ((_session, sent, public, count, private, own, *_rest),) = fake_raw.keypair_calls
+    assert sent._obj.mechanism == int(config.keygen_mech)  # type: ignore[attr-defined]
+    given = {each.type: each.ulValueLen for each in public[:count]}  # type: ignore[index]
+    assert given[int(types_std.CKA_PRIME)] == bits // 8
+    assert int(types_std.CKA_VERIFY) in given
+    asked = {each.type for each in private[:own]}  # type: ignore[index]
+    assert asked == {int(types_std.CKA_SIGN), int(types_std.CKA_TOKEN)}
+
+
+def test_known_domain_parameters_outside_the_range_are_not_sent() -> None:
+    mechanism = types_std.CKM_DH_PKCS_DERIVE
+    config = get_config(mechanism)
+    assert config is not None
+    rs = SimpleNamespace(raw=_FakeRaw(), sh=7, has_mechanism=lambda _name: True)
+    entry = MechEntry(int(mechanism), "DH_PKCS_DERIVE", 0, 3072, 8192, config)
+    with pytest.raises(pytest.skip.Exception, match="have 2048 bits, the module takes 3072"):
+        helpers.gen_keypair_for_mech(rs, entry, config)
+
+
 def test_what_one_rsa_generation_can_do_says_nothing_about_the_other() -> None:
     """A size that X9.31 refuses is still tried with the usual generation."""
 

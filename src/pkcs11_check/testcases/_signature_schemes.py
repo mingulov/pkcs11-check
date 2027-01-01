@@ -30,25 +30,35 @@ from pkcs11_check.raw.recipes import (
     RSAUsage,
     destroy_quietly,
     gen_keypair,
+    pack_attrs,
     sign_single,
     told_attribute,
     verify_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, is_refusal
 from pkcs11_check.raw.types_std import (
+    CKA,
+    CKA_BASE,
     CKA_DERIVE,
     CKA_EC_POINT,
     CKA_MODULUS,
     CKA_PARAMETER_SET,
+    CKA_PRIME,
     CKA_PUBLIC_EXPONENT,
     CKA_SIGN,
+    CKA_SUBPRIME,
     CKA_TOKEN,
     CKA_VALUE,
     CKA_VERIFY,
     CKF_VERIFY,
     CKG_MGF1_SHA256,
     CKG_MGF1_SHA512,
+    CKK_DSA,
     CKK_GENERIC_SECRET,
+    CKM_DSA,
+    CKM_DSA_KEY_PAIR_GEN,
+    CKM_DSA_SHA1,
+    CKM_DSA_SHA256,
     CKM_ECDSA,
     CKM_ECDSA_SHA256,
     CKM_ECDSA_SHA384,
@@ -75,12 +85,15 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHA2_128S,
     CKP_SLH_DSA_SHAKE_128F,
 )
+from pkcs11_check.testcases._capability import cached_info
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_export import NistCurve, judge_wrong_width, nist_curve
 from pkcs11_check.testcases._generated_key import generated_instead, secret_key_for_mechanism
 from pkcs11_check.testcases._key_pairs import KeyUse
+from pkcs11_check.testcases._known_domains import known_domain
 from pkcs11_check.testcases._local_verify import (
     MalformedSignature,
+    dsa_local,
     ecdsa_local,
     ecdsa_local_prehashed,
     ml_dsa_local,
@@ -155,9 +168,14 @@ FAMILIES: dict[str, tuple[Scheme, ...]] = {
     # needs the signature first, which only C_VerifySignatureInit gives.
     "SLH_DSA": (Scheme(int(CKM_SLH_DSA), verify_parts=False),),
     "HMAC": (Scheme(int(CKM_SHA256_HMAC)), Scheme(int(CKM_SHA512_HMAC))),
+    "DSA": (
+        Scheme(int(CKM_DSA_SHA256)),
+        Scheme(int(CKM_DSA_SHA1)),
+        Scheme(int(CKM_DSA), sign_parts=False, verify_parts=False),
+    ),
 }
 #: The same, for a test that needs any one mechanism: short keys and signatures first.
-ANY_FAMILY = ("HMAC", "ECDSA", "EDDSA", "RSA_PKCS", "RSA_PSS", "ML_DSA", "SLH_DSA")
+ANY_FAMILY = ("HMAC", "ECDSA", "EDDSA", "RSA_PKCS", "RSA_PSS", "ML_DSA", "SLH_DSA", "DSA")
 
 #: Whether this host accepts the signature of a message, or None if it cannot tell.
 type HostCheck = Callable[[Scheme, bytes, bytes], bool | None]
@@ -282,6 +300,22 @@ def _eddsa_check(rs: Any, handle: int) -> HostCheck:
     return check
 
 
+def _dsa_check(rs: Any, handle: int, domain: dict[CKA, bytes]) -> HostCheck:
+    told = _told(rs, handle, CKA_VALUE)
+    if told is None:
+        return _host_cannot_tell
+    numbers = (domain[CKA_PRIME], domain[CKA_SUBPRIME], domain[CKA_BASE], told[0])
+
+    def check(scheme: Scheme, data: bytes, signature: bytes) -> bool | None:
+        if scheme.mechanism != CKM_DSA:
+            data = hashlib.new(
+                "sha1" if scheme.mechanism == CKM_DSA_SHA1 else "sha256", data
+            ).digest()
+        return dsa_local(numbers, data, signature)
+
+    return check
+
+
 def _ml_dsa_check(rs: Any, handle: int, parameter_set: int) -> HostCheck:
     told = _told(rs, handle, CKA_VALUE)
     if told is None:
@@ -346,6 +380,25 @@ def _pair_of_a_set(rs: Any, generator: int, kind: str) -> tuple[int, int, int]:
     return int(parameter_set), *pair
 
 
+def _dsa_key(rs: Any) -> SigningKey:
+    generator = int(CKM_DSA_KEY_PAIR_GEN)
+    if not rs.has_mechanism("DSA_KEY_PAIR_GEN"):
+        pytest.skip("no key for this test: DSA_KEY_PAIR_GEN not supported by module")
+    domain = known_domain(CKK_DSA, cached_info(rs, generator)["max_key_size"])
+    with remembered_request(rs.sh, generator, templates=(_FOR_VERIFYING, _FOR_SIGNING)):
+        public, private = gen_keypair(
+            rs.raw,
+            rs.sh,
+            generator,
+            pub_base=pack_attrs(domain),
+            priv_base=[],
+            public_attrs=_FOR_VERIFYING,
+            private_attrs=_FOR_SIGNING,
+        )
+    check = _dsa_check(rs, public, domain)
+    return SigningKey(private, public, 2 * len(domain[CKA_SUBPRIME]), check)
+
+
 def _hmac_key(rs: Any, scheme: Scheme) -> SigningKey:
     size = 64 if scheme.mechanism == CKM_SHA512_HMAC else 32
     uses = {CKA_SIGN: True, CKA_VERIFY: True, CKA_TOKEN: False}
@@ -365,6 +418,8 @@ def _hmac_key(rs: Any, scheme: Scheme) -> SigningKey:
 def _make_key(rs: Any, family: str, scheme: Scheme) -> SigningKey:
     if family == "HMAC":
         return _hmac_key(rs, scheme)
+    if family == "DSA":
+        return _dsa_key(rs)
     if family in ("RSA_PKCS", "RSA_PSS"):
         public, private = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.SIGN, usage=RSAUsage.SIGN)
         told = rsa_public_key(rs, public)

@@ -1,4 +1,4 @@
-"""Public DSA 2048/256 domain parameters from RFC 6979 Appendix A.2.2."""
+"""Public DSA domain parameters from RFC 6979: 2048/256 bits (A.2.2) and 1024/160 (A.2.1)."""
 
 DSA_2048_P = bytes.fromhex(
     "9db6fb5951b66bb6fe1e140f1d2ce5502374161fd6538df1648218642f0b5c48"
@@ -20,4 +20,17 @@ DSA_2048_G = bytes.fromhex(
     "3a10b1c4d203cc76a470a33afdcbdd92959859abd8b56e1725252d78eac66e71"
     "ba9ae3f1dd2487199874393cd4d832186800654760e1e34c09e4d155179f9ec0"
     "dc4473f996bdce6eed1cabed8b6f116f7ad9cf505df0f998e34ab27514b0ffe7"
+)
+DSA_1024_P = bytes.fromhex(
+    "86f5ca03dcfeb225063ff830a0c769b9dd9d6153ad91d7ce27f787c43278b447"
+    "e6533b86b18bed6e8a48b784a14c252c5be0dbf60b86d6385bd2f12fb763ed88"
+    "73abfd3f5ba2e0a8c0a59082eac056935e529daf7c610467899c77adedfc846c"
+    "881870b7b19b2b58f9be0521a17002e3bdd6b86685ee90b3d9a1b02b782b1779"
+)
+DSA_1024_Q = bytes.fromhex("996f967f6c8e388d9e28d01e205fba957a5698b1")
+DSA_1024_G = bytes.fromhex(
+    "07b0f92546150b62514bb771e2a0c0ce387f03bda6c56b505209ff25fd3c133d"
+    "89bbcd97e904e09114d9a7defdeadfc9078ea544d2e401aeecc40bb9fbbf78fd"
+    "87995a10a1c27cb7789b594ba7efb5c4326a9fe59a070e136db77175464adca4"
+    "17be5dce2f40d10a46a3a3943f26ab7fd9c0398ff8c76ee0a56826a8a88f1dbd"
 )
