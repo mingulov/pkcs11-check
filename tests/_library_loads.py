@@ -30,6 +30,10 @@ COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "the C library's mincore; no PKCS#11 module",
     ),
+    ("testcases/_probes/signal_handlers.py", "_handlers"): (
+        1,
+        "the C library's sigaction; no PKCS#11 module",
+    ),
     ("testcases/_probes/raw_session.py", "_load_cdll"): (
         1,
         "the caller wraps: probe_main_raw applies _CountingCDLL",
