@@ -183,16 +183,18 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # merge of the new starts, dates and additional keys with the newer functions
 # Curves and values that a token does not take, with one test that judges the code.
 # one reader less in the HOTP tests
+# More refused derivations, wrapped data and HMAC keys: one table instead of the code
+# in four tests.
 _PINNED = CensusDigest(
-    total=3643,
-    candidate_total=2964,
-    file_total=463,
+    total=3648,
+    candidate_total=2969,
+    file_total=464,
     statuses=(
         ("explicit_mechanism_grouping", 866),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 679),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1696),
+        ("unresolved", 1701),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -200,12 +202,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2678),
         ("safe_mechanism_free_readback", 4312),
-        ("unresolved", 5970),
+        ("unresolved", 5976),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="174c4446c2cc3282d1d247342f51fd2cdbb6a59c333cab3cbb22811e3d3644ea",
-    candidate_digest="f77e9fe5094a7af90e26ffeaa7f500a3550056be38ac5b2085724b10df6f1c4b",
+    digest="8d9fc828b45b9bc2ea54134cb7fc5bc3b8bbba6a9e86eb00fb1e09c44fdc9251",
+    candidate_digest="91f79c0840ad12546f6aa5515e33ef5fc988aff8fc23fd9379a49fc6a973e930",
     direct_emitter_census=(
         ("assert_correct", 403),
         ("classify", 628),

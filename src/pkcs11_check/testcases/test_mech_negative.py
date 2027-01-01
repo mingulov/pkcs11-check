@@ -34,7 +34,7 @@ from pkcs11_check.raw.pack import (
     mech_ulong,
     template,
 )
-from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_hkdf, mech_string_data
+from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_string_data
 from pkcs11_check.raw.recipes import (
     create_object,
     cut_short,
@@ -75,7 +75,6 @@ from pkcs11_check.raw.types_std import (
     CKF_WRAP,
     CKK_AES,
     CKK_GENERIC_SECRET,
-    CKM,
     CKM_AES_CMAC,
     CKM_AES_ECB,
     CKM_AES_ECB_ENCRYPT_DATA,
@@ -88,9 +87,7 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA,
     CKM_EDDSA,
     CKM_GENERIC_SECRET_KEY_GEN,
-    CKM_HKDF_DERIVE,
     CKM_RSA_PKCS,
-    CKM_SHA256,
     CKM_SHA256_HMAC,
     CKM_SHA256_HMAC_GENERAL,
     CKO_DATA,
@@ -118,6 +115,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_SIZE_RANGE,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
+from pkcs11_check.testcases import _derivation_refusals as derivations
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._error_tuples import not_permitted_rvs
@@ -131,11 +129,12 @@ from pkcs11_check.testcases._key_pair_refusals import (
     also_with_key_pairs,
     refuses_another_type,
     refuses_without_permission,
+    refuses_wrapped_data,
+    skip_if_own_key_is_refused,
 )
 from pkcs11_check.testcases._key_pair_refusals import claim_false_or_xfail as _claim_false_or_xfail
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_type_contracts import (
-    DERIVES_FROM_ANY_SECRET_KEY,
     wrong_secret_key_type,
 )
 from pkcs11_check.testcases._usable_sizes import aes_len, gen_aes_key
@@ -206,111 +205,6 @@ def _wrap_output_size_hint(entry: MechEntry) -> int:
     return 0
 
 
-_DERIVE_SHA_KEY_DERIV_MECHS: set[int] = set()
-try:
-    from pkcs11_check.raw.types_std import (
-        CKM_SHA1_KEY_DERIVATION,
-        CKM_SHA3_224_KEY_DERIVATION,
-        CKM_SHA3_256_KEY_DERIVATION,
-        CKM_SHA3_384_KEY_DERIVATION,
-        CKM_SHA3_512_KEY_DERIVATION,
-        CKM_SHA224_KEY_DERIVATION,
-        CKM_SHA256_KEY_DERIVATION,
-        CKM_SHA384_KEY_DERIVATION,
-        CKM_SHA512_224_KEY_DERIVATION,
-        CKM_SHA512_256_KEY_DERIVATION,
-        CKM_SHA512_KEY_DERIVATION,
-        CKM_SHAKE_128_KEY_DERIVATION,
-        CKM_SHAKE_256_KEY_DERIVATION,
-    )
-
-    _DERIVE_SHA_KEY_DERIV_MECHS = {
-        int(CKM_SHA1_KEY_DERIVATION),
-        int(CKM_SHA224_KEY_DERIVATION),
-        int(CKM_SHA256_KEY_DERIVATION),
-        int(CKM_SHA384_KEY_DERIVATION),
-        int(CKM_SHA512_KEY_DERIVATION),
-        int(CKM_SHA512_224_KEY_DERIVATION),
-        int(CKM_SHA512_256_KEY_DERIVATION),
-        int(CKM_SHA3_224_KEY_DERIVATION),
-        int(CKM_SHA3_256_KEY_DERIVATION),
-        int(CKM_SHA3_384_KEY_DERIVATION),
-        int(CKM_SHA3_512_KEY_DERIVATION),
-        int(CKM_SHAKE_128_KEY_DERIVATION),
-        int(CKM_SHAKE_256_KEY_DERIVATION),
-    }
-except ImportError:
-    pass
-
-# The one hash derivation with a parameter: the length of its result, t.
-_DERIVE_SHA512_T_MECH_ID: int = 0
-try:
-    from pkcs11_check.raw.types_std import CKM_SHA512_T_KEY_DERIVATION
-
-    _DERIVE_SHA512_T_MECH_ID = int(CKM_SHA512_T_KEY_DERIVATION)
-except ImportError:
-    pass
-
-_DERIVE_STRING_DATA_MECHS: set[int] = set()
-_DERIVE_CONCAT_KEY_MECH_ID: int = 0
-_DERIVE_EXTRACT_MECH_ID: int = 0
-try:
-    from pkcs11_check.raw.types_std import (
-        CKM_CONCATENATE_BASE_AND_DATA,
-        CKM_CONCATENATE_BASE_AND_KEY,
-        CKM_CONCATENATE_DATA_AND_BASE,
-        CKM_EXTRACT_KEY_FROM_KEY,
-        CKM_XOR_BASE_AND_DATA,
-    )
-
-    _DERIVE_STRING_DATA_MECHS = {
-        int(CKM_CONCATENATE_BASE_AND_DATA),
-        int(CKM_CONCATENATE_DATA_AND_BASE),
-        int(CKM_XOR_BASE_AND_DATA),
-    }
-    _DERIVE_CONCAT_KEY_MECH_ID = int(CKM_CONCATENATE_BASE_AND_KEY)
-    _DERIVE_EXTRACT_MECH_ID = int(CKM_EXTRACT_KEY_FROM_KEY)
-except ImportError:
-    pass
-
-
-def _derive_negative_param_or_skip(
-    rs: RawSession,
-    entry: MechEntry,
-) -> tuple[Any | None, list[int]]:
-    mech_id = int(entry.mech_id)
-    if mech_id in _DERIVE_SHA_KEY_DERIV_MECHS:
-        return None, []
-    if _DERIVE_SHA512_T_MECH_ID and mech_id == _DERIVE_SHA512_T_MECH_ID:
-        return mech_ulong(CKM(mech_id), 256), []
-    if mech_id in _DERIVE_STRING_DATA_MECHS:
-        return mech_string_data(CKM(mech_id), b"pkcs11-check-derive"), []
-    if _DERIVE_EXTRACT_MECH_ID and mech_id == _DERIVE_EXTRACT_MECH_ID:
-        bit_index = ctypes.c_ulong(0)
-        param_bytes = bytes(ctypes.string_at(ctypes.addressof(bit_index), ctypes.sizeof(bit_index)))
-        return mech_bytes(CKM(mech_id), param_bytes), []
-    if _DERIVE_CONCAT_KEY_MECH_ID and mech_id == _DERIVE_CONCAT_KEY_MECH_ID:
-        config = entry.config
-        assert config is not None
-        addon_key = gen_symmetric_key(
-            rs,
-            entry,
-            config,
-            extra_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
-        )
-        handle_ctype = CK_OBJECT_HANDLE(addon_key)
-        param_bytes = bytes(
-            ctypes.string_at(ctypes.addressof(handle_ctype), ctypes.sizeof(handle_ctype))
-        )
-        return mech_bytes(CKM(mech_id), param_bytes), [addon_key]
-    if entry.mech_name.endswith("_ECB_ENCRYPT_DATA"):
-        # One block of the largest block size, a multiple of the 8-byte DES block too.
-        return mech_string_data(CKM(mech_id), b"derive__test__01"), []
-    if mech_id == CKM_HKDF_DERIVE:
-        return mech_hkdf(CKM_HKDF_DERIVE, hash_mech=CKM_SHA256, salt=b"salt", info=b"info"), []
-    pytest.skip(f"{entry.mech_name}: registry derive negative needs dedicated params")
-
-
 def _skip_if_not_secret_key_registry_case(entry: MechEntry) -> None:
     config = entry.config
     if config is None:
@@ -362,26 +256,13 @@ def _gen_claimed_false_secret_key(
     return handle
 
 
-def _wrong_secret_key_type(entry: MechEntry) -> int:
-    config = entry.config
-    assert config is not None
-    assert config.key_type is not None
-    expected_key_type = int(config.key_type)
-    if (
-        expected_key_type != int(CKK_GENERIC_SECRET)
-        and config.keygen_mech == CKM_GENERIC_SECRET_KEY_GEN
-    ):
-        pytest.skip(f"{entry.mech_name}: generic-secret key type may be valid")
-    return wrong_secret_key_type(entry)
-
-
 def _import_wrong_secret_key_or_xfail(
     rs: RawSession,
     entry: MechEntry,
     *,
     attrs: dict[int, Any],
 ) -> int:
-    wrong_key_type = _wrong_secret_key_type(entry)
+    wrong_key_type = wrong_secret_key_type(entry)
     try:
         return secret_key_or_generate(
             rs,
@@ -881,6 +762,7 @@ class TestWrongKeyType:
                 )
             except AssertionError as caught:
                 exc = caught
+                skip_if_own_key_is_refused(rs, entry, "C_SignInit", getattr(exc, "rv", CKR_OK))
             reject_or_classify(exc, (CKR_KEY_TYPE_INCONSISTENT,), label=label, kind="crypto")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -903,6 +785,7 @@ class TestWrongKeyType:
             mech_param = make_mech_param_or_skip(entry)
             mech = mech_param if mech_param is not None else mech_simple(entry.mech_id)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), key)
+            skip_if_own_key_is_refused(rs, entry, "C_VerifyInit", rv)
             classify_negative_rv(rv, (CKR_KEY_TYPE_INCONSISTENT,), label=label, kind="crypto")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -1026,48 +909,7 @@ class TestWrongKeyType:
         A mechanism that derives from any secret key gets an EC private key instead, and so
         does HKDF: no module has a reason to take that one.
         """
-        rs = p11_raw_session
-        entry = mech_derive_entry
-        needs_private_key = entry.mech_id in {*DERIVES_FROM_ANY_SECRET_KEY, int(CKM_HKDF_DERIVE)}
-
-        base_key = 0
-        derived_key = 0
-        param_handles: list[int] = []
-        label = f"{entry.mech_name} derive with wrong key type"
-        try:
-            mech_param, param_handles = _derive_negative_param_or_skip(rs, entry)
-            if needs_private_key:
-                public_key, base_key = gen_nist_keypair_or_xfail(
-                    rs, private_attrs={CKA_DERIVE: True}, needs=KeyUse.DERIVE
-                )
-                param_handles.append(public_key)
-            else:
-                base_key = _import_wrong_secret_key_or_xfail(
-                    rs,
-                    entry,
-                    attrs={CKA_TOKEN: False, CKA_DERIVE: True},
-                )
-
-            derive_exc: AssertionError | None = None
-            try:
-                derived_key = derive_key(
-                    rs.raw,
-                    rs.sh,
-                    base_key,
-                    entry.mech_id,
-                    attrs=_DERIVED_GENERIC_SECRET_ATTRS,
-                    mech_param=mech_param,
-                )
-            except AssertionError as caught:
-                derive_exc = caught
-            reject_or_classify(derive_exc, (CKR_KEY_TYPE_INCONSISTENT,), label=label, kind="policy")
-        finally:
-            if derived_key != 0:
-                destroy_quietly(rs.raw, rs.sh, derived_key)
-            if base_key != 0:
-                destroy_quietly(rs.raw, rs.sh, base_key)
-            for handle in param_handles:
-                destroy_quietly(rs.raw, rs.sh, handle)
+        derivations.refuses_another_type(p11_raw_session, mech_derive_entry)
 
 
 class TestBadParameters:
@@ -1499,105 +1341,18 @@ class TestBadParameters:
     def test_registry_derive_missing_required_param(
         self, p11_raw_session: RawSession, mech_derive_entry: MechEntry
     ) -> None:
-        """Registry-driven missing-required-param check for simple advertised derive mechanisms."""
-        rs = p11_raw_session
-        entry = mech_derive_entry
-        _skip_if_not_required_param_registry_case(entry)
-        _skip_if_not_secret_key_registry_case(entry)
-        config = entry.config
-        assert config is not None
-
-        base_key = 0
-        derived_key = 0
-        param_handles: list[int] = []
-        label = f"{entry.mech_name} C_DeriveKey with missing required params"
-        try:
-            _valid_param, param_handles = _derive_negative_param_or_skip(rs, entry)
-            base_key = gen_symmetric_key(
-                rs,
-                entry,
-                config,
-                extra_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
-            )
-
-            derive_exc: AssertionError | None = None
-            try:
-                derived_key = derive_key(
-                    rs.raw,
-                    rs.sh,
-                    base_key,
-                    entry.mech_id,
-                    attrs=_DERIVED_GENERIC_SECRET_ATTRS,
-                )
-            except AssertionError as caught:
-                derive_exc = caught
-            if derive_exc is None and derived_key != 0:
-                destroy_quietly(rs.raw, rs.sh, derived_key)
-                derived_key = 0
-            reject_or_classify(
-                derive_exc,
-                _MISSING_REQUIRED_PARAM_RVS,
-                label=label,
-            )
-        finally:
-            if derived_key != 0:
-                destroy_quietly(rs.raw, rs.sh, derived_key)
-            if base_key != 0:
-                destroy_quietly(rs.raw, rs.sh, base_key)
-            for handle in param_handles:
-                destroy_quietly(rs.raw, rs.sh, handle)
+        """Registry-driven missing-required-param check for advertised derive mechanisms."""
+        _skip_if_not_required_param_registry_case(mech_derive_entry)
+        _skip_if_not_secret_key_registry_case(mech_derive_entry)
+        derivations.refuses_a_bad_parameter(p11_raw_session, mech_derive_entry, malformed=False)
 
     def test_registry_derive_malformed_required_param(
         self, p11_raw_session: RawSession, mech_derive_entry: MechEntry
     ) -> None:
-        """Registry-driven malformed-param check for simple advertised derive mechanisms."""
-        rs = p11_raw_session
-        entry = mech_derive_entry
-        _skip_if_not_required_param_registry_case(entry)
-        _skip_if_not_secret_key_registry_case(entry)
-        config = entry.config
-        assert config is not None
-
-        base_key = 0
-        derived_key = 0
-        param_handles: list[int] = []
-        label = f"{entry.mech_name} C_DeriveKey with malformed non-NULL params"
-        try:
-            _valid_param, param_handles = _derive_negative_param_or_skip(rs, entry)
-            base_key = gen_symmetric_key(
-                rs,
-                entry,
-                config,
-                extra_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
-            )
-
-            derive_exc: AssertionError | None = None
-            try:
-                derived_key = derive_key(
-                    rs.raw,
-                    rs.sh,
-                    base_key,
-                    entry.mech_id,
-                    attrs=_DERIVED_GENERIC_SECRET_ATTRS,
-                    mech_param=mech_bytes(entry.mech_id, b"\x00"),
-                )
-            except AssertionError as caught:
-                derive_exc = caught
-            if derive_exc is None and derived_key != 0:
-                destroy_quietly(rs.raw, rs.sh, derived_key)
-                derived_key = 0
-            reject_or_classify(
-                derive_exc,
-                _MALFORMED_REQUIRED_PARAM_RVS,
-                label=label,
-            )
-        finally:
-            if derived_key != 0:
-                destroy_quietly(rs.raw, rs.sh, derived_key)
-            if base_key != 0:
-                destroy_quietly(rs.raw, rs.sh, base_key)
-            for handle in param_handles:
-                destroy_quietly(rs.raw, rs.sh, handle)
+        """Registry-driven malformed-param check for advertised derive mechanisms."""
+        _skip_if_not_required_param_registry_case(mech_derive_entry)
+        _skip_if_not_secret_key_registry_case(mech_derive_entry)
+        derivations.refuses_a_bad_parameter(p11_raw_session, mech_derive_entry, malformed=True)
 
 
 _EDWARDS448_CURVE_NAME: bytes = encode_edwards_curve_name_parameters("edwards448")
@@ -1770,6 +1525,9 @@ class TestMalformedWrappedBlob:
                 destroy_quietly(rs.raw, rs.sh, unwrapped_key)
             destroy_quietly(rs.raw, rs.sh, wrapping_key)
 
+    @also_with_key_pairs(
+        refuses_wrapped_data(lambda _: b"", "empty", _MALFORMED_WRAPPED_BLOB_RVS), "C_UnwrapKey"
+    )
     def test_registry_unwrap_rejects_empty_blob(
         self, p11_module_session: RawSession, mech_wrap_entry: MechEntry
     ) -> None:
@@ -1781,6 +1539,10 @@ class TestMalformedWrappedBlob:
             "empty",
         )
 
+    @also_with_key_pairs(
+        refuses_wrapped_data(lambda _: b"\x00", "one-byte", _MALFORMED_WRAPPED_BLOB_RVS),
+        "C_UnwrapKey",
+    )
     def test_registry_unwrap_rejects_one_byte_blob(
         self, p11_module_session: RawSession, mech_wrap_entry: MechEntry
     ) -> None:
@@ -1792,6 +1554,12 @@ class TestMalformedWrappedBlob:
             "one-byte",
         )
 
+    @also_with_key_pairs(
+        refuses_wrapped_data(
+            lambda data: cut_short(data, len(data) - 1), "truncated", _MALFORMED_WRAPPED_BLOB_RVS
+        ),
+        "C_UnwrapKey",
+    )
     def test_registry_unwrap_rejects_truncated_blob(
         self, p11_module_session: RawSession, mech_wrap_entry: MechEntry
     ) -> None:
@@ -2136,44 +1904,7 @@ class TestMissingPermission:
         self, p11_raw_session: RawSession, mech_derive_entry: MechEntry
     ) -> None:
         """Registry-driven CKA_DERIVE=False check for advertised derive mechanisms."""
-        rs = p11_raw_session
-        entry = mech_derive_entry
-
-        base_key = 0
-        derived_key = 0
-        param_handles: list[int] = []
-        label = f"{entry.mech_name} C_DeriveKey with CKA_DERIVE=False"
-        try:
-            mech_param, param_handles = _derive_negative_param_or_skip(rs, entry)
-            base_key = _gen_claimed_false_secret_key(rs, entry, CKA_DERIVE)
-            _claim_false_or_xfail(rs, base_key, CKA_DERIVE, label)
-
-            derive_exc: AssertionError | None = None
-            try:
-                derived_key = derive_key(
-                    rs.raw,
-                    rs.sh,
-                    base_key,
-                    entry.mech_id,
-                    attrs=_DERIVED_GENERIC_SECRET_ATTRS,
-                    mech_param=mech_param,
-                )
-            except AssertionError as caught:
-                derive_exc = caught
-            if derive_exc is None:
-                classify_policy_enforcement(claimed=True, violated=True, label=label)
-            reject_or_classify(
-                derive_exc,
-                not_permitted_rvs("C_DeriveKey"),
-                label=label,
-            )
-        finally:
-            if derived_key != 0:
-                destroy_quietly(rs.raw, rs.sh, derived_key)
-            if base_key != 0:
-                destroy_quietly(rs.raw, rs.sh, base_key)
-            for handle in param_handles:
-                destroy_quietly(rs.raw, rs.sh, handle)
+        derivations.refuses_without_permission(p11_raw_session, mech_derive_entry)
 
     def test_encrypt_without_flag(self, p11_raw_session: RawSession) -> None:
         """Key with CKA_ENCRYPT=False cannot EncryptInit."""

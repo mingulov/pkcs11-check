@@ -14,6 +14,8 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.recipes import OutputLengthOverrunError
 from pkcs11_check.testcases import _key_pair_refusals as refusals
 from pkcs11_check.testcases import test_mech_message, test_mech_negative, test_mech_sign_recover
+from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
+from pkcs11_check.testcases._well_formed import reset_well_formed_cache
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY
 from tests._scripted_objects import ObjectStore, parse, session, ulong
@@ -100,7 +102,9 @@ class _Module(ObjectStore):
 
     def _make(self, _sh: int, _data: Any, _length: int, out: Any, size: Any) -> int:
         self.worked += not self.refusal
-        out[: len(_MADE)], size._obj.value = _MADE, len(_MADE)
+        size._obj.value = len(_MADE)
+        if out:
+            out[: len(_MADE)] = _MADE
         return self.refusal
 
     def _open(self, _sh: int, given: Any, length: int, *_out: Any) -> int:
@@ -309,3 +313,138 @@ def test_the_registry_tests_use_key_pairs(fault: str) -> None:
                 run()
         else:
             run()
+
+
+# -- wrapped data that is not what the module made
+
+_RSA_BLOCK = bytes(range(256))
+_BLOBS = test_mech_negative.TestMalformedWrappedBlob()
+_BLOB_TESTS = pytest.mark.parametrize(
+    "test",
+    [
+        _BLOBS.test_registry_unwrap_rejects_empty_blob,
+        _BLOBS.test_registry_unwrap_rejects_one_byte_blob,
+        _BLOBS.test_registry_unwrap_rejects_truncated_blob,
+    ],
+    ids=["empty", "one byte", "truncated"],
+)
+_WRAPPING = pytest.mark.parametrize(
+    "entry",
+    [
+        _RSA,
+        _entry(ck.CKM_RSA_X_509, "RSA_X_509"),
+        _entry(ck.CKM_RSA_PKCS_OAEP, "RSA_PKCS_OAEP"),
+        _entry(ck.CKM_RSA_AES_KEY_WRAP, "RSA_AES_KEY_WRAP"),
+        _entry(ck.CKM_ECDH_AES_KEY_WRAP, "ECDH_AES_KEY_WRAP"),
+    ],
+    ids=lambda entry: entry.mech_name,
+)
+
+
+class _Wraps(_Module):
+    """``answer`` is what it says to data that it did not make."""
+
+    answer = int(ck.CKR_WRAPPED_KEY_LEN_RANGE)
+
+    def C_WrapKey(self, _sh: int, mechanism: Any, _wrapping: int, _key: int, *rest: Any) -> int:
+        if self.fault == "does not wrap":
+            return int(ck.CKR_FUNCTION_FAILED)
+        rest[1]._obj.value = len(_RSA_BLOCK)
+        if rest[0]:
+            rest[0][: len(_RSA_BLOCK)] = _RSA_BLOCK
+        return _OK
+
+    def C_UnwrapKey(self, _sh: int, mechanism: Any, key: int, *rest: Any) -> int:
+        if self.fault == "refuses all":
+            return int(ck.CKR_FUNCTION_FAILED)
+        if bytes(rest[0][: rest[1]]) != _RSA_BLOCK and self.answer != _OK:
+            return self.answer
+        return self._new(*rest[2:])
+
+
+def _unwrap(test: Callable[[Any, MechEntry], None], module: _Module, entry: MechEntry) -> None:
+    reset_well_formed_cache()
+    try:
+        test(session(module), entry)
+    finally:
+        assert not module.objects
+
+
+@_BLOB_TESTS
+@_WRAPPING
+def test_data_of_another_length_is_refused(test: Any, entry: MechEntry) -> None:
+    _unwrap(test, _Wraps(), entry)
+    assert classification.get_records() == []
+
+
+@_BLOB_TESTS
+@_WRAPPING
+def test_a_key_from_data_of_another_length_is_a_failure(test: Any, entry: MechEntry) -> None:
+    module = _Wraps()
+    module.answer = _OK
+    with pytest.raises(pytest.fail.Exception):
+        _unwrap(test, module, entry)
+    (record,) = classification.get_records()
+    assert (record.reason, record.operation) == ("accepted_invalid", "C_UnwrapKey")
+    assert record.mechanism == f"CKM_{entry.mech_name}"
+
+
+@_BLOB_TESTS
+def test_another_code_for_wrapped_data_is_a_deviation(test: Any) -> None:
+    module = _Wraps()
+    module.answer = int(ck.CKR_DEVICE_ERROR)
+    with pytest.raises(pytest.xfail.Exception, match="CKR_DEVICE_ERROR"):
+        _unwrap(test, module, _RSA)
+
+
+@_BLOB_TESTS
+@pytest.mark.parametrize("fault", ["refuses all", "does not wrap"])
+def test_no_genuine_data_is_no_verdict(test: Any, fault: str) -> None:
+    with pytest.raises(pytest.skip.Exception, match="CKR_FUNCTION_FAILED"):
+        _unwrap(test, _Wraps(fault), _RSA)
+    assert classification.get_records() == []
+
+
+# -- an HMAC takes a generic secret and its own key type, and no AES key
+
+_HMAC = _entry(ck.CKM_SHA256_HMAC, "SHA256_HMAC")
+_HMAC_TESTS = pytest.mark.parametrize(
+    "test",
+    [
+        test_mech_negative.TestWrongKeyType().test_registry_sign_wrong_key_type,
+        test_mech_negative.TestWrongKeyType().test_registry_verify_wrong_key_type,
+        test_mech_message.TestRegistryMessageWrongKeyType().test_registry_message_sign_wrong_key_type,
+        test_mech_message.TestRegistryMessageWrongKeyType().test_registry_message_verify_wrong_key_type,
+    ],
+    ids=["sign", "verify", "message sign", "message verify"],
+)
+
+
+@_HMAC_TESTS
+def test_an_hmac_refuses_an_aes_key(test: Any) -> None:
+    module = _Module()
+    _unwrap(test, module, _HMAC)
+    assert classification.get_records() == []
+
+
+@_HMAC_TESTS
+def test_an_hmac_with_an_aes_key_is_a_failure(test: Any) -> None:
+    with pytest.raises(pytest.fail.Exception, match="wrong key type"):
+        _unwrap(test, _Module("never"), _HMAC)
+    assert classification.get_records()[-1].reason == "accepted_invalid"
+
+
+@_HMAC_TESTS
+def test_an_hmac_that_takes_no_key_gets_no_verdict(test: Any) -> None:
+    with pytest.raises(pytest.skip.Exception, match="with a key of its own type is refused too"):
+        _unwrap(test, _Module("refuses all"), _HMAC)
+    assert classification.get_records() == []
+
+
+def test_no_mechanism_with_a_generic_secret_gets_one_as_the_wrong_key() -> None:
+    """The generator says that a generic secret is right, whatever type the registry names."""
+    generic = int(ck.CKM_GENERIC_SECRET_KEY_GEN)
+    for mechanism, config in MECHANISM_REGISTRY.items():
+        if config.keygen_mech == generic and config.key_type is not None:
+            entry = _entry(mechanism, hex(mechanism))
+            assert wrong_secret_key_type(entry) == ck.CKK_AES, hex(mechanism)

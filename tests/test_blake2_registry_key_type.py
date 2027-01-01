@@ -8,7 +8,7 @@ which compliant modules reject with ``CKR_TEMPLATE_INCONSISTENT`` (40 xfails
 per lane that should pass).
 
 Sixteen-row behavioral table: each row drives the real wrong-key-type probe
-(``_wrong_secret_key_type``) and the real proper-key path
+(``wrong_secret_key_type``) and the real proper-key path
 (``generate_key_for_sign``) against a fake token. The wrong-key probe must
 resolve to CKK_AES -- generic-secret keys are legal HMAC operation keys, so
 they cannot serve as the "wrong" type once the registry is typed.
@@ -64,8 +64,9 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_OK,
 )
-from pkcs11_check.testcases import test_mech_message, test_mech_negative
+from pkcs11_check.testcases import test_mech_message
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
+from pkcs11_check.testcases._well_formed import reset_well_formed_cache
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import generate_key_for_sign
 from pkcs11_check.testcases.mechanism_registry import get_config
@@ -227,48 +228,37 @@ def _selector_entry(mechanism: int) -> MechEntry:
 
 
 @pytest.mark.parametrize(
-    ("case_id", "mechanism", "expected", "wrapper_skips"),
+    ("case_id", "mechanism", "expected"),
     [
-        ("blake2b-160-hmac", CKM_BLAKE2B_160_HMAC, CKK_AES, False),
-        ("blake2b-160-hmac-general", CKM_BLAKE2B_160_HMAC_GENERAL, CKK_AES, False),
-        ("blake2b-256-hmac", CKM_BLAKE2B_256_HMAC, CKK_AES, False),
-        ("blake2b-256-hmac-general", CKM_BLAKE2B_256_HMAC_GENERAL, CKK_AES, False),
-        ("blake2b-384-hmac", CKM_BLAKE2B_384_HMAC, CKK_AES, False),
-        ("blake2b-384-hmac-general", CKM_BLAKE2B_384_HMAC_GENERAL, CKK_AES, False),
-        ("blake2b-512-hmac", CKM_BLAKE2B_512_HMAC, CKK_AES, False),
-        ("blake2b-512-hmac-general", CKM_BLAKE2B_512_HMAC_GENERAL, CKK_AES, False),
-        ("ordinary-sha256-hmac", CKM_SHA256_HMAC, CKK_AES, True),
-        ("ordinary-sha256-hmac-general", CKM_SHA256_HMAC_GENERAL, CKK_AES, True),
-        ("generic-secret", CKM_GENERIC_SECRET_KEY_GEN, CKK_AES, False),
-        ("aes", CKM_AES_ECB, CKK_GENERIC_SECRET, False),
-        ("des", CKM_DES_ECB, CKK_GENERIC_SECRET, False),
-        ("des3", CKM_DES3_ECB, CKK_GENERIC_SECRET, False),
+        ("blake2b-160-hmac", CKM_BLAKE2B_160_HMAC, CKK_AES),
+        ("blake2b-160-hmac-general", CKM_BLAKE2B_160_HMAC_GENERAL, CKK_AES),
+        ("blake2b-256-hmac", CKM_BLAKE2B_256_HMAC, CKK_AES),
+        ("blake2b-256-hmac-general", CKM_BLAKE2B_256_HMAC_GENERAL, CKK_AES),
+        ("blake2b-384-hmac", CKM_BLAKE2B_384_HMAC, CKK_AES),
+        ("blake2b-384-hmac-general", CKM_BLAKE2B_384_HMAC_GENERAL, CKK_AES),
+        ("blake2b-512-hmac", CKM_BLAKE2B_512_HMAC, CKK_AES),
+        ("blake2b-512-hmac-general", CKM_BLAKE2B_512_HMAC_GENERAL, CKK_AES),
+        ("ordinary-sha256-hmac", CKM_SHA256_HMAC, CKK_AES),
+        ("ordinary-sha256-hmac-general", CKM_SHA256_HMAC_GENERAL, CKK_AES),
+        ("generic-secret", CKM_GENERIC_SECRET_KEY_GEN, CKK_AES),
+        ("aes", CKM_AES_ECB, CKK_GENERIC_SECRET),
+        ("des", CKM_DES_ECB, CKK_GENERIC_SECRET),
+        ("des3", CKM_DES3_ECB, CKK_GENERIC_SECRET),
     ],
     ids=lambda row: row if isinstance(row, str) else None,
 )
-def test_classic_and_message_wrong_key_type_excludes_all_legal_types(
+def test_wrong_key_type_excludes_all_legal_types(
     case_id: str,
     mechanism: int,
     expected: int,
-    wrapper_skips: bool,
 ) -> None:
     """Wrong-key controls must not submit a legal generic-secret BLAKE2 key.
 
-    This test intentionally uses literal expected key types. It catches either
-    wrapper reverting to its old duplicated fallback or a selector broadening
-    the negative to a legal input.
+    This test intentionally uses literal expected key types. It catches a selector
+    that broadens the negative to a legal input.
     """
     entry = _selector_entry(mechanism)
     assert int(wrong_secret_key_type(entry)) == int(expected), case_id
-    if wrapper_skips:
-        with pytest.raises(pytest.skip.Exception):
-            test_mech_negative._wrong_secret_key_type(entry)
-        with pytest.raises(pytest.skip.Exception):
-            test_mech_message._wrong_message_secret_key_type(entry)
-        return
-
-    assert int(test_mech_negative._wrong_secret_key_type(entry)) == int(expected), case_id
-    assert int(test_mech_message._wrong_message_secret_key_type(entry)) == int(expected), case_id
 
 
 def _assert_code_equal(witness: Any, expected: int, legacy: int, label: str) -> None:
@@ -324,6 +314,15 @@ class _MessageWrongKeyRaw:
             return int(CKR_KEY_TYPE_INCONSISTENT)
         return int(CKR_OK)
 
+    def C_GenerateKey(self, _session: int, _mechanism: object, *rest: Any) -> int:  # noqa: N802
+        """Makes the right key, for the request that must work."""
+        self.key_types[202] = int(CKK_BLAKE2B_160_HMAC)
+        rest[2]._obj.value = 202
+        return int(CKR_OK)
+
+    def C_DestroyObject(self, _session: int, _key: int) -> int:  # noqa: N802
+        return int(CKR_OK)
+
     def C_MessageSignInit(self, _session: int, _mechanism: object, key: int) -> int:  # noqa: N802
         return self._init("sign", key)
 
@@ -349,8 +348,7 @@ def test_message_wrong_key_nodes_submit_aes_and_preserve_key_material(
     final_name: str,
 ) -> None:
     """The old message negatives must exercise an actually incompatible key."""
-    from types import SimpleNamespace
-
+    reset_well_formed_cache()
     entry = _selector_entry(CKM_BLAKE2B_160_HMAC)
     key_types: dict[int, int] = {}
     captured: dict[str, object] = {}
@@ -389,7 +387,8 @@ def test_message_wrong_key_nodes_submit_aes_and_preserve_key_material(
         label=f"{entry.mech_name} {init_name} with wrong key type",
     )
     expected_operation = "sign" if init_name == "C_MessageSignInit" else "verify"
-    assert raw.calls == [(expected_operation, 101)]
+    # The AES key, and after its refusal the right key.
+    assert raw.calls == [(expected_operation, 101), (expected_operation, 202)]
 
 
 @pytest.mark.parametrize("case", _BLAKE2_CASES, ids=[c.case_id for c in _BLAKE2_CASES])
@@ -407,7 +406,7 @@ def test_blake2_registry_key_type(case: _Blake2Case) -> None:
 
     # 1. Wrong-key probe: generic-secret keys are legal HMAC operation keys,
     # so the negative must use a genuinely incompatible type (CKK_AES).
-    wrong = test_mech_negative._wrong_secret_key_type(entry)
+    wrong = wrong_secret_key_type(entry)
     _assert_code_equal(wrong, CKK_AES, 0x1F, f"{case.case_id}: wrong-key probe type")
 
     # 2. Proper-key setup must reach C_GenerateKey with the typed CKA_KEY_TYPE.

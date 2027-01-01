@@ -502,6 +502,22 @@ def skip_missing_function(function: str) -> None:
         pytest.skip(f"{function} is not supported by the module {tag(ObjectCall(function))}")
 
 
+def skip_if_valid_is_refused(
+    rv: int, key: tuple[object, ...], send: Callable[[], int], what: str
+) -> None:
+    """After a bad request was refused with ``rv``: skip if ``send`` is refused too.
+
+    ``send`` is the same request without the fault, named by ``key`` and ``what``. Only for a
+    request that other tests judge, because the answer to it gets no verdict here. That is also
+    why a module that reports an own fault for both requests is left to them.
+    """
+    if (_is_refusal(rv) or rv in _FAULTS) and (answer := _answer(key, send)) != CKR_OK:
+        pytest.skip(
+            f"{what} is refused too, with {ckr_name(answer)}: the refusal of the request under "
+            "test shows nothing"
+        )
+
+
 def require_mechanism(
     rs: Any, rv: int, function: str, mechanism: int, send: Callable[[], int]
 ) -> None:

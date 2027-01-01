@@ -96,6 +96,7 @@ from pkcs11_check.testcases._well_formed import (
     EC_PUBLIC_KEY,
     judge_valid_start,
     require_mechanism,
+    skip_if_valid_is_refused,
 )
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases._x931 import data_to_sign
@@ -407,21 +408,24 @@ class Case:
         self.handles.append(target)
         return target
 
-    def wrap_with(self, public: int) -> None:
+    def wrap(self, public: int) -> None:
         """Make the input of C_UnwrapKey."""
-        rs = self.rs
+        self.wrapped = wrap_key(
+            self.rs.raw,
+            self.rs.sh,
+            public,
+            self._target(),
+            self.entry.mech_id,
+            mech_param=self.mechanism,
+            output_size_hint=1024,
+        )
+
+    def wrap_with(self, public: int) -> None:
+        """The same, and a verdict if the module does not wrap."""
         try:
-            self.wrapped = wrap_key(
-                rs.raw,
-                rs.sh,
-                public,
-                self._target(),
-                self.entry.mech_id,
-                mech_param=self.mechanism,
-                output_size_hint=1024,
-            )
+            self.wrap(public)
         except CkrAssertionError as exc:
-            judge_valid_start(rs, exc.rv, "C_WrapKey", int(self.entry.mech_id))
+            judge_valid_start(self.rs, exc.rv, "C_WrapKey", int(self.entry.mech_id))
             raise
 
     def made_by(self, partner: int) -> bytes:
@@ -525,6 +529,59 @@ def refuses_without_permission(rs: Any, entry: MechEntry, function: str) -> None
         if CKR_OK == rv and not late:
             classify_policy_enforcement(claimed=True, violated=True, label=label)
         case.judge(rv, late, not_permitted_rvs(function), label)
+
+
+def refuses_wrapped_data(
+    cut: Callable[[bytes], bytes], what: str, expected: tuple[int, ...]
+) -> Callable[[Any, MechEntry, str], None]:
+    """A judge for C_UnwrapKey with genuine data that went through ``cut``.
+
+    RSA takes exactly as many bytes as its modulus has, tables 39, 42 and 45 of PKCS#11 v3.2. The
+    other data is one such block or a public point, and then the key under AES key wrap.
+    """
+
+    def judge(rs: Any, entry: MechEntry, function: str) -> None:
+        with Case(rs, entry, function) as case:
+            public, private = case.pair()
+            try:
+                case.wrap(public)
+            except CkrAssertionError as exc:
+                pytest.skip(f"{entry.mech_name}: no wrapped key, {ckr_name(exc.rv)}")
+            genuine, case.wrapped = case.wrapped, cut(case.wrapped)
+            rv = case.start(private)
+            case.wrapped = genuine
+            skip_if_valid_is_refused(
+                rv,
+                (function, "genuine data", entry.mech_id),
+                lambda: case.start(private),
+                f"{function}({case.name}) with genuine data",
+            )
+            label = f"{entry.mech_name} {function} with {what} wrapped blob"
+            record = negative_rv_record(
+                rv, expected, label=label, operation=function, mechanism=case.name
+            )
+            if record is not None:
+                raise_for_record(record)
+
+    return judge
+
+
+def skip_if_own_key_is_refused(
+    rs: Any, entry: MechEntry, function: str, rv: int, mechanism: PackedMechanism | None = None
+) -> None:
+    """After a secret key of another type was refused with ``rv``: the right one must work."""
+
+    def send() -> int:
+        with Case(rs, entry, function) as case:
+            case.mechanism = mechanism or case.mechanism
+            answer = case.start(case.pair()[case.use.half])
+            if answer == CKR_OK:
+                case.end()
+            return answer
+
+    key = (function, "own key", entry.mech_id)
+    what = f"{function}(CKM_{entry.mech_name}) with a key of its own type"
+    skip_if_valid_is_refused(rv, key, send, what)
 
 
 def also_with_key_pairs[**P](

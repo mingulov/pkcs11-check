@@ -82,13 +82,3 @@ def test_null_otp_parameter_is_not_judged(case: str) -> None:
     test = getattr(negative.TestBadParameters, f"test_registry_{case}_missing_required_param")
     with pytest.raises(pytest.skip.Exception, match="NULL OTP parameter"):
         test(None, None, _entry(_BY_NAME["HOTP"]))
-
-
-@pytest.mark.parametrize("name", ["AES", "ARIA", "CAMELLIA", "DES", "DES3", "SEED"])
-def test_ecb_encrypt_data_derive_negative_has_a_valid_parameter(name: str) -> None:
-    from pkcs11_check.testcases import test_mech_negative as negative
-
-    entry = _entry(_BY_NAME[f"{name}_ECB_ENCRYPT_DATA"])
-    param, handles = negative._derive_negative_param_or_skip(None, entry)  # type: ignore[arg-type]
-    assert param is not None
-    assert handles == []
