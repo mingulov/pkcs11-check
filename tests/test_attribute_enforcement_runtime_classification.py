@@ -155,14 +155,24 @@ def test_valid_copyable_downgrade_rejection_is_visible_as_positive_xfail(
 ) -> None:
     classification.clear()
 
+    answers = [CKR_ATTRIBUTE_TYPE_INVALID, CKR_ATTRIBUTE_READ_ONLY]
+
     def reject(*_args: object, **_kwargs: object) -> None:
-        raise CkrAssertionError("read-only", int(CKR_ATTRIBUTE_READ_ONLY))
+        raise CkrAssertionError("refused", int(answers.pop()))
 
     _setup(
         monkeypatch,
         reads=lambda *_a, **_k: {CKA_COPYABLE: True},
         set_attributes=reject,
     )
+
+    # "A particular token might not actually support modification of some such attributes".
+    assert_skips(
+        tae.TestCopyableOneWay().test_copyable_true_can_be_set_false,
+        _session(),
+        match="does not let CKA_COPYABLE be changed",
+    )
+    assert _records() == []
 
     with pytest.raises(pytest.xfail.Exception):
         tae.TestCopyableOneWay().test_copyable_true_can_be_set_false(_session())
@@ -172,7 +182,7 @@ def test_valid_copyable_downgrade_rejection_is_visible_as_positive_xfail(
     assert rec.kind == "policy"
     assert rec.operation == "C_SetAttributeValue"
     assert rec.expected_ckr == ["CKR_OK"]
-    assert rec.actual_ckr == "CKR_ATTRIBUTE_READ_ONLY"
+    assert rec.actual_ckr == "CKR_ATTRIBUTE_TYPE_INVALID"
     assert rec.detail == {"attribute": CKA_COPYABLE}
 
 

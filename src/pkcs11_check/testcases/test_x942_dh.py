@@ -102,6 +102,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _x942_kdf
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._domain_parameters import check_generated_parameters
+from pkcs11_check.testcases._error_tuples import ZERO_SIZE_RVS
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
 from pkcs11_check.testcases._optional_values import optional_choice
 from pkcs11_check.testcases._x942_positive_fixture import X942_GEN as X942_GEN
@@ -2076,11 +2077,7 @@ class TestX942DHDerive:
             except AssertionError as exc:
                 reject_or_classify(
                     exc,
-                    (
-                        CKR_KEY_SIZE_RANGE,
-                        CKR_ATTRIBUTE_VALUE_INVALID,
-                        CKR_TEMPLATE_INCONSISTENT,
-                    ),
+                    (CKR_KEY_SIZE_RANGE, CKR_TEMPLATE_INCONSISTENT, *ZERO_SIZE_RVS),
                     label="CKM_X9_42_DH_DERIVE RFC 5114 CKA_VALUE_LEN=0",
                 )
                 return

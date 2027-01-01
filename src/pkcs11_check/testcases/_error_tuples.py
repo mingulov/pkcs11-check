@@ -76,6 +76,11 @@ TEMPLATE_ERRORS = (
     CKR_FUNCTION_FAILED,
 )
 
+#: The size zero: a wrong value, or no size at all. "It can be difficult for a Cryptoki library
+#: developer to know which of CKR_ATTRIBUTE_VALUE_INVALID, CKR_TEMPLATE_INCOMPLETE, or
+#: CKR_TEMPLATE_INCONSISTENT to return" (v3.2, section 5.1.8). Another wrong size is a value.
+ZERO_SIZE_RVS = (CKR_ATTRIBUTE_VALUE_INVALID, CKR_TEMPLATE_INCOMPLETE)
+
 # Bad key size (generate_key/keypair with invalid size)
 KEY_SIZE_ERRORS = (
     CKR_ATTRIBUTE_VALUE_INVALID,

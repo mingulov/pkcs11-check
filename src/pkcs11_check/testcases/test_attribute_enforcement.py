@@ -82,6 +82,7 @@ from pkcs11_check.testcases._attribute_values import (
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._optional_values import skip_if_it_stays
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._usable_sizes import rsa_len
@@ -620,9 +621,7 @@ class TestCopyableOneWay:
                 attr=CKA_COPYABLE,
             )
             initial = _attribute_value(
-                attrs,
-                CKA_COPYABLE,
-                label="CKA_COPYABLE=True after C_GenerateKey",
+                attrs, CKA_COPYABLE, label="CKA_COPYABLE=True after C_GenerateKey"
             )
             if initial is MISSING_ATTRIBUTE:
                 return
@@ -647,6 +646,7 @@ class TestCopyableOneWay:
             try:
                 set_attributes(rs.raw, rs.sh, key, {CKA_COPYABLE: False})
             except CkrAssertionError as e:
+                skip_if_it_stays(e, "CKA_COPYABLE")
                 classification.classify(
                     "not_operational",
                     kind="policy",

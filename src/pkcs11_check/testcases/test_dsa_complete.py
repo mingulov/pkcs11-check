@@ -2340,12 +2340,12 @@ class TestDSAPublicCopyCompare:
     """DSA public-value empty/restated compare (QC6b, #58.3)."""
 
     def test_fixed_dsa_public_copy_empty_vs_restated(self, p11_module_session: Any) -> None:
-        """Empty and restated copies must answer identically and preserve value.
+        """Empty and restated copies must preserve the value, and answer alike.
 
         The restatement carries the ACTUAL read-back bytes (not the fixed
         fixture constant), so an encoding-divergent module is judged
-        against its own readback. Clean differences xfail as compat
-        outcomes; a value-changing copy fails.
+        against its own readback. The value is read-only, so a
+        refusal that says so is right; a value-changing copy fails.
         """
         rs = p11_module_session
         label = "C_CopyObject DSA public empty-vs-restated"

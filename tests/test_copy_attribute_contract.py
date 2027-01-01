@@ -5064,11 +5064,11 @@ def test_compare_same_refusal_passes_with_two_records(
 def test_compare_mixed_ok_and_refusal_xfails_compat(
     _compare_captures: dict[str, list[tuple[str, dict[str, Any]]]],
 ) -> None:
+    _judge_compare(empty=(good := ("ok", _COMPARE_SOURCE)), restated=("refused", _ATTR_READ_ONLY))
     with pytest.raises(_CompareVerdictError, match="xfail_as"):
-        _judge_compare(empty=("ok", _COMPARE_SOURCE), restated=("refused", _ATTR_READ_ONLY))
-    (reason, kw), *_ = _compare_captures["xfail"]
-    assert reason == "honest_deviation"
-    assert "compat" in kw["summary"]
+        _judge_compare(empty=("refused", _ATTR_READ_ONLY), restated=good)
+    ((reason, kw),) = _compare_captures["xfail"]
+    assert (reason, "compat" in kw["summary"]) == ("honest_deviation", True)
 
 
 def test_compare_different_refusals_xfail_compat(
@@ -5265,9 +5265,9 @@ def test_compare_mixed_int_equal_xfails_compat(
     _compare_captures: dict[str, list[tuple[str, dict[str, Any]]]],
 ) -> None:
     """D4: a re-encoded accepted leg with a refused sibling is compat, not FAIL."""
-    recoded = b"\x00\x00" + _COMPARE_SOURCE
+    recoded = ("ok", b"\x00\x00" + _COMPARE_SOURCE)
     with pytest.raises(_CompareVerdictError, match="xfail_as"):
-        _judge_compare(empty=("ok", recoded), restated=("refused", _ATTR_READ_ONLY))
+        _judge_compare(empty=recoded, restated=("refused", _ACTION_PROHIBITED))
     (reason, kw), *_ = _compare_captures["xfail"]
     assert reason == "honest_deviation"
     assert "compat" in kw["summary"], kw["summary"]

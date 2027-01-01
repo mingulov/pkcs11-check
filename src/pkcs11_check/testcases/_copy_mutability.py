@@ -1029,15 +1029,14 @@ def judge_copy_compare(
     """Cross-leg verdict for empty-template vs unchanged-restatement copies (#58.3).
 
     Equal answers pass (both preserved, or the same expected refusal
-    twice with a record per leg); clean differences xfail as
-    compatibility outcomes; a copy that changes the public value fails
+    twice with a record per leg), and so does CKR_ATTRIBUTE_READ_ONLY for the
+    restated value: it is for "a value for a read-only attribute" (v3.2, 4.1.1).
+    Other clean differences xfail; a copy that changes the public value fails
     on its own evidence even when the sibling refuses or is unreadable;
-    unreadable copy values void the comparison. Refusal RVs are
-    collected from BOTH legs before any termination, so a vendor code
-    on one leg never preempts an undefined code on the other: the
-    strongest retained validity outcome wins. Undefined codes fail
-    before any value verdict; proved value changes fail before any
-    vendor alternate can hide them (R2B2).
+    unreadable copy values void the comparison. Refusal RVs are collected from
+    BOTH legs before any termination: the strongest retained validity outcome
+    wins. Undefined codes fail before any value verdict; proved value changes
+    fail before any vendor alternate can hide them.
     """
     retained: list[Any] = []
     for leg, outcome in (("empty", empty), ("restated", restated)):
@@ -1230,14 +1229,15 @@ def judge_copy_compare(
             detail={"empty_rv": empty[1], "restated_rv": restated[1]},
         )
     if len(present) == 1:
-        # Value changes already failed above; a preserved sole value
-        # with a refused sibling is a clean difference (compat).
+        # Value changes already failed above; this is a clean difference.
         (_sole_value, _sole_leg), (_other, _other_leg) = (
             ((empty_value, "empty"), (restated, "restated"))
             if empty_value is not None
             else ((restated_value, "restated"), (empty, "empty"))
         )
         other_refused = _refused_rv(_other)
+        if other_refused == CKR_ATTRIBUTE_READ_ONLY and _other_leg == "restated":
+            return
         if other_refused is not None:
             xfail_as(
                 "honest_deviation",

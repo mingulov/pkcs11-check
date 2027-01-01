@@ -71,7 +71,6 @@ from pkcs11_check.raw.types_std import (
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
-    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
@@ -107,6 +106,7 @@ from pkcs11_check.testcases._dh_fixture import (
     GROUP14_EXPECTED_SECRET_32 as _DH_RFC3526_GROUP14_EXPECTED_SECRET_32,
 )
 from pkcs11_check.testcases._domain_parameters import check_generated_parameters
+from pkcs11_check.testcases._error_tuples import ZERO_SIZE_RVS
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
 from pkcs11_check.testcases._usable_sizes import DH_PARAMETERS, with_usable_size
 from pkcs11_check.testcases._well_formed import judge_valid_start
@@ -1007,11 +1007,7 @@ class TestDHKeyAgreement:
             except AssertionError as exc:
                 reject_or_classify(
                     exc,
-                    (
-                        CKR_KEY_SIZE_RANGE,
-                        CKR_ATTRIBUTE_VALUE_INVALID,
-                        CKR_TEMPLATE_INCONSISTENT,
-                    ),
+                    (CKR_KEY_SIZE_RANGE, CKR_TEMPLATE_INCONSISTENT, *ZERO_SIZE_RVS),
                     label="CKM_DH_PKCS_DERIVE RFC 3526 Group 14 CKA_VALUE_LEN=0",
                 )
                 return
@@ -2406,12 +2402,12 @@ class TestDHPublicCopyCompare:
     """DH public-value empty/restated compare (QC6b, #58.3)."""
 
     def test_fixed_dh_public_copy_empty_vs_restated(self, p11_module_session: Any) -> None:
-        """Empty and restated copies must answer identically and preserve value.
+        """Empty and restated copies must preserve the value, and answer alike.
 
         The restatement carries the ACTUAL read-back bytes (not the fixed
         fixture constant), so an encoding-divergent module is judged
-        against its own readback. Clean differences xfail as compat
-        outcomes; a value-changing copy fails.
+        against its own readback. The value is read-only, so a
+        refusal that says so is right; a value-changing copy fails.
         """
         rs = p11_module_session
         label = "C_CopyObject DH public empty-vs-restated"

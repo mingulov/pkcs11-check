@@ -184,6 +184,7 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Curves and values that a token does not take, with one test that judges the code.
 # fix(tests): a refused C_VerifyInit does not count as a refused MAC
 # merge of prepare/0.5.2
+# a test with a NULL pointer to no data
 _PINNED = CensusDigest(
     total=3643,
     candidate_total=2964,
@@ -197,16 +198,16 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6944),
+        ("explicit_mechanism_grouping", 6946),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2692),
+        ("non_readback", 2691),
         ("safe_mechanism_free_readback", 4312),
         ("unresolved", 5980),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="710f2d42a8e17f684a8a2e33766f63e7f0e766f89486d24549774258b4453ef3",
-    candidate_digest="afd788f3147be8921ea1f61f4227c23ec01659bb631cb8d4b3cc4bc407387158",
+    digest="a97f02b961cfa86df62427de8f2d396504adc919233348a19716e6a49ca47d7c",
+    candidate_digest="b6b4c7a32982878a47abcbb975a8d4b1904a00756a05755c5c6453999fd17039",
     direct_emitter_census=(
         ("assert_correct", 403),
         ("classify", 628),

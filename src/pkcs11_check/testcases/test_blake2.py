@@ -86,6 +86,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import ZERO_SIZE_RVS
 from pkcs11_check.testcases._genuine_data import require_verified
 from pkcs11_check.testcases._host_digest import require_digest
 from pkcs11_check.testcases._key_forms import gen_secret_key
@@ -1559,7 +1560,7 @@ class TestBlake2bKeyed:
             except AssertionError as e:
                 reject_or_classify(
                     e,
-                    (CKR_KEY_SIZE_RANGE, CKR_ATTRIBUTE_VALUE_INVALID),
+                    (CKR_KEY_SIZE_RANGE, *ZERO_SIZE_RVS),
                     label=f"{case.key_derive_name} length-only zero-length output",
                 )
                 return
@@ -1752,10 +1753,7 @@ class TestBlake2bKeyed:
         case: _Blake2bKeyedCase,
     ) -> None:
         """BLAKE2B_*_KEY_DERIVE length-only zero-length outputs are rejected."""
-        self._key_derive_rejects_length_only_zero(
-            p11_raw_session,
-            case,
-        )
+        self._key_derive_rejects_length_only_zero(p11_raw_session, case)
 
     @pytest.mark.parametrize(
         "case",

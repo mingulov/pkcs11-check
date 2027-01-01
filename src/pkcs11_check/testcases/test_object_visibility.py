@@ -61,13 +61,10 @@ from pkcs11_check.testcases._login_state import (
     xfail_hidden_session_object,
 )
 from pkcs11_check.testcases._object_labels import new_object_label
+from pkcs11_check.testcases._optional_values import skip_if_it_stays
 from pkcs11_check.testcases._own_objects import data_object_needed
 from pkcs11_check.testcases._search_match import judge_public_object_without_login
-from pkcs11_check.testcases._wrong_refusal import (
-    fail_if_it_happened,
-    refuses_the_request,
-    shows_change,
-)
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, shows_change
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_aes_key_or_xfail,
@@ -529,11 +526,7 @@ class TestCrossSessionModification:
     def test_modify_value_cross_session(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Modify CKA_VALUE in session A, verify in session B.
 
-        PKCS#11 spec permits C_SetAttributeValue on CKA_VALUE for CKO_DATA
-        objects when CKA_MODIFIABLE=True (spec does not mandate this for all
-        object classes). Many modules return CKR_ATTRIBUTE_READ_ONLY or
-        CKR_ATTRIBUTE_VALUE_INVALID when CKA_VALUE is considered immutable for
-        a given object class; this is implementation-defined behaviour.
+        A module need not allow the change, see `skip_if_it_stays`.
         """
         rs = p11_raw_session
         skip_if_token_write_protected(rs.raw, rs.slot_id)
@@ -555,35 +548,27 @@ class TestCrossSessionModification:
                 try:
                     set_attributes(rs.raw, sh_a, h, {CKA_VALUE: b"after"})
                 except AssertionError as e:
-                    # Phase 6 C: match the CKR exactly (via rv), not by substring.
-                    if is_known_error(e, _VALUE_STAYS):
-                        from pkcs11_check.compliance import ComplianceLevel, note
-
-                        note(
-                            f"Module does not allow C_SetAttributeValue on CKA_VALUE ({e}); "
-                            "PKCS#11 spec does not mandate mutability of CKA_VALUE post-creation",
-                            ComplianceLevel.VENDOR,
-                        )
-                        xfail_as(
-                            "honest_deviation",
-                            kind="metadata",
-                            label="CKA_VALUE mutability (C_SetAttributeValue on CKO_DATA)",
-                            operation="C_SetAttributeValue",
-                            summary="C_SetAttributeValue refused another CKA_VALUE for a data "
-                            f"object: {e}",
-                        )
                     what = "CKA_VALUE mutability (C_SetAttributeValue on CKO_DATA)"
                     if isinstance(e, CkrAssertionError):
                         # The change is allowed, but not to be made and then refused.
-                        if refuses_the_request(e.rv):
-                            fail_if_it_happened(
-                                e.rv,
-                                function="C_SetAttributeValue",
-                                label=what,
+                        fail_if_done(
+                            e,
+                            _VALUE_STAYS,
+                            function="C_SetAttributeValue",
+                            label=what,
+                            happened=lambda: shows_change(
+                                rs, h, CKA_VALUE, "before", "after", session=sh_a
+                            ),
+                        )
+                        skip_if_it_stays(e, "CKA_VALUE of a data object")
+                        if is_known_error(e, _VALUE_STAYS):
+                            xfail_as(
+                                "honest_deviation",
                                 kind="metadata",
-                                happened=lambda: shows_change(
-                                    rs, h, CKA_VALUE, "before", "after", session=sh_a
-                                ),
+                                label=what,
+                                operation="C_SetAttributeValue",
+                                summary="C_SetAttributeValue refused another CKA_VALUE for a data "
+                                f"object: {e}",
                             )
                         xfail_poor_code(e, label=what, kind="metadata", inherit_mechanism=False)
                         classify_rv_validity_or_none(

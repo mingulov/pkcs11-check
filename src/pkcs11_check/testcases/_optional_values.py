@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA_1,
     CKP_PKCS5_PBKD2_HMAC_SHA256,
     CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_READ_ONLY,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
@@ -54,6 +55,18 @@ _USUAL_OAEP = {(int(CKM_SHA_1), int(CKG_MGF1_SHA1)), (int(CKM_SHA256), int(CKG_M
 
 #: SP 800-132, section 5.2, names 10,000,000 iterations for "especially critical keys".
 _MOST_ITERATIONS = 10_000_000
+
+
+def skip_if_it_stays(refused: BaseException, attribute: str) -> None:
+    """A skip if ``refused`` says that ``attribute`` of this object cannot be changed.
+
+    "If a Cryptoki attribute is described as being modifiable, that really means only that it is
+    modifiable insofar as the Cryptoki specification is concerned. A particular token might not
+    actually support modification of some such attributes" (v3.2, section 4.1.2).
+    CKR_ATTRIBUTE_READ_ONLY is the code for that (4.1.1).
+    """
+    if isinstance(refused, CkrAssertionError) and refused.rv == CKR_ATTRIBUTE_READ_ONLY:
+        pytest.skip(f"The module does not let {attribute} be changed, as section 4.1.2 allows")
 
 
 @contextmanager

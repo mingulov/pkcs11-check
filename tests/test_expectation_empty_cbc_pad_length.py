@@ -15,9 +15,12 @@ from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
+    CKR_ARGUMENTS_BAD,
     CKR_DATA_INVALID,
+    CKR_DATA_LEN_RANGE,
     CKR_DEVICE_ERROR,
     CKR_ENCRYPTED_DATA_INVALID,
+    CKR_GENERAL_ERROR,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
@@ -25,6 +28,7 @@ from pkcs11_check.testcases import (
     test_errors,
 )
 from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
+from tests._note_assert import notes_of
 from tests._skip_assert import assert_runs
 
 KEY, IV = bytes(range(16)), bytes(16)
@@ -143,3 +147,35 @@ def test_a_short_iv_has_to_be_refused(
     with pytest.raises(wanted) as caught:
         test(rs)
     assert type(caught.value) is wanted
+
+
+@pytest.mark.parametrize("code", [CKR_ARGUMENTS_BAD, CKR_DATA_LEN_RANGE, CKR_GENERAL_ERROR])
+def test_no_data_at_a_null_pointer_may_be_a_bad_argument(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """ "pData points to the data" (section 5.8.2) says nothing about a pointer to no data."""
+    given: list[Any] = []
+
+    def encrypt(_session: int, data: Any, length: int, *_output: Any) -> int:
+        assert length == 0
+        given.append(data)
+        return int(code)
+
+    monkeypatch.setattr(test_errors, "gen_aes_key", lambda *_a, **_k: 7)
+    monkeypatch.setattr(test_errors, "input_random_bytes", lambda *_a, **_k: (IV, False))
+    monkeypatch.setattr(test_errors, "destroy_quietly", lambda *_a: None)
+    raw = SimpleNamespace(C_EncryptInit=lambda *_a: int(CKR_OK), C_Encrypt=encrypt)
+    rs = SimpleNamespace(
+        raw=raw, sh=1, has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True
+    )
+    tests = test_errors.TestEmptyInputs()
+    if code == CKR_ARGUMENTS_BAD:
+        (said,) = notes_of(tests.test_encrypt_empty_data_at_null, rs)
+        assert "NULL_PTR" in said
+    else:
+        with pytest.raises(XFailed):
+            tests.test_encrypt_empty_data_at_null(rs)
+    assert given == [None]
+    with pytest.raises(XFailed):  # the pointer is a good one here
+        tests.test_encrypt_empty_data(rs)
+    assert given[1] is not None
