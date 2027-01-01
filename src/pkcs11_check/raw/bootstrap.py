@@ -33,14 +33,14 @@ from .types_std import (
     CKU_USER,
 )
 
-#: Set only for a token selected by URI; see core/target_binding.py.
+#: Set for a token selected by URI, and for each one of `ci`; see core/target_binding.py.
 TARGET_BINDING_ENV = "PKCS11_CHECK_TARGET_BINDING"
 
 
 def _confirm_bound_target(
     raw: RawPKCS11, positions: Sequence[int | None], token_present: bool
 ) -> None:
-    """Re-confirm a URI selection before its position in the list is used."""
+    """Re-confirm a bound token before its position in the list is used."""
     binding = os.environ.get(TARGET_BINDING_ENV) if token_present else None
     if binding is not None:
         from pkcs11_check.core.target_binding import check_bound_target
@@ -57,7 +57,7 @@ class UnconfirmedSlotListError(ValueError):
 
 
 class TargetNotConfirmedError(BaseException):
-    """The token selected by --uri can no longer be proven to be at its position.
+    """The selected token can no longer be proven to be at its position.
 
     Deliberately not an Exception: many checks read a failure to reach the token as a
     capability gap and then skip or expect a failure. None of them may do that to a

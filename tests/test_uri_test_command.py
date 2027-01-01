@@ -435,7 +435,7 @@ def test_a_target_lost_before_login_says_why_in_the_json_report(
     module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = Calls(monkeypatch)
-    reason = "The token selected by --uri cannot be confirmed: C_GetTokenInfo returned X"
+    reason = "The selected token cannot be confirmed: C_GetTokenInfo returned X"
     calls.verdict = LoginProbe("target_unconfirmed", reason)
     report = tmp_path / "results.json"
 
