@@ -106,10 +106,6 @@ def _place(
         text = b""
     except OSError:
         return None
-    if any(given.get(name) or env.get(name) for name in _NEVER_WRITTEN):
-        return None
-    if any(name.encode() in text for name in ("pin", *_NEVER_WRITTEN)):
-        return None
     if (pins := _pins(given, env)) is None:
         return None
     asked = {
@@ -147,13 +143,16 @@ def _remember(module: Path | str, given: Mapping[str, Any], settings: P11TestCon
     if (place := _place(module, given)) is None:
         return
     path, pins = place
+    # The checked values tell it, also if the file has another encoding or a name with escapes.
+    if any(getattr(settings, name) for name in _NEVER_WRITTEN):
+        return
     values: dict[str, Any] = {}
     paths: dict[str, str] = {}
     for name in type(settings).model_fields:
         value = getattr(settings, name)
         if name in pins:
             if _shown(value) != _shown(pins[name]):
-                return  # not as expected: the next process checks them too
+                return  # it is from the file: the next process checks the settings too
         elif isinstance(value, Path):
             paths[name] = str(value)
         else:

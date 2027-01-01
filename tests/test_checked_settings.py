@@ -98,6 +98,27 @@ def test_keys_and_commands_are_never_written_down(
     assert _written(run) == []
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"pin = '{PIN}'",
+        f'"p\\u0069n" = "{PIN}"',
+        f"external_provision_cmd = 'tool --login {PIN}'",
+        f'"restore_connection\\u005fcmd" = "tool {PIN}"',
+    ],
+)
+def test_a_secret_in_the_file_is_found_however_it_is_written(
+    run: Path, text: str, encoding: str
+) -> None:
+    Path("pkcs11_check.toml").write_text(text, encoding=encoding)
+
+    settings = _values(load_settings("module.so"))
+
+    assert any(PIN in value for value in settings.values() if isinstance(value, str))
+    assert _written(run) == []
+
+
 def test_every_secret_of_the_settings_is_known() -> None:
     secrets = {name for name, field in P11TestConfig.model_fields.items() if "Secret" in str(field)}
 
