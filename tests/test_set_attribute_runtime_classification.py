@@ -21,18 +21,20 @@ from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_MODULUS,
-    CKA_VALUE,
     CKK_AES,
     CKK_RSA,
     CKO_PRIVATE_KEY,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_GENERAL_ERROR,
+    CKR_OK,
 )
 from pkcs11_check.testcases import test_set_attribute as tsa
 from tests._attribute_access_guard import analyze_file
+from tests.test_unnamed_refusals import outcome
 
 
 def _session() -> SimpleNamespace:
@@ -90,12 +92,6 @@ _CASES = {
         CKA_MODULUS,
         b"\x00" * 256,
     ),
-    "value": (
-        "test_cannot_set_value_on_sensitive_key",
-        "TestSetAttributeNegative",
-        CKA_VALUE,
-        b"\x00" * 32,
-    ),
 }
 
 
@@ -108,7 +104,6 @@ def _run(monkeypatch: pytest.MonkeyPatch, case: str, *, accepted: bool, changed:
         CKA_CLASS: CKO_SECRET_KEY,
         CKA_KEY_TYPE: CKK_AES,
         CKA_MODULUS: b"original-modulus",
-        CKA_VALUE: b"original-value",
     }
     readback = {attr: new_val} if changed else {attr: unchanged[attr]}
     readbacks = (
@@ -136,6 +131,41 @@ def test_noop_xfails(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
 @pytest.mark.parametrize("case", list(_CASES))
 def test_rejected_passes(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     _run(monkeypatch, case, accepted=False, changed=False)
+
+
+@pytest.mark.parametrize(
+    ("rv", "changed", "wanted"),
+    [
+        (CKR_ATTRIBUTE_READ_ONLY, False, "pass"),
+        (CKR_GENERAL_ERROR, False, "xfail"),
+        (CKR_OK, False, "xfail"),
+        (CKR_OK, True, "fail"),
+        (CKR_ATTRIBUTE_READ_ONLY, True, "fail"),
+    ],
+)
+def test_a_new_value_of_a_sensitive_key(
+    monkeypatch: pytest.MonkeyPatch, rv: int, changed: bool, wanted: str
+) -> None:
+    """The module does not show the value (5.7.5), so what the key encrypts tells it."""
+
+    def read(*_args: object) -> dict[int, Any]:
+        raise CkrAssertionError("sensitive", int(CKR_ATTRIBUTE_SENSITIVE))
+
+    def write(*_args: object) -> None:
+        if rv != CKR_OK:
+            raise CkrAssertionError("refused", int(rv))
+
+    blocks = iter([b"1" * 16, (b"2" if changed else b"1") * 16])
+    gone: list[int] = []
+    monkeypatch.setattr(tsa, "gen_aes_key_or_xfail", lambda *_a, **_k: 1)
+    monkeypatch.setattr(tsa, "read_attributes", read)
+    monkeypatch.setattr(tsa, "set_attributes", write)
+    monkeypatch.setattr(tsa, "encrypt_single", lambda *_a, **_k: next(blocks))
+    monkeypatch.setattr(tsa, "destroy_quietly", lambda _raw, _sh, key: gone.append(key))
+    test = tsa.TestSetAttributeNegative().test_cannot_set_value_on_sensitive_key
+    assert outcome(lambda: test(_session())) == wanted
+    assert gone == [1]
+    assert len(classification.get_records()) == (wanted != "pass")
 
 
 def _positive_label_setup(
@@ -399,7 +429,6 @@ def test_missing_readback_is_visible_without_claiming_noop(
     ("case", "value"),
     [
         ("class", False),
-        ("value", None),
     ],
 )
 def test_present_malformed_readback_is_hard_metadata_failure(

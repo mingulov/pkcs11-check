@@ -11,11 +11,12 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification
-from pkcs11_check.classification import raise_for_record, record_as
+from pkcs11_check.classification import classify, raise_for_record, record_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
+    encrypt_single,
     find_objects,
     find_objects_if_offered,
     read_attributes,
@@ -33,6 +34,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE,
     CKK_AES,
     CKK_RSA,
+    CKM_AES_ECB,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_ACTION_PROHIBITED,
@@ -48,6 +50,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_unless_mechanism,
     xfail_if_known_ckr,
 )
 
@@ -1381,16 +1384,38 @@ class TestSetAttributeNegative:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_cannot_set_value_on_sensitive_key(self, p11_raw_session: Any) -> None:
-        """CKA_VALUE on a key - must reject; mutating the key bytes is a contradiction."""
+        """A new CKA_VALUE is refused, and the key encrypts as before.
+
+        The value of a sensitive key is not shown (PKCS#11 v3.2, 5.7.5), so a block of data
+        tells whether it is another one.
+        """
         rs = p11_raw_session
+        skip_unless_mechanism(rs, "AES_ECB")
         key = gen_aes_key_or_xfail(rs, 128, purpose="set-attribute sensitive value rejection")
+        label = "write read-only CKA_VALUE on a secret key"
         try:
-            _classify_readonly_write(
-                rs,
-                key,
-                CKA_VALUE,
-                b"\x00" * 32,
-                label="write read-only CKA_VALUE on a secret key",
-            )
+            before = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, bytes(16))
+            rv = int(CKR_OK)
+            try:
+                set_attributes(rs.raw, rs.sh, key, {CKA_VALUE: bytes(32)})
+            except CkrAssertionError as exc:
+                rv = exc.rv
+            after = encrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, bytes(16))
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+        if after != before or rv == CKR_OK:
+            changed = after != before
+            classify(
+                "self_contradiction" if changed else "honest_deviation",
+                kind="lifecycle",
+                label=label,
+                operation="C_SetAttributeValue",
+                inherit_mechanism=False,
+                expected=_SET_ATTR_REJECT_RVS,
+                actual=rv,
+                summary=f"{label}: C_SetAttributeValue returned {ckr_name(rv)}, and the key "
+                + ("encrypts in another way now" if changed else "encrypts as before"),
+            )
+        wrong_code = _record_setter_result(rv, label=label, attr=CKA_VALUE)
+        if wrong_code is not None:
+            raise_for_record(wrong_code)
