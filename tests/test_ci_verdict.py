@@ -8,7 +8,13 @@ from typing import Any
 import pytest
 
 from pkcs11_check.report.ci_request import FindingsPolicy
-from pkcs11_check.report.ci_verdict import Evidence, Side, decide
+from pkcs11_check.report.ci_verdict import (
+    BuildsEvidence,
+    Evidence,
+    Side,
+    decide,
+    decide_builds,
+)
 
 COMPARED = Side("main@31ab40c")
 NOT_COMPARED = Side("v2.7.0", "its report is missing")
@@ -237,3 +243,68 @@ def test_a_setup_error_says_nothing_else() -> None:
     verdict = decide(replace(CLEAN, error="wrong PIN", baseline=NOT_COMPARED, ran=0), "auto")
     assert verdict.headline == "SETUP ERROR · wrong PIN"
     assert verdict.incomplete
+
+
+# Several builds side by side.
+
+_BUILDS = BuildsEvidence(wanted=2, complete=2)
+_BUILD_ROWS: list[tuple[dict[str, Any], tuple[str, str, str], str]] = [
+    ({}, ("pass",) * 3, "CI PASS · 2 of 2 builds complete · no test failures"),
+    (
+        {"accepted": True},
+        ("pass",) * 3,
+        "CI PASS · 2 of 2 builds complete · only known failures",
+    ),
+    (
+        {"gaps": ("no report of b",), "complete": 1},
+        ("fail",) * 3,
+        "CI FAIL · INCOMPLETE · 1 of 2 builds complete · no report of b",
+    ),
+    (
+        {"incomplete": ("b: its token is gone",), "failed": ("b",), "complete": 1},
+        ("fail",) * 3,
+        "CI FAIL · INCOMPLETE · 1 of 2 builds complete · 1 build failed: b",
+    ),
+    (
+        {"failed": ("a", "b")},
+        ("fail",) * 3,
+        "CI FAIL · 2 of 2 builds complete · 2 builds failed: a, b",
+    ),
+    (
+        {"failures": 3, "failing": 1},
+        ("review",) * 3,
+        "CI PASS · REVIEW · 2 of 2 builds complete · 3 failures in 1 build",
+    ),
+    (
+        {"different": 1, "measurements": 2},
+        ("review",) * 3,
+        "CI PASS · REVIEW · 2 of 2 builds complete · no test failures · 1 different result · "
+        "2 different measurements",
+    ),
+    (
+        {"not_compared": "other tests"},
+        ("review",) * 3,
+        "CI PASS · REVIEW · 2 of 2 builds complete · no test failures · NOT COMPARED: other tests",
+    ),
+    (
+        {"not_compared": "other tests", "must_compare": True},
+        ("fail",) * 3,
+        "CI FAIL · 2 of 2 builds complete · no test failures · NOT COMPARED: other tests",
+    ),
+    (
+        {"conditions": ("another access: pin (a), pinless (b)",)},
+        ("pass",) * 3,
+        "CI PASS · 2 of 2 builds complete · no test failures",
+    ),
+]
+
+
+@pytest.mark.parametrize("row", _BUILD_ROWS, ids=lambda row: row[2])
+def test_what_is_found_in_several_builds(
+    row: tuple[dict[str, Any], tuple[str, ...], str],
+) -> None:
+    more, wanted, headline = row
+    found = [decide_builds(replace(_BUILDS, **more), policy) for policy in POLICIES]
+    assert found[0].headline == headline
+    assert ["review" if one.review else one.result for one in found] == [*wanted]
+    assert all(one.incomplete == bool(more.keys() & {"gaps", "incomplete"}) for one in found)

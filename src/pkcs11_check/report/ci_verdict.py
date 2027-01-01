@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -18,6 +18,9 @@ _POLICIES: tuple[FindingsPolicy, ...] = ("auto", "true", "false")
 #: ``show`` is in the heading and does not block; ``note`` is only in the text below it.
 _LEVELS: dict[str, tuple[Level, Level, Level]] = {
     "incomplete": ("fail", "fail", "fail"),
+    "build-incomplete": ("fail", "fail", "fail"),
+    "build-failed": ("fail", "fail", "fail"),
+    "builds-not-compared": ("fail", "fail", "fail"),
     "crash": ("fail", "fail", "fail"),
     "regression": ("fail", "fail", "show"),
     "mechanism-gone": ("fail", "fail", "show"),
@@ -30,9 +33,13 @@ _LEVELS: dict[str, tuple[Level, Level, Level]] = {
     "tests-gone": ("review", "review", "show"),
     "nothing-tested": ("review", "review", "review"),
     "old-failure": ("review", "fail", "show"),
+    # Each build has its own result under these choices, so here they do not block again.
+    "build-failures": ("review", "review", "show"),
+    "different": ("review", "review", "show"),
     "measurement": ("note", "note", "note"),
     "compared-partly": ("note", "note", "note"),
     "since-not-compared": ("note", "note", "note"),
+    "other-conditions": ("note", "note", "note"),
 }
 _IN_HEADING = 3
 
@@ -82,6 +89,31 @@ class Evidence:
     @property
     def compared(self) -> bool:
         return self.baseline is not None and not self.baseline.reason
+
+
+@dataclass(frozen=True)
+class BuildsEvidence:
+    """What was found about several builds side by side."""
+
+    #: How many builds there have to be, and how many of them have a complete report.
+    wanted: int = 0
+    complete: int = 0
+    #: Why nobody knows all builds, and what is missing in a build that is there.
+    gaps: tuple[str, ...] = ()
+    incomplete: tuple[str, ...] = ()
+    #: The builds that do not pass on their own.
+    failed: tuple[str, ...] = ()
+    #: The failed tests of all builds, and how many builds have one. ``accepted``: whether the
+    #: list of known failures has others.
+    failures: int = 0
+    failing: int = 0
+    accepted: bool = False
+    different: int = 0
+    measurements: int = 0
+    #: Why their tests were not compared, and whether somebody has named the builds.
+    not_compared: str = ""
+    must_compare: bool = False
+    conditions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -169,31 +201,76 @@ def _failures(given: Evidence, before: str) -> Iterator[tuple[str, str]]:
             yield ("not-listed" if given.has_list else "old-failure"), text + unknown
 
 
-def decide(given: Evidence, policy: FindingsPolicy, *, require_baseline: bool = False) -> Verdict:
-    """The result under this ``--fail-on-findings``, with what has to be said, the worst first."""
-    if given.error:
-        return Verdict("error", f"SETUP ERROR · {given.error}", incomplete=True)
+def _points(found: Iterable[tuple[str, str]], policy: FindingsPolicy) -> list[Point]:
+    """What each thing means under this ``--fail-on-findings``, the worst one first."""
     column, order = _POLICIES.index(policy), list(_LEVELS)
-    points = [
-        Point(kind, _LEVELS[kind][column], text)
-        for kind, text in _found(given, require_baseline=require_baseline)
-    ]
-    points.sort(key=lambda one: order.index(one.kind))
-    told = [one for one in points if one.level != "note"]
-    failed = any(one.level == "fail" for one in told)
-    labels = ["CI FAIL" if failed else "CI PASS", *(["REVIEW"] if told and not failed else [])]
-    if given.missing:
-        labels.append("INCOMPLETE")
-        if any(one.kind != "incomplete" for one in told):  # The reasons are below the heading.
-            told = [one for one in told if one.kind != "incomplete"]
-    elif not told and given.baseline:
-        labels.append(f"no regression against {given.baseline.name}")
+    points = [Point(kind, _LEVELS[kind][column], text) for kind, text in found]
+    return sorted(points, key=lambda one: order.index(one.kind))
+
+
+def _verdict(
+    points: list[Point], told: list[Point], *, incomplete: bool, about: Sequence[str] = ()
+) -> Verdict:
+    """``told`` are the points for the heading, and ``about`` the words in front of them."""
+    failed = any(one.level == "fail" for one in points)
+    review = bool(told) and not failed
+    labels = ["CI FAIL" if failed else "CI PASS", *(["REVIEW"] if review else [])]
+    labels += ["INCOMPLETE"] if incomplete else []
     words = [one.text + (" (not blocking)" if one.level == "show" else "") for one in told]
     more = [f"and {len(words) - _IN_HEADING} more"] if len(words) > _IN_HEADING else []
     return Verdict(
         "fail" if failed else "pass",
-        " · ".join([*labels, *words[:_IN_HEADING], *more]),
-        incomplete=bool(given.missing),
-        review=bool(told) and not failed,
+        " · ".join([*labels, *about, *words[:_IN_HEADING], *more]),
+        incomplete=incomplete,
+        review=review,
         points=tuple(points),
     )
+
+
+def decide(given: Evidence, policy: FindingsPolicy, *, require_baseline: bool = False) -> Verdict:
+    """The result under this ``--fail-on-findings``, with what has to be said, the worst first."""
+    if given.error:
+        return Verdict("error", f"SETUP ERROR · {given.error}", incomplete=True)
+    points = _points(_found(given, require_baseline=require_baseline), policy)
+    told = [one for one in points if one.level != "note"]
+    about = []
+    if given.missing:
+        if any(one.kind != "incomplete" for one in told):  # The reasons are below the heading.
+            told = [one for one in told if one.kind != "incomplete"]
+    elif not told and given.baseline:
+        about.append(f"no regression against {given.baseline.name}")
+    return _verdict(points, told, incomplete=bool(given.missing), about=about)
+
+
+def decide_builds(given: BuildsEvidence, policy: FindingsPolicy) -> Verdict:
+    """The same for several builds. A difference between them never blocks."""
+    points = _points(_found_in_builds(given), policy)
+    # A build that is not complete is one that failed, and the heading has its name once.
+    told = [one for one in points if one.level != "note" and one.kind != "build-incomplete"]
+    incomplete = bool(given.gaps or given.incomplete)
+    about = [f"{given.complete} of {given.wanted} builds complete"]
+    if not incomplete and not given.failures and not given.failed:
+        about.append("only known failures" if given.accepted else "no test failures")
+    return _verdict(points, told, incomplete=incomplete, about=about)
+
+
+def _found_in_builds(given: BuildsEvidence) -> Iterator[tuple[str, str]]:
+    for text in given.gaps:
+        yield "incomplete", text
+    for text in given.incomplete:
+        yield "build-incomplete", text
+    if given.failed:
+        what = f"{count(len(given.failed), 'build')} failed"
+        yield "build-failed", f"{what}: {', '.join(given.failed)}"
+    if given.not_compared:
+        kind = "builds-not-compared" if given.must_compare else "not-compared"
+        yield kind, f"NOT COMPARED: {given.not_compared}"
+    if given.failures:
+        where = count(given.failing, "build")
+        yield "build-failures", f"{count(given.failures, 'failure')} in {where}"
+    if given.different:
+        yield "different", count(given.different, "different result")
+    if given.measurements:
+        yield "different", count(given.measurements, "different measurement")
+    for text in given.conditions:
+        yield "other-conditions", text

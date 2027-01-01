@@ -105,11 +105,44 @@ pkcs11-check-report compare new-report --baseline main-report --output-dir compa
 pkcs11-check-report compare openssl botan aws-lc --output-dir compared
 ```
 
-With one report it takes the same options about older reports and about what blocks. Several
-reports are builds side by side, and none of them is the older one. A difference between them is
-for review. `--expected '["openssl", "botan"]'` names all builds that have to be there, and
-`--jobs-result` is the result of the jobs that made them. A build that is missing or that is
-there twice fails.
+With one report it takes the same options about older reports and about what blocks.
+
+## Several builds side by side
+
+Several reports are builds side by side: providers, or one module with several crypto libraries.
+None of them is the older one, and their order does not matter. Each build has its own result
+under `--fail-on-findings` and `--known-failures`, and one that fails blocks. A difference
+between builds is for review and never blocks.
+
+The page has for these builds:
+
+- the mechanisms that all of them advertise, and those that worked in all of them: at least one
+  test or measurement had the right result in each build. It says with which keys or curves;
+- the tests that all of them have, and how many ended in the same way. Another CKR or another
+  reason is a difference; other numbers or bytes in the same message are none;
+- each difference, by mechanism and function. Up to five builds are columns; with more builds, or
+  with long names, each answer names its builds;
+- mechanisms, key sizes, flags and limits that are not the same;
+- how many tests only some builds have. Their names are in `ci.json`.
+
+The profiles are compared for the builds that have a whole one, and the others are named. Tests
+and profiles are compared only if all builds have the same version of pkcs11-check and the same
+choice of tests.
+
+`--expected '["openssl", "botan"]'` names all builds that have to be there, and `--jobs-result`
+is the result of the jobs that made them. The name of a build is its `--id`, or else its folder.
+The comparison is `incomplete` and fails if
+
+- a build is missing, is there twice, or nobody expected it;
+- the jobs did not end with `success`;
+- a report is damaged, has no `report.jsonl`, or is of an incomplete run.
+
+What is there is compared all the same. With one of these two options, builds that cannot be
+compared fail too.
+
+In `ci.json`, `builds` has the result of each build, and `comparison` has `tests`, `mechanisms`,
+`profiles`, `differences`, `only_some`, `offered_by` and `facts`. What nobody knows is `null`. The
+numbers in `outputs.txt` are the sums of all builds.
 
 ## Changes from pkcs11-check-action v1
 

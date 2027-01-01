@@ -1,50 +1,86 @@
-"""Several builds of one module side by side. None of them is the older one."""
+"""Several builds side by side. None of them is the older one, so a difference is no regression."""
 
 from __future__ import annotations
 
+import os
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pkcs11_check.core.characterization.codec import ProfileError
-from pkcs11_check.core.characterization.coverage import comparison_index
-from pkcs11_check.core.characterization.mechanisms import local_id, standard_names
-from pkcs11_check.core.characterization.native_profile import compare_profiles, profile_report
-from pkcs11_check.report.ci_bundle import COUNTS, Decision, finding_record
-from pkcs11_check.report.ci_compare import NO_NAME
-from pkcs11_check.report.ci_evidence import Seen, look
-from pkcs11_check.report.ci_files import SCHEMA, write_files
-from pkcs11_check.report.ci_page import short, whole
+from pkcs11_check.report.ci_bundle import COUNTS, Decision, finding_record, write_report
+from pkcs11_check.report.ci_compare import NO_NAME, Report, conditions
+from pkcs11_check.report.ci_evidence import Seen, look, unreadable
+from pkcs11_check.report.ci_page import fits, point_lines, short, whole
 from pkcs11_check.report.ci_request import CiRequest, FindingsPolicy, SummaryForm
-from pkcs11_check.report.ci_verdict import EXIT_CODES, Result
+from pkcs11_check.report.ci_verdict import BuildsEvidence, Verdict, decide_builds
+from pkcs11_check.report.page.causes import Cause, causes
 from pkcs11_check.report.page.compose import cause_line
-from pkcs11_check.report.page.facts import module_of, selection_of
-from pkcs11_check.report.page.run import NO_LOG, Run, text_of
+from pkcs11_check.report.page.facts import Module, module_of
+from pkcs11_check.report.page.peer_tables import (
+    answers_of,
+    builds_text,
+    capabilities,
+    common_section,
+    difference_sections,
+    fact_sections,
+    first_differences,
+    offers_section,
+    only_section,
+)
+from pkcs11_check.report.page.peers import Answer, Comparison, Row, compare_runs
+from pkcs11_check.report.page.run import NO_LOG
 from pkcs11_check.report.page.text import (
     Section,
     code,
     count,
+    joined,
     one_line,
     plain,
-    table,
+    slim_table,
+    unmarked,
     without_folders,
 )
 
-_SHOWN = 200
+#: How many reasons, and how many findings, are above the folded parts.
+_REASONS = 20
+_FIRST = 3
+#: How many causes are in the list of all problems.
+_MOST = 200
+#: What has to be the same, or the results of two builds do not belong together.
+_SAME = {"pkcs11-check": "another pkcs11-check", "tests": "other tests"}
+#: What can be the reason of a difference that is not in the build.
+_AROUND = ("interface", "access", "tests that can spoil a token")
+#: What to do about the first point of a kind.
+_NEXT = {
+    "incomplete": "Look at the jobs of the builds that are not here, and compare again.",
+    "build-incomplete": "Look at the report of each build that is not complete.",
+    "build-failed": "Look at the report of each failed build first.",
+    "builds-not-compared": "Test all builds with the same pkcs11-check and the same tests.",
+    "not-compared": "Test all builds with the same pkcs11-check and the same tests.",
+    "build-failures": "Look at the problems, and then at the differences.",
+    "different": "Look at each difference: is one of the builds wrong, or may both answers be?",
+}
 
 
 @dataclass(frozen=True)
 class Build:
+    """One report. ``name`` is its ID, with a number if an earlier one has the same ID."""
+
     name: str
+    id: str
     seen: Seen
-    profile: dict[str, Any] | None = None
+    module: Module | None
 
     @property
-    def incomplete(self) -> bool:
-        run = self.seen.run
-        return run is None or self.seen.verdict.incomplete or NO_LOG in run.problems
+    def gap(self) -> str:
+        """Why it is not complete."""
+        evidence, run = self.seen.evidence, self.seen.run
+        missing = list(evidence.missing)
+        # Alone such a report can be used. Here nobody knows which of its tests passed.
+        missing += [NO_LOG] if run and NO_LOG in run.problems and NO_LOG not in missing else []
+        return evidence.error or ", ".join(missing)
 
 
 def compare_builds(
@@ -58,270 +94,334 @@ def compare_builds(
     summary: SummaryForm = "folded",
 ) -> Decision:
     """Decide about each build on its own, then show in what they are different."""
-    request = CiRequest(fail_on_findings=fail_on_findings, known_failures=known_failures)
-    builds = sorted((_build(folder, request) for folder in folders), key=lambda one: one.name)
-    gaps = _gaps(builds, expected, jobs_result)
-    compared = _compared(builds, expected, known=not gaps)
-    if compared["reason"] and (expected is not None or jobs_result is not None):
-        gaps.append(compared["reason"])
-    failed = [one.name for one in builds if one.seen.verdict.result != "pass"]
-    different = compared["different"] or compared["profile"]["different"]
-    review = different or any(one.seen.verdict.review for one in builds)
-    labels = ["CI FAIL" if gaps or failed else "CI PASS"]
-    labels += ["INCOMPLETE"] if gaps else ["REVIEW"] if review and not failed else []
-    labels += [f"{count(len(failed), 'build')} failed: {', '.join(failed)}"] if failed else []
-    labels += [] if failed else gaps[:1]
-    labels += [count(len(builds), "build"), count(compared["different"], "different test result")]
-    result: Result = "fail" if gaps or failed else "pass"
-    decision = Decision(result, " · ".join(labels), EXIT_CODES[result])
-    counts = {
-        key: sum(one.seen.run.number(key) for one in builds if one.seen.run) for key in COUNTS
-    }
-    outputs = {
-        "result": result,
-        "incomplete": bool(gaps),
-        "regressions": None,
-        **counts,
-        "baseline-status": "none",
-        "since-status": "none",
-        "usable-as-baseline": False,
-        "headline": decision.headline,
-    }
-    receipt = {
-        "schema": SCHEMA,
-        "result": result,
-        "exit_code": decision.exit_code,
-        "incomplete": bool(gaps),
-        "review": bool(review) and result == "pass",
-        "headline": decision.headline,
-        "reasons": gaps,
-        "counts": counts,
-        "builds": [_record(one) for one in builds],
-        "comparison": compared,
-    }
-    lines = [f"# {plain(decision.headline)}", "", *(f"- **blocks**: {plain(one)}" for one in gaps)]
-    lines += ["", *_table_of(builds)]
-    parts, end = _sections(builds, compared), [""]
-    page = whole(lines, parts, end)
-    brief = page if summary == "full" else short(lines, parts, end)
-    write_files(output, page=page, summary=brief, outputs=outputs, receipt=receipt)
-    return decision
+    request = CiRequest(
+        fail_on_findings=fail_on_findings, known_failures=known_failures, summary=summary
+    )
+    wanted = None if expected is None else [one_line(one) for one in expected]
+    try:
+        builds = _builds(folders, request)
+        runs = {one.name: one.seen.run for one in builds if one.seen.run}
+        compared = compare_runs(runs, same_tests=not _conditions(builds)[0])
+        evidence = _evidence(builds, compared, wanted, jobs_result)
+        verdict = decide_builds(evidence, fail_on_findings)
+        return _write(output, builds, compared, verdict, wanted or [], summary)
+    except Exception as exc:  # noqa: BLE001  # A job without any decision would be worse.
+        return _write(output, [], Comparison(), unreadable(exc, request).verdict, [], summary)
 
 
-def _build(folder: Path, request: CiRequest) -> Build:
-    folder = folder.parent if folder.name == "results.json" else folder
-    seen = look(folder, request)
-    name = one_line(seen.facts["variant_id"])
-    return Build(folder.name if name == NO_NAME else name, seen, _profile(seen.run))
+def _builds(folders: Sequence[Path], request: CiRequest) -> list[Build]:
+    """The reports in the order of their IDs. Without an ID the folder gives the name."""
+    # Not where a link leads to: the name that somebody gave the folder is the better one.
+    places = [Path(os.path.abspath(one)) for one in folders]
+    places = sorted(one.parent if one.name == "results.json" else one for one in places)
+    found = [(one, *_look(one, request)) for one in places]
+    ids = [one_line(seen.facts["variant_id"]) for _, seen, _ in found]
+    nameless = Counter(
+        folder.name for (folder, *_), name in zip(found, ids, strict=True) if name == NO_NAME
+    )
+    builds: list[Build] = []
+    for (folder, seen, module), given in zip(found, ids, strict=True):
+        name = given
+        if given == NO_NAME:
+            alone = nameless[folder.name] == 1
+            name = one_line(folder.name if alone else f"{folder.parent.name}/{folder.name}")
+        number = sum(one.id == name for one in builds) + 1
+        builds.append(Build(f"{name} ({number})" if number > 1 else name, name, seen, module))
+    return sorted(builds, key=lambda one: (one.id, one.name))
 
 
-def _gaps(
-    builds: Sequence[Build], expected: Sequence[str] | None, jobs_result: str | None
-) -> list[str]:
-    """Why the picture is not complete."""
-    names = [one.name for one in builds]
-    found = [] if builds else ["no report was given"]
-    if twice := sorted(name for name, number in Counter(names).items() if number > 1):
+def _look(folder: Path, request: CiRequest) -> tuple[Seen, Module | None]:
+    """A report that is damaged in any way is the error of this build alone."""
+    try:
+        seen = look(folder, request)
+        return seen, module_of(seen.run) if seen.run else None
+    except Exception as exc:  # noqa: BLE001
+        return unreadable(exc, request), None
+
+
+def _gaps(ids: list[str], expected: list[str] | None, jobs_result: str | None) -> list[str]:
+    """Why nobody knows whether these are all builds."""
+    found = [] if ids or expected else ["no report was given"]
+    if twice := _twice(ids):
         found.append(f"several reports have the ID {', '.join(twice)}")
     if jobs_result is not None and jobs_result != "success":
         found.append(f"the jobs of the builds ended with {jobs_result or 'an unknown result'}")
-    if expected is not None and (not all(expected) or Counter(expected) != Counter(names)):
-        absent = sorted(set(expected) - set(names))
-        what = (
-            f"no report of {', '.join(absent)}" if absent else "these are not the expected builds"
-        )
-        found.append(what)
-    for one in builds:
-        if one.seen.run is None:
-            found.append(f"{one.name}: {one.seen.evidence.error or one.seen.verdict.headline}")
-        elif one.incomplete:
-            found.append(f"{one.name}: {', '.join(one.seen.evidence.missing) or NO_LOG}")
+    if expected is None:
+        return found
+    if absent := sorted({*expected} - {*ids}):
+        found.append(f"no report of {', '.join(one or 'a build without an ID' for one in absent)}")
+    if more := sorted({*ids} - {*expected}):
+        found.append(f"nobody expected a report of {', '.join(more)}")
+    if twice := _twice(expected):
+        found.append(f"the list of builds has {', '.join(twice)} twice")
     return found
 
 
-def _told(run: Run, name: str) -> str:
-    case = run.cases[name]
-    words = "" if case.outcome == "passed" else without_folders(text_of(case))
-    return f"{case.outcome} ({words})" if words else case.outcome
+def _twice(names: list[str]) -> list[str]:
+    return sorted(name for name, number in Counter(names).items() if number > 1)
 
 
-def _compared(
-    builds: Sequence[Build], expected: Sequence[str] | None, *, known: bool
-) -> dict[str, Any]:
-    """The tests that each build has, and those with another result in one of them."""
-    runs = {one.name: one.seen.run for one in builds if one.seen.run}
-    sets = [set(run.cases) for run in runs.values()]
-    union = set().union(*sets)
-    conditions = {(run.version, str(selection_of(run))) for run in runs.values()}
-    common = set.intersection(*sets) if sets and len(conditions) == 1 else set()
-    rows = [
-        {"test": name, "outcomes": outcomes}
-        for name in sorted(common)
-        if len(set(outcomes := [_told(run, name) for run in runs.values()])) > 1
-    ]
-    wanted = {*(expected or ()), *(one.name for one in builds)}
-    gaps = [
-        {"test": name, "missing": sorted(wanted - have)}
-        for name in sorted(union)
-        if len(have := {build for build, run in runs.items() if name in run.cases}) < len(wanted)
-    ]
-    profiles = {name: None for name in wanted} | {one.name: one.profile for one in builds}
-    return {
-        "builds": list(runs),
-        "reason": "the builds have another pkcs11-check or other tests"
-        if len(conditions) > 1
-        else "",
-        "common": len(common) if known else None,
-        "different": len(rows),
-        "details": rows,
-        "missing": gaps,
-        "profile": common_profile(dict(sorted(profiles.items())), known=known),
+def _evidence(
+    builds: Sequence[Build],
+    compared: Comparison,
+    expected: list[str] | None,
+    jobs_result: str | None,
+) -> BuildsEvidence:
+    """What the decision needs of the builds and of their comparison."""
+    ids = Counter(one.id for one in builds)
+    good = [one for one in builds if not one.gap and ids[one.id] == 1]
+    other, around = _conditions(builds)
+    given = [one.seen.evidence for one in builds]
+    failures = [number for one in given if (number := one.old_failures + one.changed)]
+    return BuildsEvidence(
+        wanted=(Counter(expected or ()) | ids).total(),
+        complete=sum(expected is None or one.id in expected for one in good),
+        gaps=tuple(_gaps([*ids.elements()], expected, jobs_result)),
+        incomplete=tuple(f"{one.name}: {one.gap}" for one in builds if one.gap),
+        failed=tuple(one.name for one in builds if one.gap or one.seen.verdict.result != "pass"),
+        failures=sum(failures),
+        failing=len(failures),
+        accepted=any(one.seen.run and one.seen.run.number("failed") for one in builds),
+        different=compared.different,
+        measurements=compared.measurements,
+        not_compared=other,
+        must_compare=expected is not None or jobs_result is not None,
+        conditions=tuple(around),
+    )
+
+
+def _conditions(builds: Sequence[Build]) -> tuple[str, list[str]]:
+    """Why the results do not belong together, and what else is not the same in all builds."""
+    told: dict[str, dict[str, list[str]]] = {}
+    for one in builds:
+        if one.seen.run and one.module:
+            facts = conditions(Report(one.seen.run, one.seen.facts))
+            known = {what: facts[what] for what in (*_SAME, *_AROUND)}
+            data = {f"revision of {name}": text or "none" for name, text in one.module.data.items()}
+            for what, text in (known | data).items():
+                if text:
+                    told.setdefault(what, {}).setdefault(text, []).append(one.name)
+    other = {
+        what: ", ".join(
+            f"{one_line(text, 60)} ({', '.join(ones)})" for text, ones in sorted(by.items())
+        )
+        for what, by in told.items()
+        if len(by) > 1
     }
+    reasons = [f"{words}: {other.pop(what)}" for what, words in _SAME.items() if what in other]
+    return "; ".join(reasons), [f"another {what}: {text}" for what, text in other.items()]
 
 
-def _record(build: Build) -> dict[str, Any]:
+# The files.
+
+
+def _write(
+    output: Path,
+    builds: Sequence[Build],
+    compared: Comparison,
+    verdict: Verdict,
+    expected: Sequence[str],
+    form: SummaryForm,
+) -> Decision:
+    absent = sorted({*expected} - {one.id for one in builds})
+    problems = list(_problems(builds))
+    number = len(builds) + len(absent)
+    lines = [*_lead(compared, verdict, number), *_first(problems, compared, number)]
+    step = next((_NEXT[one.kind] for one in verdict.points if one.kind in _NEXT), "")
+    lines += ["", f"**What to do:** {step}"] if step else []
+    parts = [_list_of(builds, absent), *_sections(compared, problems, number)]
+    versions = sorted({one.seen.run.version or "" for one in builds if one.seen.run})
+    end = ["", f"<sub>pkcs11-check {plain(', '.join(versions))}</sub>", ""]
+    page = whole(lines, parts, end)
+    runs = [one.seen.run for one in builds if one.seen.run]
+    return write_report(
+        output,
+        verdict,
+        {key: sum(run.number(key) for run in runs) for key in COUNTS},
+        page=page,
+        summary=page if form == "full" and fits(page) else short(lines, parts, end),
+        receipt={
+            "builds": [_build_record(one) for one in builds],
+            "comparison": _comparison_record(compared),
+        },
+        outputs={
+            "regressions": None,
+            "baseline-status": "none",
+            "since-status": "none",
+            "usable-as-baseline": False,
+        },
+    )
+
+
+def _lead(compared: Comparison, verdict: Verdict, number: int) -> list[str]:
+    """The result with its reasons, and in numbers what the builds have in common."""
+    lines = [f"# {plain(verdict.headline)}", "", *point_lines(verdict.points[:_REASONS])]
+    if (more := len(verdict.points) - _REASONS) > 0:
+        lines.append(f"- … and {count(more, 'more reason')} in `ci.json`")
+
+    def only(what: str, builds: Sequence[str]) -> str:
+        return f"only {what} of {builds_text(builds)}" if len(builds) < number else ""
+
+    facts = []
+    if len(compared.listed) > 1:
+        facts.append(joined(capabilities(compared), only("the mechanisms", compared.listed)))
+    if compared.builds:
+        same = compared.common - compared.different
+        facts.append(
+            joined(
+                count(compared.common, "common test"),
+                f"{same} with the same result",
+                f"{compared.different} different",
+                only("the tests", compared.builds),
+            )
+        )
+    if compared.measured:
+        without = compared.without_profile
+        facts.append(
+            joined(
+                f"Measured with a profile: {builds_text(compared.measured)}",
+                f"without one: {builds_text(without)}" if without else "",
+            )
+        )
+    return [*lines, "", "<br>\n".join(facts)] if facts else lines
+
+
+def _problems(builds: Sequence[Build]) -> Iterator[tuple[Cause, list[str]]]:
+    """The problems of all builds by their cause, each with the builds that have it."""
+    cases = [
+        (one.name, case)
+        for one in builds
+        for problem in one.seen.problems
+        for case in problem.cause.tests
+    ]
+    where = {id(case): name for name, case in cases}
+    for cause in causes((case for _, case in cases), {case.outcome for _, case in cases}):
+        names = list(dict.fromkeys(where[id(case)] for case in cause.tests))
+        cause.tests = list({case.name: case for case in cause.tests}.values())
+        yield cause, names
+
+
+def _problem_lines(problems: Sequence[tuple[Cause, list[str]]], number: int) -> list[str]:
+    def where(names: list[str]) -> str:
+        return "in each build" if len(names) == number > 2 else f"in {builds_text(names)}"
+
+    return [cause_line(cause, mark=where(names), repeat=True) for cause, names in problems]
+
+
+def _first(
+    problems: Sequence[tuple[Cause, list[str]]], compared: Comparison, number: int
+) -> list[str]:
+    """What somebody has to see without a click."""
+    total, what = len(problems), "problems"
+    lines = _problem_lines(problems[:_FIRST], number)
+    if not problems:
+        total, what = len(compared.differences), "differences"
+        lines = first_differences(compared, _FIRST)
+    title = f"First {_FIRST} of {total} {what}" if total > _FIRST else what.capitalize()
+    return Section(title, lines).text()
+
+
+def _list_of(builds: Sequence[Build], absent: Sequence[str]) -> Section:
+    lines = []
+    for one in builds:
+        run, facts, module = one.seen.run, one.seen.facts, one.module
+        numbers = [str(run.number(key)) for key in ("passed", "failed")] if run else ["", ""]
+        library = ", ".join(module.crypto) if module else facts.get("crypto_backend")
+        lines.append(
+            [
+                plain(one.name),
+                code(str(facts.get("sha") or "")[:7]),
+                plain((module.library["version"] if module else "") or ""),
+                plain(library or ""),
+                *numbers,
+                "no" if one.gap else "yes",
+                plain(one.seen.verdict.headline),
+            ]
+        )
+    lines += [[plain(name), *[""] * 5, "no", "no report"] for name in absent]
+    head = ["Build", "Revision", "Version", "Crypto library", "Passed", "Failed", "Complete"]
+    table = slim_table([*head, "Result"], lines) if lines else []
+    return Section(f"Builds ({len(lines)})", table)
+
+
+def _sections(
+    compared: Comparison, problems: Sequence[tuple[Cause, list[str]]], number: int
+) -> Iterator[Section]:
+    yield from difference_sections(compared)
+    yield common_section(compared)
+    yield offers_section(compared)
+    yield from fact_sections(compared)
+    yield only_section(compared.only_some, compared.builds)
+    others = problems[_FIRST:]
+    lines = _problem_lines(others[:_MOST], number)
+    if len(others) > _MOST:
+        lines.append(f"- … and {len(others) - _MOST} more")
+    yield Section(f"Other problems: {count(len(others), 'cause')}", lines, closed=True)
+
+
+def _build_record(build: Build) -> dict[str, Any]:
     run, verdict = build.seen.run, build.seen.verdict
     return {
         "id": build.name,
         "result": verdict.result,
         "headline": verdict.headline,
-        "incomplete": build.incomplete,
+        "incomplete": bool(build.gap),
         "facts": dict(build.seen.facts),
         "counts": {key: run.number(key) for key in COUNTS} if run else {},
         "findings": [finding_record(one) for one in build.seen.problems],
     }
 
 
-def _table_of(builds: Sequence[Build]) -> list[str]:
-    lines = []
-    for one in builds:
-        run, facts = one.seen.run, one.seen.facts
-        numbers = [str(run.number(key)) for key in ("passed", "failed")] if run else ["", ""]
-        library = ", ".join(module_of(run).crypto) if run else facts.get("crypto_backend")
-        sha = str(facts.get("sha") or "")[:7]
-        lines.append([plain(one.name), code(sha), plain(library or ""), *numbers])
-        lines[-1].append(plain(one.seen.verdict.headline))
-    head = ["Build", "Revision", "Crypto library", "Passed", "Failed", "Result"]
-    return table(head, lines) if lines else []
-
-
-def _sections(builds: Sequence[Build], compared: Mapping[str, Any]) -> list[Section]:
-    names, rows = compared["builds"], compared["details"][:_SHOWN]
-    parts = [
-        Section(
-            f"Different results: {compared['different']}",
-            table(
-                ["Test", *map(plain, names)],
-                [[code(row["test"]), *map(plain, row["outcomes"])] for row in rows],
-            )
-            if rows
-            else [],
-        )
-    ]
-    missing = [
-        f"- {code(row['test'])}: not in {plain(', '.join(row['missing']))}"
-        for row in compared["missing"]
-    ]
-    parts.append(Section(f"Not in each build: {len(missing)} tests", missing[:_SHOWN], closed=True))
-    for one in builds:
-        lines = [cause_line(problem.cause, repeat=True) for problem in one.seen.problems[:_SHOWN]]
-        parts.append(Section(f"Problems of {one.name}", lines, closed=True))
-    return [*parts, Section("Profiles", _profile_lines(compared["profile"]), closed=True)]
-
-
-# The profiles.
-
-
-def _profile(run: Run | None) -> dict[str, Any] | None:
-    """All that a complete profile has recorded."""
-    if run is None or run.ending is None or run.ending.missing or run.ending.problem:
-        return None
-    try:
-        return profile_report(run.folder / "profile" / "report.jsonl")
-    except (ProfileError, ValueError):
-        return None
-
-
-def _inventory(view: Mapping[str, Any] | None) -> set[int] | None:
-    complete = {
-        frozenset(entry["snapshot"]["mechanism_ids"])
-        for entry in (view or {}).get("inventories") or []
-        if entry["binding"] == "recorded-segment"
-        and entry["collection"] == "passed"
-        and entry["snapshot"]["mechanism_ids"] is not None
-    }
-    if len(complete) != 1:
-        return None
-    return {mid for mid in complete.pop() if not local_id(mid)}
-
-
-def _exercised(row: Mapping[str, Any]) -> bool:
-    return all(
-        cell is not None
-        and all(
-            item["ckr"] == 0 and item["comparison"] == "match"
-            for item in cell["outcomes"]
-            if item["count"] > item.get("partial", 0)
-        )
-        for cell in row["profiles"].values()
-    )
-
-
-def common_profile(
-    profiles: Mapping[str, dict[str, Any] | None], *, known: bool = True
-) -> dict[str, Any]:
-    """What the profiles of all builds have in common. Nobody knows it if one is missing."""
-    inventories = [ids for view in profiles.values() if (ids := _inventory(view)) is not None]
-    matrix = compare_profiles(profiles)
-    index = comparison_index(matrix)
-    missing = set(index["missing"])
-    complete = known and bool(profiles) and all(profiles.values())
-    offered = set.intersection(*inventories) if inventories else set()
-    worked = {
-        str(matrix[i]["scope"]["mechanism"])
-        for i in {*index["same"], *index["different"]} - missing
-        if matrix[i]["scope"].get("mechanism") is not None
-        and not matrix[i]["scope"].get("local_to")
-        and _exercised(matrix[i])
-    }
-    details = [
-        {
-            "scope": matrix[i]["scope"],
-            "outcomes": {
-                name: [
-                    {key: item[key] for key in ("ckr", "behavior", "comparison")}
-                    for item in cell["outcomes"]
-                    if item["count"] > item.get("partial", 0)
-                ]
-                if cell is not None
-                else None
-                for name, cell in matrix[i]["profiles"].items()
-            },
-        }
-        for i in index["different"]
-        if i not in missing
-    ]
+def _comparison_record(compared: Comparison) -> dict[str, Any]:
+    """The comparison for a program. What nobody knows is null."""
+    common, different = compared.common, compared.different
     return {
-        "measured": sum(view is not None for view in profiles.values()),
-        "offered_by_all": sorted(standard_names(mid)[0] for mid in offered)
-        if complete and len(inventories) == len(profiles)
+        "builds": list(compared.builds),
+        "tests": {"common": common, "identical": common - different, "different": different}
+        if compared.builds
         else None,
-        "worked_in_all": sorted(worked) if complete else None,
-        "different": len(details),
-        "details": details,
+        "mechanisms": {
+            "of": list(compared.listed),
+            "advertised": [one.name for one in compared.shared],
+            "exercised": compared.exercised,
+        },
+        "profiles": {
+            "measured": list(compared.measured),
+            "without": list(compared.without_profile),
+        },
+        "differences": [_row_record(one) for one in compared.differences],
+        "only_some": [
+            {"builds": list(builds), "tests": tests} for builds, tests in compared.only_some.items()
+        ],
+        "offered_by": [
+            {"builds": list(builds), "mechanisms": names}
+            for builds, names in compared.offered_by.items()
+        ],
+        "facts": [_row_record(one) for one in compared.facts],
     }
 
 
-def _profile_lines(profile: Mapping[str, Any]) -> list[str]:
-    if not profile["measured"]:
-        return []
-    lines = [f"- {count(profile['measured'], 'build')} measured"]
-    for key, what in (("offered_by_all", "offered by all"), ("worked_in_all", "worked in all")):
-        names = profile[key]
-        shown = "unknown" if names is None else f"{len(names)} " + ", ".join(map(code, names))
-        lines.append(f"- {what}: {shown}")
-    for row in profile["details"][:_SHOWN]:
-        scope = row["scope"]
-        lines.append(f"- {plain(scope['operation'])} · {plain(scope.get('mechanism') or '')}")
-        lines += [f"  - {plain(name)}: {plain(said)}" for name, said in row["outcomes"].items()]
-    return lines
+def _row_record(row: Row) -> dict[str, Any]:
+    found: dict[str, Any] = {"source": row.source}
+    if row.family:
+        found |= {"family": row.family, "mechanisms": list(row.mechanisms)}
+    return {
+        **found,
+        "what": row.what,
+        **({"tests": list(row.tests)} if row.source == "tests" else {}),
+        "answers": [
+            {"builds": builds, **_answer_record(answer)} for answer, builds in answers_of(row)
+        ],
+    }
+
+
+def _answer_record(answer: Answer) -> dict[str, Any]:
+    cause, found = answer.cause, {"result": unmarked(answer.word)}
+    if cause is None:
+        return {**found, "answers": list(answer.codes)} if answer.codes else found
+    told = {
+        "function": cause.function,
+        "answer": cause.answer,
+        "text": without_folders(cause.text),
+    }
+    return {**found, **{key: text for key, text in told.items() if text}}
