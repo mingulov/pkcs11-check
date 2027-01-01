@@ -17,11 +17,10 @@ from pydantic_settings import (
     TomlConfigSettingsSource,
 )
 
+from pkcs11_check.core.configuration_error import ConfigurationError as ConfigurationError
 from pkcs11_check.core.second_token import canonical_selector
 from pkcs11_check.core.time_factor import MOST as MOST_TIME_FACTOR
-
-TOML_FILENAME = "pkcs11_check.toml"
-
+from pkcs11_check.core.toml_settings import TOML_FILENAME as TOML_FILENAME
 
 NOT_PIN_TEXT = "the PIN is not UTF-8 text, which PKCS#11 requires"
 
@@ -33,10 +32,6 @@ def is_pin_text(pin: str) -> bool:
     except UnicodeError:
         return False
     return True
-
-
-class ConfigurationError(ValueError):
-    """A mistake in the settings, in one line that never repeats a value: it may be a PIN."""
 
 
 #: Settings that name a file. An empty value is "not set", as CI files often have it.

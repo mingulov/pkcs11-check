@@ -40,6 +40,12 @@ def test_a_helper_process_loads_no_test_framework(probe: str) -> None:
     assert loaded.isdisjoint(HEAVY)
 
 
+def test_the_plugin_loads_no_library_for_the_settings() -> None:
+    loaded = _loaded("import pytest, pkcs11_check.plugin")
+
+    assert loaded.isdisjoint({"pydantic", "pydantic_settings", "rich"})
+
+
 def test_pytest_is_there_when_a_helper_uses_it() -> None:
     code = (
         "import pkcs11_check.testcases._probes\n"

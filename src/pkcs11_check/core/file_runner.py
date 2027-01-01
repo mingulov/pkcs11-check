@@ -28,7 +28,6 @@ from rich.markup import escape
 from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
-from pkcs11_check.config_layers import read_toml_settings
 from pkcs11_check.core import changed_pins, never_called, process_log
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
@@ -506,6 +505,7 @@ from pkcs11_check.core.characterization.profile_auth import (
     native_profile_user,
     profile_user_setup_unverified,
 )
+from pkcs11_check.core.checked_settings import FOLDER_ENV as CHECKED_SETTINGS_ENV
 from pkcs11_check.core.child_progress import (
     CUT_OFF_TYPE,
     PROGRESS_ENV,
@@ -561,6 +561,7 @@ from pkcs11_check.core.report_log import (
 from pkcs11_check.core.request_history import describe_changes, settle_run
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
 from pkcs11_check.core.time_factor import stretched
+from pkcs11_check.core.toml_settings import read_toml_settings
 from pkcs11_check.provenance import (
     known_run_ids,
     mixed_data_sets,
@@ -2415,6 +2416,7 @@ def _run_outer_tee(
         env.pop(PROGRESS_ENV, None)
     if (folder := _LOG_FOLDER_CTX.get()) is not None:
         env[DEVICE_GONE_ENV] = str(_device_gone_file(folder, lane.worker.id if lane else ""))
+        env[CHECKED_SETTINGS_ENV] = str(folder)
     # Passed only when set (default False == absent): keeps the legacy call
     # shape for the many fixed-signature test doubles of the tee.
     tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}

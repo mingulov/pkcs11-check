@@ -16,6 +16,7 @@ import pytest
 
 from pkcs11_check.core import changed_pins, device_gone
 from pkcs11_check.core.call_counters import counted_bucket
+from pkcs11_check.core.checked_settings import load_settings
 from pkcs11_check.core.loader import (
     SUPPORTED_INTERFACES,
     P11Module,
@@ -155,9 +156,7 @@ def resolve_cli_settings(module_path: Path | str, getoption: Callable[..., Any])
     ext_cmd = getoption("p11_external_provision_cmd", default=None)
     if ext_cmd is not None:
         kwargs["external_provision_cmd"] = ext_cmd
-    from pkcs11_check.config_layers import load_config
-
-    cfg = load_config(**kwargs)
+    cfg = load_settings(**kwargs)
     # The interface validates once, here, for both paths (#88R33-5):
     # collection and runtime must agree before either loads the
     # module. Empty normalizes to auto (explicitly unset); anything
