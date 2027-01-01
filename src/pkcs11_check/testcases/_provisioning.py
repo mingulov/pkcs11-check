@@ -782,7 +782,7 @@ def _usual_attributes(kind: KeyKind) -> dict[Any, Any]:
             return {**attrs, CKA_SIGN: True}
         return {**attrs, CKA_ENCRYPT: True, CKA_DECRYPT: True}
     if kind.obj_class == "cert":
-        return _usual_cert()
+        return usual_certificate()
     if kind.key_type is None:
         value = {CKA_LABEL: b"prov-probe", CKA_VALUE: b"\x00"}
         return {CKA_CLASS: CKO_DATA, CKA_TOKEN: False, **value}
@@ -840,7 +840,7 @@ def _usual_rsa_key(private: bool) -> dict[Any, Any]:
     return {**_key_attributes(CKK_RSA, private), **octets}
 
 
-def _usual_cert() -> dict[int, Any]:
+def usual_certificate() -> dict[int, Any]:
     """The attributes of a minimal self-signed certificate."""
     import datetime
 

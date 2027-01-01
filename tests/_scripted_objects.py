@@ -121,6 +121,43 @@ class ObjectStore:
         return int(CKR_OK)
 
 
+class KeyMakingStore(ObjectStore):
+    """It has every call that makes a key from a template. Each of them ends in `add`."""
+
+    def _pair(self, templates: Any, outs: Any) -> int:
+        """Both keys of a pair, or none."""
+        for half in (0, 1):
+            made = parse(*templates[2 * half : 2 * half + 2])
+            rv = self.add(made, outs[half], "C_GenerateKeyPair")
+            if rv != CKR_OK:
+                if half:
+                    del self.objects[outs[0]._obj.value]
+                return rv
+        return int(CKR_OK)
+
+    def C_GenerateKeyPair(self, _session: int, _mechanism: Any, *rest: Any) -> int:  # noqa: N802
+        return self._pair(rest[:4], rest[4:])
+
+    def C_WrapKey(  # noqa: N802
+        self, _session: int, _mechanism: Any, _wrapping: int, _key: int, out: Any, length: Any
+    ) -> int:
+        length._obj.value = 24
+        return int(CKR_OK)
+
+    def C_UnwrapKey(self, *args: Any) -> int:  # noqa: N802
+        return self.add(parse(*args[5:7]), args[7], "C_UnwrapKey")
+
+    def C_DeriveKey(self, *args: Any) -> int:  # noqa: N802
+        return self.add(parse(*args[3:5]), args[5], "C_DeriveKey")
+
+    def C_EncapsulateKey(self, *args: Any) -> int:  # noqa: N802
+        args[6]._obj.value = 1088
+        return self.add(parse(*args[3:5]), args[7], "C_EncapsulateKey") if args[5] else int(CKR_OK)
+
+    def C_DecapsulateKey(self, *args: Any) -> int:  # noqa: N802
+        return self.add(parse(*args[3:5]), args[7], "C_DecapsulateKey")
+
+
 def through_the_call_layer(module: object, slot: int = 0) -> RawPKCS11:
     """The functions of ``module`` as the tests call them, with user session 1 open."""
     raw = object.__new__(RawPKCS11)

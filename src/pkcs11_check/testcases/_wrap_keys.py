@@ -108,6 +108,12 @@ def value_or_cipher(rs: Any, key: int, value: bytes) -> tuple[bytes, bytes] | No
     return block, context.update(PATTERN + bytes(4))
 
 
+def is_this_key(rs: Any, key: int, value: bytes) -> bool | None:
+    """Whether the AES key ``key`` is the one with ``value``, or None if the module hides it."""
+    compared = value_or_cipher(rs, key, value)
+    return None if compared is None else compared[0] == compared[1]
+
+
 def open_with_ccm_length[Made](size: int, unwrap: Callable[[int], Made]) -> Made:
     """``unwrap`` with the length that CCM has in its parameter: 0, and else ``size``.
 

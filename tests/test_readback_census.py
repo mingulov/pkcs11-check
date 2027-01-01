@@ -177,35 +177,37 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Key pairs in the negative tests, DSA and DH pairs of known domains, announced key sizes, messages
 # with a wrong parameter, and older parameters for a wrap add their own sites. No unsafe state.
 # The texts for people say deviation.
+# Dates, clocks, certificates in several processes, copies, derived keys and key pairs add their own
+# sites. No unsafe state.
 _PINNED = CensusDigest(
-    total=3564,
-    candidate_total=2890,
-    file_total=452,
+    total=3588,
+    candidate_total=2906,
+    file_total=458,
     statuses=(
         ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 674),
+        ("non_readback", 682),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1619),
+        ("unresolved", 1635),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6943),
+        ("explicit_mechanism_grouping", 6944),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2663),
-        ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5804),
+        ("non_readback", 2678),
+        ("safe_mechanism_free_readback", 4312),
+        ("unresolved", 5833),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="f3aea2fbf3c226d8cc0c26b3b35fedd276f7ac2bb1384205e61d266fce77e426",
-    candidate_digest="ac6ee0cb08b40a56c62c8adcdd31cffe0f7da6975dc1fc073aab158f06a43680",
+    digest="463a5e1cb640204427721b3bec5bf2d5fb57809158f8246e4402ab766ff6a8e7",
+    candidate_digest="d8aa213ccb9c39cc9aa5cb1db91a654995a62115b7cd9007a61d1119c1ccd38a",
     direct_emitter_census=(
         ("assert_correct", 401),
-        ("classify", 623),
-        ("fail_as", 808),
-        ("record_as", 583),
-        ("xfail_as", 549),
+        ("classify", 624),
+        ("fail_as", 817),
+        ("record_as", 589),
+        ("xfail_as", 552),
     ),
 )
 

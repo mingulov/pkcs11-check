@@ -557,6 +557,21 @@ def test_known_domain_parameters_outside_the_range_are_not_sent() -> None:
         helpers.gen_keypair_for_mech(rs, entry, config)
 
 
+def test_a_montgomery_pair_is_asked_for_ecdh_and_not_for_signatures() -> None:
+    """These curves make no signatures, so a module may refuse CKA_SIGN and CKA_VERIFY."""
+    fake_raw = _FakeRaw()
+    rs = SimpleNamespace(raw=fake_raw, sh=7, has_mechanism=lambda _name: True)
+    mechanism = types_std.CKM_EC_MONTGOMERY_KEY_PAIR_GEN
+    config = get_config(mechanism)
+    assert config is not None
+    entry = MechEntry(int(mechanism), "EC_MONTGOMERY_KEY_PAIR_GEN", 0, None, None, config)
+    helpers.gen_keypair_for_mech(rs, entry, config)
+    ((_session, _sent, public, size, private, other, *_rest),) = fake_raw.keypair_calls
+    asked = {each.type for each in [*public[:size], *private[:other]]}
+    assert int(types_std.CKA_DERIVE) in asked
+    assert not asked & {int(types_std.CKA_SIGN), int(types_std.CKA_VERIFY)}
+
+
 def test_what_one_rsa_generation_can_do_says_nothing_about_the_other() -> None:
     """A size that X9.31 refuses is still tried with the usual generation."""
 

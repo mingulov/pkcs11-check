@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from ctypes import byref
+from functools import partial
 from typing import Any
 
 import pytest
@@ -28,11 +29,9 @@ from pkcs11_check.classification import (
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     PackedAttribute,
-    attr_auto,
     attr_bool,
     attr_bytes,
     attr_ulong,
-    mech_simple,
     template,
 )
 from pkcs11_check.raw.recipes import (
@@ -41,6 +40,7 @@ from pkcs11_check.raw.recipes import (
     gen_aes_key,
     gen_rsa_keypair,
     read_attributes,
+    set_attributes,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -56,7 +56,6 @@ from pkcs11_check.raw.types_std import (
     CKA_START_DATE,
     CKA_TOKEN,
     CKA_VALUE,
-    CKA_VALUE_LEN,
     CKK_AES,
     CKM_AES_KEY_GEN,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
@@ -78,9 +77,9 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._error_tuples import KEY_SIZE_ERRORS, TEMPLATE_ERRORS
+from pkcs11_check.testcases._new_object_calls import CALLS, Call, opened
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._side_question import read_or_none
-from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._well_formed import (
     AES_KEY,
     DATA_OBJECT,
@@ -387,94 +386,100 @@ class TestAttributeOfAnotherClass:
 _NO_DATE_LENGTH = {"7 bytes": b"2026010", "9 bytes": b"202601011"}
 #: The month is "01" - "12" and the day "01" - "31", and "the fields hold numeric characters".
 _NO_DATE = {"month 13": b"20261301", "day 32": b"20260132", "letters": b"2026JA01"}
-_DATE = b"20260101"
+#: Those of the certificate that goes with them, and right for a key too.
+_DATES = {CKA_START_DATE: b"20200101", CKA_END_DATE: b"20300101"}
 
 
 class TestBadDates:
-    """CKA_START_DATE and CKA_END_DATE of a key with a value that is no CK_DATE.
+    """CKA_START_DATE and CKA_END_DATE of an object with a value that is no CK_DATE.
 
     PKCS#11 v3.2 section 4.1.1 item 2: with an invalid value "the attempt should fail", and "the
     valid values for Cryptoki attributes are described in the Cryptoki specification". The
     description of CK_DATE has the length, the numbers of the months and days, and "numeric
-    characters". That goes for changes too (4.1.2). Zeros and spaces are left out, because they
-    meant "no date" in old versions, and so is a day that only this month does not have.
+    characters". That goes for changes (4.1.2) and copies (4.1.3) too. Zeros and spaces are left
+    out, because they meant "no date" in old versions, and so is a day that only this month does
+    not have. All keys and certificates have the two attributes.
     """
 
-    @pytest.mark.parametrize("function", ["C_GenerateKey", "C_CreateObject", "C_SetAttributeValue"])
+    @pytest.mark.parametrize("function", ["C_SetAttributeValue", *CALLS])
     def test_bad_date(self, p11_raw_session: Any, function: str) -> None:
         rs = p11_raw_session
-        key = 0
-        if function == "C_CreateObject":
-            skip_unless_create_object_supported(rs)
-        else:
-            skip_unless_mechanism(rs, "AES_KEY_GEN")
-        if function == "C_SetAttributeValue":
-            key = gen_aes_key_or_xfail(rs, attrs={CKA_TOKEN: False}, purpose="a key with dates")
-        send = _requests_with_a_date(rs, function, key)
+        if function != "C_SetAttributeValue":
+            with opened(rs, function) as call:
+                self._judge_dates(rs, function, partial(_make_with_a_date, rs, call))
+            return
+        skip_unless_mechanism(rs, "AES_KEY_GEN")
+        key = gen_aes_key_or_xfail(rs, attrs={CKA_TOKEN: False}, purpose="a key with dates")
         try:
-            for attribute in (CKA_START_DATE, CKA_END_DATE):
-                rv, _ = send(attribute, _DATE)
-                if rv != CKR_OK:
-                    label = f"{function} with a valid {ATTR_NAMES[attribute]}"
-                    reason = f"the module refuses {ATTR_NAMES[attribute]}, also with a valid date"
-                    skip_refused(rv, reason, label=label, operation=function)
-            bad = [(CKA_START_DATE, *each) for each in (_NO_DATE_LENGTH | _NO_DATE).items()]
-            bad.append((CKA_END_DATE, "7 bytes", _NO_DATE_LENGTH["7 bytes"]))
-            records = [_record_bad_date(function, *each, *send(each[0], each[2])) for each in bad]
+            self._judge_dates(rs, function, partial(_change_a_date, rs, key))
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
+
+    def _judge_dates(
+        self, rs: Any, function: str, send: Callable[[int, bytes], tuple[int, bytes | None]]
+    ) -> None:
+        for attribute, date in _DATES.items():
+            rv, _ = send(attribute, date)
+            if rv != CKR_OK:
+                label = f"{_in_words(function)} with a valid {ATTR_NAMES[attribute]}"
+                reason = f"the module refuses {ATTR_NAMES[attribute]}, also with a valid date"
+                skip_refused(rv, reason, label=label, operation=function.split("-")[0])
+        bad = [(CKA_START_DATE, *each) for each in (_NO_DATE_LENGTH | _NO_DATE).items()]
+        bad.append((CKA_END_DATE, "7 bytes", _NO_DATE_LENGTH["7 bytes"]))
+        records = [_record_bad_date(function, *each, *send(each[0], each[2])) for each in bad]
         raise_strongest([each for each in records if each is not None])
 
 
-def _requests_with_a_date(
-    rs: Any, function: str, key: int
-) -> Callable[[int, bytes], tuple[int, bytes | None]]:
-    """Calls ``function`` with a date. Returns its answer, and the date that the key has then."""
+def _in_words(call: str) -> str:
+    """The name of one of `CALLS`, which may have the kind of the object after the function."""
+    function, _, kind = call.partition("-")
+    return f"{function} ({kind})" if kind else function
 
-    def send(attribute: int, value: bytes) -> tuple[int, bytes | None]:
-        date = attr_bytes(attribute, value)
-        made = CK_OBJECT_HANDLE(0)
-        if function == "C_SetAttributeValue":
-            only = template(date)
-            rv = int(rs.raw.C_SetAttributeValue(rs.sh, key, only.ptr, only.count))
-        elif function == "C_CreateObject":
-            full = template(*(attr_auto(kind, each) for kind, each in aes_key(rs).items()), date)
-            rv = int(rs.raw.C_CreateObject(rs.sh, full.ptr, full.count, byref(made)))
-        else:
-            size = attr_ulong(CKA_VALUE_LEN, normal_size(rs, AES) // 8)
-            full = template(size, attr_bool(CKA_TOKEN, False), date)
-            mechanism = mech_simple(CKM_AES_KEY_GEN)
-            rv = int(
-                rs.raw.C_GenerateKey(rs.sh, mechanism.byref(), full.ptr, full.count, byref(made))
-            )
-        if rv != CKR_OK:
-            return rv, None
-        shown = read_or_none(rs.raw, rs.sh, key or made.value, attribute)
-        destroy_quietly(rs.raw, rs.sh, made.value)
-        return rv, shown
 
-    return send
+def _make_with_a_date(
+    rs: Any, call: Call, attribute: int, value: bytes
+) -> tuple[int, bytes | None]:
+    """The answer of ``call`` to a date, and the date that the new object shows."""
+    try:
+        made = call.make({attribute: value})
+    except CkrAssertionError as exc:
+        return int(exc.rv), None
+    try:
+        return int(CKR_OK), read_or_none(rs.raw, rs.sh, made[0], attribute)
+    finally:
+        for handle in made:
+            destroy_quietly(rs.raw, rs.sh, handle)
+
+
+def _change_a_date(rs: Any, key: int, attribute: int, value: bytes) -> tuple[int, bytes | None]:
+    """The same for C_SetAttributeValue on ``key``."""
+    try:
+        set_attributes(rs.raw, rs.sh, key, {attribute: value})
+    except CkrAssertionError as exc:
+        return int(exc.rv), None
+    return int(CKR_OK), read_or_none(rs.raw, rs.sh, key, attribute)
 
 
 def _record_bad_date(
     function: str, attribute: int, what: str, value: bytes, rv: int, shown: bytes | None
 ) -> Classification | None:
-    """The verdict on the answer to a date that is none. ``shown`` is what the key has then."""
-    label = f"{function} with {ATTR_NAMES[attribute]}: {what}"
+    """The verdict on the answer to a date that is none. ``shown`` is what the object has then."""
+    label = f"{_in_words(function)} with {ATTR_NAMES[attribute]}: {what}"
+    operation = function.split("-")[0]
     if rv != CKR_OK:
         return negative_rv_record(
-            rv, TEMPLATE_ERRORS, label=label, kind="metadata", operation=function
+            rv, TEMPLATE_ERRORS, label=label, kind="metadata", operation=operation
         )
     told = "no date" if not shown else "the same" if shown == value else f"{len(shown)} other bytes"
     return record_as(
         "accepted_invalid",
         kind="metadata",
         label=label,
-        operation=function,
+        operation=operation,
         inherit_mechanism=False,
         expected=CKR_ATTRIBUTE_VALUE_INVALID,
         actual=rv,
-        summary=f"{label}: accepted, but this is no CK_DATE. The key shows {told}",
+        summary=f"{label}: accepted, but this is no CK_DATE. The object shows {told}",
     )
 
 

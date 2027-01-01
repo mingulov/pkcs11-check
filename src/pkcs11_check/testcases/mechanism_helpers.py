@@ -1090,6 +1090,7 @@ _USUAL_PAIRS: dict[int, tuple[tuple[dict[Any, Any], dict[Any, Any]], int]] = {
     int(CKK_DH): (_DERIVES, int(CKM_DH_PKCS_KEY_PAIR_GEN)),
     int(CKK_X9_42_DH): (_DERIVES, int(CKM_X9_42_DH_KEY_PAIR_GEN)),
     **{int(key_type): (_SIGNS, int(CKM_EC_KEY_PAIR_GEN)) for key_type in EC_KEY_TYPES},
+    int(CKK_EC_MONTGOMERY): (_DERIVES, int(CKM_EC_KEY_PAIR_GEN)),  # curves for ECDH only
     int(CKK_ML_DSA): (_SIGNS, int(CKM_ML_DSA_KEY_PAIR_GEN)),
     int(CKK_SLH_DSA): (_SIGNS, int(CKM_SLH_DSA_KEY_PAIR_GEN)),
     int(CKK_ML_KEM): (({}, {}), int(CKM_ML_KEM_KEY_PAIR_GEN)),
@@ -1119,7 +1120,6 @@ def gen_keypair_for_mech(
 
     Returns (pub_handle, priv_handle). Calls pytest.skip for
     unsupported key types or domain-param mechanisms.
-    Uses sensible defaults for key usage flags (sign/verify, encrypt/decrypt).
     ``needs``: the only use the test needs, see ``_key_pairs``.
     ``uses``: exactly these uses of the public and of the private key, not the usual ones.
     """
