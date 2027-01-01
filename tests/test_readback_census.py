@@ -178,16 +178,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # with a wrong parameter, and older parameters for a wrap add their own sites. No unsafe state.
 # The texts for people say deviation.
 # The newer functions of v3.2 in the tables of misused keys, with their handles and buffers.
+# tests for the counter of a HOTP key
 _PINNED = CensusDigest(
-    total=3582,
-    candidate_total=2909,
-    file_total=452,
+    total=3595,
+    candidate_total=2922,
+    file_total=453,
     statuses=(
         ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 673),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1638),
+        ("unresolved", 1651),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -195,18 +196,18 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2660),
         ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5829),
+        ("unresolved", 5848),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="9d33147a24d35207a6fe58b357b0f9e9d06ad5079630332f9db5e32e4f657c6b",
-    candidate_digest="477c8be4ec2b22b53d97698ecf82e202f731b29b7557f8820dc9c2e84d768f5d",
+    digest="59d6fad4c045c7f8cb053b892df0f658d5bad9c5dff4665a5944644f274aebe9",
+    candidate_digest="850d6664b22895d97c6ee00bd4d128f93a0c5908247a23eb2736c0ecdac631ef",
     direct_emitter_census=(
-        ("assert_correct", 401),
+        ("assert_correct", 402),
         ("classify", 623),
-        ("fail_as", 809),
+        ("fail_as", 812),
         ("record_as", 583),
-        ("xfail_as", 550),
+        ("xfail_as", 551),
     ),
 )
 
