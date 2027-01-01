@@ -8184,6 +8184,7 @@ def test_command(
                 # upgrades 2 to 1, matching the non-isolated path's
                 # report-evidence precedence. The records that the cut-off child had
                 # written count too (with_interrupted_units).
+                _fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
                 goes_on = " The same command with --resume goes on with it." if resumable else ""
                 console.print(
                     f"[yellow]Interrupted[/yellow] -- run incomplete.{goes_on}", soft_wrap=True
