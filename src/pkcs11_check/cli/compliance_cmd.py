@@ -25,6 +25,7 @@ from pkcs11_check.compliance_report import (
     unknown_module_probe,
     validate_results_input,
 )
+from pkcs11_check.core.deviations import WORD
 
 console = Console()
 #: Not in the output: a script can read that.
@@ -130,7 +131,7 @@ def _print_summary(report: dict[str, object]) -> None:
             ("passed", "PASS"),
             ("failed", "FAIL"),
             ("skipped", "SKIP"),
-            ("xfailed", "XFAIL"),
+            ("xfailed", WORD.upper()),
             ("xpassed", "XPASS"),
             ("error", "ERROR"),
             ("crashed", "CRASHED"),
@@ -195,7 +196,7 @@ def _print_summary(report: dict[str, object]) -> None:
     func_table.add_column("Calls", justify="right")
     func_table.add_column("Passed", justify="right")
     func_table.add_column("Failed", justify="right")
-    func_table.add_column("XFailed", justify="right")
+    func_table.add_column("Deviations", justify="right")
     for name, info in functions.items():
         status = str(info.get("status", "?"))
         style_map = {
@@ -213,7 +214,7 @@ def _print_summary(report: dict[str, object]) -> None:
         style = style_map.get(status, "white")
         func_table.add_row(
             name,
-            f"[{style}]{status}[/{style}]",
+            f"[{style}]{WORD.upper() if status == 'XFAIL' else status}[/{style}]",
             *(
                 "?" if info.get(column) is None else str(info[column])
                 for column in ("calls", "passed", "failed", "xfailed")

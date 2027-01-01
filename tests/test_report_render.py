@@ -63,7 +63,7 @@ def test_critical_before_deviations_and_xfail_collapsed() -> None:
 
     # CRITICAL section appears before deviations
     crit_idx = next(i for i, ln in enumerate(lines) if "CRITICAL" in ln)
-    dev_idx = next(i for i, ln in enumerate(lines) if "deviations" in ln)
+    dev_idx = next(i for i, ln in enumerate(lines) if ln.startswith("## deviations"))
     assert crit_idx < dev_idx
 
     # exact values present

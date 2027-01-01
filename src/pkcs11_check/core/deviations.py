@@ -6,6 +6,10 @@ it, so a text for people says "deviation". Names in files for programs stay as t
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
 WORD = "deviation"
 #: What each recorded reason means, in the order of a page.
 KINDS = {
@@ -22,5 +26,19 @@ def kind_of(reason: str) -> str:
 
 
 def outcome_word(outcome: str) -> str:
-    """The outcome of a test for a person."""
-    return WORD if outcome == "xfailed" else outcome
+    """The outcome of a test for a person, also of several: ``xfailed or skipped``."""
+    return outcome.replace("xfailed", WORD)
+
+
+def deviations(number: int) -> str:
+    """``1 deviation``, ``2 deviations``."""
+    return f"{number} {WORD}" + ("" if number == 1 else "s")
+
+
+def deviation_end_lines(summary: Mapping[str, Any], log: Path | None) -> list[str]:
+    """That a run has deviations to look at, with their causes if its log is there."""
+    if not summary.get("xfailed"):
+        return []
+    from pkcs11_check.report.at_the_end import deviation_lines
+
+    return deviation_lines(summary["xfailed"], log)

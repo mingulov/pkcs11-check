@@ -65,7 +65,7 @@ def render_capability_section(audit: dict[str, int]) -> str:
     lines = [
         "## capability audit",
         "",
-        f"- advertised-but-not-operational (xfail) records: **{total}**",
+        f"- deviations, offered but does not work, records: **{total}**",
         f"- refused although the module lists the mechanism for this operation: **{claimed}** "
         "(records; the key size was not always compared)",
         "",

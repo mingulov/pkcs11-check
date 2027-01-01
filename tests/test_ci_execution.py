@@ -126,7 +126,7 @@ def _run(processes: _Processes, **changes: Any) -> dict[str, Phase]:
         ({"data_dir": Path("typo")}, "there are no test vectors in typo"),
         ({"data_dir": Path("empty")}, "there are no test vectors in empty"),
         ({"known_failures": Path("gone.toml")}, "cannot read gone.toml: No such file"),
-        ({"known_failures": Path("uri.toml")}, "uri.toml: expected failures: provide version"),
+        ({"known_failures": Path("uri.toml")}, "uri.toml: reviewed list: provide version"),
     ],
 )
 def test_options_that_cannot_work_are_refused_before_anything_starts(

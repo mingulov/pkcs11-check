@@ -163,6 +163,7 @@ from pkcs11_check.core.crash_codes import (
     is_external_kill,
     note_on_end,
 )
+from pkcs11_check.core.deviations import deviation_end_lines
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV
 from pkcs11_check.core.disabled_baseline import (
     build_disabled_baseline_block,
@@ -5808,7 +5809,7 @@ def test_command(
     ckr_strict: bool = typer.Option(
         False,
         "--ckr-strict",
-        help="Return codes that the CKR tables allow but do not prefer fail instead of xfail",
+        help="A return code that the CKR tables allow but do not prefer fails: no deviation",
         rich_help_panel="Advanced",
     ),
     thread_safe: bool = typer.Option(
@@ -8554,9 +8555,7 @@ def test_command(
         end_errors: list[Mapping[str, Any]] = []
         if assembled_payload is not None:
             summary = assembled_payload.get("summary")
-            none_incomplete = bool(
-                isinstance(summary, Mapping) and summary.get("incomplete", False)
-            )
+            none_incomplete = isinstance(summary, Mapping) and bool(summary.get("incomplete"))
             end_errors = _refused_end(assembled_payload.get("units", ()))
         elif none_scan is not None and raw_exit_code in {0, 1, 2, 3, 4}:
             file_counts, markers_by_target, completion = none_scan
@@ -8569,20 +8568,20 @@ def test_command(
             )
             none_incomplete = bool(none_summary.get("incomplete", False))
             end_errors = _refused_end(none_units)
-        if public_exit_code == 0 and none_incomplete:
-            public_exit_code = 1
+        public_exit_code = max(public_exit_code, int(none_incomplete))
         # pytest itself has shown the totals and the failed tests.
         end = _failed_test_lines({"units": [{"tests": end_errors}]}, None)
         if incomplete_cause or none_incomplete:
             cause = incomplete_cause or "reported units are incomplete"
             end.append(f"INCOMPLETE non-isolated pytest run: {cause}")
         if assembled_payload is not None:
-            saved = Path(output_file or "pkcs11-check-results.json")
-            end += end_of_run_lines([saved_in(saved.with_name("quality.json"))])
-        elif detail:
-            end += end_of_run_lines([detail])
-        if assembled_payload is not None:
+            beside = Path(output_file or "pkcs11-check-results.json").with_name
+            end += deviation_end_lines(assembled_payload["summary"], beside("report.jsonl"))
+            end += end_of_run_lines([saved_in(beside("quality.json"))])
             end += time_limit_lines(assembled_payload)
+        elif detail:
+            end += deviation_end_lines(detail["counts"], jsonl_path)
+            end += end_of_run_lines([detail])
         reports = _none_reports(output, output_file, junit_file)
         if reports or output == "rich":
             end.append(_reports_line(*reports))

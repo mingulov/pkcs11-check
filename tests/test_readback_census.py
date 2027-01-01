@@ -176,16 +176,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # An EC key of a form that the token does not announce adds its own sites. No unsafe state.
 # Key pairs in the negative tests, DSA and DH pairs of known domains, announced key sizes, messages
 # with a wrong parameter, and older parameters for a wrap add their own sites. No unsafe state.
+# The texts for people say deviation.
 _PINNED = CensusDigest(
-    total=3565,
-    candidate_total=2891,
+    total=3564,
+    candidate_total=2890,
     file_total=452,
     statuses=(
         ("explicit_mechanism_grouping", 869),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 674),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1620),
+        ("unresolved", 1619),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -193,12 +194,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2663),
         ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5805),
+        ("unresolved", 5804),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="ca34e8f938c3cef8dbb7e71794615235d2e90111e9473d542d7239d2152356a3",
-    candidate_digest="b17b9adeffcadb6f4b26812e608a0b074d54dd2eb4886fdad0d5367265cdc589",
+    digest="f3aea2fbf3c226d8cc0c26b3b35fedd276f7ac2bb1384205e61d266fce77e426",
+    candidate_digest="ac6ee0cb08b40a56c62c8adcdd31cffe0f7da6975dc1fc073aab158f06a43680",
     direct_emitter_census=(
         ("assert_correct", 401),
         ("classify", 623),

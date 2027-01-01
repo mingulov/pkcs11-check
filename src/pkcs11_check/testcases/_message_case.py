@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._message_operation import end_message, start_message
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
+from pkcs11_check.testcases._x931 import data_to_sign
 from pkcs11_check.testcases.conftest import AEAD_CHANGED_DATA_RVS
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
@@ -65,7 +66,7 @@ from pkcs11_check.testcases.test_mech_message import (
     _judge_message_start,
     _sealed_message,
 )
-from pkcs11_check.testcases.test_mech_sign import _skip_otp, data_to_sign
+from pkcs11_check.testcases.test_mech_sign import _skip_otp
 
 _TAG_LEN = 16
 #: More than any signature and its message here.

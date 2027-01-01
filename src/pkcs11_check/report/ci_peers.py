@@ -203,7 +203,8 @@ def _evidence(
         accepted=any(one.seen.run and one.seen.run.number("failed") for one in builds),
         deviations=sum(deviations),
         deviating=len(deviations),
-        different=compared.different,
+        different=compared.contrary,
+        not_run=compared.not_run,
         measurements=compared.measurements,
         not_compared=other,
         must_compare=expected is not None or jobs_result is not None,
@@ -290,12 +291,12 @@ def _lead(compared: Comparison, verdict: Verdict, number: int) -> list[str]:
         )
     if compared.builds:
         same = compared.common - compared.different
-        part = f", {compared.not_run:,} of them not run by each build" if compared.not_run else ""
         facts.append(
             joined(
                 count(compared.common, "common test"),
                 f"{same:,} with the same result",
-                f"{compared.different:,} different{part}",
+                f"{compared.contrary:,} with different results",
+                f"{compared.not_run:,} that not each build ran" if compared.not_run else "",
                 only("the tests", compared.builds),
             )
         )

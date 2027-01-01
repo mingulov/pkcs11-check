@@ -2165,7 +2165,7 @@ def announce_provisioning(data: Mapping[str, Any]) -> None:
     if refused := totals.get("refused_import", 0):
         Console(stderr=True).print(
             f"The token refused {refused} key or object imports. Tests that need them are"
-            " expected failures: what they check was not checked.",
+            " deviations: what they check was not checked.",
             style="yellow",
             highlight=False,
         )

@@ -458,15 +458,15 @@ intact; a later successful merge without this option removes the old XML.
   successes inferred from a summary. XML-invalid characters are escaped;
   identities colliding after escaping receive a distinguishing suffix.
 * Failures, errors and skips use the direct sidecar conventions, including
-  xfail as skipped and non-strict xpass as passed. A typed vector absence
+  deviation (`xfailed`) as skipped and non-strict xpass as passed. A typed vector absence
   or missing input names its reason. An absent worker is `missing`; an
   unfinished worker can supply a finding, never a verified pass. Other
   cases from it show `unfinished`. A skipped vector teardown cannot give
   clean credit for a passing call.
 * One additional `pkcs11-check.plan` error appears for an incomplete
   merge, worker diagnostic, failed vector requirement, unsatisfied
-  vector checks or failure counts beyond the case ledger. It also records an unverified expected-failures
-  review or an observed improvement rejected by `--fail-on-now-passing`.
+  vector checks or failure counts beyond the case ledger. It also records an unverified
+  reviewed list or an observed improvement rejected by `--fail-on-now-passing`.
   These conditions never change an individual case's outcome.
   The XML case count is therefore the admitted count plus zero or one,
   **not** necessarily the retained JSON outcome count.

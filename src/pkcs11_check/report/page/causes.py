@@ -26,7 +26,16 @@ _NAMES = re.compile(r"\b[A-Z][A-Z0-9]*(?:[_-][A-Z0-9]+)+\b")
 # Words before the message that say nothing about the module.
 _ERROR_CLASS = re.compile(r"^(?:[\w.]*\.)?(?:\w*Error|Failed|Exception): (?=\S)")
 #: What a key is, as a test records it. One fault can show with each curve and each size.
-_KEYS = {"curve": "", "parameter_set": "", "mlkem": "ML-KEM-", "mldsa": "ML-DSA-"}
+_KEYS = {
+    "curve": "",
+    "parameter_set": "",
+    "mlkem": "ML-KEM-",
+    "mldsa": "ML-DSA-",
+    "attribute": "",
+    "case": "",
+}
+#: "ed25519" in the record is "ED-25519" in the text.
+_BEFORE_NUMBER = re.compile(r"(?<=[A-Za-z])(?=\d)")
 #: The severities, the worst one first. Another word is not one.
 _RANKS = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 
@@ -147,7 +156,7 @@ def facts_of(case: Case) -> Facts:
 
 
 def _keys_of(finding: dict[str, Any]) -> dict[str, str]:
-    """The name of a curve or parameter set, and the value in the record."""
+    """The name of a curve, parameter set, attribute or case, and the value in the record."""
     params = as_dict(finding.get("params"))
     given = {key: str(params[key]) for key in _KEYS if params.get(key)}
     return {_KEYS[key] + value: value for key, value in given.items()}
@@ -159,7 +168,7 @@ def _pattern(facts: Facts, finding: dict[str, Any]) -> str:
     if vector := _name(finding.get("vector_id")):
         text = text.replace(vector, "vector")
     for name, value in _keys_of(finding).items():
-        either = f"{re.escape(name)}|{re.escape(value)}"
+        either = "|".join(_BEFORE_NUMBER.sub("-?", re.escape(one)) for one in (name, value))
         text = re.sub(rf"(?<![a-z0-9])(?:{either})(?![a-z0-9])", "key", text, flags=re.I)
     text = _MECHANISM.sub("CKM", text)
     if facts.mechanism:

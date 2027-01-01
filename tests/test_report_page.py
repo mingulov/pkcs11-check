@@ -137,6 +137,30 @@ def test_texts_that_say_the_same_are_one_cause(
     assert len(causes(run.cases.values())) == number
 
 
+@pytest.mark.parametrize(
+    ("key", "values", "text"),
+    [
+        ("attribute", ("CKA_TOKEN", "CKA_CLASS"), "C_CopyObject with two values for {}"),
+        ("curve", ("secp256r1", "secp521r1"), "{} public key import with a truncated point"),
+        ("case", ("bad-sealed", "dab-both"), "{}: downgrade request accepted (protected)"),
+        ("curve", ("ed25519", "ed448"), "KeyVer-{}-tc4: took a public key that is not valid"),
+    ],
+)
+def test_one_fault_for_each_curve_or_attribute_is_one_cause(
+    tmp_path: Path, key: str, values: tuple[str, str], text: str
+) -> None:
+    names = {"ed25519": "ED-25519", "ed448": "ED-448"}
+    tests = {
+        f"test_x[{one}]": (
+            "xfailed",
+            finding("xfail", text.format(names.get(one, one)), params={key: one}),
+        )
+        for one in values
+    }
+    run = read_run(run_folder(tmp_path / "run", tests))
+    assert len(causes(run.cases.values(), {"xfailed"})) == 1
+
+
 def test_a_bare_assertion_has_the_name_of_its_test(tmp_path: Path) -> None:
     text = "AssertionError: assert True is False"
     names = ("test_ro_flag[1]", "test_ro_flag[2]", "test_rw_flag")

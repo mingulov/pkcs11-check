@@ -51,6 +51,7 @@ from pkcs11_check.core.collection_identity import (
 )
 from pkcs11_check.core.corpus_witness import missing_corpus_witnesses
 from pkcs11_check.core.crash_codes import note_on_end
+from pkcs11_check.core.deviations import deviation_end_lines
 from pkcs11_check.core.disabled_baseline import (
     disabled_content_digest as _disabled_content_digest,
 )
@@ -95,12 +96,19 @@ _NORECURSEDIRS_RESET = NORECURSEDIRS_RESET
 _err = Console(stderr=True)
 
 
+def _numbers(summary: Mapping[str, Any]) -> str:
+    """The numbers of a merged run. The keys are those of ``results.json``, for programs."""
+    keys = ("total", "passed", "failed", "crashed", "timeout", "xfailed", "xpassed", "skipped")
+    numbers = {key: summary.get(key, 0) for key in (*keys, "error", "crash_limited")}
+    numbers["incomplete"] = summary.get("incomplete", False)
+    return " ".join(f"{key}={value}" for key, value in numbers.items())
+
+
 def _merge_exit_code(summary: Mapping[str, Any]) -> int:
     """Public exit code for a merged summary (CI1).
 
     Incomplete evidence or any provider-failure outcome exits 1; a complete
-    clean run -- including xfail-only -- exits 0 (the XFAIL policy is
-    unchanged: expected deviations stay success).
+    run -- including one with only deviations (``xfailed``) -- exits 0.
     """
     if bool(summary.get("incomplete", False)):
         return 1
@@ -331,15 +339,10 @@ def _merge_planned_command(
     missing_ids = plan_block.get("missing_shard_ids", []) if isinstance(plan_block, dict) else []
     console.print(
         f"[green]Merged[/green] planned {len(dispositions)} shard(s) "
-        f"(missing={missing_ids}) -> {escape(str(output))}  "
-        f"total={summary.get('total', 0)} "
-        f"passed={summary.get('passed', 0)} failed={summary.get('failed', 0)} "
-        f"crashed={summary.get('crashed', 0)} timeout={summary.get('timeout', 0)} "
-        f"xfailed={summary.get('xfailed', 0)} xpassed={summary.get('xpassed', 0)} "
-        f"skipped={summary.get('skipped', 0)} error={summary.get('error', 0)} "
-        f"crash_limited={summary.get('crash_limited', 0)} "
-        f"incomplete={summary.get('incomplete', False)}"
+        f"(missing={missing_ids}) -> {escape(str(output))}  " + _numbers(summary)
     )
+    for line in deviation_end_lines(summary, output / "report.jsonl"):
+        console.print(line, soft_wrap=True)
     for each in dispositions:
         code, without = each.get("worker_exit_code"), each.get("unaccounted_count")
         if code in (2, 3) or without:
@@ -538,16 +541,9 @@ def merge_shards_command(
         if skipped
         else f"{len(existing)} shards"
     )
-    console.print(
-        f"[green]Merged[/green] {scope} -> {escape(str(output))}  "
-        f"total={summary.get('total', 0)} "
-        f"passed={summary.get('passed', 0)} failed={summary.get('failed', 0)} "
-        f"crashed={summary.get('crashed', 0)} timeout={summary.get('timeout', 0)} "
-        f"xfailed={summary.get('xfailed', 0)} xpassed={summary.get('xpassed', 0)} "
-        f"skipped={summary.get('skipped', 0)} error={summary.get('error', 0)} "
-        f"crash_limited={summary.get('crash_limited', 0)} "
-        f"incomplete={summary.get('incomplete', False)}"
-    )
+    console.print(f"[green]Merged[/green] {scope} -> {escape(str(output))}  " + _numbers(summary))
+    for line in deviation_end_lines(summary, output / "report.jsonl"):
+        console.print(line, soft_wrap=True)
     if _merge_exit_code(summary):
         raise typer.Exit(code=1)
 

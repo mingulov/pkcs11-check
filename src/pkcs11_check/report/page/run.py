@@ -135,7 +135,7 @@ def _results(path: Path) -> dict[str, Any]:
     return data
 
 
-def _text(record: Mapping[str, Any]) -> str:
+def reason_of(record: Mapping[str, Any]) -> str:
     """The reason of a skip or of a deviation, or the last words of a failure."""
     known = record.get("wasxfail")
     if isinstance(known, str) and known:
@@ -147,7 +147,7 @@ def _text(record: Mapping[str, Any]) -> str:
     return str(crash if crash is not None else long or "")
 
 
-def _findings(record: dict[str, Any]) -> list[dict[str, Any]]:
+def findings_of(record: dict[str, Any]) -> list[dict[str, Any]]:
     """The records of a test that say why it did not pass."""
     given = as_list(user_property(record, "pkcs11_classification"))
     return [one for one in given if as_dict(one).get("outcome") in ("fail", "xfail")]
@@ -190,11 +190,11 @@ def _cases(log: Path, problems: list[str]) -> dict[str, Case]:
                 continue
             if case is None:
                 case = found[name] = Case(name, sys.intern(vote))
-                case.text = "" if vote == "passed" else sys.intern(_text(record))
+                case.text = "" if vote == "passed" else sys.intern(reason_of(record))
             elif outcome_is_higher(vote, case.outcome):
-                case.outcome, case.text = vote, sys.intern(_text(record))
+                case.outcome, case.text = vote, sys.intern(reason_of(record))
             if vote != "passed":
-                case.findings += _findings(record)
+                case.findings += findings_of(record)
     except OSError as exc:
         problems.append(f"report.jsonl cannot be read ({type(exc).__name__})")
     if damaged:

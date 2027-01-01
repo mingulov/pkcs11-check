@@ -71,6 +71,8 @@ Every test classifies `pass`/`xfail`/`fail`/`skip` by one provider-general rule.
 | **fail** | crash / hang | crash / hang |
 | **skip** | capability genuinely absent | capability genuinely absent |
 
+The files and pytest call a deviation `xfailed` (verdict `xfail`); texts for people say **deviation**.
+
 **Core principle:** Self-contradiction = `fail`. A single honest deviation = `xfail`. **Verify the *effect*, not the return code.** `xfail` is the universal provider-general "noted deviation, investigate later" bucket - it is recorded, not hidden, and is **never gated on provider identity**. No per-provider config, baselines, or allowlists.
 
 - The four self-contradiction classes (the `kind` field) that `fail` on acceptance: **crypto** (wrong/forgeable result), **policy** (attribute/permission - claimed a protection then violated it), **lifecycle** (claimed success then didn't honor it), **metadata** (derived-attribute invariant - two linked attributes that cannot both be true).

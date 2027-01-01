@@ -9,6 +9,10 @@ COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "`info --compare-interfaces`: Exports._call records every exported function as a pair",
     ),
+    ("core/replaced_libraries.py", "_files_with"): (
+        1,
+        "loads the module to list the files of the process; calls no PKCS#11 function",
+    ),
     ("raw/_platform.py", "close_library"): (1, "the C library's dlclose; no PKCS#11 function"),
     ("raw/api.py", "RawPKCS11._load_from_lib"): (
         1,

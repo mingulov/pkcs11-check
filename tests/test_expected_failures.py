@@ -448,7 +448,7 @@ def test_a_test_that_fails_in_one_of_two_ways_is_expected_in_both(tmp_path: Path
     ],
 )
 def test_another_way_to_fail_is_checked_like_the_first(tmp_path: Path, text: str) -> None:
-    with pytest.raises(ValueError, match="expected failures: case 1"):
+    with pytest.raises(ValueError, match="reviewed list: case 1"):
         _policy(tmp_path, TEXT + text)
 
 
@@ -531,7 +531,7 @@ def test_a_crash_that_a_probe_saw_can_be_listed(tmp_path: Path) -> None:
     ],
 )
 def test_a_further_finding_is_checked_like_the_first(tmp_path: Path, text: str) -> None:
-    with pytest.raises(ValueError, match="expected failures: case 1"):
+    with pytest.raises(ValueError, match="reviewed list: case 1"):
         _policy(tmp_path, TEXT + text)
 
 

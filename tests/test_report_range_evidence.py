@@ -53,7 +53,7 @@ def _report(tmp_path: Path, labels: list[int | None | str]) -> tuple[int, str]:
         and group["detail"] == rows[0]["user_properties"][0][1][0]["detail"]
     )
     md = (out / "sample.md").read_text(encoding="utf-8")
-    assert f"xfail {len(rows)}" in md
+    assert f"deviations {len(rows)}" in md
     audit = capability_audit(groups)
     assert audit["not_operational_total"] == len(rows)
     return audit["claimed_refused"], md

@@ -147,6 +147,7 @@ def call_facts(rec: Classification, exc: BaseException | None) -> dict[str, Any]
     """The module call that ``rec`` is about: ``function``, ``mechanism`` and ``answer``.
 
     Only what is certain. ``exc`` is the refusal that led to the record, if there is one.
+    If the test names no function, a refusal is that of the only function that gave this code.
     Without a mechanism, ``mechanisms`` are those that the test had used until then.
     """
     from pkcs11_check.raw.api import ckm_name
@@ -155,6 +156,14 @@ def call_facts(rec: Classification, exc: BaseException | None) -> dict[str, Any]
     if isinstance(exc, CkrAssertionError) and exc.called is not None:
         if rec.actual_ckr in (None, ckr_name(exc.rv)):
             function, calls = exc.called, ((exc.mechanism, int(exc.rv)),)
+    if function is None and rec.actual_ckr not in (None, "CKR_OK"):
+        gave = [
+            name
+            for name, answers in calls_of_test.items()
+            if any(ckr_name(rv) == rec.actual_ckr for _mechanism, rv in answers)
+        ]
+        if len(gave) == 1:
+            function, calls = gave[0], calls_of_test[gave[0]]
     if rec.actual_ckr is not None:
         calls = tuple(call for call in calls if ckr_name(call[1]) == rec.actual_ckr)
     out: dict[str, Any] = {}

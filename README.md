@@ -52,7 +52,7 @@ helps you separate what the module reports from what you observed.
 Keep your unit tests and run your actual applications. They cover internal
 details and integration paths that an external test client cannot see.
 A run does not certify FIPS or Common Criteria compliance or establish that a
-module is secure. A FAIL or XFAIL records a difference to investigate.
+module is secure. A failure or a deviation records a difference to investigate. The files and pytest call a deviation `xfailed`.
 One unsupported curve can affect many vectors. Review the operation, inputs
 and returned status before counting defects or making a security claim.
 
@@ -154,6 +154,8 @@ whatever report it writes:
 - **Report counters**: the same outcome counts as in the report, including any
   harness or recovery diagnostics. `crash_limited` are tests that did not run
   because their file had crashed too often.
+- **Look at ... deviations from the standard**: how many tests are no clean pass, from
+  how many causes, and of which kinds. Each is to look at, also if nothing failed.
 - **Pre-execution**: a subset of those skips, not extra cases. A proved-empty unit
   adds no skips; missing or incomplete evidence is not a zero.
 - **INCOMPLETE**: only if tests have no result, with the reason.
@@ -333,13 +335,13 @@ src/pkcs11_check/
 
 - **`pkcs11_check.raw`** - pure Python ctypes binding with v2.40/v3.0/v3.1/v3.2 interface negotiation, PQC mechanisms (ML-KEM, ML-DSA, SLH-DSA), all 68 functions of v2.40 and the functions added in v3.x
 - **Crash-safe by default** - `--isolation auto` runs each test unit in its own subprocess, so a provider crash is recorded as that unit's result instead of killing the suite. `disabled-tests` files are for hangs/crashes you deliberately exclude up front, not a crash workaround
-- **CKR return codes** - for checks driven by the CKR table policy, `pkcs11-check test --ckr-strict ...` turns a recognized but nonpreferred rejection from XFAIL into FAIL. Review both outcomes; the flag enables no extra checks and certifies nothing. See [interpreting results](https://github.com/mingulov/pkcs11-check/blob/main/docs/interpreting-results.md).
+- **CKR return codes** - for checks driven by the CKR table policy, `pkcs11-check test --ckr-strict ...` turns a recognized but nonpreferred rejection from a deviation into a failure. Review both outcomes; the flag enables no extra checks and certifies nothing. See [interpreting results](https://github.com/mingulov/pkcs11-check/blob/main/docs/interpreting-results.md).
 - **Wycheproof + ACVP vectors** - cross-verification against C2SP and NIST test vectors
 
 ## Documentation
 
 - [Developer Guide](https://github.com/mingulov/pkcs11-check/blob/main/docs/developer-guide.md) - from a first module to a release comparison
-- `docs/interpreting-results.md` - what the pass/xfail/fail/skip counts mean (read this first)
+- `docs/interpreting-results.md` - what the numbers of passes, deviations, failures and skips mean (read this first)
 - `docs/configuration.md` - every setting, its env var and TOML key, and the merge order
 - `docs/architecture.md` - codebase structure and test writing guide
 - `docs/commands.md` - build, test, and Docker commands

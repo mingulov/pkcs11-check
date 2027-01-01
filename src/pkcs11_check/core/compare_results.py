@@ -43,6 +43,7 @@ from pkcs11_check.core._compare_cases import (
 )
 from pkcs11_check.core._report_records import _static_skip_from_markers
 from pkcs11_check.core._run_units import UNIT_STATUS_PRIORITY
+from pkcs11_check.core.deviations import outcome_word
 from pkcs11_check.core.moved_tests import MovedTests, shipped_moved_tests
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import (
@@ -934,9 +935,9 @@ def _tell_what_fails_no_more(
 
     changed = cmp.cases.no_longer_failing
     for now, title in (
-        ("xfailed", "FAILED BEFORE, XFAILED NOW: STILL A DEVIATION"),
-        ("skipped", "FAILED OR XFAILED BEFORE, NOT TESTED NOW"),
-        ("passed", "NO LONGER FAILING OR XFAILED"),
+        ("xfailed", "FAILED BEFORE, A DEVIATION NOW"),
+        ("skipped", "A FAILURE OR DEVIATION BEFORE, NOT TESTED NOW"),
+        ("passed", "NO LONGER A FAILURE OR DEVIATION"),
     ):
         if these := tuple(change for change in changed if change.after == now):
             p(f"\n{title} ({total(these)}):")
@@ -993,7 +994,7 @@ def render_text(
         p(f"  In probes:   {change} crashed or hung child processes of failed tests")
     p(f"  Skipped:     {base_skip} -> {curr_skip} ({curr_skip - base_skip:+d})")
     base_xfail, curr_xfail = cmp.summary["xfailed"]
-    p(f"  Xfailed:     {base_xfail} -> {curr_xfail} ({curr_xfail - base_xfail:+d})")
+    p(f"  Deviations:  {base_xfail} -> {curr_xfail} ({curr_xfail - base_xfail:+d})")
     base_xpass, curr_xpass = cmp.summary["xpassed"]
     if base_xpass or curr_xpass:
         p(f"  Xpassed:     {base_xpass} -> {curr_xpass} ({curr_xpass - base_xpass:+d})")
@@ -1058,10 +1059,9 @@ def render_text(
                     f"; {change.perhaps_twice} of them can be a test that counted twice "
                     "because it crashed"
                 )
-            if change.after:
-                p(f"  {label}{name}: {change.before} -> {change.after}")
-            else:
-                p(f"  {label}{name}" + (f" ({change.before} before)" if change.before else ""))
+            before, after = outcome_word(change.before), outcome_word(change.after)
+            told = f": {before} -> {after}" if after else f" ({before} before)" if before else ""
+            p(f"  {label}{name}{told}")
         if left := total(changes) - total(shown):
             p(f"  ... and {left} more; --verbose shows all")
 
@@ -1079,7 +1079,7 @@ def render_text(
             p(f"  {t}: {cmp.transitions[t][0]} -> absent")
 
     if unclear := cmp.cases.earlier_result_unknown:
-        p(f"\nXFAILED OR SKIPPED NOW, EARLIER RESULT NOT KNOWN ({total(unclear)}):")
+        p(f"\nA DEVIATION OR SKIPPED NOW, EARLIER RESULT NOT KNOWN ({total(unclear)}):")
         list_cases(unclear)
 
     if fail_increase:
@@ -1100,7 +1100,7 @@ def render_text(
     _tell_what_fails_no_more(cmp, p, list_cases)
 
     if first := cmp.cases.newly_xfailed:
-        p(f"\nXFAILED NOW, SKIPPED OR ABSENT BEFORE ({total(first)}):")
+        p(f"\nA DEVIATION NOW, SKIPPED OR ABSENT BEFORE ({total(first)}):")
         list_cases(first)
 
     if cmp.new_skips:
