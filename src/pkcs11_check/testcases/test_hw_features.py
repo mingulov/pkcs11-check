@@ -14,7 +14,6 @@ gracefully when none are found.
 
 from __future__ import annotations
 
-import re
 import sys
 from typing import Any
 
@@ -36,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKO_HW_FEATURE,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._clock_time import fail_unless_time
 from pkcs11_check.testcases.conftest import reject_or_classify
 
 _KNOWN_HW_FEATURE_TYPES = {
@@ -143,7 +143,7 @@ class TestHwFeatureClock:
         return clocks
 
     def test_clock_value_format(self, p11_raw_session: Any) -> None:
-        """Clock objects have CKA_VALUE as 16-char YYYYMMDDhhmmssxx."""
+        """Clock objects have a CKA_VALUE of the form YYYYMMDDhhmmssxx, with real numbers."""
         rs = p11_raw_session
         clocks = self._get_clock_features(rs)
         if not clocks:
@@ -160,13 +160,8 @@ class TestHwFeatureClock:
             )
             if value is MISSING_ATTRIBUTE:
                 continue
-            if isinstance(value, bytes):
-                value_str = value.decode("ascii", errors="replace")
-            else:
-                value_str = str(value)
-            assert len(value_str) == 16, f"Clock CKA_VALUE should be 16 chars, got {len(value_str)}"
-            assert re.match(r"^\d{14}", value_str), (
-                f"Clock CKA_VALUE doesn't match YYYYMMDDhhmmss: {value_str!r}"
+            fail_unless_time(
+                bytes(value), label="CKA_VALUE of a clock object", operation="C_GetAttributeValue"
             )
 
 
