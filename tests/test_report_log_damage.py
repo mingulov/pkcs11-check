@@ -65,6 +65,15 @@ def _records(log: Path) -> Any:
     return seen
 
 
+def _in_order(value: Any) -> Any:
+    """The same with a list for each set, because the order of a set depends on its history."""
+    if isinstance(value, set):
+        return sorted(map(repr, value))
+    if isinstance(value, dict):
+        return {key: _in_order(each) for key, each in value.items()}
+    return [_in_order(each) for each in value] if isinstance(value, tuple) else value
+
+
 def _of_one_process(log: Path) -> Any:
     """What the parent takes from the log of a process: in parts, as from all lines at once."""
     lines = log.read_bytes().splitlines(keepends=True)
@@ -74,7 +83,7 @@ def _of_one_process(log: Path) -> Any:
         assert durability._session_claimed_receipts_from_jsonl_lines(some) == of_sessions
     assert durability._committed_from_jsonl_lines(lines) == committed
     assert durability._claimed_receipts_from_jsonl_lines(lines) == claims
-    return committed, claims, of_sessions
+    return _in_order((committed, claims, of_sessions))
 
 
 def _written(path: Path) -> list[Any]:
