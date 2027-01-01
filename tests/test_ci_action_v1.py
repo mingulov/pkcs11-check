@@ -139,7 +139,7 @@ CHANGED: dict[str, list[tuple[str, str]]] = {
     "lost token": [("false", _FALSE)],
     "error": [("auto", "An error around a test, without a baseline"), ("false", _FALSE)],
     "old failure": [("true", "A failure that the baseline has too, with `true`")],
-    "new test fails": [("auto", "A new test fails, with `auto`")],
+    "new test fails": [("auto", "A new test fails, or one that was skipped before, with `auto`")],
     "test gone": [("auto true", "Tests that passed are gone")],
     "mechanism gone": [("auto true", "A mechanism is gone, but no test that passed")],
     "old crash": [("auto true false", _OLD)],
