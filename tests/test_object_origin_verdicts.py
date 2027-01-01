@@ -6,6 +6,11 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
+from asn1crypto.core import (  # type: ignore[import-untyped]
+    Integer,
+    ObjectIdentifier,
+    OctetString,
+)
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -240,6 +245,34 @@ def test_every_wrong_bit_of_the_key_is_seen(key_type: int) -> None:
         assert difference(wrong, key_type, attributes.get), place
     for broken in (info[:-1], info + b"\0", b"\0" * len(info), b"no DER"):
         assert difference(broken, key_type, attributes.get), broken
+
+
+#: RFC 3279, 2.3.2 and 2.3.3: the key of these algorithms is a DER INTEGER in the BIT STRING.
+_WITH_A_NUMBER = {
+    int(ck.CKK_DSA): "1.2.840.10040.4.1",
+    int(ck.CKK_DH): "1.2.840.113549.1.3.1",
+    int(ck.CKK_X9_42_DH): "1.2.840.10046.2.1",
+}
+
+
+@pytest.mark.parametrize("first", [b"\x7f", b"\xff", b"\0\x7f"], ids=["low", "high", "padded"])
+@pytest.mark.parametrize("key_type", _WITH_A_NUMBER)
+def test_a_key_that_is_a_number(key_type: int, first: bytes) -> None:
+    value = first + b"\x55" * 127
+    number = int.from_bytes(value, "big")
+    algorithm = b"\x30" + _with_length(ObjectIdentifier(_WITH_A_NUMBER[key_type]).dump())
+
+    def told(key: bytes) -> str:
+        info = b"\x30" + _with_length(algorithm + b"\x03" + _with_length(b"\0" + key))
+        return difference(info, key_type, {int(ck.CKA_VALUE): value}.get)
+
+    assert told(Integer(number).dump()) == ""
+    assert told(Integer(number + 1).dump()) == "the key is another one"
+    assert "no DER encoding" in told(value), "the number has no header"
+
+
+def _with_length(contents: bytes) -> bytes:
+    return bytes(OctetString(contents).dump()[1:])
 
 
 def test_other_right_forms_of_a_point() -> None:

@@ -24,10 +24,13 @@ from pkcs11_check.raw.types_std import (
     CKA_MODULUS,
     CKA_PUBLIC_EXPONENT,
     CKA_VALUE,
+    CKK_DH,
+    CKK_DSA,
     CKK_EC,
     CKK_EC_EDWARDS,
     CKK_EC_MONTGOMERY,
     CKK_RSA,
+    CKK_X9_42_DH,
 )
 
 _BIT_STRING = 3
@@ -67,6 +70,10 @@ def _parts(info: bytes) -> tuple[str, bytes, bytes]:
     return oid.dotted, algorithm[1].dump() if len(algorithm) > 1 else b"", outer[1].contents[1:]
 
 
+def _other_number(given: int, own: bytes | None, name: str) -> str:
+    return f"the {name} is another one" if own and int.from_bytes(own, "big") != given else ""
+
+
 def _rsa_difference(oid: str, key: bytes, read: Read) -> str:
     if oid not in _RSA_OIDS:
         return f"the algorithm is {oid} and not RSA"
@@ -75,10 +82,9 @@ def _rsa_difference(oid: str, key: bytes, read: Read) -> str:
         (0, CKA_MODULUS, "modulus"),
         (1, CKA_PUBLIC_EXPONENT, "public exponent"),
     ):
-        own = read(int(attribute))
         given = Integer.load(numbers[place].dump(), strict=True).native
-        if own is not None and int.from_bytes(own, "big") != given:
-            return f"the {name} is another one"
+        if fault := _other_number(given, read(int(attribute)), name):
+            return fault
     return ""
 
 
@@ -88,6 +94,9 @@ def difference(info: bytes, key_type: int, read: Read) -> str:
         oid, parameters, key = _parts(info)
         if key_type == CKK_RSA:
             return _rsa_difference(oid, key, read)
+        if key_type in (CKK_DSA, CKK_DH, CKK_X9_42_DH):  # RFC 3279, 2.3.2 and 2.3.3
+            number = Integer.load(key, strict=True).native
+            return _other_number(number, read(int(CKA_VALUE)), "key")
     except (TypeError, ValueError, IndexError, KeyError) as exc:
         return f"it is no DER encoding of a SubjectPublicKeyInfo ({str(exc).splitlines()[0]})"
     if key_type not in (CKK_EC, CKK_EC_EDWARDS, CKK_EC_MONTGOMERY):
