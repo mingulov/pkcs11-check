@@ -10,12 +10,10 @@ import warnings
 from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
 
-from pkcs11_check.config import P11TestConfig
-from pkcs11_check.config_layers import load_config
 from pkcs11_check.core import changed_pins, device_gone
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.loader import (
@@ -26,6 +24,9 @@ from pkcs11_check.core.loader import (
 from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw import without_login
 from pkcs11_check.raw.api import RawPKCS11
+
+if TYPE_CHECKING:
+    from pkcs11_check.config import P11TestConfig
 
 _RV_TRACE_TRUTHY = frozenset({"1", "true", "yes", "on"})
 MODULE_SESSION_CALL_FAILED_ATTR = "_pkcs11_module_session_call_failed"
@@ -154,6 +155,8 @@ def resolve_cli_settings(module_path: Path | str, getoption: Callable[..., Any])
     ext_cmd = getoption("p11_external_provision_cmd", default=None)
     if ext_cmd is not None:
         kwargs["external_provision_cmd"] = ext_cmd
+    from pkcs11_check.config_layers import load_config
+
     cfg = load_config(**kwargs)
     # The interface validates once, here, for both paths (#88R33-5):
     # collection and runtime must agree before either loads the

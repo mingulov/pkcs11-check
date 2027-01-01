@@ -26,7 +26,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
 
-from pkcs11_check.core.provider_workers import WORKER_ENV
+from pkcs11_check.core.worker_env import WORKER_ENV
 
 FOLDER_ENV = "PKCS11_CHECK_PIN_FOLDER"
 #: Set by the command if its own login before the tests was good.

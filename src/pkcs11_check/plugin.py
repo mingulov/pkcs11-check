@@ -937,7 +937,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
     if config.getoption("p11_module", default=None):
         from pkcs11_check.core._durability_io import durability_dir
-        from pkcs11_check.core.provider_workers import WORKER_ENV
+        from pkcs11_check.core.worker_env import WORKER_ENV
         from pkcs11_check.raw.rv import share_requests
         from pkcs11_check.raw.shared_objects import share_objects
 
