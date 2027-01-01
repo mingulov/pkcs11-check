@@ -103,6 +103,7 @@ from pkcs11_check.testcases._capability import Capability, capability_for
 from pkcs11_check.testcases._error_tuples import (
     MECH_PARAM_UNSUPPORTED_ERRORS,
     NO_ROOM_RVS,
+    fits,
     lists_refusal,
 )
 from pkcs11_check.testcases._genuine_data import (
@@ -1781,7 +1782,7 @@ def negative_rv_record(
             actual=rv,
             summary=accepted_summary,
         )
-    if rv in expected_rvs or _says_write_protected_first(rv, expected_rvs):
+    if fits(rv, expected_rvs) or _says_write_protected_first(rv, expected_rvs):
         return None
     reason, arm_kind, default_summary = _negative_rv_unexpected_arm(
         rv, expected_rvs, label=label, kind=kind
@@ -1816,7 +1817,7 @@ def classify_negative_rv(
 
     - ``CKR_OK`` -> ``fail`` (the module accepted an invalid/forbidden op),
       unless ``allow_ok`` is set for the rare case where success is tolerable.
-    - ``rv in expected_rvs`` -> ``pass`` (spec-correct rejection).
+    - ``rv`` `fits` ``expected_rvs`` -> ``pass`` (spec-correct rejection).
     - any other clean reject code -> ``xfail`` (honest non-spec deviation,
       noted for later investigation).
 
@@ -2022,15 +2023,14 @@ def reject_or_classify(
 
     - ``exc is None`` means the operation SUCCEEDED (accepted the invalid /
       forbidden input) -> ``fail``.
-    - a caught error whose ``rv`` is in ``expected_rvs`` -> ``pass`` (spec-correct
+    - a caught error whose ``rv`` `fits` ``expected_rvs`` -> ``pass`` (spec-correct
       rejection).
     - any other clean reject code -> ``xfail`` (honest non-spec deviation).
 
     With no ``expected_rvs`` the request is a valid one: a code that calls its data invalid
     is a wrong result.
 
-    Mirrors ``classify_negative_rv`` for the exception path, reusing
-    ``is_known_error`` for the match. ``operation``/``mechanism`` land on the
+    Mirrors ``classify_negative_rv`` for the exception path. ``operation``/``mechanism`` land on the
     emitted record, overriding any ambient context.
     """
     from pkcs11_check import classification as C
@@ -2050,7 +2050,7 @@ def reject_or_classify(
         return
     if not isinstance(exc, CkrAssertionError):
         raise exc
-    if is_known_error(exc, expected_rvs):
+    if fits(exc.rv, expected_rvs):
         return
     if not expected_rvs:
         fail_if_called_invalid(exc, label=label)

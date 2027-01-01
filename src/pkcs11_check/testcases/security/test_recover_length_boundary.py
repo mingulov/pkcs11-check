@@ -14,6 +14,7 @@ from pkcs11_check.raw.types_std import (
     CKF_SIGN_RECOVER,
     CKF_VERIFY_RECOVER,
     CKM_RSA_X_509,
+    CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
     CKR_DATA_LEN_RANGE,
     CKR_OK,
@@ -40,6 +41,8 @@ pytestmark = [
 
 _ISIZE_MAX_64 = 0x7FFFFFFFFFFFFFFF
 _ISIZE_MAX_PLUS_1_64 = 0x8000000000000000
+#: No memory has this size, so the number is also an argument that is "not appropriate" (5.1.6).
+_NO_SUCH_LENGTH = (CKR_SIGNATURE_LEN_RANGE, CKR_ARGUMENTS_BAD)
 _BOUNDARY_LENGTHS = [
     pytest.param(_ISIZE_MAX_64, id="isize_max"),
     pytest.param(_ISIZE_MAX_PLUS_1_64, id="isize_max_plus_1"),
@@ -145,7 +148,7 @@ class TestRecoverInputLengthBoundary:
         rv = _parse_output_value(result.stdout, "CKR:")
         classify_negative_rv(
             rv,
-            (CKR_SIGNATURE_LEN_RANGE,),
+            _NO_SUCH_LENGTH,
             label=f"C_VerifyRecover with ulSignatureLen={sig_len:#x}",
         )
 

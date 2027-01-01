@@ -166,6 +166,16 @@ A site was correctly identified as classifying `CKR_FUNCTION_NOT_SUPPORTED` as a
 
 **A `pass` asserts that the module did the right thing. If the module did not answer at all, the verdict is a `skip` carrying the reason -- never a `pass`, and never a widened expected-RV set.** The skip keeps the declining function named and visible in skip accounting; the expected-RV set stays reserved for return codes that genuinely answer the question the test asked.
 
+### Which codes are right for a wrong request
+
+A wrong request has to be refused, and the code has to say why. Often more than one code does: "If more than one error code applies to the result of a Cryptoki call, any of the applicable error codes may be returned" (v3.2, section 5.1.7). One rule decides that for all tests, `fits` in `testcases/_error_tuples.py`, with `names_the_handle` for the handles of keys:
+
+- `CKR_ARGUMENTS_BAD` is right for a missing or wrong parameter of a mechanism, for data of a wrong length, and for a key handle 0. The standard calls it "a rather generic error code which indicates that the arguments supplied to the Cryptoki function were in some way not appropriate" (5.1.6). It stays a deviation for a wrong signature or ciphertext, also for one of a wrong length: this answer has to say that the module looked at it.
+- The codes `..._INVALID` and `..._LEN_RANGE` for the same data, ciphertext or wrapped key are both right, as a client should "treat these return values equivalently" (5.1.8).
+- If the description of a mechanism names one code ("shall return", or the like), only that one is right.
+
+`CKR_GENERAL_ERROR`, `CKR_FUNCTION_FAILED` and `CKR_DEVICE_ERROR` stay deviations: they say nothing about the request.
+
 ## Counts and retained observations
 
 For ordinary pytest `TestReport` records, `counts` describes logical testcases, not report-log lines. One testcase contributes one conservative outcome across its setup, call, teardown, and retained retry records, in this priority order: `timeout`, `crashed`, `error`, `failed`, `xpassed`, `xfailed`, `passed`, `skipped`. A later pass therefore does not erase an earlier finding, and a cleanup error does not erase the original call-phase evidence. The `tests` list retains each nonpassing observation for inspection, so it can contain more entries than the sum of ordinary testcase counts. Raw `report.jsonl` records remain unchanged and authoritative.

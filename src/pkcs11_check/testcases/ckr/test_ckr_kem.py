@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_UNWRAPPING_KEY_HANDLE_INVALID,
 )
+from pkcs11_check.testcases._error_tuples import names_the_handle
 from pkcs11_check.testcases._usable_sizes import (
     ML_KEM,
     SIZES,
@@ -86,6 +87,7 @@ def _nonissued_handle(handle_kind: str) -> int:
 def _judge_kem_handle_probe(
     *,
     rv: int,
+    handle: int,
     canonical: int,
     label: str,
     operation: str,
@@ -188,7 +190,7 @@ def _judge_kem_handle_probe(
             ),
             detail=detail,
         )
-    if rv == canonical:
+    if names_the_handle(rv, canonical, operation=operation, handle=handle):
         return
     classify(
         "nonspec_reject",
@@ -576,6 +578,7 @@ class TestEncapsulateKeyErrors:
             _probe_cleanup(rs, proved_new_handles=proved_new)
             _judge_kem_handle_probe(
                 rv=int(rv),
+                handle=invalid,
                 canonical=int(CKR_KEY_HANDLE_INVALID),
                 label="C_EncapsulateKey:invalid-encapsulation-key-handle",
                 operation="C_EncapsulateKey",
@@ -679,11 +682,10 @@ class TestDecapsulateKeyErrors:
     def test_decapsulation_key_handle_invalid(
         self, p11_raw_session: Any, ckr_strict: bool, handle_kind: str
     ) -> None:
-        """QC8a role 5: invalid decap key -> CKR_UNWRAPPING_KEY_HANDLE_INVALID.
+        """An invalid key for C_DecapsulateKey, see `names_the_handle` for the codes.
 
-        Spec-table key ``decap_unwrapping_key_handle_invalid``. The
-        ciphertext is a real encapsulation against the valid public half,
-        so no ciphertext defect can mask the handle check.
+        The ciphertext is a real encapsulation against the valid public half, so no defect of it
+        can mask the check of the handle.
         """
         rs = p11_raw_session
         if not rs.has_mechanism("ML_KEM"):
@@ -928,6 +930,7 @@ class TestDecapsulateKeyErrors:
             _probe_cleanup(rs, proved_new_handles=proved_new)
             _judge_kem_handle_probe(
                 rv=int(rv),
+                handle=invalid,
                 canonical=int(CKR_UNWRAPPING_KEY_HANDLE_INVALID),
                 label="C_DecapsulateKey:invalid-decapsulation-key-handle",
                 operation="C_DecapsulateKey",

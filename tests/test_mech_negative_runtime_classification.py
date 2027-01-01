@@ -38,28 +38,16 @@ def test_negative_aes_setup_runtime_reject_is_xfail() -> None:
         )
 
 
-def test_eddsa_malformed_canonical_reject_passes() -> None:
-    """Exact canonical PASS for EdDSA malformed structures is MECHANISM_PARAM_INVALID."""
-    from pkcs11_check.raw.types_std import CKR_MECHANISM_PARAM_INVALID
+@pytest.mark.parametrize("code", ["CKR_MECHANISM_PARAM_INVALID", "CKR_ARGUMENTS_BAD"])
+def test_eddsa_malformed_right_reject_passes(code: str) -> None:
+    from pkcs11_check.raw import types_std
     from pkcs11_check.testcases.conftest import classify_negative_rv
 
     classify_negative_rv(
-        int(CKR_MECHANISM_PARAM_INVALID),
-        test_mech_negative._EDDSA_MALFORMED_PARAM_RVS,
+        int(getattr(types_std, code)),
+        test_mech_negative._MALFORMED_REQUIRED_PARAM_RVS,
         label="CKM_EDDSA malformed structure",
     )
-
-
-def test_eddsa_malformed_arguments_bad_is_adverse_xfail() -> None:
-    from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD
-    from pkcs11_check.testcases.conftest import classify_negative_rv
-
-    with pytest.raises(pytest.xfail.Exception):
-        classify_negative_rv(
-            int(CKR_ARGUMENTS_BAD),
-            test_mech_negative._EDDSA_MALFORMED_PARAM_RVS,
-            label="CKM_EDDSA malformed structure",
-        )
 
 
 def test_eddsa_malformed_other_defined_reject_is_adverse_xfail() -> None:
@@ -69,7 +57,7 @@ def test_eddsa_malformed_other_defined_reject_is_adverse_xfail() -> None:
     with pytest.raises(pytest.xfail.Exception):
         classify_negative_rv(
             int(CKR_FUNCTION_FAILED),
-            test_mech_negative._EDDSA_MALFORMED_PARAM_RVS,
+            test_mech_negative._MALFORMED_REQUIRED_PARAM_RVS,
             label="CKM_EDDSA malformed structure",
         )
 
@@ -83,7 +71,7 @@ def test_eddsa_malformed_accepted_ok_fails() -> None:
     with pytest.raises(Failed):
         classify_negative_rv(
             int(CKR_OK),
-            test_mech_negative._EDDSA_MALFORMED_PARAM_RVS,
+            test_mech_negative._MALFORMED_REQUIRED_PARAM_RVS,
             label="CKM_EDDSA malformed structure",
         )
 
@@ -96,20 +84,9 @@ def test_eddsa_malformed_undefined_ckr_fails() -> None:
     with pytest.raises(Failed, match="undefined CK_RV"):
         classify_negative_rv(
             0x7FFFFFFF,
-            test_mech_negative._EDDSA_MALFORMED_PARAM_RVS,
+            test_mech_negative._MALFORMED_REQUIRED_PARAM_RVS,
             label="CKM_EDDSA malformed structure",
         )
-
-
-def test_eddsa_malformed_policy_does_not_narrow_shared_policy() -> None:
-    """The EdDSA-only canonical set must not narrow the shared malformed policy."""
-    from pkcs11_check.raw.types_std import CKR_ARGUMENTS_BAD, CKR_MECHANISM_PARAM_INVALID
-
-    assert test_mech_negative._EDDSA_MALFORMED_PARAM_RVS == (CKR_MECHANISM_PARAM_INVALID,)
-    assert set(test_mech_negative._MALFORMED_REQUIRED_PARAM_RVS) == {
-        CKR_MECHANISM_PARAM_INVALID,
-        CKR_ARGUMENTS_BAD,
-    }
 
 
 def test_negative_rsa_setup_runtime_reject_is_xfail() -> None:

@@ -180,9 +180,6 @@ _WRONG_KEY_SETUP_REJECTS = refusal_codes(
 _MUST_STAY_RVS = (CKR_KEY_UNEXTRACTABLE, CKR_KEY_NOT_WRAPPABLE, CKR_ACTION_PROHIBITED)
 _MISSING_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 _MALFORMED_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
-# EdDSA-only malformed policy: exact canonical PASS is CKR_MECHANISM_PARAM_INVALID;
-# any other defined clean refusal (including CKR_ARGUMENTS_BAD) is adverse XFAIL.
-_EDDSA_MALFORMED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 _MALFORMED_WRAPPED_BLOB_RVS = (
     CKR_WRAPPED_KEY_LEN_RANGE,
     CKR_WRAPPED_KEY_INVALID,
@@ -1674,7 +1671,7 @@ class TestEdDSAParameters:
             rv = rs.raw.C_SignInit(rs.sh, mech_bytes(CKM_EDDSA, b"\x00").byref(), priv)
             classify_negative_rv(
                 rv,
-                _EDDSA_MALFORMED_PARAM_RVS,
+                _MALFORMED_REQUIRED_PARAM_RVS,
                 label="C_SignInit with CKM_EDDSA and an Ed448 key, but 1 byte as CK_EDDSA_PARAMS",
             )
         finally:
@@ -1710,7 +1707,7 @@ class TestEdDSAParameters:
             rv = rs.raw.C_VerifyInit(rs.sh, mech_bytes(CKM_EDDSA, b"\x00").byref(), pub)
             classify_negative_rv(
                 rv,
-                _EDDSA_MALFORMED_PARAM_RVS,
+                _MALFORMED_REQUIRED_PARAM_RVS,
                 label="C_VerifyInit with CKM_EDDSA and an Ed448 key, but 1 byte as CK_EDDSA_PARAMS",
             )
         finally:
