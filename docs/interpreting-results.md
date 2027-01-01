@@ -229,6 +229,10 @@ C_GenerateKey with CKM_AES_KEY_GEN: a session key without a label is refused wit
 
 The end of the run lists the other templates that its tests used, and `provisioning.json` has them under `other_form`. [`profile`](profile.md) names them among the permitted choices.
 
+## Notes about CKR_GENERAL_ERROR
+
+A `not_recommended` note that a function answered `CKR_GENERAL_ERROR` says that the module has a poor code there. PKCS#11 keeps this one for an error that nobody can recover from, so a client may give up the token, while a wrong length, parameter or key has a code of its own. Every test notes it that gets this code from a function with such an input, unless its result already says so. Any function may return the code, so the note alone is no violation.
+
 ## Notes that name a client
 
 A compliance note or an XFAIL that starts with "Client compatibility" names a client, such as OpenSSL with pkcs11-provider or NSS, that cannot go on after an answer of the module. Where no known client uses the mechanism, it describes the kind of client instead. A note alone is no violation: the standard allows the answer and the test passes. Read it as "this client will not work with this module" and decide whether that client matters to you. Wrong output or a lost operation in the same test is a failure for every client.

@@ -48,7 +48,7 @@ from pkcs11_check.core.subprocess_trace import (
 )
 from pkcs11_check.fixtures import MODULE_SESSION_CALL_FAILED_ATTR
 from pkcs11_check.raw.bootstrap import TargetNotConfirmedError, set_target_error_type
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, general_errors
 
 _RV_TRACE_RAW_SOURCES = (
     "p11_raw_session",
@@ -389,6 +389,10 @@ def _attach_compliance_notes_to_report(item: pytest.Item, report: Any) -> None:
     if when == "teardown" and _EARLY_TEARDOWN_NOTES in item.stash:
         notes = item.stash[_EARLY_TEARDOWN_NOTES]
         del item.stash[_EARLY_TEARDOWN_NOTES]
+    if general_errors:
+        from pkcs11_check.testcases._poor_codes import note_general_errors
+
+        note_general_errors(str(report.longrepr or "") if report.failed else "")
     notes.extend(_take_compliance_notes(item))
     user_properties = getattr(report, "user_properties", None)
     if isinstance(user_properties, list):

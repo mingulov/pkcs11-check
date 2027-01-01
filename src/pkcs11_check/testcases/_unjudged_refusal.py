@@ -38,6 +38,7 @@ from pkcs11_check.raw.rv import (
     SizeAsked,
     ckr_name,
     ever_accepted,
+    general_errors,
     is_refusal,
     is_vendor_defined_ckr,
     note_accepted,
@@ -56,6 +57,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ACTION_PROHIBITED,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_MECHANISM_INVALID,
@@ -250,6 +252,8 @@ def note_uses_in_probe(path: str) -> None:
             refused_mechanisms.add((function, mechanism))
         if code == CKR_FUNCTION_NOT_SUPPORTED:
             unsupported_functions.add(function)
+        if code == CKR_GENERAL_ERROR:
+            general_errors[(function, used)] = None
         if code != CKR_OK:
             continue
         note_works(function)

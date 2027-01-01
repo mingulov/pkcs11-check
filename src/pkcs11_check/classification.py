@@ -35,6 +35,7 @@ from pkcs11_check.raw.rv import (
     answer_contradicts,
     calls_of_test,
     ckr_name,
+    general_errors,
     is_undefined_ckr,
     is_vendor_defined_ckr,
     mechanisms_of_test,
@@ -481,6 +482,7 @@ def clear() -> None:
     _records.clear()
     refused_mechanisms.clear()
     unsupported_functions.clear()
+    general_errors.clear()
     calls_of_test.clear()
     mechanisms_of_test.clear()
     _active_params = None
