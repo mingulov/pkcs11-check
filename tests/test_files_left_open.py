@@ -79,8 +79,8 @@ def start(request: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
 
 def test_a_test_process_leaves_what_any_program_leaves(start: Any, tmp_path: Path) -> None:
     left = []
-    for each, is_of_a_run in ((subprocess.Popen, ""), (start, "1")):
-        folder = tmp_path / f"of a run {is_of_a_run}"
+    for name, each, is_of_a_run in (("plain", subprocess.Popen, ""), ("of a run", start, "1")):
+        folder = tmp_path / name
         folder.mkdir()
         (folder / "test_open.py").write_text(_TEST, encoding="utf-8")
         (folder / "used_by_the_test.py").write_text(_USED, encoding="utf-8")
