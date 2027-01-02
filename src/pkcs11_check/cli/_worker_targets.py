@@ -9,6 +9,7 @@ happened to run a file.
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import tempfile
@@ -28,17 +29,26 @@ from pkcs11_check.cli._selection import _opt_arg
 from pkcs11_check.cli._target_options import _slot_is_explicit
 from pkcs11_check.config import NOT_PIN_TEXT, is_pin_text
 from pkcs11_check.core.doctor_probe import LoginProbe
+from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.preflight import CapabilityManifest, capability_identity_v1
 from pkcs11_check.core.process_check import Begun, answers_of
 from pkcs11_check.core.provider_workers import RunWorker
 from pkcs11_check.core.second_token import ENVIRONMENT
 from pkcs11_check.core.target_binding import encode_binding
+from pkcs11_check.core.test_selection import duration_by_unit_from_results
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget, read_worker_config
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
 
 _PIN = "P11TEST_PIN"
 _SO_PIN = "P11TEST_SO_PIN"
 _HINT = "--worker-config"
+#: The option for the report that has the times of the files.
+PRIOR_RESULTS = typer.Option(
+    "--prior-results",
+    help="results.json of an earlier run: with several workers the files that were long in it "
+    "start first. Without it, that of --output-file",
+    rich_help_panel="Advanced",
+)
 #: Results of the login check after which no test may run. Any other result must at
 #: least be the same for every target.
 LOGIN_REFUSALS = frozenset(
@@ -163,6 +173,8 @@ class WorkerSet:
         self._pins: dict[str, tuple[str | None, str | None]] = {}
         #: The second token of each target that has one, for the tests that use two slots.
         self.seconds: dict[str, SecondToken] = {}
+        #: How long each test file took in an earlier run.
+        self.prior_seconds: dict[str, float] = {}
 
     @property
     def first(self) -> WorkerTarget:
@@ -610,4 +622,29 @@ def open_worker_set(
         targets = read_worker_config(path)
     except WorkerConfigError as exc:
         raise typer.BadParameter(str(exc), param_hint=_HINT) from None
-    return WorkerSet(targets[:count], unused=targets[count:], bind_slots=bind_slots)
+    workers = WorkerSet(targets[:count], unused=targets[count:], bind_slots=bind_slots)
+    if workers.parallel and ctx is not None:
+        workers.prior_seconds = _prior_seconds(ctx)
+    return workers
+
+
+def _prior_seconds(ctx: typer.Context) -> dict[str, float]:
+    """Say how long each test file took in an earlier run, as its report has it.
+
+    That is the report of ``--prior-results``, or the one that this run replaces. The times only
+    choose which file starts first, so a run without them is no fault.
+    """
+    named, output = ctx.params.get("prior_results"), ctx.params.get("output")
+    if named is None and output != "json":
+        return {}
+    report = named or ctx.params.get("output_file") or "pkcs11-check-results.json"
+    seconds: dict[str, float] = {}
+    try:
+        for file, took in duration_by_unit_from_results(Path(report)).items():
+            if 0 <= took < math.inf:
+                name = testcases_tail(file)
+                seconds[name] = seconds.get(name, 0.0) + took
+    except ValueError as exc:
+        if named is not None:
+            typer.echo(f"Warning: no times of an earlier run: {exc}", err=True)
+    return seconds

@@ -41,6 +41,11 @@ from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._first_failure import NoteTests, StopAtFirstFailure, stopped_text
 from pkcs11_check.cli._handoff import Handoff
 from pkcs11_check.cli._login_refusals import in_short, login_refusal, refusals_of_workers
+from pkcs11_check.cli._preflight_calls import (
+    PreflightCalls,
+    fold_preflight_evidence,
+    splice_preflight_evidence,
+)
 from pkcs11_check.cli._resume import as_saved, choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli._second_token import SecondToken
 from pkcs11_check.cli._selection import (
@@ -60,6 +65,7 @@ from pkcs11_check.cli._selection import (
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.cli._worker_targets import (
     LOGIN_REFUSALS,
+    PRIOR_RESULTS,
     PreparedTarget,
     Recheck,
     WorkerSet,
@@ -92,6 +98,7 @@ from pkcs11_check.core._counters_durability import (
     unseal,
 )
 from pkcs11_check.core._file_replace import UNENCODABLE, replace_when_free, write_whole_text
+from pkcs11_check.core._file_replace import same_file as _same_file
 from pkcs11_check.core._jsonl_extract import (
     _assemble_none_units,
     _scan_none_report_records,
@@ -767,54 +774,6 @@ def _new_run_id() -> str:
     return f"{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}-p{os.getpid()}-{nonce}"
 
 
-def splice_preflight_evidence(jsonl_path: Path, evidence_path: Path) -> int:
-    """Append retained preflight scopes to a run JSONL; return scopes appended.
-
-    A no-op returning 0 when either file is missing or the evidence is
-    blank (no report was written, or the census never engaged). Returns
-    0 when the evidence cannot be read; raises ``OSError`` on JSONL
-    write failure -- the caller warns, never fails the run.
-    """
-    if not jsonl_path.exists():
-        return 0
-    try:
-        blob = evidence_path.read_bytes()
-    except OSError:
-        return 0
-    if not blob.strip():
-        return 0
-    if not blob.endswith(b"\n"):
-        blob += b"\n"
-    with jsonl_path.open("rb+") as handle:
-        handle.seek(0, 2)
-        if handle.tell() > 0:
-            handle.seek(-1, 2)
-            if handle.read(1) != b"\n":
-                handle.seek(0, 2)
-                handle.write(b"\n")
-        handle.seek(0, 2)
-        handle.write(blob)
-    return blob.count(b"SessionStart")
-
-
-def refresh_results_call_counters(results_path: Path, jsonl_path: Path) -> bool:
-    """Re-extract counters from a JSONL and patch ``results.json``; True when patched.
-
-    Returns False when the JSONL holds no counter evidence (nothing to
-    patch). Raises ``OSError``/``ValueError`` on unreadable/corrupt inputs --
-    the caller warns, never fails the run.
-    """
-    payload = extract_call_counters_from_jsonl(jsonl_path)
-    if payload is None:
-        return False
-    results = json.loads(results_path.read_text(encoding="utf-8"))
-    if not isinstance(results, dict):
-        raise ValueError(f"results file {results_path} is not a JSON object")
-    results["call_counters"] = payload
-    write_whole_text(results_path, json.dumps(results, indent=2, ensure_ascii=False) + "\n")
-    return True
-
-
 def _evidence_counters(evidence_path: Path | None) -> dict[str, Any] | None:
     """Extract counters from a retained evidence file, else None (never raises)."""
     if evidence_path is None:
@@ -830,16 +789,6 @@ def _evidence_counters(evidence_path: Path | None) -> dict[str, Any] | None:
 def _early_jsonl_path(output_file: str | None) -> Path:
     """Report JSONL path shared by the early-failure writers (B1: one rule)."""
     return Path(output_file or "pkcs11-check-results.json").parent / "report.jsonl"
-
-
-def _same_file(first: Path, second: Path) -> bool:
-    """True when two paths name the same file (aliases and hard links included)."""
-    if first.resolve() == second.resolve():
-        return True
-    try:
-        return first.exists() and second.exists() and os.path.samefile(first, second)
-    except OSError:
-        return False
 
 
 def _chain_contains_entry(configured: Path, derived: Path) -> bool:
@@ -1990,42 +1939,6 @@ def _retain_early_failure_evidence(
                 )
         return False, kept
     return True, kept
-
-
-def _fold_preflight_evidence(
-    report_config: IsolatedReportConfig | None,
-    evidence_path: Path | None,
-    output: str,
-    console: Console,
-) -> None:
-    """Splice retained preflight scopes into the merged report (isolated path).
-
-    Appends every accumulated round's evidence to the merged ``report.jsonl``
-    and, for JSON output, refreshes the ``call_counters`` block the runner
-    extracted before the splice. Warns and continues on any failure: counter
-    plumbing never fails a run. Under a results/JSONL path collision the
-    splice is skipped (R3-5): appending raw records to the summary file
-    would corrupt its JSON; the runner-extracted counters stand.
-    """
-    if report_config is None or report_config.jsonl_path is None or evidence_path is None:
-        return
-    if _same_file(report_config.jsonl_path, report_config.output_path):
-        console.print(
-            "[yellow]Warning:[/yellow] output file collides with the report "
-            "JSONL path; preflight counter evidence not folded"
-        )
-        return
-    try:
-        spliced = splice_preflight_evidence(report_config.jsonl_path, evidence_path)
-    except OSError as exc:
-        console.print(f"[yellow]Warning:[/yellow] preflight counter evidence not folded: {exc}")
-        return
-    if spliced == 0 or output != "json":
-        return
-    try:
-        refresh_results_call_counters(report_config.output_path, report_config.jsonl_path)
-    except (OSError, ValueError) as exc:
-        console.print(f"[yellow]Warning:[/yellow] preflight counters not refreshed: {exc}")
 
 
 def _effective_run_selection(
@@ -3706,12 +3619,10 @@ def _run_planned_shard(
         if why := _WHY_NO_SHARD.get(reason):
             why = escape(f"{why}: {detail}" if detail else why)
             console.print(f"[red]Error:[/red] the shard did not run: {why}", soft_wrap=True)
-        # Publish counted-preflight evidence best-effort before the
-        # receipt (tier-2 R7 Imp2): splicing the census into the
-        # report stream and refreshing results counters mirrors
-        # legacy early-failure writers, so a refused-after-census
-        # shard still publishes its census instead of stranding it
-        # in the evidence file. Never fails the terminal itself.
+        # Publish counted-preflight evidence best-effort before the receipt (tier-2 R7 Imp2):
+        # splicing the census into the report stream and refreshing results counters mirrors
+        # legacy early-failure writers, so a refused-after-census shard still publishes its
+        # census instead of stranding it in the evidence file. Never fails the terminal itself.
         _pre_fold_size: int | None = None
         if _preflight_evidence_path is not None:
             try:
@@ -3724,7 +3635,7 @@ def _run_planned_shard(
                         _pre_fold_size = None
                 has_results = report_config is not None and report_config.output_path.exists()
                 output = "json" if has_results else "none"
-                _fold_preflight_evidence(report_config, _preflight_evidence_path, output, console)
+                fold_preflight_evidence(report_config, _preflight_evidence_path, output, console)
             except Exception:  # noqa: BLE001 - publishing never blocks the terminal
                 _pre_fold_size = None
         # Bind the report artifact when the fold actually published
@@ -4183,11 +4094,10 @@ def _run_planned_shard(
                     raw_map.setdefault(file_key, []).append(display)
                 raw_pairs = tuple(sorted((k, tuple(sorted(v))) for k, v in raw_map.items()))
             if resume:
-                # Escalation may have expanded the saved unit list; resume
-                # must reuse it verbatim or the saved fingerprint can
-                # never match (tier-2 I2-Important). Units outside the
-                # assigned universe fall through to the computed list and
-                # the runner's fingerprint refusal preserves started.
+                # Escalation may have expanded the saved unit list; resume must reuse it verbatim or
+                # the saved fingerprint can never match (tier-2 I2-Important). Units outside the
+                # assigned universe fall through to the computed list and the runner's fingerprint
+                # refusal preserves started.
                 _prior_units_state = load_run_state(state_file)
                 if _prior_units_state is not None and _prior_units_state.units:
                     _assigned_units = _cases_by_unit(root, assigned_set, forms_by_portable)
@@ -4259,6 +4169,7 @@ def _run_planned_shard(
             pytest_args = append_closed_policy_args(
                 pytest_args, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
             )
+            preflight_calls = PreflightCalls(_preflight_evidence_path, console)
             try:
                 runner_rc = run_isolated_pytest_units(
                     units,
@@ -4269,7 +4180,7 @@ def _run_planned_shard(
                     unit_test_counts=Counter(str(root / n.partition("::")[0]) for n in assigned),
                     state_file=state_file,
                     policy_file=None,
-                    report_config=report_config,
+                    report_config=preflight_calls.for_runner(report_config),
                     resume=resume,
                     stop_on_failure=False,
                     console=console,
@@ -4285,7 +4196,8 @@ def _run_planned_shard(
                                 _worker_recheck(
                                     module_resolved, plan.requested_interface, 120, census_counters
                                 ),
-                            )
+                            ),
+                            "prior_seconds": worker_set.prior_seconds,
                         }
                         if worker_set is not None and several_workers
                         else {}
@@ -4293,9 +4205,9 @@ def _run_planned_shard(
                 )
             except KeyboardInterrupt:
                 # Without the start check the counters would claim to be complete.
-                _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+                preflight_calls.finish(report_config, interrupted=True)
                 raise
-            _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+            preflight_calls.finish(report_config)
             run_selection = _effective_run_selection(
                 marker=selection.marker,
                 skip_slow=selection.skip_slow,
@@ -5774,6 +5686,7 @@ def test_command(
             rich_help_panel="Advanced",
         ),
     ] = 1,
+    prior_results: Annotated[Path | None, PRIOR_RESULTS] = None,
     destructive: bool = typer.Option(
         False, "--destructive", help="Enable destructive tests", rich_help_panel="Advanced"
     ),
@@ -7835,7 +7748,7 @@ def test_command(
         _warn_ignored_sessions(sessions, isolation)
         if isolation in {"auto", "file", "test"}:
             collection_phase = True
-
+            preflight_calls = PreflightCalls(preflight_evidence_path, console)
             try:
                 collected_items = None
                 collection_skips: list[CollectedSkip] | None = None
@@ -8087,6 +8000,7 @@ def test_command(
                             census_counters,
                         ),
                     )
+                    runner_kwargs["prior_seconds"] = worker_set.prior_seconds
                 # Isolated path (fw#73): unit children read the flag value from
                 # here (run_isolated_pytest_units copies os.environ); seeded late
                 # so preflight/collection subprocesses do not inherit it. Restored
@@ -8094,15 +8008,12 @@ def test_command(
                 # The run id was seeded once before preflight and rides the same
                 # bridge, so resume rounds stay attributable.
                 os.environ[ISOLATION_ENV] = isolation
-                # 039: the runner commit signal is explicit (two
-                # channels, IX1 shape): the runner fires
-                # on_summary_saved once the canonical summary is
-                # durable, and raises PublicationError (from the
-                # fault) after rolling a failed publication back.
-                # Commit == "callback fired" on fresh and resume runs
-                # alike -- the (mtime, ino) inference and the fresh
-                # exists-check are removed (both false-committed on
-                # mutating-but-failed publications).
+                # 039: the runner commit signal is explicit (two channels, IX1 shape): the
+                # runner fires on_summary_saved once the canonical summary is durable, and
+                # raises PublicationError (from the fault) after rolling a failed publication
+                # back. Commit == "callback fired" on fresh and resume runs alike -- the
+                # (mtime, ino) inference and the fresh exists-check are removed (both
+                # false-committed on mutating-but-failed publications).
                 try:
                     exit_code = run_isolated_pytest_units(
                         selection_plan.units,
@@ -8113,7 +8024,7 @@ def test_command(
                         timeout=timeout,
                         state_file=state_file,
                         policy_file=policy_file,
-                        report_config=report_config,
+                        report_config=preflight_calls.for_runner(report_config),
                         resume=resume,
                         stop_on_failure=stop_on_failure,
                         console=console,
@@ -8152,7 +8063,7 @@ def test_command(
                 if review is not None and not selection_manifest_committed:
                     # No durable summary from this invocation: never annotate a prior run.
                     raise typer.Exit(review.exit_code(exit_code))
-                _fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
+                preflight_calls.finish(report_config)
                 if report_config is not None and report_config.output_format == "json":
                     _stamp_completed_run(
                         review=review,
@@ -8178,7 +8089,7 @@ def test_command(
                 # upgrades 2 to 1, matching the non-isolated path's
                 # report-evidence precedence. The records that the cut-off child had
                 # written count too (with_interrupted_units).
-                _fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
+                preflight_calls.finish(report_config, interrupted=True)
                 goes_on = " The same command with --resume goes on with it." if resumable else ""
                 console.print(
                     f"[yellow]Interrupted[/yellow] -- run incomplete.{goes_on}", soft_wrap=True

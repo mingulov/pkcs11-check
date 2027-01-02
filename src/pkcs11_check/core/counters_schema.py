@@ -96,6 +96,7 @@ PARTIAL_ALLOWED_KEYS = PARTIAL_REQUIRED_KEYS | PARTIAL_OPTIONAL_KEYS
 LOST_REQUIRED_KEYS = frozenset({"$report_type", "end_state", "scope_index"})
 LOST_OPTIONAL_KEYS = frozenset(
     {"worker_uuid", "pid", "run_id", "unit", "attempt", "origin_shard", "role", "isolation"}
+    | {"bad_last_line"}
 )
 LOST_ALLOWED_KEYS = LOST_REQUIRED_KEYS | LOST_OPTIONAL_KEYS
 LOST_FORBIDDEN_KEYS = frozenset(
@@ -653,6 +654,8 @@ def is_lost_record(value: object) -> TypeGuard[dict[str, Any]]:
         return False
     isolation = value.get("isolation")
     if isolation is not None and not isinstance(isolation, str):
+        return False
+    if value.get("bad_last_line", True) is not True:
         return False
     return "origin_shard" not in value or isinstance(value["origin_shard"], str)
 

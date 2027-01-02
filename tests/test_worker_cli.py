@@ -328,6 +328,66 @@ def test_the_target_is_confirmed_through_a_preflight_of_its_own(demo: _Demo) -> 
         assert replace(each, unit="preflight", attempt=0) == demo.counters[0]
 
 
+def _report(path: Path, **seconds: object) -> None:
+    units = [
+        {"target": f"/another/place/testcases/{name}.py{test}", "duration_s": took}
+        for name, took in seconds.items()
+        for test in ("", "::test_it")
+    ]
+    path.write_text(json.dumps({"units": units}), encoding="utf-8")
+
+
+_TIMES_OF_B_AND_C = {"testcases/test_b.py": 4.0, "testcases/test_c.py": 0.0}
+
+
+@pytest.mark.parametrize(
+    ("options", "seconds"),
+    [
+        (["--output=json", "--output-file=own.json"], {"testcases/test_a.py": 3.0}),
+        (["--output=json"], {"testcases/test_d.py": 1.0}),
+        (["--output=json", "--prior-results=other.json"], _TIMES_OF_B_AND_C),
+        (["--output=json", "--output-file=other.json"], _TIMES_OF_B_AND_C),
+        (["--prior-results=other.json"], _TIMES_OF_B_AND_C),
+        (["--prior-results=wrong.json"], {}),
+        (["--output=junit", "--output-file=own.json"], {}),
+        ([], {}),
+    ],
+    ids=" ".join,
+)
+def test_the_times_of_an_earlier_run_come_from_its_report(
+    demo: _Demo, options: list[str], seconds: dict[str, float]
+) -> None:
+    """From the one that is named, or from the one that this run replaces."""
+    _report(Path("own.json"), test_a=1.5)
+    _report(Path("other.json"), test_b=2, test_c=None)
+    _report(Path("wrong.json"), test_a=float("nan"), test_b=-1, test_c=float("inf"))
+    _report(Path("pkcs11-check-results.json"), test_d=0.5)
+    result = _test(*options)
+    assert result.exit_code == 0 and "earlier run" not in result.output, result.output
+    assert demo.runs[0]["prior_seconds"] == seconds
+
+
+@pytest.mark.parametrize("content", [None, "", "{", "[]", '{"units": [{"duration_s": "x"}]}'])
+def test_a_run_needs_no_times_of_an_earlier_run(
+    demo: _Demo, tmp_path: Path, content: str | None
+) -> None:
+    """They only choose which file starts first. A report that was named and cannot help is told."""
+    path = tmp_path / "earlier [x].json"
+    for option in ("--prior-results", "--output-file"):
+        if content is not None:
+            path.write_text(content, encoding="utf-8")
+        result = _test("--output", "json", option, str(path))
+        assert result.exit_code == 0, result.output
+        assert ("no times of an earlier run" in result.output) == (option == "--prior-results")
+        assert demo.runs.pop()["prior_seconds"] == {}
+
+
+def test_one_worker_has_no_use_for_times(demo: _Demo, tmp_path: Path) -> None:
+    result = _test("--prior-results", str(tmp_path / "missing.json"), count=1)
+    assert result.exit_code == 0 and "earlier run" not in result.output
+    assert demo.runs[0]["prior_seconds"] == {}
+
+
 @pytest.mark.parametrize(
     "extra",
     [

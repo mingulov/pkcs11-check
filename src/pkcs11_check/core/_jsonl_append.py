@@ -120,9 +120,17 @@ class JsonlAppender:
             raise ValueError("appender is closed")
         if "\n" in line or "\r" in line:
             raise ValueError("append_line rejects embedded line breaks")
+        return self.append_ready((line + "\n").encode("utf-8"))
+
+    def append_ready(self, data: bytes) -> int:
+        """Append the bytes of one whole line, which the caller knows to be one.
+
+        The same as :meth:`append_line` in all else.
+        """
+        if self._closed:
+            raise ValueError("appender is closed")
         self._ensure_open()
         assert self._fd is not None
-        data = (line + "\n").encode("utf-8")
         written_total = 0
         attempts = 0
         while True:

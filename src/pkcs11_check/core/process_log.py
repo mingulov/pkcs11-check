@@ -20,7 +20,6 @@ import contextlib
 import ctypes
 import errno
 import json
-import mmap
 import os
 import shutil
 import signal
@@ -37,6 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pkcs11_check.core._counters_durability import COUNTERS_UNIT_ENV, PROBE_UNIT_ENV
+from pkcs11_check.core._far_memory import far_memory
 
 if TYPE_CHECKING:  # `raw` calls the module through this file
     from pkcs11_check.raw.key_arguments import KindOfKey
@@ -235,6 +235,90 @@ def _about() -> dict[str, Any]:
     }
 
 
+def _place(row: Any, field: str) -> int:
+    """Where a number is in its row, counted in numbers."""
+    return int(getattr(row, field).offset // ctypes.sizeof(_U64))
+
+
+_SINCE, _MECHANISM = _place(_Thread, "since"), _place(_Thread, "mechanism")
+_CALLS_OF_THREAD = _place(_Thread, "calls")
+_CALLS, _RETURNED = _place(_Function, "calls"), _place(_Function, "returned")
+_TOTAL, _LONGEST = _place(_Function, "total_ns"), _place(_Function, "longest_ns")
+_QUERIES, _TOO_SMALL = _place(_Function, "length_queries"), _place(_Function, "buffer_too_small")
+_HISTOGRAM = _Function.histogram.offset
+_SLOT_CALLS, _LOGIN_COUNT = _place(_Slot, "calls"), _place(_Login, "count")
+_MADE, _LENGTH_COUNT = _place(_Kind, "made"), _place(_Length, "count")
+_USE_KEYS, _USE_CALLS = _place(_Use, "keys"), _place(_Use, "calls")
+_MOST_FOR_ONE = _place(_Use, "most_for_one_key")
+_LOGS_IN = frozenset({"C_Login", "C_LoginUser", "C_Logout"})
+_CHANGES_SESSIONS = frozenset(
+    {"C_CloseAllSessions", "C_CloseSession", "C_Finalize", "C_OpenSession"}
+)
+
+
+class _Called:
+    """A function that was called: its row, and what each call of it needs to know."""
+
+    __slots__ = (
+        "changes_sessions",
+        "encoded",
+        "follows_keys",
+        "histogram",
+        "is_start",
+        "keeps_length",
+        "logs_in",
+        "longest",
+        "name",
+        "of_session",
+        "of_slot",
+        "output",
+        "row",
+        "start",
+        "uses_keys",
+    )
+
+    def __init__(self, name: str, row: memoryview) -> None:
+        from pkcs11_check.raw import key_arguments, operations
+
+        self.name = name
+        self.encoded = name.encode()[:47]
+        #: The numbers of the row. Writing one of them changes the file.
+        self.row = row.cast("Q")
+        self.histogram = row[_HISTOGRAM : _HISTOGRAM + 32 * 4].cast("I")
+        self.longest = 0
+        self.of_slot = name in _WITH_SLOT
+        self.of_session = not self.of_slot and name not in _WITH_NEITHER
+        self.logs_in = name in _LOGS_IN
+        self.changes_sessions = name in _CHANGES_SESSIONS
+        #: Where its output is, or a place that no call has.
+        self.output = _OUTPUT.get(name, sys.maxsize - 1)
+        self.keeps_length = name not in _LISTS
+        self.is_start = name.endswith("Init")
+        self.uses_keys = name in key_arguments.KEY_ARGS
+        self.follows_keys = (
+            self.is_start
+            or self.uses_keys
+            or name in key_arguments.NEW_HANDLE_ARGS
+            or name in ("C_DestroyObject", "C_Finalize")
+        )
+        does = operations.DOES.get(name)
+        #: Of two operations at a time, the cipher makes the output.
+        self.start = (
+            min(does.starts, key=lambda each: "crypt" not in each, default="") if does else ""
+        )
+
+
+class _OwnThread:
+    """The row of one thread."""
+
+    __slots__ = ("fields", "function", "row")
+
+    def __init__(self, fields: Any) -> None:
+        self.fields = fields
+        self.row = memoryview(fields).cast("B").cast("Q")
+        self.function = ""
+
+
 class _Record:
     """The file of this process, and what is needed to find the right row in it."""
 
@@ -246,7 +330,7 @@ class _Record:
             # Not only its size: on a full disk, a page that is still missing ends the process.
             if os.write(file, bytes(ctypes.sizeof(_Page))) != ctypes.sizeof(_Page):
                 raise OSError("the disk is full")
-            self._page: Any = _Page.from_buffer(mmap.mmap(file, ctypes.sizeof(_Page)))
+            self._page: Any = _Page.from_buffer(far_memory(file, ctypes.sizeof(_Page)))
         finally:
             os.close(file)
         page = self._page
@@ -254,16 +338,18 @@ class _Record:
         page.wall_ns, page.first_ns, page.last_ns = time.time_ns(), now, now
         page.about = json.dumps(_about()).encode()
         page.magic = _MAGIC
+        self._last_ns = now
         self._lock = threading.Lock()
         self._own = threading.local()
-        self._functions: dict[str, Any] = {}
-        self._slots: dict[int, Any] = {}
-        self._logins: dict[tuple[str, int, int], Any] = {}
+        self._functions: dict[str, _Called] = {}
+        self._slots: dict[int, memoryview] = {}
+        self._logins: dict[tuple[str, int, int], memoryview] = {}
         self._modules: list[str] = []
         self._sessions: dict[int, int | None] = {}  # handle -> slot
-        self._kinds: dict[object, Any] = {}
-        self._uses: dict[tuple[object, str], Any] = {}
-        self._lengths: dict[tuple[str, int, int], Any] = {}
+        #: The number of the row, and the row.
+        self._kinds: dict[object, tuple[int, memoryview]] = {}
+        self._uses: dict[tuple[object, str], memoryview] = {}
+        self._lengths: dict[tuple[str, int, int], memoryview] = {}
         #: For each key: its kind, and how often each function used it.
         self._keys: dict[int, tuple[KindOfKey, dict[str, int]]] = {}
         self._started: dict[tuple[int | None, str], int] = {}  # session, C_...Init -> mechanism
@@ -277,130 +363,162 @@ class _Record:
     def finish(self) -> None:
         self._page.finished = 1
 
-    def _new_thread(self) -> Any:
+    def _new_thread(self) -> _OwnThread:
         page = self._page
         with self._lock:
             number = page.threads_seen
             page.threads_seen += 1
         # What the many threads after the last row do is only in the numbers of the functions.
-        self._own.row = row = page.threads[number] if number < len(page.threads) else _Thread()
+        fields = page.threads[number] if number < len(page.threads) else _Thread()
+        self._own.row = row = _OwnThread(fields)
         return row
 
-    def _row(self, rows: dict[Any, Any], key: Any, table: Any, **fields: Any) -> Any | None:
-        row = rows.get(key)
-        if row is None and len(rows) < len(table):
-            row = rows[key] = table[len(rows)]
-            for name, value in fields.items():
-                setattr(row, name, value)
+    def _new_function(self, name: str) -> _Called:
+        with self._lock:
+            if (made := self._functions.get(name)) is not None:  # another thread was quicker
+                return made
+            number, rows = len(self._functions), self._page.functions
+            # After the last row, the numbers of a function go nowhere.
+            fields = rows[number] if number < len(rows) else _Function()
+            fields.name = name.encode()[:47]
+            called = self._functions[name] = _Called(name, memoryview(fields).cast("B"))
+            return called
+
+    def _new_row(self, rows: dict[Any, Any], key: Any, table: Any, **fields: Any) -> Any | None:
+        """The numbers of the next row of this table, or None if it has no more."""
+        if len(rows) >= len(table):
+            return None
+        place = table[len(rows)]
+        for name, value in fields.items():
+            setattr(place, name, value)
+        row = rows[key] = memoryview(place).cast("B").cast("Q")
         return row
 
     def run(self, name: str, function: Any, args: Any, mechanism: int | None) -> Any:
-        thread = getattr(self._own, "row", None) or self._new_thread()
+        thread: _OwnThread = getattr(self._own, "row", None) or self._new_thread()
+        called = self._functions.get(name) or self._new_function(name)
+        row, own = called.row, thread.row
         with self._lock:
-            encoded = name.encode()[:47]
-            row = self._row(self._functions, name, self._page.functions, name=encoded)
-            if row is not None:
-                row.calls += 1
-        thread.calls += 1
-        thread.function = encoded
-        known = _number(mechanism)
-        thread.mechanism = _NOT_GIVEN if known is None else known
-        thread.since = start = time.perf_counter_ns()
+            row[_CALLS] += 1
+        own[_CALLS_OF_THREAD] += 1
+        if thread.function != name:
+            thread.fields.function = called.encoded
+            thread.function = name
+        known = None if mechanism is None else _number(mechanism)
+        own[_MECHANISM] = _NOT_GIVEN if known is None else known
+        own[_SINCE] = start = time.perf_counter_ns()
         try:
             result = function(*args)
         except BaseException:
-            thread.since = 0
+            own[_SINCE] = 0
             raise
         end = time.perf_counter_ns()
-        thread.since = 0
+        own[_SINCE] = 0
         took = end - start
         with self._lock:
-            self._page.last_ns = max(self._page.last_ns, end)
-            if row is not None:
-                row.returned += 1
-                row.total_ns += took
-                row.longest_ns = max(row.longest_ns, took)
-                row.histogram[min((took // 1000).bit_length(), 31)] += 1
+            if end > self._last_ns:
+                self._page.last_ns = self._last_ns = end
+            row[_RETURNED] += 1
+            row[_TOTAL] += took
+            if took > called.longest:
+                row[_LONGEST] = called.longest = took
+            called.histogram[min((took // 1000).bit_length(), 31)] += 1
         return result
 
     def follow(self, name: str, args: Any, rv: int) -> None:
+        called = self._functions.get(name)
+        if called is None:  # it was not called through `run`, so it has no row
+            called = _Called(name, memoryview(_Function()).cast("B"))
         first = _number(args[0]) if args else None
         with self._lock:
-            slot = first if name in _WITH_SLOT else None
-            if slot is None and name not in _WITH_NEITHER and first is not None:
+            slot = None
+            if called.of_slot:
+                slot = first
+            elif called.of_session and first is not None:
                 slot = self._sessions.get(first)
             if slot is not None:
-                row = self._row(self._slots, slot, self._page.slots, number=slot)
+                row = self._slots.get(slot) or self._new_row(
+                    self._slots, slot, self._page.slots, number=slot
+                )
                 if row is not None:
-                    row.calls += 1
-            row = self._functions.get(name)
-            place = _OUTPUT.get(name, len(args))
-            if row is not None and rv == _RV_BUFFER_TOO_SMALL:
-                row.buffer_too_small += 1
-            elif row is not None and place + 1 < len(args) and args[place + 1] and not args[place]:
-                row.length_queries += 1
-            if name in ("C_Login", "C_LoginUser", "C_Logout"):
+                    row[_SLOT_CALLS] += 1
+            place = called.output
+            length = args[place + 1] if place + 1 < len(args) else None
+            if rv == _RV_BUFFER_TOO_SMALL:
+                called.row[_TOO_SMALL] += 1
+            elif length and not args[place]:
+                called.row[_QUERIES] += 1
+            if called.logs_in:
                 self._count_login(name, args, rv)
             elif rv == 0:
-                self._follow_sessions(name, args, first)
-                has_output = place + 1 < len(args) and args[place + 1] is not None
-                if not has_output or args[place]:
-                    self._follow_keys(name, args, first)
-                    if has_output:
-                        self._count_length(name, args[place + 1], first)
+                if called.changes_sessions:
+                    self._follow_sessions(name, args, first)
+                if length is None or args[place]:
+                    if called.follows_keys:
+                        self._follow_keys(called, args, first)
+                    if length is not None and called.keeps_length:
+                        self._count_length(called, length, first)
 
     def _count_login(self, name: str, args: Any, rv: int) -> None:
         user = _number(args[1]) if name != "C_Logout" and len(args) > 1 else None
         fields = {"user_type": _NOT_GIVEN if user is None else user, "rv": rv & _NOT_GIVEN}
-        key = (name, *fields.values())
-        row = self._row(self._logins, key, self._page.logins, function=name.encode(), **fields)
+        key: Any = (name, *fields.values())
+        row = self._logins.get(key) or self._new_row(
+            self._logins, key, self._page.logins, function=name.encode(), **fields
+        )
         if row is not None:
-            row.count += 1
+            row[_LOGIN_COUNT] += 1
 
     def _mechanism(self) -> int:
         """The mechanism that the call named which just returned."""
-        thread = getattr(self._own, "row", None)
-        return _NOT_GIVEN if thread is None else int(thread.mechanism)
+        thread: _OwnThread | None = getattr(self._own, "row", None)
+        return _NOT_GIVEN if thread is None else thread.row[_MECHANISM]
 
-    def _listed(self, rows: dict[Any, Any], key: Any, table: Any, **fields: Any) -> Any | None:
-        row = self._row(rows, key, table, **fields)
-        if row is None:
-            self._page.not_listed += 1
-        return row
-
-    def _kind(self, kind: KindOfKey) -> Any | None:
+    def _kind(self, kind: KindOfKey) -> tuple[int, memoryview] | None:
         if (known := self._kinds.get(kind)) is not None:
             return known
         fields = {
             name: _NOT_GIVEN if value is None else value.encode() if type(value) is str else value
             for name, value in kind._asdict().items()
         }
-        return self._listed(self._kinds, kind, self._page.kinds, **fields)
+        number = len(self._kinds)
+        row = self._new_row(self._kinds, kind, self._page.kinds, **fields)
+        if row is None:
+            self._page.not_listed += 1
+            return None
+        self._kinds[kind] = number, row
+        return number, row
 
-    def _follow_keys(self, name: str, args: Any, session: int | None) -> None:
+    def _follow_keys(self, called: _Called, args: Any, session: int | None) -> None:
         from pkcs11_check.raw import key_arguments
 
+        name = called.name
         mechanism = self._mechanism()
-        named = None if mechanism == _NOT_GIVEN else mechanism
-        if name.endswith("Init"):
+        if called.is_start:
             self._started[session, name] = mechanism
-        for handle in key_arguments.used_keys(name, args):
-            kind, uses = self._keys.setdefault(handle, (key_arguments.KindOfKey(), {}))
-            uses[name] = uses.get(name, 0) + 1
+        for handle in key_arguments.used_keys(name, args) if called.uses_keys else ():
+            if (known := self._keys.get(handle)) is None:
+                known = self._keys[handle] = key_arguments.KindOfKey(), {}
+            kind, uses = known
+            uses[name] = times = uses.get(name, 0) + 1
             if (of := self._kind(kind)) is None:
                 continue
-            place = ctypes.addressof(of) - ctypes.addressof(self._page.kinds)
-            fields = {"kind": place // ctypes.sizeof(_Kind), "function": name.encode()}
-            row = self._listed(self._uses, (kind, name), self._page.uses, **fields)
-            if row is not None:
-                row.calls += 1
-                row.keys += uses[name] == 1
-                row.most_for_one_key = max(row.most_for_one_key, uses[name])
+            row = self._uses.get((kind, name)) or self._new_row(
+                self._uses, (kind, name), self._page.uses, kind=of[0], function=name.encode()
+            )
+            if row is None:
+                self._page.not_listed += 1
+                continue
+            row[_USE_CALLS] += 1
+            row[_USE_KEYS] += times == 1
+            if times > row[_MOST_FOR_ONE]:
+                row[_MOST_FOR_ONE] = times
+        named = None if mechanism == _NOT_GIVEN else mechanism
         for handle, kind in key_arguments.new_keys(name, args, named):
             self._keys.pop(handle, None)
             self._keys[handle] = kind, {}
-            if (row := self._kind(kind)) is not None:
-                row.made += 1
+            if (of := self._kind(kind)) is not None:
+                of[1][_MADE] += 1
         while len(self._keys) > _MOST_HANDLES:
             del self._keys[next(iter(self._keys))]
         if name == "C_DestroyObject" and len(args) > 1:
@@ -408,22 +526,22 @@ class _Record:
         elif name == "C_Finalize":
             self._keys.clear()
 
-    def _count_length(self, name: str, argument: Any, session: int | None) -> None:
-        from pkcs11_check.raw import operations
-
+    def _count_length(self, called: _Called, argument: Any, session: int | None) -> None:
         length = _pointed(argument)
-        if length is None or name in _LISTS:
+        if length is None:
             return
         mechanism = self._mechanism()
-        if mechanism == _NOT_GIVEN and (does := operations.DOES.get(name)) is not None:
-            # Of two operations at a time, the cipher makes the output.
-            start = min(does.starts, key=lambda each: "crypt" not in each)
-            mechanism = self._started.get((session, start), _NOT_GIVEN)
-        fields = {"function": name.encode(), "mechanism": mechanism, "length": length}
-        key = (name, mechanism, length)
-        row = self._listed(self._lengths, key, self._page.lengths, **fields)
-        if row is not None:
-            row.count += 1
+        if mechanism == _NOT_GIVEN and called.start:
+            mechanism = self._started.get((session, called.start), _NOT_GIVEN)
+        key = (called.name, mechanism, length)
+        row = self._lengths.get(key)
+        if row is None:
+            fields = {"function": called.name.encode(), "mechanism": mechanism, "length": length}
+            row = self._new_row(self._lengths, key, self._page.lengths, **fields)
+        if row is None:
+            self._page.not_listed += 1
+        else:
+            row[_LENGTH_COUNT] += 1
 
     def _follow_sessions(self, name: str, args: Any, first: int | None) -> None:
         page, sessions = self._page, self._sessions

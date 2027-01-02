@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import mmap
+import os
 import sys
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 import pkcs11_check.testcases._probes.honeypot as honeypot
+import pkcs11_check.testcases._probes.output_length as output_length
+from pkcs11_check.testcases._probes import _progress
 from pkcs11_check.testcases._probes.honeypot import (
     SETUP_XFAIL_PREFIX,
     HoneypotUnavailable,
@@ -208,3 +214,116 @@ def test_hostile_unbacked_region_is_marked_not_honest() -> None:
     region = honeypot.hostile_unbacked_region(ptr)
     assert region.honest == 0
     assert region.mapped_length == 0
+
+
+def _has_large_pages() -> bool:
+    """Whether this system shows zeros in pages of 2 MiB if it is asked."""
+    names = ("enabled", "use_zero_page", "hpage_pmd_size")
+    try:
+        said = [(honeypot._LARGE_PAGES / name).read_text(encoding="ascii") for name in names]
+    except OSError:
+        return False
+    return "[never]" not in said[0] and said[1:] == ["1\n", f"{2 << 20}\n"]
+
+
+def _new_region(which: str) -> tuple[int, int, Any]:
+    """Where a region with zeros for the module begins, its length, and what keeps it."""
+    if which == "region":
+        region = honeypot.demand_zero_region()
+        return ctypes.addressof(region.ptr.contents), region.mapped_length, region
+    memory, _output = output_length._demand_zero_pair()
+    return ctypes.addressof(ctypes.c_char.from_buffer(memory)), len(memory), memory
+
+
+_READ = 256 << 20
+_REGIONS = pytest.mark.parametrize("which", ["region", "input of an output probe"])
+
+
+@pytest.mark.skipif(not _has_large_pages(), reason="this system has no large pages")
+@_REGIONS
+def test_to_read_the_zeros_takes_few_pages_and_no_memory(which: str) -> None:
+    import resource
+
+    def pages() -> tuple[int, int]:
+        """How many the system had to show to this process, and how many take memory now."""
+        taken = Path("/proc/self/statm").read_text(encoding="ascii").split()[1]
+        return resource.getrusage(resource.RUSAGE_SELF).ru_minflt, int(taken)
+
+    start, _length, _kept = _new_region(which)
+    library = ctypes.CDLL(None)
+    library.memchr.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
+    library.memchr.restype = ctypes.c_void_p
+    # In the first 2 MiB, and behind the first place where a large page can begin.
+    place = -(-start // honeypot._LARGE_PAGE) * honeypot._LARGE_PAGE + 1000
+    before, watched = pages(), _progress.take_sample(os.getpid())
+    assert library.memchr(start, 1, _READ) is None  # it looked at each byte, and all are zero
+    ctypes.memmove(place, b"a result of the module", 22)
+    shown, taken = (now - then for now, then in zip(pages(), before, strict=True))
+    after = _progress.take_sample(os.getpid())
+    assert shown < _READ // mmap.PAGESIZE // 50
+    assert taken < 256  # one large page is 512
+    assert ctypes.string_at(place - 2, 26) == bytes(2) + b"a result of the module" + bytes(2)
+    # Who watches a long call still sees how far it has read.
+    assert watched is not None and after is not None
+    assert after.reached_bytes - watched.reached_bytes > _READ * 3 // 4
+
+
+@pytest.mark.skipif(not _has_large_pages(), reason="this system has no large pages")
+@_REGIONS
+def test_it_has_its_length_and_its_rights_as_before(which: str) -> None:
+    start, length, _kept = _new_region(which)
+    end = start
+    for line in Path("/proc/self/maps").read_text(encoding="utf-8").splitlines():
+        place, rights, *_ = line.split()
+        first, last = (int(each, 16) for each in place.split("-"))
+        # A line can begin earlier and end later: the system joins what lies side by side.
+        if first <= end < min(last, start + length):
+            assert rights == "rw-p"
+            end = last
+    assert end >= start + length
+
+
+@pytest.mark.parametrize(
+    ("one_for_all", "size", "refuses", "is_asked"),
+    [
+        ("1", 2 << 20, False, True),
+        ("1", 2 << 20, True, True),
+        ("0", 2 << 20, False, False),
+        ("1", 32 << 20, False, False),
+        (None, None, False, False),
+    ],
+    ids=["has them", "refuses", "each takes memory", "much larger ones", "has none"],
+)
+def test_only_pages_that_take_no_memory_are_asked_for(
+    one_for_all: str | None,
+    size: int | None,
+    refuses: bool,
+    is_asked: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[int, int]] = []
+
+    class Memory:
+        def __len__(self) -> int:
+            return 1 << 40
+
+        def madvise(self, advice: int, start: int) -> None:
+            asked.append((advice, start))
+            if refuses:
+                raise OSError(errno.EINVAL, "no large pages here")
+
+    if one_for_all is not None:
+        (tmp_path / "use_zero_page").write_text(f"{one_for_all}\n", encoding="ascii")
+        (tmp_path / "hpage_pmd_size").write_text(f"{size}\n", encoding="ascii")
+    monkeypatch.setattr(honeypot, "_LARGE_PAGES", tmp_path)
+    monkeypatch.setattr(mmap, "MADV_HUGEPAGE", 14, raising=False)
+    memory: Any = Memory()
+    honeypot.in_large_pages(memory)
+    assert asked == ([(14, 2 << 20)] if is_asked else [])
+
+
+def test_a_python_without_this_advice_asks_for_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(mmap, "MADV_HUGEPAGE", raising=False)
+    memory: Any = object()
+    honeypot.in_large_pages(memory)
