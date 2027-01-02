@@ -44,6 +44,7 @@ from contextlib import suppress
 from typing import Any
 
 from pkcs11_check.core import linux_process, process_log
+from pkcs11_check.core.frozen_objects import freeze_until_the_end
 from pkcs11_check.core.time_factor import stretched
 
 #: Set to 0 to start each process as a new program.
@@ -477,8 +478,7 @@ def _main() -> None:
         for name in _names(argument):
             importlib.import_module(name)
     gc.enable()
-    gc.collect()
-    gc.freeze()  # so the collector does not touch this memory, and the copies share it
+    freeze_until_the_end()  # the collector does not touch this memory, and the copies share it
     if not _is_simple():
         os._exit(1)
     job: Job | None = serve(connection)

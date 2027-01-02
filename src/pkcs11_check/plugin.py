@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import faulthandler
 import functools
-import gc
 import os
 import signal
 import sys
@@ -292,6 +291,7 @@ from pkcs11_check.core._secrets import (
     secret_values,
 )
 from pkcs11_check.core.bounded_output import shorten
+from pkcs11_check.core.frozen_objects import freeze_until_the_end
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
 from pkcs11_check.core.time_factor import stretched
 
@@ -1223,8 +1223,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     if os.environ.get(UNIT_CHILD_ENV):
         # The tests of a large file are a million objects that live until the end. Without this
         # Python looks at all of them again and again.
-        gc.collect()
-        gc.freeze()
+        freeze_until_the_end()
     if config.getoption("collectonly", default=False):
         return
     if not any(_is_testcase_item(item) and _has_dynamic_markers(item) for item in session.items):
