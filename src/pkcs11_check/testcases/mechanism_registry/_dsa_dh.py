@@ -108,9 +108,9 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=_DSA_SIZES,
         is_keypair=True,
         multi_part_supported=False,
+        input_constraint="prehash",
         keygen_recipe=_dsa,
         expected_flags=_SIG_VER,
-        notes="DSA sign/verify (raw, single-part): requires pre-hashed input",
     )
 
     registry[CKM_DSA_SHA1] = MechConfig(

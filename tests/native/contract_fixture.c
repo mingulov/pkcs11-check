@@ -10,7 +10,8 @@
  *   | random-thread-data (and leaves data with a destructor of this module in
  *   the thread, POSIX) | random-only-once (C_Initialize fails when the module
  *   is loaded again after C_Finalize, POSIX) | random-segv-exit (as segv-exit)
- *   | random-own-thread (C_Initialize starts a thread that C_Finalize does not stop, POSIX)
+ *   | random-own-thread (C_Initialize starts a thread that C_Finalize does not stop)
+ *   | random-slow-own-thread (the same, but it wakes up only every 150 ms)
  *   | exit0-unload (ends the process with 0 in its destructor, POSIX)
  *   | hang-unload (its destructor never returns, POSIX)
  *   | random-signals (C_Initialize takes SIGPIPE and SIGSEGV, C_Finalize gives them back, POSIX)
@@ -137,22 +138,37 @@ __attribute__((destructor)) static void segv_at_exit(void) {
 #endif
 }
 
-#ifndef _WIN32
-/* No usleep() here alone: the code of this module has to run again and again. */
+/* It does not only sleep: the code of this module has to run again and again. */
 static volatile unsigned long own_thread_rounds;
+static unsigned int own_thread_sleeps; /* milliseconds */
+#ifdef _WIN32
+static DWORD WINAPI own_thread(LPVOID unused) {
+    (void)unused;
+    for (;;) {
+        own_thread_rounds++;
+        Sleep(own_thread_sleeps);
+    }
+}
+#else
 static void *own_thread(void *unused) {
     (void)unused;
     for (;;) {
         own_thread_rounds++;
-        usleep(1000);
+        usleep(own_thread_sleeps * 1000);
     }
     return NULL;
 }
-static void start_own_thread(void) {
+#endif
+static void start_own_thread(unsigned int milliseconds) {
+    own_thread_sleeps = milliseconds;
+#ifdef _WIN32
+    HANDLE thread = CreateThread(NULL, 0, own_thread, NULL, 0, NULL);
+    if (thread != NULL) CloseHandle(thread);
+#else
     pthread_t thread;
     if (pthread_create(&thread, NULL, own_thread, NULL) == 0) pthread_detach(thread);
-}
 #endif
+}
 
 #ifndef _WIN32
 static const int taken_signals[2] = {SIGPIPE, SIGSEGV};
@@ -174,8 +190,9 @@ CK_RV C_Initialize(CK_VOID_PTR pInitArgs) {
     (void)pInitArgs;
     log_call("C_Initialize");
     if (mode_is("abrupt-init")) die_in_call();
+    if (mode_is("random-own-thread")) start_own_thread(1);
+    if (mode_is("random-slow-own-thread")) start_own_thread(150);
 #ifndef _WIN32
-    if (mode_is("random-own-thread")) start_own_thread();
     if (mode_is("random-signals") || mode_is("random-signals-stay")) take_signals();
 #endif
     if (mode_is("random-only-once") && getenv("PKCS11_CONTRACT_FIXTURE_FINALIZED")) {

@@ -7,11 +7,5 @@ src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance
 src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES3_MAC_GENERAL]
 src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES_MAC_GENERAL]
 src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[SEED_MAC_GENERAL]
-# CKM_SEED_* works with a key of 15 bytes. SEED has keys of 16 bytes only.
-src/pkcs11_check/testcases/test_mech_key_sizes.py::TestKeySizes::test_sign_refuses_other_key_sizes[SEED_MAC]
-src/pkcs11_check/testcases/test_mech_key_sizes.py::TestKeySizes::test_sign_refuses_other_key_sizes[SEED_MAC_GENERAL]
-src/pkcs11_check/testcases/test_mech_key_sizes.py::TestKeySizes::test_encrypt_refuses_other_key_sizes[SEED_CBC]
-src/pkcs11_check/testcases/test_mech_key_sizes.py::TestKeySizes::test_encrypt_refuses_other_key_sizes[SEED_CBC_PAD]
-src/pkcs11_check/testcases/test_mech_key_sizes.py::TestKeySizes::test_encrypt_refuses_other_key_sizes[SEED_ECB]
 # C_EncryptMessage takes a parameter structure that is one byte too short.
 src/pkcs11_check/testcases/test_message_misuse.py::TestMessageParameter::test_encrypt[CHACHA20_POLY1305]

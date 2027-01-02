@@ -46,6 +46,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
+from pkcs11_check.testcases._mechanism_requirements import skip_otp
 from pkcs11_check.testcases._message_operation import end_message, start_message
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 from pkcs11_check.testcases._x931 import data_to_sign
@@ -66,7 +67,6 @@ from pkcs11_check.testcases.test_mech_message import (
     _judge_message_start,
     _sealed_message,
 )
-from pkcs11_check.testcases.test_mech_sign import _skip_otp
 
 _TAG_LEN = 16
 #: More than any signature and its message here.
@@ -304,7 +304,7 @@ def message_case(rs: Any, entry: MechEntry, direction: Direction) -> Iterator[Me
     """A valid message for ``entry``, or a skip that says what is missing."""
     config = entry.config
     assert config is not None
-    _skip_otp(entry)
+    skip_otp(entry)
     if direction in (ENCRYPT, DECRYPT) and _is_aead_message(entry):
         case = _aead_case(rs, entry, direction)
         try:

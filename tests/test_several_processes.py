@@ -717,6 +717,19 @@ def test_the_right_pin_that_is_called_wrong_beside_another_login_is_a_failure() 
         assert "C_Login returned CKR_PIN_INCORRECT" in _summary() and not token.objects
 
 
+def test_a_token_in_the_memory_of_each_process_is_a_skip() -> None:
+    """The change of the PIN is real there, and it ends with the process that made it."""
+    tokens: list[_Token] = []
+
+    def start() -> _Process:
+        tokens.append(_Token())
+        return _Process(tokens[-1])
+
+    result = probe.run_case("pin-changes", start, number=2, rounds=1, seconds=5, limit=60)
+    assert _verdict("pin-changes", result) == "skip", result
+    assert "token_pin" not in result and not any(each.wrong_tries for each in tokens)
+
+
 def test_the_old_pin_is_back_and_nobody_sends_more_than_one_wrong_one() -> None:
     token, result = _run_cached("pin-changes", "writes all back")
     assert _verdict("pin-changes", result) == "wrong_result"

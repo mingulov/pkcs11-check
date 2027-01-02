@@ -39,6 +39,7 @@ from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import CKM
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._mechanism_requirements import skip_otp
 from pkcs11_check.testcases._signature_policy import require_rejected, signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import assert_correct
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -362,6 +363,7 @@ class TestMultipartSign:
         """Multi-part sign then verify with the same multi-part verify."""
         rs = p11_module_session
         entry = mech_multipart_sign_entry
+        skip_otp(entry)
         config = entry.config
         assert config is not None
 
@@ -421,6 +423,7 @@ class TestMultipartSign:
         The genuine signature is first, so the refusal of the others is not for another reason.
         """
         rs, entry = p11_module_session, mech_multipart_sign_entry
+        skip_otp(entry)
         assert entry.config is not None
         mech_id, name = CKM(entry.mech_id), entry.mech_name
         sign_key, verify_key = generate_key_for_sign(rs, entry, entry.config)
@@ -496,6 +499,7 @@ class TestMultipartSign:
         """
         rs = p11_module_session
         entry = mech_multipart_sign_entry
+        skip_otp(entry)
         config = entry.config
         assert config is not None
 

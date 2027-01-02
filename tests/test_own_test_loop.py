@@ -425,7 +425,7 @@ _IN_A_GROUP = (
 
 def _stable_text(text: str) -> str:
     text = re.sub(_IN_A_GROUP, "", text)
-    text = re.sub(r"0x[0-9a-f]{6,}", "0xN", text)
+    text = re.sub(r"0x[0-9a-fA-F]{6,}", "0xN", text)
     text = re.sub(r"\b\d+\.\d+s\b( \(\d+:\d+:\d+\))?", "Ns", text)
     return re.sub(r"pytest-\d+/", "pytest-N/", text)
 

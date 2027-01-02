@@ -3012,17 +3012,22 @@ class TestByteKdfShortChild:
     """QC2: permitted short children keep inheritance (recovery is QC12b)."""
 
     def test_extract_single_byte_sealed_base_keeps_protection(self, p11_raw_session: Any) -> None:
-        """A permitted 1-byte child of a sealed base stays sealed.
+        """A key of one byte from a sealed key is sealed too, if the token makes one.
 
-        QC12b boundary (Task 23, the #54.3 recovery half): a sealed
-        1-byte child still has only 256 possible values, so inheritance
-        compliance here does NOT establish resistance to a composed
-        recovery attack (DigestKey/HMAC over the 256 candidates). No
-        recovery oracle is built in this module by design.
+        It need not: 256 tries find such a key, so TestByteRecoveryOracle wants the refusal.
         """
         rs = p11_raw_session
         if not rs.has_mechanism("EXTRACT_KEY_FROM_KEY"):
             pytest.skip("CKM_EXTRACT_KEY_FROM_KEY not supported")
+        label = "extract-both-1byte"
+
+        def derive(sources: list[int], attrs: dict[int, Any]) -> tuple[int, int]:
+            rv, key = _derive_byte_child(rs, _EXTRACT_NAME, sources, attrs)
+            if rv in _RECOVERY_CLEAN_REFUSALS:
+                _handle_refused_derive(rs, key, label=label, mechanism=_EXTRACT_NAME)
+                pytest.skip(f"the token makes no key of one byte of a sealed key ({ckr_name(rv)})")
+            return rv, key
+
         # No wrap leg: a 1-byte child is below any AES key-wrap minimum.
         _run_protection_case(
             rs,
@@ -3030,18 +3035,14 @@ class TestByteKdfShortChild:
             mode="matching",
             seal="both",
             source_seals=["both"],
-            label="extract-both-1byte",
+            label=label,
             child_extra={CKA_VALUE_LEN: _SHORT_CHILD_LEN},
             check_wrap=False,
-            derive=lambda sources, attrs: _derive_byte_child(rs, _EXTRACT_NAME, sources, attrs),
+            derive=derive,
         )
 
     def test_extract_single_byte_unsealed_control(self, p11_raw_session: Any) -> None:
-        """Unsealed 1-byte extraction succeeds with the exact byte (KAT).
-
-        Positive control proving short lengths are permitted: blanket
-        refusal would contradict the permitted §6.43 lengths.
-        """
+        """The same from an open key gives the right byte: section 6.43 has no shortest length."""
         rs = p11_raw_session
         if not rs.has_mechanism("EXTRACT_KEY_FROM_KEY"):
             pytest.skip("CKM_EXTRACT_KEY_FROM_KEY not supported")
@@ -4118,9 +4119,7 @@ class TestHistoryOfADerivedKey:
 # ---------------------------------------------------------------------------
 # QC8c: DES-family parity on byte-operation / SHA-1 derives (#61.3)
 #
-# Appended after the QC2 block; the QC2 tables and helpers above are
-# read-only here and no QC2 verdict changes. Parity is asserted only
-# where a sentence is pinned: the five §6.43 byte mechanisms and
+# Parity is asserted only where a sentence is pinned: the five §6.43 byte mechanisms and
 # CKM_SHA1_KEY_DERIVATION without DES3. Bases are unsealed and known, so
 # expected bytes come from Python, never from a provider twin (the
 # generic-secret twin is a control that must stay unadjusted).

@@ -59,6 +59,7 @@ from pkcs11_check.testcases._announced_sizes import NOT_ANNOUNCED, outside
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_signature_answers import ED448, judge_signature, key_type_of
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._mechanism_requirements import skip_otp
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import (
     provision_ec_private_key,
@@ -291,13 +292,6 @@ def _xfail_kat_import_not_operational(
     raise exc
 
 
-def _skip_otp(entry: MechEntry) -> None:
-    """C_Sign gives a structure with the one-time password in it, and data is not signed."""
-    recipe = entry.config.param_recipe if entry.config is not None else None
-    if recipe is not None and recipe.style == "otp":
-        pytest.skip(f"{entry.mech_name}: one-time passwords have their own tests (test_otp.py)")
-
-
 class TestMechSignRoundtrip:
     """Sign then verify roundtrip for every advertised sign mechanism."""
 
@@ -307,7 +301,7 @@ class TestMechSignRoundtrip:
         entry = mech_sign_entry
         config = entry.config
         assert config is not None
-        _skip_otp(entry)
+        skip_otp(entry)
 
         sign_key, verify_key = generate_key_for_sign(rs, entry, config)
         verify_key_handle = verify_key if verify_key is not None else sign_key
@@ -356,7 +350,7 @@ class TestMechSignRoundtrip:
         entry = mech_sign_entry
         config = entry.config
         assert config is not None
-        _skip_otp(entry)
+        skip_otp(entry)
 
         sign_key, verify_key = generate_key_for_sign(rs, entry, config)
         verify_key_handle = verify_key if verify_key is not None else sign_key
