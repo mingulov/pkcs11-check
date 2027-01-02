@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import fnmatch
+import gc
 import hashlib
 import json
 import os
@@ -20,7 +21,6 @@ from typing import Any, TypeGuard
 
 import pytest
 
-from pkcs11_check.core import short_process
 from pkcs11_check.core.cache_paths import drop_unused, mark_used, secure_cache_dir
 from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.collection_errors import collection_failure_message
@@ -1953,12 +1953,11 @@ def main() -> None:
     """CLI entry point for the helper subprocess."""
     args = _parse_args()
     raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
-    targets = [str(target) for target in raw.get("targets", [])]
     pytest_args = [str(arg) for arg in raw.get("pytest_args", [])]
     plugin = _CollectionPlugin()
     exit_code = pytest.main(
         [
-            *(literal_pytest_target(target) for target in targets),
+            *(literal_pytest_target(str(target)) for target in raw.get("targets", [])),
             *pytest_args,
             "--collect-only",
             "-qq",
@@ -1972,4 +1971,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    short_process.run(main)
+    gc.disable()  # Nearly all objects live until the end, so to look on the way finds nothing.
+    try:
+        main()
+    finally:
+        gc.enable()
