@@ -210,8 +210,22 @@ def test_a_module_may_refuse_a_hash_that_is_weaker_than_the_key(case: Any, may: 
     module = _Module("no signature", key.size, int(ck.CKR_KEY_SIZE_RANGE))
     with pytest.raises(refused):
         sizes.test_sign_and_verify(_pairs(module), mechanism, key)
-    module = _Module("no signature", key.size, int(ck.CKR_GENERAL_ERROR))
-    with pytest.raises(CkrAssertionError):  # that is no answer to the hash
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        ck.CKR_GENERAL_ERROR,
+        ck.CKR_KEY_TYPE_INCONSISTENT,
+        ck.CKR_MECHANISM_INVALID,
+        ck.CKR_MECHANISM_PARAM_INVALID,
+    ],
+)
+def test_a_code_about_something_else_is_no_answer_to_the_hash(code: int) -> None:
+    """The mechanism is announced, the key has its type, and there is no parameter."""
+    mechanism, key = _SLH_192F
+    module = _Module("no signature", key.size, int(code))
+    with pytest.raises(CkrAssertionError):
         sizes.test_sign_and_verify(_pairs(module), mechanism, key)
 
 

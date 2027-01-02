@@ -73,9 +73,6 @@ from pkcs11_check.raw.types_std import (
     CKP_SLH_DSA_SHAKE_256F,
     CKP_SLH_DSA_SHAKE_256S,
     CKR_KEY_SIZE_RANGE,
-    CKR_KEY_TYPE_INCONSISTENT,
-    CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
     CKR_OPERATION_NOT_VALIDATED,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
 )
@@ -194,12 +191,10 @@ _CASES = [
 _HASH_STRENGTH = {"SHA1": 80, "SHAKE128": 128, "SHAKE256": 256} | {
     f"{family}{bits}": bits // 2 for family in ("SHA", "SHA3_") for bits in (224, 256, 384, 512)
 }
-#: Codes of C_SignInit that can mean that the hash and the key do not go together.
+#: Codes of C_SignInit that can mean that the hash does not fit this key. The token announced the
+#: mechanism, the key has the right type, and no parameter is sent with such a hash.
 _NOT_TOGETHER = (
     CKR_KEY_SIZE_RANGE,
-    CKR_KEY_TYPE_INCONSISTENT,
-    CKR_MECHANISM_INVALID,
-    CKR_MECHANISM_PARAM_INVALID,
     CKR_OPERATION_NOT_VALIDATED,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
 )
