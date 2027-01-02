@@ -205,7 +205,7 @@ The calls are made in a process of their own. With the default `--timeout` of 18
 
 ## Key provisioning
 
-Only relevant when importing key material rather than generating it on-token. These options help the tests that need one certain key and ask for it in this way: known answers for RSA, ECDSA, EdDSA and ECDH, AES key wrap, and the Wycheproof cases for AES-GCM, AES-CBC and HMAC-SHA-256. Every other test imports its keys with `C_CreateObject`, and records it as an expected failure if the module refuses that. `provisioning.json` counts how the keys came into the token.
+Only relevant when importing key material rather than generating it on-token. These options help the tests that need one certain key and ask for it in this way: known answers for RSA, ECDSA, EdDSA and ECDH, AES key wrap, and the Wycheproof cases for AES-GCM, AES-CBC and HMAC-SHA-256. Every other test imports its keys with `C_CreateObject`, and records a deviation if the module refuses that. `provisioning.json` counts how the keys came into the token.
 
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|

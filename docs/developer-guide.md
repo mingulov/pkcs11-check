@@ -163,7 +163,7 @@ individual setup, call and teardown records in `report.jsonl`. Use
 
 | You see | Check next |
 | --- | --- |
-| Many XFAILs for one curve | Group by mechanism, curve, operation and return code. Check the module's documented limits and the requested parameters. |
+| Many deviations for one curve | Group by mechanism, curve, operation and return code. Check the module's documented limits and the requested parameters. |
 | A passing case with a policy refusal | Check which assertion passed. A correct refusal does not establish that the requested operation produced output. |
 | A successful key import followed by an untested operation | Record setup separately. Find the first missing phase and retain its reason. |
 | Correct output with a cleanup failure | Keep both observations. Inspect the disposable environment before reusing it. |

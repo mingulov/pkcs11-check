@@ -361,3 +361,11 @@ def test_frozen_no_dev_export_contains_runtime_benchmark_plugin() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert any(line.startswith("pytest-benchmark==") for line in result.stdout.splitlines())
+
+
+def test_the_readme_has_only_full_links() -> None:
+    """PyPI shows the README too, and keeps it as it was: a relative link is dead there for ever."""
+    text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    links = re.findall(r"\]\(([^)\s]+)", text)
+    assert links
+    assert [link for link in links if not link.startswith(("https://", "#"))] == []
