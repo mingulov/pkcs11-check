@@ -158,6 +158,8 @@ class CkrAssertionError(AssertionError):
     key_size: SizeAsked | None = None
     #: The function that made the key, if that is known.
     key_made_by: str | None = None
+    #: The refusals of other attempts in the same test, which need a verdict as well.
+    also: tuple[CkrAssertionError, ...] = ()
 
     def __init__(self, message: str, rv: int, operation: str | None = None) -> None:
         super().__init__(message)

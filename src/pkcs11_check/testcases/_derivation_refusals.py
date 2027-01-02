@@ -16,7 +16,6 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import PackedMechanism, mech_bytes, mech_simple, mech_ulong
 from pkcs11_check.raw.pack_mechanisms import (
     mech_hkdf,
@@ -102,6 +101,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_OK,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._derive_requests import (
     CIPHER_ENCRYPT_DATA_DERIVE_CASES,
     derive_key_material_to_params,
@@ -517,28 +517,16 @@ def _case(entry: MechEntry) -> Derivation:
 
 def refuses_another_type(rs: Any, entry: MechEntry) -> None:
     """C_DeriveKey must not take a base key of a type that the mechanism does not take."""
-    with _Attempt(rs, entry) as attempt:
+    of_the_keys = Attempts(f"{entry.mech_name}: of the wrong keys", reference="PKCS#11 C_DeriveKey")
+    with _Attempt(rs, entry) as attempt, of_the_keys:
         expected: tuple[int, ...] = (CKR_KEY_TYPE_INCONSISTENT,)
         if attempt.case.sized:
             expected = (*expected, CKR_KEY_SIZE_RANGE)  # an AES key has the wrong size too
-        answers, no_key = [], None
         for key_type in attempt.case.wrong:
-            try:
+            with of_the_keys.one(str(key_type)):  # the token may have only one of the types
                 mechanism, key = attempt.parameter(), attempt.wrong_key(key_type)
-            except pytest.skip.Exception as exc:
-                no_key = exc  # the token may have the other type
-                continue
-            answers.append((attempt.send(key, mechanism), key_type))
-        if no_key is not None:
-            if not answers:
-                raise no_key
-            tried = ", ".join(str(key_type) for _, key_type in answers)
-            text = f"{entry.mech_name}: of the wrong keys only {tried} was tried. {no_key}"
-            note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_DeriveKey")
-        # A key that was taken counts more than a poor code for another one.
-        for rv, key_type in sorted(answers, key=lambda each: each[0] != CKR_OK):
-            label = f"{entry.mech_name} derive with wrong key type {key_type!s}"
-            attempt.judge(rv, expected, label, kind="policy")
+                label = f"{entry.mech_name} derive with wrong key type {key_type!s}"
+                attempt.judge(attempt.send(key, mechanism), expected, label, kind="policy")
 
 
 def refuses_without_permission(rs: Any, entry: MechEntry) -> None:
