@@ -37,6 +37,11 @@ def _places(path: Path) -> list[tuple[int, int, str]]:
     return [each[:3] for each in found if each in own or ends & set(each[:2])]
 
 
+def _closed() -> list[str]:
+    lines = Path("/proc/self/maps").read_text(encoding="utf-8").splitlines()
+    return [line for line in lines if "---p" in line]
+
+
 @pytest.mark.parametrize("is_far", [True, False])
 def test_a_change_is_in_the_file(
     tmp_path: Path, is_far: bool, monkeypatch: pytest.MonkeyPatch
@@ -45,7 +50,7 @@ def test_a_change_is_in_the_file(
         raise OSError("no")
 
     if not is_far:
-        monkeypatch.setattr(_far_memory, "_map", refuse)
+        monkeypatch.setattr(_far_memory, "map_memory", refuse)
     file = _file(tmp_path / "a", 2 * SIZE)
     memory = far_memory(file, SIZE)
     os.close(file)
@@ -66,34 +71,33 @@ def test_on_both_sides_nobody_can_write(tmp_path: Path) -> None:
         assert side[2] == "---p" and side[1] - side[0] >= 1 << 24
     a_function = ctypes.cast(ctypes.pythonapi.Py_GetVersion, ctypes.c_void_p).value or 0
     others = [id(object()), ctypes.addressof(ctypes.c_int()), a_function]
-    assert all(abs(each - here) > 1 << 32 for each in others)
+    if sys.maxsize > 1 << 32:  # with addresses of 32 bits nothing can be so far away
+        assert all(abs(each - here) > 1 << 32 for each in others)
 
 
 @_LINUX
 def test_it_goes_when_nobody_has_a_part_of_it(tmp_path: Path) -> None:
-    file = _file(tmp_path / "a")
+    file, before = _file(tmp_path / "a"), _closed()
     memory = far_memory(file, SIZE)
     os.close(file)
     numbers = memory[8:24].cast("Q")
-    below, _, above = _places(tmp_path / "a")
+    assert _closed() != before
     del memory
     numbers[1] = 7
     assert int.from_bytes((tmp_path / "a").read_bytes()[16:24], sys.byteorder) == 7
     del numbers
-    assert _places(tmp_path / "a") == []
-    maps = Path("/proc/self/maps").read_text(encoding="utf-8")
-    assert f"{below[0]:x}-" not in maps and f"-{above[1]:x} " not in maps
+    assert _places(tmp_path / "a") == [] and _closed() == before
 
 
 @_LINUX
 def test_if_the_file_is_refused_nothing_is_left_behind(tmp_path: Path) -> None:
     (tmp_path / "a").write_bytes(bytes(SIZE))
-    before = Path("/proc/self/maps").read_text(encoding="utf-8").count("---p")
+    before = _closed()
     only_to_read = os.open(tmp_path / "a", os.O_RDONLY)
     with pytest.raises(OSError, match="denied"):
         far_memory(only_to_read, SIZE)
     os.close(only_to_read)
-    assert Path("/proc/self/maps").read_text(encoding="utf-8").count("---p") == before
+    assert _closed() == before
 
 
 _WRITES_TOO_FAR = """

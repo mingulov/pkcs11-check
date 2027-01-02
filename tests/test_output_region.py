@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.core import _far_memory
 from pkcs11_check.testcases._probes import _emit, _progress, honeypot
 
 _WINDOW = honeypot._REPEATED_BYTES
@@ -153,6 +154,7 @@ def test_a_system_that_does_not_repeat_memory_gives_a_plain_region(
     elif step == "later mapping":
         monkeypatch.setattr(honeypot, "_repeat_memory", repeat)
     else:
+        _far_memory._system.cache_clear()
         monkeypatch.setattr(ctypes, "CDLL", lambda *_a, **_k: object())
 
     region = honeypot.output_region(3 * _WINDOW)

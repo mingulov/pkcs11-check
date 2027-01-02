@@ -28,10 +28,6 @@ COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "the C library's mprotect; no PKCS#11 module",
     ),
-    ("testcases/_probes/honeypot.py", "_repeat_memory"): (
-        1,
-        "the C library's mmap; no PKCS#11 module",
-    ),
     ("testcases/_probes/large_output_buffer.py", "_pages_in_memory"): (
         1,
         "the C library's mincore; no PKCS#11 module",

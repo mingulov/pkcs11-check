@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._far_memory import AT_THIS_ADDRESS, map_memory
 from pkcs11_check.raw.red_zones import let_a_reader_finish
 from pkcs11_check.testcases._probes._emit import note_large_region
 
@@ -215,8 +216,6 @@ def demand_zero_buffer(
 _REPEATED_BYTES = 8 << 20
 #: At least so many bytes at the end of the region have memory of their own.
 _OWN_BYTES = 1 << 20
-#: The same number on Linux, macOS and the BSDs. The mmap module does not have it.
-_MAP_FIXED = 0x10
 
 #: What stands in an output region where a module has written nothing.
 UNWRITTEN = hashlib.sha256(b"nothing was written here").digest()
@@ -284,30 +283,12 @@ def _repeat_memory(address: int, count: int) -> None:
     """Put the same memory ``count`` times over a mapping of ours that begins at ``address``."""
     if sys.platform not in ("linux", "darwin"):
         raise OSError(f"mapping memory again at a fixed address is not known for {sys.platform}")
-    place = ctypes.CDLL(None, use_errno=True).mmap
-    place.restype = ctypes.c_void_p
-    place.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_size_t,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_long,
-    ]
+    access, flags = mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_SHARED | AT_THIS_ADDRESS
     memory = _shared_memory(_REPEATED_BYTES)
     try:
         for number in range(count):
-            wanted = address + number * _REPEATED_BYTES
-            got = place(
-                wanted,
-                _REPEATED_BYTES,
-                mmap.PROT_READ | mmap.PROT_WRITE,
-                mmap.MAP_SHARED | _MAP_FIXED,
-                memory,
-                0,
-            )
-            if got != wanted:
-                raise OSError(ctypes.get_errno(), "mmap with MAP_FIXED failed")
+            place = address + number * _REPEATED_BYTES
+            map_memory(place, _REPEATED_BYTES, access, flags, memory)
     finally:
         os.close(memory)
 
