@@ -5261,13 +5261,14 @@ def test_compare_reencoding_voids_with_value_preserved(
     assert _compare_captures["fail"] == []
 
 
+@pytest.mark.parametrize("code", [_ATTR_READ_ONLY, _ACTION_PROHIBITED])
 def test_compare_mixed_int_equal_xfails_compat(
-    _compare_captures: dict[str, list[tuple[str, dict[str, Any]]]],
+    _compare_captures: dict[str, list[tuple[str, dict[str, Any]]]], code: int
 ) -> None:
-    """D4: a re-encoded accepted leg with a refused sibling is compat, not FAIL."""
+    """A copy with zeros in front of the value is a deviation, whatever the other copy gets."""
     recoded = ("ok", b"\x00\x00" + _COMPARE_SOURCE)
     with pytest.raises(_CompareVerdictError, match="xfail_as"):
-        _judge_compare(empty=recoded, restated=("refused", _ACTION_PROHIBITED))
+        _judge_compare(empty=recoded, restated=("refused", code))
     (reason, kw), *_ = _compare_captures["xfail"]
     assert reason == "honest_deviation"
     assert "compat" in kw["summary"], kw["summary"]

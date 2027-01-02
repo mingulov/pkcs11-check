@@ -209,28 +209,19 @@ SET_FORBIDDEN_REFUSE_RVS: tuple[Any, ...] = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
-#: Policy-shaped refusals proving CKA_ALLOWED_MECHANISMS exclusion (I6/F2).
+#: Refusals of an encryption that show by themselves that the key does not allow it.
 #:
-#: CKR_KEY_FUNCTION_NOT_PERMITTED ("use a key for a cryptographic purpose
-#: that the key's attributes are not set to allow") is the SOLE
-#: attribute-shaped proof for cryptographic operations. CKR_ACTION_PROHIBITED
-#: is excluded by spec (§5.1.6: "can only be returned by C_CopyObject,
-#: C_SetAttributeValue and C_DestroyObject"): a refusal with it routes to
-#: alternate/unproved with the RV preserved, never "restriction effective".
-#: COPY/SET refusal sets keep it (legal there). A transient/device-shaped
-#: refusal never proves a policy effect.
+#: CKR_KEY_FUNCTION_NOT_PERMITTED is for "a cryptographic purpose that the key's attributes are
+#: not set to allow". CKR_MECHANISM_INVALID shows the same only if a key without a list can use
+#: the mechanism, see `_allowed_mechanisms.refused_by_the_list`. CKR_ACTION_PROHIBITED does not
+#: count: it "can only be returned by C_CopyObject, C_SetAttributeValue and C_DestroyObject"
+#: (v3.2, 5.1.6).
 POLICY_SHAPED_REFUSE_RVS: frozenset[int] = frozenset({int(CKR_KEY_FUNCTION_NOT_PERMITTED)})
 
-#: Key-management twin of POLICY_SHAPED_REFUSE_RVS (0.3.1 #56 adjudication).
+#: The same for the functions that wrap, unwrap, derive, encapsulate and decapsulate keys.
 #:
-#: CKR_MECHANISM_INVALID joins the attribute-shaped proof ONLY for
-#: key-management operations (Derive/Wrap/Unwrap/Encapsulate/Decapsulate):
-#: all five key-management return lists name it while omitting
-#: FUNCTION_NOT_PERMITTED, and §5.1 expressly allows return-list gaps
-#: (either code credited, raw preserved). Cryptographic operations
-#: (Encrypt/Decrypt/Sign/...) keep the narrow set: a MECHANISM_INVALID
-#: there evidences capability, not policy. Re-review round 2 adjudicates
-#: this split (A4).
+#: Their lists of return values name CKR_MECHANISM_INVALID, and CKR_KEY_FUNCTION_NOT_PERMITTED is
+#: in none of them, so here the first one counts without a second key.
 KEYMGMT_POLICY_SHAPED_REFUSE_RVS: frozenset[int] = frozenset(
     {int(CKR_KEY_FUNCTION_NOT_PERMITTED), int(CKR_MECHANISM_INVALID)}
 )
@@ -1236,7 +1227,7 @@ def judge_copy_compare(
             else ((restated_value, "restated"), (empty, "empty"))
         )
         other_refused = _refused_rv(_other)
-        if other_refused == CKR_ATTRIBUTE_READ_ONLY and _other_leg == "restated":
+        if empty == ("ok", source_value) and other_refused == CKR_ATTRIBUTE_READ_ONLY:
             return
         if other_refused is not None:
             xfail_as(
