@@ -111,7 +111,7 @@ def _discovery_cache_key(rs: Any) -> int | None:
         return None
 
 
-def _validation_objects_present(rs: Any) -> str:
+def validation_objects_present(rs: Any) -> str:
     """Return a presence description for CKO_VALIDATION objects.
 
     Returns:
@@ -167,7 +167,7 @@ def claim_refusal_passes(
     if exc.rv == int(CKR_OPERATION_NOT_VALIDATED):
         # Attribute the note to the enclosing test, not an intermediate helper.
         caller_qualname = _enclosing_test_qualname()
-        presence = _validation_objects_present(rs)
+        presence = validation_objects_present(rs)
         compliance.note(
             f"{probe_key}: refused via sanctioned CKR_OPERATION_NOT_VALIDATED "
             f"(validation-policy refusal; CKO_VALIDATION objects present: {presence})",

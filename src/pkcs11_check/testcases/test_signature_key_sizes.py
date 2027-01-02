@@ -222,7 +222,8 @@ class _Pairs(KeptKeys):
                 raise
             skip_refused(
                 exc.rv,
-                f"the token makes no key pair of {key.name}: {ckr_name(exc.rv)}",
+                f"the token makes no key pair of {key.name}: {ckr_name(exc.rv)}, which "
+                "test_code_for_a_refused_parameter_set judges",
                 label=f"key pair of {key.name}",
                 operation="C_GenerateKeyPair",
                 mechanism=ckm_name(key.generator),

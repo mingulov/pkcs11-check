@@ -149,7 +149,7 @@ def test_sanctioned_refusal_can_pass_without_a_comparison(
     raw = _Echo()
     notes: list[str] = []
     monkeypatch.setattr(raw, refusal, lambda *_: int(CKR_OPERATION_NOT_VALIDATED))
-    monkeypatch.setattr(claims, "_validation_objects_present", lambda _: "False")
+    monkeypatch.setattr(claims, "validation_objects_present", lambda _: "False")
     monkeypatch.setattr(claims.compliance, "note", lambda text, *a, **kw: notes.append(text))
     _run(monkeypatch, request, raw, True)
     stage = (

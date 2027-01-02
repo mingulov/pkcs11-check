@@ -36,7 +36,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases import conftest, test_key_sizes, test_pqc_sign
-from pkcs11_check.testcases._key_strength import _LENGTHS, KeyStrength
+from pkcs11_check.testcases._key_strength import LENGTHS, KeyStrength
 from tests._scripted_objects import Attributes, ObjectStore, parse, session, ulong
 
 _SET, _LENGTH, _VALUE = int(CKA_PARAMETER_SET), int(CKA_VALUE_LEN), int(CKA_VALUE)
@@ -59,7 +59,7 @@ class _Module(ObjectStore):
         if _LENGTH in made:
             made[_VALUE] = bytes(int.from_bytes(made[_LENGTH], sys.byteorder))
         else:
-            size, self.signature_length = _LENGTHS[
+            size, self.signature_length = LENGTHS[
                 mechanism, int.from_bytes(made[_SET], sys.byteorder)
             ]
             made[_VALUE] = bytes(size)

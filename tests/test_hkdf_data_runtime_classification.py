@@ -357,7 +357,7 @@ def test_hkdf_data_sanctioned_refusal_stays_in_claim_layer(
 
     monkeypatch.setattr(test_mech_derive, "derive_key", _derive)
     monkeypatch.setattr(test_mech_derive, "destroy_quietly", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(_capability_claims, "_validation_objects_present", lambda _rs: "False")
+    monkeypatch.setattr(_capability_claims, "validation_objects_present", lambda _rs: "False")
     C.set_mechanism("STALE_MECHANISM", "C_DeriveKey")
 
     test_mech_derive.TestMechDerive().test_derive_produces_key(_session(), _entry())

@@ -124,7 +124,7 @@ def test_encrypt_actual_refusal_or_wrong_answer_is_not_a_passing_kat(
     events: list[str] = []
     monkeypatch.setattr(encrypt, "import_secret_key_negotiated", lambda *_a, **_k: 6)
     monkeypatch.setattr(encrypt, "destroy_quietly", lambda *_a: events.append("release"))
-    monkeypatch.setattr(_capability_claims, "_validation_objects_present", lambda _session: "True")
+    monkeypatch.setattr(_capability_claims, "validation_objects_present", lambda _session: "True")
 
     def observe(*_args: Any, **_kwargs: Any) -> bytes:
         events.append("encrypt")
@@ -237,7 +237,7 @@ def test_first_vector_does_not_misstate_other_encrypt_widths(
     monkeypatch.setattr(encrypt, "import_secret_key_negotiated", setup)
     monkeypatch.setattr(encrypt, "encrypt_single", encrypt_only)
     monkeypatch.setattr(encrypt, "destroy_quietly", release)
-    monkeypatch.setattr(_capability_claims, "_validation_objects_present", lambda _: "True")
+    monkeypatch.setattr(_capability_claims, "validation_objects_present", lambda _: "True")
     body = encrypt.TestMechEncryptKAT().test_kat_vector
     rs = SimpleNamespace(raw=object(), sh=17)
     if expected == "partial":

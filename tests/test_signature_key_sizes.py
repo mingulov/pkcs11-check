@@ -15,7 +15,7 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_signature_key_sizes as sizes
-from pkcs11_check.testcases._key_strength import _LENGTHS
+from pkcs11_check.testcases._key_strength import LENGTHS
 from pkcs11_check.testcases._known_domains import dsa_domain
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY
 from tests._scripted_objects import Attributes, KeyMakingStore, parse, session, ulong
@@ -75,7 +75,7 @@ class _Module(KeyMakingStore):
         return OK
 
     def _lengths(self, generator: int, key: Attributes) -> tuple[int, int | None]:
-        return _LENGTHS[int(generator), self._size(key)]
+        return LENGTHS[int(generator), self._size(key)]
 
     def C_SignInit(self, _session: int, mechanism: Any, key: int) -> int:
         self.mechanism, self.key = mechanism._obj.mechanism, self.objects[key]
@@ -157,7 +157,7 @@ def test_each_mechanism_signs_with_each_offered_key() -> None:
     slh_dsa = {each for each, name in names.items() if name.startswith("CKM_HASH_SLH_DSA")}
     assert set(used) == dsa | slh_dsa | {ck.CKM_HASH_ML_DSA}
     sets = {
-        maker: {size for made_by, size in _LENGTHS if made_by == maker}
+        maker: {size for made_by, size in LENGTHS if made_by == maker}
         for maker in (ck.CKM_ML_DSA_KEY_PAIR_GEN, ck.CKM_SLH_DSA_KEY_PAIR_GEN)
     }
     assert all(used[each] == {1024, 2048, 3072} for each in dsa)
