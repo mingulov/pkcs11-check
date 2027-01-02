@@ -55,7 +55,7 @@ from zlib import crc32
 
 from pkcs11_check.core import process_log
 
-from . import call_checks, forbidden_pages, metadata_std, operations, types_std
+from . import call_checks, forbidden_pages, operations, types_std
 from .argument_roles import (
     _CHANGES_A_SESSION,
     _PLANS,
@@ -75,6 +75,16 @@ from .forbidden_pages import Hit, Lent, Region
 from .nonce_units import sends_bytes
 from .pointer_fields import POINTER, ULONG, PointerField, pointer_fields
 from .probe_lines import take, tell
+from .red_zone_words import (
+    Behind,
+    Field,
+    Found,
+    PointedTo,
+    Value,
+    describe,
+    name_access,
+    name_place,
+)
 from .rv import ckr_name, this_test
 from .types_std import (
     CK_AES_GCM_PARAMS,
@@ -773,7 +783,7 @@ class _Call:
         self.check_overlap()
         if self.written:
             kept = [each for each in self.same if not each.is_in(self.written)]
-            if any(not isinstance(each.what, _Behind) for each in self.same if each not in kept):
+            if any(not isinstance(each.what, Behind) for each in self.same if each not in kept):
                 is_unknown = any(stop - start >= LARGEST for start, stop in self.written)
                 self.leave_out("unknown memory" if is_unknown else "overlap", ("inputs",))
             self.same = kept
@@ -896,7 +906,7 @@ class _Call:
             if declared < room:
                 rest = min(room - declared, ZONE)
                 self.add_place(address + declared, rest, is_copy=True)
-                behind = _Behind(place, declared)
+                behind = Behind(place, declared)
                 self.same.append(_Same(behind, found[0], found[2] + declared, rest))
         self.written.append((address, address + (declared if declared <= room else LARGEST)))
 
@@ -969,7 +979,7 @@ class _Call:
                 self.written.append((min(there), end))
                 contents.append(bytes(part))
             else:
-                same = _Same(_PointedTo(place) if number else place, part, 0, sizeof(part))
+                same = _Same(PointedTo(place) if number else place, part, 0, sizeof(part))
                 self.same.append(same)
                 contents.append(same.before)
         if self.copies:
@@ -1030,7 +1040,7 @@ def _call(
         if this.attributes is not None:
             given[this.attributes.place] = this.attributes.point_to_copies(arena)
     rv = int(process_log.run(name, function, given, mechanism))
-    found: list[_Found] = []
+    found: list[Found] = []
     if note is not None:
         if arena is not None:
             note.did("outputs")
@@ -1059,7 +1069,7 @@ def _call(
     return rv
 
 
-def _take_back(this: _Call, arena: _Arena, rv: int, found: list[_Found]) -> None:
+def _take_back(this: _Call, arena: _Arena, rv: int, found: list[Found]) -> None:
     """Compare the zones, and give the caller what the module has written."""
     for copy in [copy for copy in this.copies if _judge_copy(arena, copy, found)]:
         # The caller may have another buffer of the call there. What that has comes later.
@@ -1119,7 +1129,7 @@ class _Attributes:
                 continue
             offset = address - addressof(buffer)
             if size <= min(sizeof(buffer) - offset, LARGEST):
-                value = this.copy(_Value(kind), (buffer, addressof(buffer), offset), size)
+                value = this.copy(Value(kind), (buffer, addressof(buffer), offset), size)
                 number = i * sizeof(CK_ATTRIBUTE) + CK_ATTRIBUTE.ulValueLen.offset
                 value.reported = _Reported(self.template, number)
                 self.values.append((i, value))
@@ -1136,17 +1146,17 @@ class _Attributes:
             self.copied[i].pValue = arena.base + copy.start
         return self.copied
 
-    def give_back(self, arena: _Arena, found: list[_Found]) -> None:
+    def give_back(self, arena: _Arena, found: list[Found]) -> None:
         """Only ``ulValueLen`` "is modified". The rest of the caller's template stays."""
         moved = {i: arena.base + copy.start for i, copy in self.values}
         for i in range(self.count):
             row, copied = self.rows[i], self.copied[i]
             row.ulValueLen = copied.ulValueLen
             if copied.type != row.type:
-                found.append(_Found("changed", _Field(int(row.type), "type"), 0, 0, 0, 0))
+                found.append(Found("changed", Field(int(row.type), "type"), 0, 0, 0, 0))
                 row.type = copied.type
             if copied.pValue != (given := moved.get(i, row.pValue)):
-                found.append(_Found("changed", _Field(int(row.type), "pValue"), 0, 0, 0, 0))
+                found.append(Found("changed", Field(int(row.type), "pValue"), 0, 0, 0, 0))
                 address = copied.pValue or 0
                 if arena.base <= address < arena.base + arena.size:  # it still leads into the copy
                     address += (row.pValue or 0) - (given or 0)
@@ -1156,69 +1166,25 @@ class _Attributes:
 # -- after the call -----------------------------------------------------------------------
 
 
-class _Behind(NamedTuple):
-    """The memory behind the declared length of a large output buffer."""
-
-    place: int
-    declared: int
-
-
-class _PointedTo(NamedTuple):
-    """Something that a template or a mechanism points to."""
-
-    place: int
-    #: The field with the pointer, or the type of the attribute. None if it was not placed.
-    field: str | int | None = None
-
-
-class _Value(NamedTuple):
-    """The buffer for the value of an attribute."""
-
-    attribute: int
-
-
-class _Field(NamedTuple):
-    """A field of a row in the template of C_GetAttributeValue."""
-
-    attribute: int
-    name: str
-
-
-class _Found(NamedTuple):
-    how: str
-    what: Any
-    size: int
-    #: Bytes that have changed, and the first and last of them. Next to a buffer they are
-    #: numbered from it, and the nearest is 1.
-    changed: int
-    first: int
-    last: int
-    #: The change reaches to the end of what was looked at.
-    further: bool = False
-    #: A page nobody may touch has told it. Then the number of the bytes is not known, and their
-    #: place only if something else than zeros was written.
-    page: Hit | None = None
-
-
 def _changes(before: bytes, after: bytes) -> tuple[int, int, int]:
     places = [i for i, (one, other) in enumerate(zip(before, after, strict=True)) if one != other]
     return (len(places), places[0], places[-1]) if places else (0, 0, 0)
 
 
-def _compare(same: list[_Same], found: list[_Found]) -> None:
+def _compare(same: list[_Same], found: list[Found]) -> None:
     for each in same:
         if (now := each.now()) == each.before:
             continue
         count, first, last = _changes(each.before, now)
-        if isinstance(each.what, _Behind):
+        if isinstance(each.what, Behind):
             further = last + 1 == each.size
             size = each.what.declared
-            found.append(_Found("behind", each.what, size, count, first + 1, last + 1, further))
+            found.append(Found("behind", each.what, size, count, first + 1, last + 1, further))
         else:
-            found.append(_Found("changed", each.what, each.size, count, first, last))
+            found.append(Found("changed", each.what, each.size, count, first, last))
 
 
-def _judge_copy(arena: _Arena, copy: _Copy, found: list[_Found]) -> bool:
+def _judge_copy(arena: _Arena, copy: _Copy, found: list[Found]) -> bool:
     """Whether the module wrote beside the copy, and where."""
     memory, zone = arena.memory, _ZONES[arena.turn]
     is_touched = False
@@ -1226,7 +1192,7 @@ def _judge_copy(arena: _Arena, copy: _Copy, found: list[_Found]) -> bool:
         is_touched = True
         count, first, last = _changes(zone, bytes(memory[copy.start - ZONE : copy.start]))
         found.append(
-            _Found(
+            Found(
                 "in front of",
                 copy.what,
                 copy.declared,
@@ -1242,9 +1208,7 @@ def _judge_copy(arena: _Arena, copy: _Copy, found: list[_Found]) -> bool:
         after = bytes(memory[copy.start + copy.declared : copy.start + copy.size + ZONE])
         count, first, last = _changes(before, after)
         further = last + 1 == len(before)
-        found.append(
-            _Found("behind", copy.what, copy.declared, count, first + 1, last + 1, further)
-        )
+        found.append(Found("behind", copy.what, copy.declared, count, first + 1, last + 1, further))
     return is_touched
 
 
@@ -1363,7 +1327,7 @@ class _Inputs:
             offset, size = this.groups.get(place, (top.offset, top.size))
             if place in this.groups:
                 for each in this.same:
-                    if each is top or each.what == _PointedTo(place):
+                    if each is top or each.what == PointedTo(place):
                         start = addressof(each.thing)
                         if start not in parts or each.size > parts[start].size:
                             parts[start] = each
@@ -1383,7 +1347,7 @@ class _Inputs:
 
     def place(
         self,
-        what: int | _PointedTo,
+        what: int | PointedTo,
         same: _Same,
         offset: int,
         size: int,
@@ -1417,7 +1381,7 @@ class _Inputs:
             if len(moved) > _ALONE and layout[2]:
                 moved = self.place_together(argument, moved, changed, pointers)
             for at, part, inside, length, name in moved:
-                inner = _PointedTo(argument, name)
+                inner = PointedTo(argument, name)
                 if there := self.place(inner, part, inside, length, parts, depth + 1):
                     changed[at : at + POINTER] = there.to_bytes(POINTER, byteorder)
                     pointers.append(at)
@@ -1461,7 +1425,7 @@ class _Inputs:
         blob = bytearray(starts.pop())
         for start, data in zip(starts, contents, strict=True):
             blob[start : start + len(data)] = data
-        tag = _Tag(self.name, self.mechanism, _state.tests, _PointedTo(place), len(blob), 0)
+        tag = _Tag(self.name, self.mechanism, _state.tests, PointedTo(place), len(blob), 0)
         region = self.pools.place(bytes(blob), tag, self.side)
         if region is None:
             return values
@@ -1471,11 +1435,11 @@ class _Inputs:
             address = region.address + start
             changed[each.at : each.at + POINTER] = address.to_bytes(POINTER, byteorder)
             pointers.append(each.at)
-            what, gap = _PointedTo(place, each.name), end - start - len(data)
+            what, gap = PointedTo(place, each.name), end - start - len(data)
             self.placed.append(_Placed(what, region, start, data, each.part, each.inside, [], gap))
         return alone
 
-    def judge(self, found: list[_Found]) -> None:
+    def judge(self, found: list[Found]) -> None:
         """The module changed what it only has to read. The caller sees that as without a copy."""
         for number, placed in enumerate(self.placed):
             what, region, start, before, same, offset, pointers, gap = placed
@@ -1485,7 +1449,7 @@ class _Inputs:
                 self.judge_gap(number, content[start + len(before) :][:gap], found)
             if now == before:
                 continue
-            found.append(_Found("changed", what, len(now), *_changes(before, now)))
+            found.append(Found("changed", what, len(now), *_changes(before, now)))
             target = memoryview(same.thing).cast("B")
             for at in pointers:
                 place, given = slice(offset + at, offset + at + POINTER), _word(before, at)
@@ -1498,7 +1462,7 @@ class _Inputs:
                 if byte != before[i]:
                     target[offset + i] = byte
 
-    def judge_gap(self, number: int, gap: bytes, found: list[_Found]) -> None:
+    def judge_gap(self, number: int, gap: bytes, found: list[Found]) -> None:
         """The module wrote behind this value, or in front of the next one if that is nearer."""
         placed = self.placed[number]
         first, last = len(gap) - len(gap.lstrip(b"\0")) + 1, len(gap.rstrip(b"\0"))
@@ -1507,7 +1471,7 @@ class _Inputs:
         if following.region is placed.region and len(gap) - last + 1 < first:
             side, placed = "in front of", following
             first, last = len(gap) - last + 1, len(gap) - first + 1
-        found.append(_Found(side, placed.what, len(placed.data), count, first, last))
+        found.append(Found(side, placed.what, len(placed.data), count, first, last))
 
 
 #: The pointers in an object, or in each item of an array, its size, and whether it is an attribute.
@@ -1592,7 +1556,7 @@ def _is_no_finding(hit: Hit) -> bool:
     return hit.access == "zeros"
 
 
-def _look_at_pages(name: str, inputs: _Inputs, rv: int, found: list[_Found]) -> None:
+def _look_at_pages(name: str, inputs: _Inputs, rv: int, found: list[Found]) -> None:
     """Take what the pages next to the data of this call tell. The copies are gone then."""
     try:
         hits = inputs.pools.give_back(inputs.regions)
@@ -1613,7 +1577,7 @@ def _look_at_pages(name: str, inputs: _Inputs, rv: int, found: list[_Found]) -> 
         tag: Any = hit.region.tag
         away = tag.gap if hit.where == "behind" else 0
         first, last = (hit.first or 0) + away, (hit.last or 0) + away
-        found.append(_Found(hit.where, tag.what, tag.size, 0, first, last, page=hit))
+        found.append(Found(hit.where, tag.what, tag.size, 0, first, last, page=hit))
 
 
 def _stop_watching(error: OSError) -> None:
@@ -1644,13 +1608,13 @@ def _add_late_use(hit: Hit, name: str | None, rv: int, note: CallChecks | None =
     tag: Any = hit.region.tag
     if tag is None or _is_no_finding(hit):  # None: nobody has had this memory yet
         return
-    where = _where(tag.function, tag.what)
+    where = name_place(tag.function, tag.what)
     used = None if tag.mechanism is None else ckm_name(tag.mechanism)
     how: _How = "wrote later" if hit.access == "write" else "read later"
     text = (
         f"{tag.function}{f' ({used})' if used else ''} has returned, and later"
         f"{f', at the latest in {name},' if name else ''} the module "
-        f"{_did(hit, '', where)}: the application may have freed it"
+        f"{name_access(hit, '', where)}: the application may have freed it"
     )
     if tag.test != _state.tests:
         text += ". The first call was in an earlier test"
@@ -1693,7 +1657,7 @@ def _fill(name: str, copy: _Copy) -> bytes:
 
 
 def _give_back_output(
-    arena: _Arena, copy: _Copy, rv: int, found: list[_Found], note: CallChecks | None
+    arena: _Arena, copy: _Copy, rv: int, found: list[Found], note: CallChecks | None
 ) -> None:
     """Give back what the module has written, and note if that is less than it says."""
     assert copy.reported is not None
@@ -1709,7 +1673,7 @@ def _give_back_output(
             note.left_out(_TOO_SHORT, ("written",))
         elif size:
             note.did("written")
-    if size > declared or (rv != _OK and not isinstance(copy.what, _Value)):
+    if size > declared or (rv != _OK and not isinstance(copy.what, Value)):
         size = 0
     target = memoryview(copy.thing).cast("B")
     now = memory[copy.start : copy.start + declared]
@@ -1724,7 +1688,7 @@ def _give_back_output(
         missing = [(0, size)]
     if missing and rv == _OK:
         count = sum(end - start for start, end in missing)
-        found.append(_Found("not written", copy.what, size, count, missing[0][0], 0))
+        found.append(Found("not written", copy.what, size, count, missing[0][0], 0))
     # A byte of the output can be equal to the pattern, so it has to go back. The rest is no
     # output: there a test looks for its own bytes, and must not find the pattern.
     end = size + len(changed[size:].rstrip(b"\0"))
@@ -1815,25 +1779,6 @@ def left_out() -> dict[tuple[str, str], int]:
     return dict(_state.left_out)
 
 
-def _where(name: str, what: Any) -> str:
-    from .api import constant_name
-
-    if isinstance(what, _Value):
-        return f"the buffer for {constant_name(what.attribute, 'CKA_')}"
-    if isinstance(what, _Field):
-        return f"{what.name} of {constant_name(what.attribute, 'CKA_')} in its template"
-    place = what.place if isinstance(what, _Behind | _PointedTo) else what
-    where = f"argument {place + 1} ({metadata_std.FUNCTION_SIGNATURES[name][place]})"
-    if not isinstance(what, _PointedTo):
-        return where
-    where = f"data that {where} points to"
-    if what.field is None:
-        return where
-    if isinstance(what.field, int):
-        return f"{where} for {constant_name(what.field, 'CKA_')}"
-    return f"{where} with {what.field}"
-
-
 #: Arguments that are a PIN: their length is a secret as well, and reports are published.
 _PINS = {
     ("C_InitPIN", 1),
@@ -1845,48 +1790,11 @@ _PINS = {
 }
 
 
-def _did(hit: Hit, side: str, where: str) -> str:
-    """What an access was, as far as a page tells it. ``side`` is "" for the buffer itself."""
-    if hit.access == "read":
-        return f"read {side} {where}" if side else f"read {where}"
-    return f"wrote {side or 'to'} {where}"
-
-
-def _describe(found: _Found, where: str, is_pin: bool) -> str:
-    how, what, size, count, first, last, further, page = found
-    has = "" if is_pin else f", which has {size} byte{'' if size == 1 else 's'}"
-    if page is not None:
-        did = _did(page, how, f"{where}{has}")
-        if page.access != "write":
-            return f"{did}: the application may have no memory there"
-        if first == last:
-            return f"{did}: byte {first} {how} it changed"
-        return f"{did}: bytes {how} it, between byte {first} and byte {last}, changed"
-    if isinstance(what, _Field):
-        return f"changed {where}, and may only change ulValueLen there"
-    if how == "changed":
-        text = f"changed {where}, which is no output of this call"
-        return text if is_pin else f"{text}: {count} of {size} bytes, the first at offset {first}"
-    if how == "not written":
-        missing = f"{count} of them"
-        if count == size:
-            missing = "any of them"
-        elif count == size - first:
-            missing = f"the last {missing}"
-        else:
-            missing += f", the first at offset {first}"
-        return f"reported {size} bytes of output in {where} and did not write {missing}"
-    changed = f"byte {first} {how} it" if count == 1 else f"{count} bytes {how} it"
-    if count > 1:
-        changed += f", between byte {first} and byte {last}{' or further' if further else ''},"
-    return f"wrote {how} {where}{has}: {changed} changed"
-
-
 def _note(
     name: str,
     args: tuple[Any, ...],
     mechanism: int | None,
-    found: list[_Found],
+    found: list[Found],
     rv: int,
     note: CallChecks | None,
 ) -> None:
@@ -1896,7 +1804,7 @@ def _note(
         mechanism = operations.mechanism_of(name, args)
     used = None if mechanism is None else ckm_name(mechanism)
     for each in found:
-        where = _where(name, each.what)
+        where = name_place(name, each.what)
         how: _How = "wrote"
         if each.how == "changed":
             how = "changed"
@@ -1905,7 +1813,7 @@ def _note(
         elif each.page is not None and each.page.access != "write":
             how = "read"
         is_pin = (name, each.what) in _PINS
-        text = f"{name}{f' ({used})' if used else ''} {_describe(each, where, is_pin)}"
+        text = f"{name}{f' ({used})' if used else ''} {describe(each, where, is_pin)}"
         text += f"; it returned {ckr_name(rv)}"
         _add_finding(Finding(name, used, how, where, text, rv), note)
 

@@ -95,7 +95,7 @@
  "src/pkcs11_check/raw/recipes.py": 4872,
  "src/pkcs11_check/raw/recipes.py::partition_proved_new": 317,
  "src/pkcs11_check/raw/recipes.py::read_attributes": 497,
- "src/pkcs11_check/raw/red_zones.py": 2029,
+ "src/pkcs11_check/raw/red_zones.py": 1960,
  "src/pkcs11_check/raw/types_std.py": 3416,
  "src/pkcs11_check/report/__main__.py::_main": 216,
  "src/pkcs11_check/report/extract.py::extract_groups": 193,
