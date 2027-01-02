@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import warnings
 from collections.abc import Mapping
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -73,7 +74,6 @@ class WalSink(EvidenceSink):
         self._seg_bytes = 0
         self._poison_seq: int | None = None
         self._seg_starts: dict[int, int] = {0: 0}
-        self._prefix_cache: dict[tuple[Any, ...], str] = {}
 
     @property
     def poisoned(self) -> bool:
@@ -253,33 +253,27 @@ class WalSink(EvidenceSink):
             if field not in _WAL_HOT_FIELDS:
                 extra = sorted(set(fields) - _WAL_HOT_FIELDS)
                 raise ValueError(f"WAL {kind} line has unexpected fields: {extra}")
-        mech = fields.get("mech")
-        key = (kind, module, bucket, fn, mech)
-        prefix = self._prefix_cache.get(key)
-        if prefix is None:
-            static: dict[str, Any] = {
-                "kind": kind,
-                "module": module,
-                "bucket": bucket,
-                "fn": fn,
-            }
-            if mech is not None:
-                static["mech"] = mech
-            prefix = json.dumps(static)[1:-1]
-            self._prefix_cache[key] = prefix
-        line = f'{{"seq":{seq},"epoch":{epoch},{prefix}'
-        if has_rv:
-            rv = fields["rv"]
-            if type(rv) is not int:
-                raise ValueError(f"WAL {kind} line rv must be int, got {type(rv).__name__}")
-            line += f',"rv":{rv}'
-        return line + "}"
+        rv = fields.get("rv")
+        if has_rv and type(rv) is not int:
+            raise ValueError(f"WAL {kind} line rv must be int, got {type(rv).__name__}")
+        rest = _rest_of_line(module, bucket, fn, fields.get("mech"), rv)
+        return f'{{"seq":{seq},"epoch":{epoch},{rest}'
+
+
+@lru_cache(maxsize=1000)
+def _rest_of_line(module: str, bucket: str, fn: str, mech: int | None, rv: int | None) -> str:
+    """The line of a call or, with ``rv``, of its return, without the numbers in front."""
+    kind = "entry" if rv is None else "exit"
+    line: dict[str, Any] = {"kind": kind, "module": module, "bucket": bucket, "fn": fn}
+    if mech is not None:
+        line["mech"] = mech
+    return json.dumps(line)[1:-1] + ("}" if rv is None else f',"rv":{rv}}}')
 
 
 class ReadyLine:
     """What is the same in every call of one function, worked out at the first of them.
 
-    ``rest`` is its line for the WAL without the numbers in front (see ``WalSink._encode_hot``).
+    ``rest`` is its line for the WAL without the numbers in front.
     """
 
     __slots__ = ("key", "mech_key", "rest")
@@ -290,8 +284,4 @@ class ReadyLine:
         returned = () if rv is None else (rv,)
         self.key: Any = (module, bucket, fn, *returned)
         self.mech_key: Any = None if mech is None else (*self.key, mech)
-        kind = "entry" if rv is None else "exit"
-        line: dict[str, Any] = {"kind": kind, "module": module, "bucket": bucket, "fn": fn}
-        if mech is not None:
-            line["mech"] = mech
-        self.rest = json.dumps(line)[1:-1] + ("}\n" if rv is None else f',"rv":{rv}}}\n')
+        self.rest = _rest_of_line(module, bucket, fn, mech, rv) + "\n"
