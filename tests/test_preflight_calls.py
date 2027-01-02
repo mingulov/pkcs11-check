@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from pkcs11_check.cli import _preflight_calls
 from pkcs11_check.cli._preflight_calls import PreflightCalls, splice_preflight_evidence
 from pkcs11_check.core import file_runner
 from pkcs11_check.core._durability_io import COUNTERS_DIR_ENV
+from pkcs11_check.core._jsonl_extract import extract_call_counters_from_jsonl
 from pkcs11_check.core._report_records import _isolated_unit_report
 from pkcs11_check.core._run_units import FileRunResult, FileRunState, IsolatedReportConfig
 from pkcs11_check.core.call_counters import RUN_ID_ENV
@@ -49,8 +51,8 @@ def _preflights(folder: Path, *ends: str) -> Path:
     return _counters(folder).evidence_path
 
 
-def _state(*, calls: bool, named: bool) -> FileRunState:
-    """One file ran, and its test called the module 7 times. The other one was skipped before."""
+def _of_a_test_file(*, calls: bool = True) -> list[dict[str, Any]]:
+    """What a file leaves whose test called the module 7 times."""
     rows = [_isolated_unit_report(RAN, 0), {"$report_type": "SessionStart"}]
     rows += [
         {
@@ -62,13 +64,17 @@ def _state(*, calls: bool, named: bool) -> FileRunState:
         for when in ("setup", "call", "teardown")
     ]
     rows += [_record("b", 7) | {"run_id": _RUN}] if calls else []
-    rows.append({"$report_type": "SessionFinish", "exitstatus": 0})
+    return [*rows, {"$report_type": "SessionFinish", "exitstatus": 0}]
+
+
+def _state(*, calls: bool, named: bool) -> FileRunState:
+    """One file ran. The other one was skipped before."""
     return FileRunState(
         [RAN, SKIPPED],
         "synthetic",
         [FileRunResult(unit, "passed", 0, 0.1) for unit in (RAN, SKIPPED)],
         report_records_by_unit={
-            RAN: rows,
+            RAN: _of_a_test_file(calls=calls),
             SKIPPED: [_isolated_unit_report(SKIPPED, 0, reason="unavailable", skipped=3)],
         },
         run_ids=[_RUN] if named else [],
@@ -220,6 +226,27 @@ def test_what_the_runner_could_not_add_is_added_later(
     assert _sums(tmp_path)["total_calls"] == 7 + 85
     assert added_up_again == [tmp_path / "report.jsonl"]
     assert isinstance(console.file, io.StringIO) and not console.file.getvalue()
+
+
+@pytest.mark.parametrize("ends", [("ok",), ("crashed",), ("ok", "crashed", "ok")], ids="-".join)
+def test_what_a_first_try_left_in_the_report_does_not_count_twice(
+    tmp_path: Path, ends: tuple[str, ...]
+) -> None:
+    """A full disk ended it somewhere, or Ctrl-C came when it was done and before that was noted."""
+    evidence = _preflights(tmp_path, *ends)
+    records = evidence.read_bytes()
+    of_tests = b"".join(json.dumps(each).encode() + b"\n" for each in _of_a_test_file())
+    report = tmp_path / "report.jsonl"
+    totals, sums = set(), set()
+    for end in {0, *range(1, len(records), 97), len(records)}:
+        report.write_bytes(of_tests + records[:end])
+        splice_preflight_evidence(report, evidence)
+        found = extract_call_counters_from_jsonl(report)
+        assert found is not None
+        totals.add(found["total_calls"])
+        # In which part of the report a lost process is. A first try has begun one more.
+        sums.add(re.sub(r'"scope_index": \d+', "", json.dumps(found)))
+    assert totals == {7 + 85 * len(ends)} and len(sums) == 1
 
 
 def test_results_in_the_place_of_the_report_stay_whole(tmp_path: Path) -> None:
