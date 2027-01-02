@@ -107,6 +107,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_LEN_RANGE,
     CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
@@ -593,23 +594,22 @@ class TestTemplateConstraintAttributes:
                     label="CKM_AES_KEY_WRAP:C_WrapKey (matching template)",
                 )
 
-            answers = [
-                (wrap_key_rv(rs.raw, rs.sh, wrap_mech, wrapping_key.value, target), name)
-                for target, name in zip(denied_targets, ("", " (an empty label)"), strict=True)
-            ]
-            for rv, name in sorted(answers, key=lambda answer: answer[0] != CKR_OK):
-                if rv == CKR_OK:
-                    classify_policy_enforcement(
-                        claimed=claimed,
-                        violated=True,
-                        label=f"CKA_WRAP_TEMPLATE target-attribute enforcement{name}",
-                    )
-                else:
-                    classify_negative_rv(
-                        rv,
-                        _WRAP_TEMPLATE_ENFORCEMENT_RVS,
-                        label=f"C_WrapKey target violating CKA_WRAP_TEMPLATE{name}",
-                    )
+            with Attempts() as attempts:
+                for target, name in zip(denied_targets, ("", " (an empty label)"), strict=True):
+                    rv = wrap_key_rv(rs.raw, rs.sh, wrap_mech, wrapping_key.value, target)
+                    with attempts.one():
+                        if rv == CKR_OK:
+                            classify_policy_enforcement(
+                                claimed=claimed,
+                                violated=True,
+                                label=f"CKA_WRAP_TEMPLATE target-attribute enforcement{name}",
+                            )
+                        else:
+                            classify_negative_rv(
+                                rv,
+                                _WRAP_TEMPLATE_ENFORCEMENT_RVS,
+                                label=f"C_WrapKey target violating CKA_WRAP_TEMPLATE{name}",
+                            )
         finally:
             for handle in (*denied_targets, allowed_target, wrapping_key.value):
                 if handle:

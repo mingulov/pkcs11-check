@@ -8,6 +8,7 @@ worst verdict of all is the result of the test.
 from __future__ import annotations
 
 import contextlib
+import sys
 from collections.abc import Iterator, Sequence
 from types import TracebackType
 
@@ -15,6 +16,7 @@ import pytest
 
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.verdict_code import is_missing_function
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 
 #: How an attempt can end. An interrupt is no answer of the module.
@@ -23,9 +25,27 @@ _ENDS = (Exception, pytest.fail.Exception, pytest.xfail.Exception, pytest.skip.E
 _STOPS = (OSError, pytest.exit.Exception)
 
 
+def _ends_all(exc: BaseException) -> bool:
+    """Whether nothing more may be tried. The time limit of the test is over only once."""
+    at_limit = isinstance(exc, pytest.fail.Exception) and "from pytest-timeout" in str(exc)
+    return at_limit or isinstance(exc, _STOPS) or not isinstance(exc, _ENDS)
+
+
+def _is_skip(end: BaseException) -> bool:
+    """The plugin makes a skip of a function that the module does not have."""
+    return isinstance(end, pytest.skip.Exception) or is_missing_function(end)
+
+
+def _cut_history(end: BaseException, outer: BaseException | None) -> None:
+    """What was being handled before the attempt is not what led to its end."""
+    while end.__context__ is not None and end.__context__ is not outer:
+        end = end.__context__
+    end.__context__ = None
+
+
 def _rank(end: BaseException) -> int:
     """0 is the worst. The plugin makes a deviation or a skip of a clean refusal."""
-    if isinstance(end, pytest.skip.Exception):
+    if _is_skip(end):
         return 3
     if isinstance(end, pytest.xfail.Exception):
         return 2
@@ -64,14 +84,16 @@ class Attempts:
 
     @contextlib.contextmanager
     def one(self, name: str = "") -> Iterator[None]:
+        outer = sys.exception()
         try:
             yield
-        except _STOPS:
-            raise
-        except pytest.skip.Exception as exc:
-            self._skipped.append(exc)
-            return
         except _ENDS as exc:
+            if _ends_all(exc):
+                raise
+            _cut_history(exc, outer)
+            if _is_skip(exc):
+                self._skipped.append(exc)
+                return
             self._ends.append(exc)
         self._judged.append(name)
 
@@ -81,7 +103,7 @@ class Attempts:
         exc: BaseException | None,
         _tb: TracebackType | None,
     ) -> None:
-        if exc is not None and (isinstance(exc, _STOPS) or not isinstance(exc, _ENDS)):
+        if exc is not None and _ends_all(exc):
             return
         between: list[BaseException] = [] if exc is None else [exc]
         if self._what and self._judged and self._skipped:

@@ -305,14 +305,18 @@ def _other_sizes_are_refused(rs: RawSession, entry: MechEntry, keys: _Keys, func
     works: list[str] = []
     with Case(rs, entry, function) as case, Attempts() as tries:
         for bits in sizes.outside:
+            key = None
             with tries.one():
                 try:
                     key = keys.of(case, bits)
                 except CkrAssertionError:  # audit-ok: refused before it can be used, which is right
-                    continue
-                if not made:
-                    _usual_key_works(case, keys, sizes.usual)
-                made += 1
+                    pass
+            if key is None:
+                continue
+            if not made:
+                _usual_key_works(case, keys, sizes.usual)  # if not, no size is tried
+            made += 1
+            with tries.one():
                 last, rv = _try(case, key)
                 words = f"a key of {_words(case, bits)}"
                 if rv == CKR_OK and bits in sizes.impossible:

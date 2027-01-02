@@ -7,6 +7,7 @@ test in a milder way, before or after it. The worst one has to be the result of 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -35,6 +36,7 @@ from pkcs11_check.testcases import (
     test_private_object_access,
     test_provisioned_sign_coherence,
     test_refused_requests,
+    test_remaining_gaps,
     test_signature_families,
     test_subprocess_safety,
     test_token_objects,
@@ -52,6 +54,7 @@ from pkcs11_check.testcases.security import (
     test_parameter_validation,
     test_template_count_edges,
 )
+from tests._replaced_read import replace_read
 
 _OK, _UNDEFINED = int(ck.CKR_OK), 0x1FF
 #: An error of the module, which does not name a reason: a deviation.
@@ -150,6 +153,39 @@ def test_a_cut_signature_that_was_taken(monkeypatch: pytest.MonkeyPatch) -> None
     rs = _session(C_VerifyInit=lambda *_: _OK, C_Verify=lambda *_: _OK)
     test = test_ckr_verify.TestVerifyErrors().test_ecdsa_signature_wrong_length
     assert _result(lambda: test(rs, False)) == "fail"
+
+
+def test_a_start_that_is_refused_after_another_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer to one wrong tag is a deviation. The same start worked before: a failure."""
+    _set(
+        monkeypatch,
+        test_ckr_verify,
+        _import_mac_key=lambda *_a: (1, b"key"),
+        _verify_mac=_in_turn(("C_Verify", _OK), ("C_Verify", _POOR), ("C_VerifyInit", _POOR)),
+        skip_unless_mechanism_flag=lambda *_a, **_k: None,
+        destroy_quietly=lambda *_a: None,
+    )
+    test = test_ckr_verify.TestVerifyErrors().test_mac_with_another_length
+    mac: Any = SimpleNamespace(name="X", mechanism=1, tag=lambda *_a: bytes(range(1, 17)))
+    assert _result(lambda: test(_session(), False, mac, multipart=False)) == "fail"
+
+
+@pytest.mark.parametrize("codes", [(_POOR, 0xDEAD), (0xDEAD, _POOR)])
+def test_an_undefined_code_for_the_second_wrong_target(
+    monkeypatch: pytest.MonkeyPatch, codes: tuple[int, int]
+) -> None:
+    _set(
+        monkeypatch,
+        test_remaining_gaps,
+        gen_aes_key_or_xfail=lambda *_a, **_k: 5,
+        wrap_key_rv=_in_turn(*codes),
+        destroy_quietly=lambda *_a: None,
+    )
+    replace_read(monkeypatch, test_remaining_gaps, lambda *_a, **_k: {})
+    accepts = lambda *_args: _OK  # noqa: E731
+    rs = _session(C_GenerateKey=accepts, C_CreateObject=accepts, C_WrapKey=accepts)
+    name = "test_wrap_template_enforces_target_attributes"
+    assert _result(lambda: _method(test_remaining_gaps, name)(rs)) == "fail"
 
 
 @pytest.mark.parametrize("end", [_skip(), _refusal(_SIZE, "C_GenerateKey")])
@@ -386,6 +422,33 @@ def test_a_size_of_key_that_is_refused(monkeypatch: pytest.MonkeyPatch, run: str
     assert _result(lambda: test(_session(), entry, keys, "C_EncryptInit")) == "xfail"
 
 
+def test_no_size_is_tried_if_the_usual_key_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    sizes = SimpleNamespace(usual=256, offered=(256,), outside=(64, 72), impossible=())
+    tried = []
+
+    @contextmanager
+    def case(*_args: Any) -> Iterator[Any]:
+        yield SimpleNamespace(name="CKM_X", function="C_EncryptInit", entry=None)
+
+    def usual(*_args: Any) -> None:
+        tried.append("usual")
+        pytest.xfail("it does not work")
+
+    _set(
+        monkeypatch,
+        test_mech_key_sizes,
+        _sizes=lambda _entry: sizes,
+        Case=case,
+        _usual_key_works=usual,
+        _try=lambda *_a: tried.append("another"),
+    )
+    entry: Any = SimpleNamespace(mech_name="X", min_key_size=16, max_key_size=32)
+    keys: Any = SimpleNamespace(of=lambda *_a: 1)
+    run = test_mech_key_sizes._other_sizes_are_refused
+    assert _result(lambda: run(_session(), entry, keys, "C_EncryptInit")) == "xfail"
+    assert tried == ["usual"]
+
+
 def test_a_trust_object_that_is_refused_with_an_undefined_code(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -569,17 +632,18 @@ def test_a_message_that_was_sealed_wrongly(monkeypatch: pytest.MonkeyPatch) -> N
     assert _result(run) == "fail"
 
 
-def test_a_wrong_pin_that_was_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("fault", ["taken", "logs out the other token"])
+def test_a_wrong_pin_that_does_harm(monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
     """The right PIN is refused after it."""
 
     class Side(SimpleNamespace):
-        name, pin, sh, login_required = "second", b"1234", 2, True
+        pin, sh, login_required = b"1234", 2, True
 
         def ask(self, *_args: Any) -> int:
-            return _OK
+            return _OK if fault == "taken" else int(ck.CKR_PIN_INCORRECT)
 
         def is_logged_in(self) -> bool:
-            return True
+            return fault == "taken"
 
         def log_out(self) -> None:
             pass
@@ -590,8 +654,8 @@ def test_a_wrong_pin_that_was_taken(monkeypatch: pytest.MonkeyPatch) -> None:
     _set(monkeypatch, test_two_slots, guard_user_lockout=lambda *_a, **_k: None)
     name = "test_a_wrong_pin_on_the_second_token_leaves_the_login_on_the_tested_one"
     test = _method(test_two_slots, name)
-    second = Side()
-    two = SimpleNamespace(both=lambda: (Side(), second), second=second)
+    second = Side(name="second")
+    two = SimpleNamespace(both=lambda: (Side(name="tested"), second), second=second)
     opened = SimpleNamespace(session=SimpleNamespace(as_only_token=lambda _config: (None, None)))
     assert _result(lambda: test(two, opened, None)) == "fail"
 

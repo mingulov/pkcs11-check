@@ -562,21 +562,22 @@ class TestLogin:
             with answers.one(), preparing("log in again"):
                 second.log_out()
                 second.log_in()
-            if rv == CKR_OK or logged_in:
+            with answers.one():
+                if rv == CKR_OK or logged_in:
+                    fail_mixed(
+                        f"C_Login to the second token returned {ckr_name(rv)} for a wrong PIN, "
+                        f"and the user is {'' if logged_in else 'not '}logged in there",
+                        "C_Login",
+                        reason="accepted_invalid",
+                        kind="policy",
+                        rv=rv,
+                    )
+            if not tested.is_logged_in():
                 fail_mixed(
-                    f"C_Login to the second token returned {ckr_name(rv)} for a wrong PIN, and "
-                    f"the user is {'' if logged_in else 'not '}logged in there",
+                    "a wrong PIN for the second token logged out the user of the tested token",
                     "C_Login",
-                    reason="accepted_invalid",
-                    kind="policy",
-                    rv=rv,
+                    kind="lifecycle",
                 )
-        if not tested.is_logged_in():
-            fail_mixed(
-                "a wrong PIN for the second token logged out the user of the tested token",
-                "C_Login",
-                kind="lifecycle",
-            )
 
 
 # -- objects --------------------------------------------------------------------------------

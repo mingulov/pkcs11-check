@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+import pytest_timeout
 
 from pkcs11_check import compliance
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -134,6 +135,49 @@ def test_a_refusal_keeps_its_own_history() -> None:
             except TypeError:
                 raise _refusal() from None
     assert isinstance(after_an_error.value.__context__, TypeError)
+
+
+def test_what_ended_before_the_attempt_is_not_its_history() -> None:
+    """The attempts can be made while the end of the test is handled, and that is no cause."""
+    first = _refusal()
+    with pytest.raises(CkrAssertionError) as caught, Attempts("keys") as attempts:
+        try:
+            raise TypeError("the end of the test")
+        except TypeError:
+            with attempts.one("one"):
+                raise first
+            with attempts.one("two"):
+                try:
+                    raise _refusal(int(CKR_MECHANISM_INVALID))
+                except CkrAssertionError:
+                    raise _refusal() from None
+    assert caught.value is first and first.__context__ is None
+    assert is_clean_refusal(first)
+    assert isinstance(first.also[0].__context__, CkrAssertionError)
+
+
+@pytest.mark.parametrize("name", ["failure", "refusal", "deviation"])
+def test_a_missing_function_is_like_a_skip(name: str) -> None:
+    """The plugin makes a skip of it, so it must not stand in front of an answer."""
+    for turned in (False, True):
+        answer = _ENDS[name]()
+        ends = [answer, AttributeError("C_SignFinal not available in this module")]
+        with pytest.raises(type(answer)) as caught:
+            _try(*(reversed(ends) if turned else ends))
+        assert caught.value is answer
+    with pytest.raises(AttributeError, match="not available"):
+        _try(None, AttributeError("C_SignFinal not available in this module"), what="")
+
+
+def test_nothing_is_tried_after_the_time_limit() -> None:
+    made = []
+    limit = pytest.fail.Exception(pytest_timeout.PYTEST_FAILURE_MESSAGE % 2.0)
+    with pytest.raises(pytest.fail.Exception) as caught, Attempts("keys") as attempts:
+        for number in range(2):
+            with attempts.one(str(number)):
+                made.append(number)
+                raise limit
+    assert made == [0] and caught.value is limit
 
 
 @pytest.mark.parametrize("turned", [False, True])
