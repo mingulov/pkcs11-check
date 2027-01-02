@@ -243,6 +243,10 @@ _last_start: dict[int, str] = {}
 #: the keys that did it. Only the newest are kept.
 _good: dict[tuple[object, ...], set[int]] = {}
 _MOST_GOOD = 4096
+#: So many bytes of a call or an operation are compared. To read the 4 GiB of some tests takes
+#: seconds, and no test gives them to the module a second time. Of more data nothing is known, so
+#: an error for them counts as one for data that may be wrong.
+_MOST_DATA = 1 << 26
 #: The other key of a pair, by number. Of an imported pair it is known once one of them opened
 #: what the other had made.
 _partner: dict[int, int] = {}
@@ -259,8 +263,9 @@ def _number(value: Any) -> int:
 
 
 def _bytes_at(args: tuple[Any, ...], place: int | None) -> bytes | ctypes.Array[Any] | None:
-    """The buffer at ``place`` with the length after it. None if it is not surely readable.
+    """The buffer at ``place`` with the length after it.
 
+    None if it is not surely readable, or too long to compare it.
     This is a view of the buffer and no copy, because it may be very large. It is only good
     during the call.
     """
@@ -270,6 +275,8 @@ def _bytes_at(args: tuple[Any, ...], place: int | None) -> bytes | ctypes.Array[
     length = _number(getattr(given, "_obj", given))
     if length == 0:
         return b""
+    if length > _MOST_DATA:
+        return None
     if isinstance(buffer, bytes):
         return buffer[:length] if 0 < length <= len(buffer) else None
     if not isinstance(buffer, ctypes.Array) or not 0 < length <= ctypes.sizeof(buffer):
@@ -368,7 +375,7 @@ def _add_part(name: str, args: tuple[Any, ...], does: _Does, operation: _Operati
         return
     encrypts = name == "C_EncryptUpdate"
     part = _bytes_at(args, does.output if encrypts else does.lengths[0] - 1)
-    if part is None:
+    if part is None or operation.total + len(part) > _MOST_DATA:
         operation.parts = None
     else:
         operation.parts.update(part)
