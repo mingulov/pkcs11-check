@@ -509,6 +509,98 @@ P11TEST_ENABLE_EXTERNAL_TOOL_INTEROP=1 uv run pkcs11-check test --module <so> --
 The tools use the module of the run: p11-kit gets a temporary configuration with this module only,
 and `openssl` loads it through the pkcs11-provider. Without that provider these tests are skipped.
 
+## What a run prints and writes
+
+By default `pkcs11-check test` prints a human-readable summary and keeps **no**
+report file. Every run with `--isolation auto` or `file` ends with the same lines,
+whatever report it writes:
+
+- **Failed and crashed tests**: their names, at most 50. A process that something
+  outside ended is `KILLED`, not `CRASHED`.
+- **Report counters**: the same outcome counts as in the report, including any
+  harness or recovery diagnostics. `crash_limited` are tests that did not run
+  because their file had crashed too often.
+- **Look at ... deviations from the standard**: how many tests are no clean pass, from
+  how many causes, and of which kinds. Each is to look at, also if nothing failed.
+- **Pre-execution**: how many of the skipped tests were decided before they started.
+  They are part of the skips above, not more of them.
+- **INCOMPLETE**: only if tests have no result, with the reason.
+- **Scheduler units**: files or individual targets completed by the runner. A unit
+  can finish successfully even if all its cases were skipped.
+- **Reports**: the files that were written.
+
+With `--isolation none`, pytest prints the totals and the failures itself.
+
+To save a machine-readable report, add `--output json` and `--output-file`. The
+files are written next to the path you give:
+
+```bash
+pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0 \
+    --output json --output-file ./reports/results.json
+```
+
+That writes into `./reports/`:
+
+- **`report.jsonl`** - raw pytest events: test phases plus framework records, so its line count is not the test count
+- **`results.json`** - the consolidated run summary (counts, crashes, environment)
+- **`results.refused.json`** - instead of `results.json`, when a resumed run fails at its
+  start and the state is of another provider (the prior summary is kept). A run that is only
+  refused for that reason writes no summary
+- **`quality.json`** - derived run-quality findings and warnings, not a per-test log
+- **`processes.jsonl`** - one line for each process that called the module: how it
+  ended, its calls with their times, threads, sessions and logins
+- **`coverage.json`** - mechanism coverage, only when the run collected
+  coverage data (absent otherwise, not an empty file)
+
+Use `--output junit --output-file ./reports/results.xml` for JUnit XML instead
+(for CI). The output directory is taken from the `--output-file` path, so point it
+wherever you want the files created.
+
+### Files in the current directory
+
+A default `pkcs11-check test` run writes these entries in the current
+directory:
+
+- **`.pkcs11-check-isolation-state.json`** - run state for resume
+  (`--resume` continues from it; `--state-file` moves it elsewhere)
+- **`..pkcs11-check-isolation-state.json.report-records/`** - per-unit
+  report cache feeding resume and the final report (yes, two leading
+  dots - historical name, kept so old run dirs still resume)
+- **`.pkcs11-check-isolation-state.json.counters.<id>`** - call-counter
+  evidence dir (`<id>` differs per run; the previous one is removed)
+- **`.pkcs11-check-isolation-state.json.lock`**,
+  **`.pkcs11-check-isolation-state.json.counters.<id>.lock`** - lock files; they
+  stay after the run, the second kind one per run, and can be deleted then
+- **`.pkcs11-check-isolation-state.json.preflight-counters.jsonl`** -
+  preflight counter evidence
+- **`.pkcs11-check-isolation-policy.json`** - files that crashed and run test by
+  test next time, only after a crash (`--policy-file` moves it elsewhere)
+- **`.benchmarks/`**, **`.hypothesis/`** - pytest-plugin caches, only when
+  suites using those plugins ran
+
+With `--output json` the machine-readable `results.json`, `report.jsonl`,
+`processes.jsonl` and `quality.json` land next to `--output-file` instead of the system temp
+dir (default file name `pkcs11-check-results.json` in the current
+directory), plus `coverage.json` and `provisioning.json` (how keys got into the
+token) only when the run collected this data.
+Each of these reports leaves a small `<name>.lock` next to it.
+Suggested `.gitignore` for run dirs:
+
+```gitignore
+.pkcs11-check-*
+..pkcs11-check-*
+pkcs11-check-results.*
+report.jsonl
+coverage.json
+quality.json
+provisioning.json
+processes.jsonl
+*.json.lock
+*.jsonl.lock
+.benchmarks/
+.hypothesis/
+```
+
 ## Running a call scenario
 
 ```bash
