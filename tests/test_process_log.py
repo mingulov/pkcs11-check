@@ -203,6 +203,60 @@ def test_the_call_in_which_a_process_ended_is_named(log: Path, how: str) -> None
         assert row["end"] == {"exit_code": child.returncode}
 
 
+def test_the_name_of_a_call_is_right_again_after_a_wild_write(log: Path) -> None:
+    """Also if the next call is of the same function."""
+    row = _row_of(
+        log,
+        """
+        import ctypes
+        from pkcs11_check.core import process_log
+        def writes():
+            name = type(row).function
+            ctypes.memset(ctypes.addressof(row) + name.offset, 0x41, name.size)
+        call("C_Initialize", None)
+        row = process_log._record._page.threads[0]
+        call("C_SignUpdate", 5, b"x", 1, does=writes)
+        call("C_SignUpdate", 5, b"x", 1, does=lambda: os._exit(3))
+        """,
+    )
+    (running,) = row["running"]
+    assert running["function"] == "C_SignUpdate" and row["end"] == {"exit_code": 3}
+    assert row["functions"]["C_SignUpdate"]["calls"] == 2
+
+
+@pytest.mark.parametrize("value", [0x00, 0x41, 0xFF])
+def test_no_call_fails_after_a_wild_write_over_the_whole_file(log: Path, value: int) -> None:
+    """The record goes on, so it can still name the call in which the process dies."""
+    child = _child(
+        f"""
+        import ctypes
+        from pkcs11_check.core import process_log
+        def writes():
+            page = process_log._record._page
+            ctypes.memset(ctypes.addressof(page), {value}, ctypes.sizeof(page))
+        length, handle = c_ulong(4), c_ulong(8)
+        mechanism = process_log._U64(0x1)
+        for _ in range(2):
+            call("C_Initialize", None, does=writes)
+            call("C_OpenSession", 2, 4, None, None, byref(handle), does=writes)
+            call("C_Login", 8, 1, b"1234", 4, does=writes)
+            call("C_GenerateKey", 8, byref(mechanism), None, 0, byref(handle), does=writes)
+            call("C_EncryptInit", 8, byref(mechanism), 8, mechanism=1, does=writes)
+            call("C_Encrypt", 8, b"x", 1, None, byref(length), does=writes)
+            call("C_Encrypt", 8, b"x", 1, b"room", byref(length), rv=0x150, does=writes)
+            call("C_Encrypt", 8, b"x", 1, b"room", byref(length), does=writes)
+            call("C_CloseSession", 8, does=writes)
+            call("C_Finalize", None, does=writes)
+        assert process_log._record is not None
+        print("all calls were made")
+        """
+    )
+    assert child.communicate(timeout=60)[0] == "all calls were made\n" and child.returncode == 0
+    process_log.note_end(child.pid, child.returncode)
+    assert process_log.running_calls(child.pid) == []
+    assert _rows(log) == []
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no closed range")
 @pytest.mark.parametrize("start", [-(1 << 20), 1 << 20])
 def test_a_long_write_ends_the_process_before_it_gets_to_its_file(log: Path, start: int) -> None:

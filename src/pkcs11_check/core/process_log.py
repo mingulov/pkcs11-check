@@ -47,7 +47,8 @@ FILE_NAME = "processes.jsonl"
 _SUFFIX = ".process"
 _MAGIC = 0x31474F4C31315031
 _RV_BUFFER_TOO_SMALL = 0x150
-_NOT_GIVEN = 2**64 - 1
+_LARGEST = 2**64 - 1
+_NOT_GIVEN = _LARGEST
 _LONGEST_NAME = 600  # in JSON a letter can take 12 bytes
 #: How many keys are remembered. A key that was made before so many others counts as unknown.
 _MOST_HANDLES = 20_000
@@ -281,7 +282,7 @@ class _Called:
         from pkcs11_check.raw import key_arguments, operations
 
         self.name = name
-        self.encoded = name.encode()[:47]
+        self.encoded = name.encode()[:47].ljust(ctypes.sizeof(_Name), b"\0")
         #: The numbers of the row. Writing one of them changes the file.
         self.row = row.cast("Q")
         self.histogram = row[_HISTOGRAM : _HISTOGRAM + 32 * 4].cast("I")
@@ -311,12 +312,12 @@ class _Called:
 class _OwnThread:
     """The row of one thread."""
 
-    __slots__ = ("fields", "function", "row")
+    __slots__ = ("function", "row")
 
     def __init__(self, fields: Any) -> None:
-        self.fields = fields
-        self.row = memoryview(fields).cast("B").cast("Q")
-        self.function = ""
+        whole, name = memoryview(fields).cast("B"), _Thread.function
+        self.row = whole.cast("Q")
+        self.function = whole[name.offset : name.offset + name.size]
 
 
 class _Record:
@@ -398,12 +399,12 @@ class _Record:
         thread: _OwnThread = getattr(self._own, "row", None) or self._new_thread()
         called = self._functions.get(name) or self._new_function(name)
         row, own = called.row, thread.row
+        # A module can write into the file. So a number may be at its end, and begins again at 0,
+        # and the name of the function is written each time.
         with self._lock:
-            row[_CALLS] += 1
-        own[_CALLS_OF_THREAD] += 1
-        if thread.function != name:
-            thread.fields.function = called.encoded
-            thread.function = name
+            row[_CALLS] = (row[_CALLS] + 1) & _LARGEST
+        own[_CALLS_OF_THREAD] = (own[_CALLS_OF_THREAD] + 1) & _LARGEST
+        thread.function[:] = called.encoded
         known = None if mechanism is None else _number(mechanism)
         own[_MECHANISM] = _NOT_GIVEN if known is None else known
         own[_SINCE] = start = time.perf_counter_ns()
@@ -418,11 +419,12 @@ class _Record:
         with self._lock:
             if end > self._last_ns:
                 self._page.last_ns = self._last_ns = end
-            row[_RETURNED] += 1
-            row[_TOTAL] += took
+            row[_RETURNED] = (row[_RETURNED] + 1) & _LARGEST
+            row[_TOTAL] = (row[_TOTAL] + took) & _LARGEST
             if took > called.longest:
                 row[_LONGEST] = called.longest = took
-            called.histogram[min((took // 1000).bit_length(), 31)] += 1
+            place = min((took // 1000).bit_length(), 31)
+            called.histogram[place] = (called.histogram[place] + 1) & 0xFFFFFFFF
         return result
 
     def follow(self, name: str, args: Any, rv: int) -> None:
@@ -441,13 +443,13 @@ class _Record:
                     self._slots, slot, self._page.slots, number=slot
                 )
                 if row is not None:
-                    row[_SLOT_CALLS] += 1
+                    row[_SLOT_CALLS] = (row[_SLOT_CALLS] + 1) & _LARGEST
             place = called.output
             length = args[place + 1] if place + 1 < len(args) else None
             if rv == _RV_BUFFER_TOO_SMALL:
-                called.row[_TOO_SMALL] += 1
+                called.row[_TOO_SMALL] = (called.row[_TOO_SMALL] + 1) & _LARGEST
             elif length and not args[place]:
-                called.row[_QUERIES] += 1
+                called.row[_QUERIES] = (called.row[_QUERIES] + 1) & _LARGEST
             if called.logs_in:
                 self._count_login(name, args, rv)
             elif rv == 0:
@@ -467,7 +469,7 @@ class _Record:
             self._logins, key, self._page.logins, function=name.encode(), **fields
         )
         if row is not None:
-            row[_LOGIN_COUNT] += 1
+            row[_LOGIN_COUNT] = (row[_LOGIN_COUNT] + 1) & _LARGEST
 
     def _mechanism(self) -> int:
         """The mechanism that the call named which just returned."""
@@ -509,8 +511,8 @@ class _Record:
             if row is None:
                 self._page.not_listed += 1
                 continue
-            row[_USE_CALLS] += 1
-            row[_USE_KEYS] += times == 1
+            row[_USE_CALLS] = (row[_USE_CALLS] + 1) & _LARGEST
+            row[_USE_KEYS] = (row[_USE_KEYS] + (times == 1)) & _LARGEST
             if times > row[_MOST_FOR_ONE]:
                 row[_MOST_FOR_ONE] = times
         named = None if mechanism == _NOT_GIVEN else mechanism
@@ -518,7 +520,7 @@ class _Record:
             self._keys.pop(handle, None)
             self._keys[handle] = kind, {}
             if (of := self._kind(kind)) is not None:
-                of[1][_MADE] += 1
+                of[1][_MADE] = (of[1][_MADE] + 1) & _LARGEST
         while len(self._keys) > _MOST_HANDLES:
             del self._keys[next(iter(self._keys))]
         if name == "C_DestroyObject" and len(args) > 1:
@@ -541,7 +543,7 @@ class _Record:
         if row is None:
             self._page.not_listed += 1
         else:
-            row[_LENGTH_COUNT] += 1
+            row[_LENGTH_COUNT] = (row[_LENGTH_COUNT] + 1) & _LARGEST
 
     def _follow_sessions(self, name: str, args: Any, first: int | None) -> None:
         page, sessions = self._page, self._sessions
