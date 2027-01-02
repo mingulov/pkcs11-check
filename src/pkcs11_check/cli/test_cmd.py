@@ -7146,6 +7146,7 @@ def test_command(
                 )
             if worker_set is not None and worker_set.parallel and manifest.status != "ok":
                 run_selection["failed_worker"] = worker_set.first.id
+                console.print(f"[red]✗[/red] worker {worker_set.first.id}:")
             elif worker_set is not None and worker_set.parallel:
                 manifest = worker_set.preflight_others(module, manifest, manifest_path, look_up)
                 if worker_set.failed is not None:
@@ -7451,6 +7452,7 @@ def test_command(
                         console.print(f"[red]✗[/red] worker {worker_set.failed}:")
                 elif worker_set is not None and worker_set.parallel:
                     run_selection["failed_worker"] = worker_set.first.id
+                    console.print(f"[red]✗[/red] worker {worker_set.first.id}:")
                 elif second is not None and try_second and login_probe.status not in LOGIN_REFUSALS:
                     # Its own PINs, to the slot that was found for it, once.
                     assert second.manifest is not None
