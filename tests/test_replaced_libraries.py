@@ -95,7 +95,8 @@ def test_a_copy_of_the_same_library_is_no_other_one(tmp_path: Path) -> None:
 
 
 def test_the_name_of_a_person_stays_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", "/home/someone")
+    for name in ("HOME", "USERPROFILE"):  # the second one on Windows
+        monkeypatch.setenv(name, "/home/someone")
     assert replaced_libraries._replaced(
         ["/home/someone/own/libcrypto.so.3"], ["/usr/lib/libcrypto.so.3"]
     ) == [{"own": "~/own/libcrypto.so.3", "used": "/usr/lib/libcrypto.so.3"}]
