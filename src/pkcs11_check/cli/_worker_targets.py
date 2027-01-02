@@ -9,7 +9,6 @@ happened to run a file.
 
 from __future__ import annotations
 
-import math
 import os
 import shutil
 import tempfile
@@ -564,7 +563,8 @@ def _prior_seconds(ctx: typer.Context) -> dict[str, float]:
     seconds: dict[str, float] = {}
     try:
         for file, took in duration_by_unit_from_results(Path(report)).items():
-            if 0 <= took < math.inf:
+            # No time at all means that Ctrl-C stopped the file, or that one process ran them all.
+            if took > 0:
                 name = testcases_tail(file)
                 seconds[name] = seconds.get(name, 0.0) + took
     except ValueError as exc:

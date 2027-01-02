@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import hashlib
 import json
+import math
 import os
 import re
 import statistics
@@ -36,7 +37,7 @@ from pkcs11_check.core.report_log import (
 def duration_by_unit_from_results(results_path: Path) -> dict[str, float]:
     """Extract per-unit (file) wall durations from a prior ``results.json``.
 
-    ValueError says why the file is none.
+    A file whose duration no clock can show has none. ValueError says why this is no such report.
     """
     units = read_json_object(results_path).get("units")
     if not isinstance(units, list) or not all(
@@ -49,10 +50,13 @@ def duration_by_unit_from_results(results_path: Path) -> dict[str, float]:
         target = unit.get("target")
         if isinstance(target, str):
             # Use the file part (strip any ::nodeid) so per-test units fold in.
-            out[target.split("::", 1)[0]] = out.get(target.split("::", 1)[0], 0.0) + float(
-                unit.get("duration_s", 0.0) or 0.0
-            )
-    return out
+            file = target.split("::", 1)[0]
+            try:
+                took = float(unit.get("duration_s") or 0.0)
+            except OverflowError:  # an integer with hundreds of digits
+                took = math.inf
+            out[file] = out.get(file, 0.0) + took
+    return {file: took for file, took in out.items() if 0 <= took < math.inf}
 
 
 # Files known to dominate wall time on transport-bound providers: the ACVP-AES

@@ -230,6 +230,19 @@ def test_duration_by_unit_folds_per_test_nodeids(tmp_path: Path) -> None:
     assert durs == {"a.py": 7.0, "b.py": 1.0}
 
 
+@pytest.mark.parametrize(
+    "took",
+    [float("nan"), float("inf"), -1, 10**400, 1.7e308],
+    ids=["nan", "inf", "negative", "400 digits", "too large a sum"],
+)
+def test_a_duration_that_no_clock_shows_is_none(tmp_path: Path, took: float) -> None:
+    """A report can be old, or changed by hand. It still tells how long the other files took."""
+    units = [{"target": target, "duration_s": took} for target in ("a.py", "a.py::test_x")]
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps({"units": [*units, {"target": "b.py", "duration_s": 1}]}))
+    assert duration_by_unit_from_results(path) == {"b.py": 1.0}
+
+
 # --------------------------------------------------------------------------- #
 # Merge
 # --------------------------------------------------------------------------- #

@@ -317,7 +317,7 @@ def _report(path: Path, **seconds: object) -> None:
     path.write_text(json.dumps({"units": units}), encoding="utf-8")
 
 
-_TIMES_OF_B_AND_C = {"testcases/test_b.py": 4.0, "testcases/test_c.py": 0.0}
+_TIME_OF_B = {"testcases/test_b.py": 4.0}
 
 
 @pytest.mark.parametrize(
@@ -325,9 +325,9 @@ _TIMES_OF_B_AND_C = {"testcases/test_b.py": 4.0, "testcases/test_c.py": 0.0}
     [
         (["--output=json", "--output-file=own.json"], {"testcases/test_a.py": 3.0}),
         (["--output=json"], {"testcases/test_d.py": 1.0}),
-        (["--output=json", "--prior-results=other.json"], _TIMES_OF_B_AND_C),
-        (["--output=json", "--output-file=other.json"], _TIMES_OF_B_AND_C),
-        (["--prior-results=other.json"], _TIMES_OF_B_AND_C),
+        (["--output=json", "--prior-results=other.json"], _TIME_OF_B),
+        (["--output=json", "--output-file=other.json"], _TIME_OF_B),
+        (["--prior-results=other.json"], _TIME_OF_B),
         (["--prior-results=wrong.json"], {}),
         (["--output=junit", "--output-file=own.json"], {}),
         ([], {}),
@@ -337,10 +337,13 @@ _TIMES_OF_B_AND_C = {"testcases/test_b.py": 4.0, "testcases/test_c.py": 0.0}
 def test_the_times_of_an_earlier_run_come_from_its_report(
     demo: _Demo, options: list[str], seconds: dict[str, float]
 ) -> None:
-    """From the one that is named, or from the one that this run replaces."""
+    """From the one that is named, or from the one that this run replaces.
+
+    A file that was stopped has no time there, and neither has one of a run in one process.
+    """
     _report(Path("own.json"), test_a=1.5)
-    _report(Path("other.json"), test_b=2, test_c=None)
-    _report(Path("wrong.json"), test_a=float("nan"), test_b=-1, test_c=float("inf"))
+    _report(Path("other.json"), test_b=2, test_c=None, test_d=0.0)
+    _report(Path("wrong.json"), a=float("nan"), b=-1, c=float("inf"), d=10**400, e=1e308)
     _report(Path("pkcs11-check-results.json"), test_d=0.5)
     result = _test(*options)
     assert result.exit_code == 0 and "earlier run" not in result.output, result.output
