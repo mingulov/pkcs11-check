@@ -538,6 +538,7 @@ from pkcs11_check.core.deviations import deviation_end_lines
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
 from pkcs11_check.core.file_order import longest_first
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
+from pkcs11_check.core.process_end import wait_for_end
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
 from pkcs11_check.core.provider_workers import (
@@ -1924,7 +1925,7 @@ def _wait_for_child(
     except ValueError:
         per_test = 0
     if not progress or per_test <= 0:
-        proc.wait(timeout=timeout)
+        wait_for_end(proc, timeout)
         return
     deadline = time.monotonic() + timeout
     for_others = deadline
@@ -1935,7 +1936,7 @@ def _wait_for_child(
     while True:
         remaining = max(0.0, deadline - time.monotonic())
         try:
-            proc.wait(timeout=min(1.0, remaining))
+            wait_for_end(proc, min(1.0, remaining))
             return
         except subprocess.TimeoutExpired:
             said = read_progress(Path(progress)) or said  # or it is being written just now
@@ -4509,17 +4510,16 @@ def _run_isolated_pytest_units_impl(
                     missing = [m for m in required if m not in available_mechanisms]
                     if missing:
                         reason = f"{', '.join(missing)} not supported by module"
-                        # Worker-effective count (tier-1 F5): file, class and function units
-                        # count survivors after baseline deselection, like the worker would;
-                        # single tests were already excluded by the planner when disabled.
-                        static_disabled = set(deselect_by_file.get(unit, set()))
+                        # The count is without the disabled tests of a file, class or
+                        # function. The planner has left out disabled single tests already.
                         try:
                             file_skip_detail = _synthetic_file_skip_detail(
                                 unit,
                                 reason,
                                 pytest_args,
                                 env,
-                                disabled_nodeids=static_disabled,
+                                disabled_nodeids=set(deselect_by_file.get(unit, ())),
+                                known_tests=tests_of(unit),
                             )
                         except ValueError as exc:
                             # Unknown count (typed refusal or collection

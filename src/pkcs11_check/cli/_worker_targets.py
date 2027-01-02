@@ -12,12 +12,12 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import typer
 
@@ -30,6 +30,7 @@ from pkcs11_check.config import NOT_PIN_TEXT, is_pin_text
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.preflight import CapabilityManifest, capability_identity_v1
+from pkcs11_check.core.process_check import Begun, answers_of
 from pkcs11_check.core.provider_workers import RunWorker
 from pkcs11_check.core.second_token import ENVIRONMENT
 from pkcs11_check.core.target_binding import encode_binding
@@ -64,16 +65,16 @@ LOGIN_REFUSALS = frozenset(
     }
 )
 
-#: (target, its manifest file, its position in the list) -> manifest
-Preflight = Callable[[WorkerTarget, Path, int], CapabilityManifest]
+#: (target, its manifest file, its position in the list) -> the process that looks at it
+Preflight = Callable[[WorkerTarget, Path, int], Begun[CapabilityManifest]]
 #: (prepared target, changes to the environment, manifest file, who gets the process)
 #: -> manifest
 Recheck = Callable[
     ["PreparedTarget", Mapping[str, "str | None"], Path, Callable[[Any], None]],
     CapabilityManifest,
 ]
-#: (prepared target, its PIN or "", its position in the list) -> result
-Login = Callable[["PreparedTarget", str, int], LoginProbe]
+#: (prepared target, its PIN or "", its position in the list) -> the process that tries it
+Login = Callable[["PreparedTarget", str, int], Begun[LoginProbe]]
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,33 @@ class PreparedTarget:
     manifest_path: Path
     slot: int
     binding: str | None
+
+
+class _Attempt(NamedTuple):
+    """One login, on the token of ``name`` and in the environment of ``target``."""
+
+    name: str
+    target: WorkerTarget
+    #: What the token says about itself, or None.
+    token: str | None
+    with_pin: bool
+    begin: Callable[[], Begun[LoginProbe]]
+
+
+def _rounds(attempts: Iterable[_Attempt], *, one_first: bool) -> list[list[_Attempt]]:
+    """The attempts that may go at the same time, in the order of the list.
+
+    Two that may be for one token never do: two wrong tries at once could lock it. A list can
+    call the same token ``independent`` twice.
+    """
+    rounds: list[list[_Attempt]] = []
+    for attempt in attempts:
+        now = {each.token for each in rounds[-1]} if rounds else set()
+        alone = not rounds or (one_first and len(rounds) == 1)
+        if alone or attempt.token is None or now & {None, attempt.token}:
+            rounds.append([])
+        rounds[-1].append(attempt)
+    return rounds
 
 
 def _bind(target: WorkerTarget, module: Path, manifest: CapabilityManifest) -> str:
@@ -135,6 +163,9 @@ class WorkerSet:
         self.failed: str | None = None
         self._endings: dict[str, str] = {}
         self._told: set[str] = set()
+        #: Each target whose login was refused, with the answer. No login follows after these.
+        self.refused: list[tuple[str, LoginProbe]] = []
+        self._accepted: list[bool] = []
         self._prepared: list[PreparedTarget] = []
         self._folder: Path | None = None
         self._saved: dict[str, str | None] = {}
@@ -301,7 +332,23 @@ class WorkerSet:
         if answer.died_at_end is not None:
             self._endings.setdefault(name, answer.died_at_end)
 
+    @property
+    def pins_accepted(self) -> bool:
+        """Whether every token that was tried took its PIN."""
+        return bool(self._accepted) and all(self._accepted)
+
     # -- checks before the run -----------------------------------------------------
+
+    def _ask[T](self, asked: Iterable[tuple[WorkerTarget, Callable[[], Begun[T]]]]) -> list[T]:
+        """Ask several targets at the same time, each in its own environment."""
+
+        def begun() -> Iterator[Begun[T]]:
+            for target, begin in asked:
+                with self._as(target):
+                    check = begin()
+                yield check
+
+        return answers_of(begun())
 
     def preflight_others(
         self, module: Path, manifest: CapabilityManifest, path: Path, probe: Preflight
@@ -309,10 +356,12 @@ class WorkerSet:
         """Check every other target; return the first manifest that failed, else the given."""
         self._prepared = [self._ready(self.first, module, manifest, path)]
         self._folder = Path(tempfile.mkdtemp(prefix="pkcs11-check-workers-"))
-        for position, target in enumerate(self.targets[1:], start=1):
-            own_path = self._folder / f"{position}.json"
-            with self._as(target):
-                own = probe(target, own_path, position)
+        others = [
+            (target, self._folder / f"{position}.json", position)
+            for position, target in enumerate(self.targets[1:], start=1)
+        ]
+        answers = self._ask((each[0], partial(probe, *each)) for each in others)
+        for (target, own_path, _), own in zip(others, answers, strict=True):
             self._note_ending(target.id, own)
             if own.status != "ok":
                 self.failed = target.id
@@ -335,12 +384,13 @@ class WorkerSet:
         assert self._folder is not None
         used = list(self._prepared)
         first: SecondToken | None = None
-        for position, ready in enumerate(self._prepared, start=len(self.targets)):
-            if (second := self.seconds.get(ready.target.id)) is None:
-                continue
-            path = self._folder / f"{position}.json"
-            with self._as(ready.target):
-                own = probe(second.target, path, position)
+        having = [
+            (ready, second, (second.target, self._folder / f"{position}.json", position))
+            for position, ready in enumerate(self._prepared, start=len(self.targets))
+            if (second := self.seconds.get(ready.target.id)) is not None
+        ]
+        answers = self._ask((ready.target, partial(probe, *each)) for ready, _, each in having)
+        for (ready, second, (_, path, _)), own in zip(having, answers, strict=True):
             self._note_ending(second.target.id, own)
             if own.status != "ok":
                 self.failed = second.target.id
@@ -394,47 +444,74 @@ class WorkerSet:
         ``first`` is the result of the first target when it was tried already. A result
         that does not stop an ordinary run (a login that every target answers with the
         same error) does not stop this one, but a difference does.
+
+        One target is tried before all others, so that a PIN which is wrong for every token
+        counts on one of them only.
         """
+        attempts = []
         for position, ready in enumerate(self._prepared):
-            if position == 0 and first is not None:
-                continue
             pin, own_so_pin = self._pins[ready.target.id]
-            if not pin and not (so_pin and own_so_pin):
-                continue
-            with self._as(ready.target):
-                result = login(ready, pin or "", position)
-            self._note_ending(ready.target.id, result)
-            if result.status in LOGIN_REFUSALS:
-                self.failed = ready.target.id
-                return result
+            tried = position == 0 and first is not None
+            if not tried and (pin or (so_pin and own_so_pin)):
+                begin = partial(login, ready, pin or "", position)
+                token = ready.manifest.target_identity
+                attempts.append(_Attempt(ready.target.id, ready.target, token, bool(pin), begin))
+        for name, result in self._try(attempts, one_first=first is None):
             if first is None:
                 first = result
             elif (first.status, first.detail) != (result.status, result.detail):
                 answers = [f"{r.status} {r.detail}".strip() for r in (first, result)]
                 raise WorkerConfigError(
-                    f"workers {self.first.id} and {ready.target.id} answer a login differently "
+                    f"workers {self.first.id} and {name} answer a login differently "
                     f"({answers[0]}; {answers[1]})"
                 )
-        return self._check_seconds(login, so_pin=so_pin)
+        if not self.refused:
+            # Nobody compares these answers.
+            list(self._try(self._attempts_of_seconds(login, so_pin=so_pin), one_first=True))
+        return self.refused[0][1] if self.refused else None
 
-    def _check_seconds(self, login: Login, *, so_pin: bool) -> LoginProbe | None:
+    def _attempts_of_seconds(self, login: Login, *, so_pin: bool) -> list[_Attempt]:
+        def start(second: SecondToken, own: PreparedTarget, position: int) -> Begun[LoginProbe]:
+            with _second_token.only_its_pins(second):
+                return login(own, second.pin or "", position)
+
+        attempts = []
         for position, ready in enumerate(self._prepared, start=len(self.targets)):
             second = self.seconds.get(ready.target.id)
             if second is None or not (second.pin or (so_pin and second.so_pin)):
                 continue
             assert second.manifest is not None
-            other = PreparedTarget(second.target, second.manifest, Path(), second.slot, None)
-            with self._as(ready.target), _second_token.only_its_pins(second):
-                result = login(other, second.pin or "", position)
-            self._note_ending(second.target.id, result)
-            if result.status in LOGIN_REFUSALS:
-                self.failed = second.target.id
-                return result
-        return None
+            own = PreparedTarget(second.target, second.manifest, Path(), second.slot, None)
+            begin = partial(start, second, own, position)
+            token = second.manifest.target_identity
+            attempts.append(
+                _Attempt(second.target.id, ready.target, token, bool(second.pin), begin)
+            )
+        return attempts
+
+    def _try(
+        self, attempts: Iterable[_Attempt], *, one_first: bool
+    ) -> Iterator[tuple[str, LoginProbe]]:
+        """The answers of the targets that did not refuse. The first refusals end it."""
+        for together in _rounds(attempts, one_first=one_first):
+            answers = self._ask((each.target, each.begin) for each in together)
+            named = [(each.name, answer) for each, answer in zip(together, answers, strict=True)]
+            for each, (name, answer) in zip(together, named, strict=True):
+                self._note_ending(name, answer)
+                self._accepted.append(each.with_pin and answer.status == "ok")
+            self.refused = [(name, each) for name, each in named if each.status in LOGIN_REFUSALS]
+            if self.refused:
+                self.failed = self.refused[0][0]
+                return
+            yield from named
 
     def summary_of_seconds(self) -> str:
         places = ", ".join(f"{name} slot {each.slot}" for name, each in self.seconds.items())
         return f"Second tokens: {places}"
+
+    def is_tested(self, name: str | None) -> bool:
+        """Whether this is the name of a target, and not the one of its second token."""
+        return any(target.id == name for target in self.targets)
 
     def slot_of(self, name: str) -> int:
         for second in self.seconds.values():

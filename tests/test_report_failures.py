@@ -14,6 +14,7 @@ import pytest
 SITE = """
 import os
 from pkcs11_check.core import preflight
+from pkcs11_check.core.process_check import ProcessCheck
 def ready(*args, **kwargs):
     # A worker's variables are in the environment, or an argument when its token is checked again.
     token = (kwargs.get("environment") or os.environ).get("DEMO_CONF")
@@ -23,8 +24,9 @@ def ready(*args, **kwargs):
         target_identity=token if kwargs.get("identify") else None,
     )
     preflight.save_manifest(kwargs["output_path"], manifest)
+    yield
     return manifest
-preflight.run_preflight_subprocess = ready
+preflight.run_preflight_subprocess = ProcessCheck(ready)
 """
 WORKERS = """
 [[worker]]

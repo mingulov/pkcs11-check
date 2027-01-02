@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import fnmatch
+import gc
 import hashlib
 import json
 import os
@@ -20,12 +21,12 @@ from typing import Any, TypeGuard
 
 import pytest
 
-from pkcs11_check.core import short_process
 from pkcs11_check.core.cache_paths import drop_unused, mark_used, secure_cache_dir
 from pkcs11_check.core.child_output import child_output
 from pkcs11_check.core.collection_errors import collection_failure_message
 from pkcs11_check.core.nodeids import (
     AmbiguousCollectionError,
+    InheritedMarks,
     ResolvedPaths,
     item_nodeid,
     literal_pytest_target,
@@ -1204,12 +1205,13 @@ def save_collection_manifest(
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
-        "items": [asdict(item) for item in items],
+        "items": items,
         "collection_skips": [asdict(skip) for skip in skips],
     }
     if completion is not None:
         payload["completion"] = asdict(completion)
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    text = json.dumps(payload, default=_project_cache_item, indent=2, sort_keys=True)
+    path.write_text(text + "\n", encoding="utf-8")
 
 
 def load_collection_completed(path: Path) -> CollectionCompletion | None:
@@ -1891,26 +1893,21 @@ class _CollectionPlugin:
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         self._finish_observed = True
         self._final_items = len(session.items)
-        resolved_paths = ResolvedPaths()
+        resolved_paths, inherited = ResolvedPaths(), InheritedMarks()
         for item in session.items:
             item_path = getattr(item, "path", None) or item.nodeid.split("::", 1)[0]
-            markers = sorted({marker.name for marker in item.iter_markers()})
+            markers = sorted(inherited[item.parent].union(mark.name for mark in item.own_markers))
+            nodeid = item_nodeid(item)
             if "independent_vector" in markers:
                 from pkcs11_check.core.vector_dispatch import INVALID_VECTOR, valid_vector_item
 
-                if not valid_vector_item(item, item_nodeid(item)):
+                if not valid_vector_item(item, nodeid):
                     markers.append(INVALID_VECTOR)
             if "split_vectors" in markers:
                 from pkcs11_check.core.vector_dispatch import split_token
 
-                markers.append(split_token(item, item_nodeid(item)))
-            self.items.append(
-                CollectedPytestItem(
-                    nodeid=item_nodeid(item),
-                    file_path=resolved_paths[item_path],
-                    markers=markers,
-                )
-            )
+                markers.append(split_token(item, nodeid))
+            self.items.append(CollectedPytestItem(nodeid, resolved_paths[item_path], markers))
         self._resolve_pending()
 
     def collection_completeness(self, exit_code: int) -> CollectionCompletion:
@@ -1956,12 +1953,11 @@ def main() -> None:
     """CLI entry point for the helper subprocess."""
     args = _parse_args()
     raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
-    targets = [str(target) for target in raw.get("targets", [])]
     pytest_args = [str(arg) for arg in raw.get("pytest_args", [])]
     plugin = _CollectionPlugin()
     exit_code = pytest.main(
         [
-            *(literal_pytest_target(target) for target in targets),
+            *(literal_pytest_target(str(target)) for target in raw.get("targets", [])),
             *pytest_args,
             "--collect-only",
             "-qq",
@@ -1975,4 +1971,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    short_process.run(main)
+    gc.disable()  # Nearly all objects live until the end, so to look on the way finds nothing.
+    try:
+        main()
+    finally:
+        gc.enable()

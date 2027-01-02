@@ -21,11 +21,13 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import warnings
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +73,7 @@ from pkcs11_check.core.crash_codes import (
     is_crash_returncode,
 )
 from pkcs11_check.core.loader import RawSlot, load_module, positioned_slots
+from pkcs11_check.core.process_check import ProcessCheck
 from pkcs11_check.core.process_log import note_end_of
 from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
@@ -1117,6 +1120,7 @@ def asking_for_token_flags(wanted: bool) -> Iterator[None]:
 FIRST_LOOK_SECONDS = 180
 
 
+@ProcessCheck
 def run_preflight_subprocess(
     module: Path,
     *,
@@ -1130,7 +1134,7 @@ def run_preflight_subprocess(
     identify: bool = False,
     environment: Mapping[str, str | None] | None = None,
     on_start: Callable[[subprocess.Popen[bytes]], None] | None = None,
-) -> CapabilityManifest:
+) -> Generator[None, None, CapabilityManifest]:
     """Probe capabilities in a fresh Python subprocess and load the manifest.
 
     ``target_uri`` asks the child to resolve a URI selection; ``target_binding`` makes
@@ -1176,6 +1180,7 @@ def run_preflight_subprocess(
         env[TOKEN_FLAGS_ENV] = "1"
     if discovery_request_args():
         env = {k: v for k, v in env.items() if k.upper() not in PIN_ENVIRONMENT}
+    ends = time.monotonic() + timeout
     # A caller that must be able to end the child kills its process group.
     if on_start is None:
         process = subprocess.Popen(cmd, env=env)
@@ -1185,6 +1190,16 @@ def run_preflight_subprocess(
     raw_pid = getattr(process, "pid", None)
     child_pid = raw_pid if isinstance(raw_pid, int) else None
     observed_exit = False
+
+    without_answers = partial(
+        CapabilityManifest,
+        module_path=str(module),
+        requested_interface=interface,
+        interface_version=None,
+        slot_index=slot,
+        slot_count=None,
+        mechanisms=[],
+    )
 
     def _retain(
         status: str, reason: str | None, *, returncode: int | None, timed_out: bool
@@ -1215,8 +1230,9 @@ def run_preflight_subprocess(
         return replace(complete, died_at_end=text)
 
     try:
+        yield
         try:
-            returncode = process.wait(timeout=timeout)
+            returncode = process.wait(timeout=max(0.0, ends - time.monotonic()))
             observed_exit = True
         except subprocess.TimeoutExpired:
             process.kill()
@@ -1233,14 +1249,8 @@ def run_preflight_subprocess(
             # the PreflightNote must preserve the unreaped distinction,
             # never reduce it to a plain timeout (tier-2 R1 F1).
             timeout_reason = "preflight_unreaped" if returncode is None else None
-            manifest = CapabilityManifest(
-                status="timeout",
-                module_path=str(module),
-                requested_interface=interface,
-                interface_version=None,
-                slot_index=slot,
-                slot_count=None,
-                mechanisms=[],
+            manifest = without_answers(
+                "timeout",
                 reason=timeout_reason,
                 error=(
                     f"preflight timed out after {timeout}s; {slow_module_advice()}"
@@ -1275,14 +1285,8 @@ def run_preflight_subprocess(
         return _ended(complete, end.text, returncode, timed_out=False)
 
     if not is_crash_returncode(returncode) and _module_ended_process(output_path, returncode):
-        manifest = CapabilityManifest(
-            status="crashed",
-            module_path=str(module),
-            requested_interface=interface,
-            interface_version=None,
-            slot_index=slot,
-            slot_count=None,
-            mechanisms=[],
+        manifest = without_answers(
+            "crashed",
             error=f"preflight: the module ended the process (exit code {returncode}) while in use",
             process_observation=build_process_observation(
                 str(module), "preflight", 0, returncode, stderr=SUBPROCESS_ABRUPT_EXIT_MARKER
@@ -1306,28 +1310,16 @@ def run_preflight_subprocess(
         return manifest
 
     if is_crash_returncode(returncode):
-        manifest = CapabilityManifest(
-            status="crashed",
-            module_path=str(module),
-            requested_interface=interface,
-            interface_version=None,
-            slot_index=slot,
-            slot_count=None,
-            mechanisms=[],
+        manifest = without_answers(
+            "crashed",
             error=f"preflight {death_text(returncode)}",
             process_observation=build_process_observation(str(module), "preflight", 0, returncode),
         )
         _retain("crashed", None, returncode=returncode, timed_out=False)
         return manifest
 
-    manifest = CapabilityManifest(
-        status="error",
-        module_path=str(module),
-        requested_interface=interface,
-        interface_version=None,
-        slot_index=slot,
-        slot_count=None,
-        mechanisms=[],
+    manifest = without_answers(
+        "error",
         error=f"preflight exited with code {returncode}",
     )
     _retain("error", None, returncode=returncode, timed_out=False)

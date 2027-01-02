@@ -454,6 +454,7 @@ def test_an_so_pin_that_is_configured_wrong_is_sent_once(monkeypatch: pytest.Mon
 # Every process of the command gets the answer of a working module from the capability check.
 SITE = """
 from pkcs11_check.core import preflight
+from pkcs11_check.core.process_check import ProcessCheck
 def ready(*args, output_path=None, **kwargs):
     manifest = preflight.CapabilityManifest(
         status="ok", module_path="dummy.so", requested_interface="auto",
@@ -461,8 +462,9 @@ def ready(*args, output_path=None, **kwargs):
     )
     if output_path is not None:
         preflight.save_manifest(output_path, manifest)
+    yield
     return manifest
-preflight.run_preflight_subprocess = ready
+preflight.run_preflight_subprocess = ProcessCheck(ready)
 """
 TEXT = "The user PIN in slot 0 is 8024 now"
 FIRST = f"""

@@ -287,6 +287,7 @@ from pkcs11_check.core._unit_discovery import (
 )
 from pkcs11_check.core.crash_codes import death_text, is_crash_returncode, is_external_kill
 from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.pytest_settings import settings_for
 from pkcs11_check.core.report_log import _ISOLATED_UNIT_REPORT_TYPE, records_of_types
 from pkcs11_check.core.test_selection import extract_required_mechanisms
 from pkcs11_check.core.test_selection import (
@@ -711,8 +712,12 @@ def _synthetic_file_skip_detail(
     env: Mapping[str, str],
     *,
     disabled_nodeids: set[str] | None = None,
+    known_tests: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Build counted skip detail for a file skipped before pytest execution.
+
+    ``known_tests`` are the enabled tests of the unit as the collection of the run found them.
+    They are counted without another collection if nothing can choose others for a test process.
 
     Collection failures propagate (typed refusal and plain failure
     alike): an uncollectable unit has an UNKNOWN count, and the
@@ -728,6 +733,9 @@ def _synthetic_file_skip_detail(
     (tier-1 F5; tier-2 #3 corrected the earlier "neither pins `-p`"
     claim, which had checked argv only and missed the env pins).
     """
+    if known_tests is not None and _only_own_settings(unit, pytest_args, env):
+        return _counted_file_skip(reason, len(known_tests))
+
     # Deferred import: file_runner imports this module (cycle).
     from pkcs11_check.core.file_runner import _subprocess_plugin_env as _subprocess_plugin_env
 
@@ -749,9 +757,18 @@ def _synthetic_file_skip_detail(
         if deselect_path is not None:
             deselect_path.unlink(missing_ok=True)
 
-    if not nodeids:
+    return _counted_file_skip(reason, len(nodeids))
+
+
+def _only_own_settings(unit: str, pytest_args: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Whether neither a project nor the environment can bring options or a plugin."""
+    own = settings_for([unit])
+    return bool(own) and set(own) <= set(pytest_args) and not env.get("PYTEST_ADDOPTS")
+
+
+def _counted_file_skip(reason: str, skipped: int) -> dict[str, Any]:
+    if not skipped:
         return proved_zero_detail(reason)
-    skipped = len(nodeids)
     counts = _empty_counts()
     counts["skipped"] = skipped
     return {

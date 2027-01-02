@@ -17,6 +17,7 @@ from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest, PreflightCounters
 from pkcs11_check.core.profile_budget import profile_deadline
 from tests._plain_cli_runner import PlainCliRunner
+from tests._process_checks import answering
 
 _LIST = """
 [[worker]]
@@ -84,8 +85,8 @@ def demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Demo:
     monkeypatch.setenv("DEMO_CONF", "caller")
     monkeypatch.setenv("DEMO_PIN_B", "2222")
     monkeypatch.setenv("P11TEST_PIN", "1111")
-    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", demo.preflight)
-    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", demo.login)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", answering(demo.preflight))
+    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", answering(demo.login))
     monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", demo.run)
     monkeypatch.setattr(
         test_cmd, "discover_pytest_units", lambda targets, default_root, **_: ["test_alpha.py"]
@@ -165,8 +166,27 @@ def test_a_refused_login_on_a_second_target_stops_the_run(
     demo.login_status["two"] = status
     result = _test(count=3)
     assert result.exit_code == code, result.output
-    assert [conf for conf, _ in demo.logins] == ["one", "two"] and not demo.runs
-    assert "worker b" in result.output
+    # Each PIN at most once, and the first target has shown that the PINs are not all wrong.
+    assert [conf for conf, _ in demo.logins] == ["one", "two", "three"] and not demo.runs
+    assert "worker b" in result.output and "worker c" not in result.output
+
+
+@pytest.mark.parametrize("first", ["pin_incorrect", "crashed"])
+def test_every_worker_with_a_refused_login_is_named_and_no_pin_is_tried_twice(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    told: list[str] = []
+    monkeypatch.setattr(
+        test_cmd.Handoff, "refuse", lambda _self, _kind, text, worker=None: told.append(text)
+    )
+    demo.login_status.update(two=first, three="pin_locked")
+    result = _test(count=3)
+    assert result.exit_code == (1 if first == "crashed" else 2), result.output
+    text = " ".join(result.output.split())
+    assert text.count("worker b:") == 1 and text.count("worker c: PIN locked for slot 0") == 1
+    assert sorted(conf for conf, _ in demo.logins) == ["one", "three", "two"] and not demo.runs
+    of_second = "login to slot 0: demo" if first == "crashed" else "PIN incorrect for slot 0 (demo)"
+    assert told == [f"{of_second}; worker c: PIN locked for slot 0 (demo)"]
 
 
 @pytest.mark.parametrize("stage", ["preflight", "login"])

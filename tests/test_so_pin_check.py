@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.cli import test_cmd
+from pkcs11_check.cli._login_refusals import login_refusal
 from pkcs11_check.cli._selection import may_use_so_pin
 from pkcs11_check.cli.app import app
 from pkcs11_check.config import P11TestConfig
@@ -120,7 +121,7 @@ def test_a_token_that_takes_the_pin_only_at_its_reader_ends_the_run(
     assert [each for each in token.said if each != "logout" and each[0] == USER] == [
         (USER, b"1234")
     ]
-    refusal = test_cmd._login_refusal(found, 0)
+    refusal = login_refusal(found, 0)
     assert (refusal is not None and "at its own reader" in refusal) is (status == "pin_unusable")
 
 
@@ -132,7 +133,7 @@ def test_a_token_without_a_user_ends_the_run_with_one_message(
     found = _probe(monkeypatch, token)
     assert found.status == "pin_unusable" and "(CKR_USER_TYPE_INVALID)" in found.detail
     assert _SO_LOGIN not in token.said
-    refusal = test_cmd._login_refusal(found, 0)
+    refusal = login_refusal(found, 0)
     assert refusal is not None and "run without a PIN" in refusal
 
 

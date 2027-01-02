@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any, Literal, final
 
 from pkcs11_check.classification import xfail_as
-from pkcs11_check.core import fork_server
+from pkcs11_check.core import fork_server, process_end
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -1059,6 +1059,7 @@ def _wait_for(
     stop = timeout / 2 if watch_memory_after is None else min(timeout, 1.0)
     while True:
         try:
+            process_end.until_end(proc, begun + stop - time.monotonic())
             return proc.communicate(timeout=max(0.0, begun + stop - time.monotonic()))
         except subprocess.TimeoutExpired:
             sample = _progress.take_sample(proc.pid)
@@ -1069,11 +1070,8 @@ def _wait_for(
         if watch_memory_after is None:
             stop = timeout
             continue
-        most = (
-            _progress.EARLY_MEMORY_LIMIT_BYTES
-            if stop < watch_memory_after
-            else _progress.MEMORY_LIMIT_BYTES
-        )
+        early = stop < watch_memory_after
+        most = _progress.EARLY_MEMORY_LIMIT_BYTES if early else _progress.MEMORY_LIMIT_BYTES
         if sample is not None and sample.memory_bytes > most:
             raise _TookTooMuchMemoryError(round(stop), sample.memory_bytes)
         stop = min(timeout, stop + 1)

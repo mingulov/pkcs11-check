@@ -290,7 +290,8 @@ def test_manifest_serialization_roundtrip_with_and_without_functions(tmp_path: P
 
 def _assert_cleanup_budget(waits: list[int | None], *, cleanup_calls: int) -> None:
     """Every cleanup wait carries its own finite allowance (S128 policy 1)."""
-    assert len(waits) == cleanup_calls + 1 and waits[0] == 1
+    assert len(waits) == cleanup_calls + 1
+    assert waits[0] == pytest.approx(1, abs=0.5)  # the time since the start counts
     for allowance in waits[1:]:
         assert allowance is not None and 0 < allowance <= 5
 
@@ -428,7 +429,7 @@ def test_preflight_interrupt_preserved_when_cleanup_kill_fails(
 
     assert exc_info.value is interrupt
     assert kill_calls == 1
-    assert wait_calls == [1]
+    assert wait_calls == [pytest.approx(1, abs=0.5)]
 
 
 def test_preflight_interrupt_during_timeout_reap_is_preserved(
