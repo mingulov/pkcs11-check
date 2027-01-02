@@ -63,6 +63,12 @@ def _rows(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
+def _said_after(child: subprocess.Popen[str]) -> list[str]:
+    child.communicate(timeout=60)
+    process_log.note_end(child.pid, child.returncode)
+    return process_log.finish_run()
+
+
 def _row_of(path: Path, body: str, **env: str) -> dict[str, Any]:
     child = _child(body, **env)
     child.communicate(timeout=60)
@@ -320,6 +326,76 @@ def test_a_forked_process_has_a_line_of_its_own(log: Path) -> None:
     assert set(parent["functions"]) == {"C_Initialize", "C_Finalize"}
     assert (set(forked["functions"]), forked["parent_pid"]) == ({"C_GetInfo"}, child.pid)
     assert (parent["end"], forked["end"]) == ({"exit_code": 0}, {"exit_code": 3})
+
+
+#: `copied` calls a function in C that returns twice: here, and in a copy of the process of which
+#: Python knows nothing.
+_COPIES = """
+import ctypes
+from pkcs11_check.core import process_log
+copies = []
+def copied():
+    copies.append(ctypes.CDLL(None).fork())
+def end_of_the_copy():
+    return os.waitstatus_to_exitcode(os.waitpid(copies[-1], 0)[1])
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="Windows makes no copy of a process")
+@pytest.mark.parametrize("asks_for_the_number", [False, True])
+@pytest.mark.parametrize("has_record", [True, False])
+def test_a_copy_that_comes_back_from_the_module_ends(
+    log: Path, asks_for_the_number: bool, has_record: bool
+) -> None:
+    """It would go on with the same tests, and nothing would end it."""
+    body = f"""
+        if {asks_for_the_number}:
+            process_log._mark = process_log._SameNumber()
+        call("C_Initialize", None)
+        call("C_GetInfo", None, does=copied)
+        print("here", end_of_the_copy(), flush=True)
+        call("C_Finalize", None)
+        """
+    env = {} if has_record else {process_log.FOLDER_ENV: ""}
+    child = _child(_COPIES + textwrap.dedent(body), **env)
+    assert child.communicate(timeout=60)[0] == "here 0\n" and child.returncode == 0
+    process_log.note_end(child.pid, 0)
+    remarks = process_log.finish_run()
+    if not has_record:
+        assert remarks == [] and not log.exists()
+        return
+    (row,) = _rows(log)
+    assert (row["copied_in"], row["calls"], row["running"]) == ("C_GetInfo", 3, [])
+    assert row["functions"]["C_GetInfo"]["returned"] == 1
+    (remark,) = remarks
+    assert "in C_GetInfo" in remark
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="Windows makes no copy of a process")
+def test_a_process_of_the_module_that_does_not_come_back_is_left_alone(log: Path) -> None:
+    body = """
+        def helper():
+            copied()
+            if copies[-1] == 0:
+                time.sleep(0.2)
+                os._exit(7)
+        call("C_Initialize", None, does=helper)
+        call("C_GetInfo", None)
+        assert end_of_the_copy() == 7
+        """
+    assert _said_after(_child(_COPIES + textwrap.dedent(body))) == []
+    (row,) = _rows(log)
+    assert (row["copied_in"], row["calls"], row["end"]) == (None, 2, {"exit_code": 0})
+
+
+def test_a_wild_write_is_not_taken_for_a_copy(log: Path) -> None:
+    body = """
+        from pkcs11_check.core import process_log
+        call("C_GetInfo", None)
+        process_log._record._page.copied_in = b"AAAA"
+        """
+    assert _said_after(_child(body)) == []
+    assert _rows(log)[0]["copied_in"] == "AAAA"
 
 
 def test_a_process_nobody_waited_for_has_no_end(log: Path) -> None:

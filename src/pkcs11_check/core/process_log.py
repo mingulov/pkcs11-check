@@ -20,6 +20,7 @@ import contextlib
 import ctypes
 import errno
 import json
+import mmap
 import os
 import shutil
 import signal
@@ -188,6 +189,7 @@ class _Page(ctypes.Structure):
         ("uses", _Use * 512),
         ("lengths", _Length * 1024),
         ("not_listed", _U64),
+        ("copied_in", _Name),
     ]
 
 
@@ -410,11 +412,12 @@ class _Record:
         own[_SINCE] = start = time.perf_counter_ns()
         try:
             result = function(*args)
-        except BaseException:
+        finally:
+            end = time.perf_counter_ns()
+            if not _mark[0]:
+                self._page.copied_in = called.encoded
+                _end_this_copy()
             own[_SINCE] = 0
-            raise
-        end = time.perf_counter_ns()
-        own[_SINCE] = 0
         took = end - start
         with self._lock:
             if end > self._last_ns:
@@ -568,16 +571,50 @@ class _Record:
         page.most_open = max(page.most_open, page.open)
 
 
+class _SameNumber:
+    """A `_mark` for every system. Linux needs 0.5 microseconds to tell the number of a process."""
+
+    def __init__(self) -> None:
+        self._number = os.getpid()
+
+    def __getitem__(self, _: int) -> bool:
+        return os.getpid() == self._number
+
+
+_ZEROS_IN_A_COPY = 18  # MADV_WIPEONFORK
+
+
+def _new_mark() -> Any:
+    """Its first item is true in this process, and false in a copy of it that C code has made."""
+    if sys.platform == "linux":
+        with contextlib.suppress(OSError):
+            page = mmap.mmap(-1, mmap.PAGESIZE, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+            page.madvise(_ZEROS_IN_A_COPY)
+            page[0] = 1
+            return memoryview(page)
+    return _SameNumber()
+
+
+def _end_this_copy() -> None:
+    """The module has copied the process, and its function returns in the copy as well, here.
+
+    The copy would go on with the tests of the other one, write into the same files, and stay when
+    the run is over. A process that the module keeps for itself does not get here.
+    """
+    os._exit(0)
+
+
 #: The record of this process; None if there is none, or if nobody has asked yet.
 _record: _Record | None = None
 _decided = False
 _deciding = threading.Lock()
+_mark = _new_mark()
 
 
 def forget() -> None:
     """Decide anew at the next call, for example in the child after a fork."""
-    global _record, _decided, _deciding
-    _record, _decided, _deciding = None, False, threading.Lock()
+    global _record, _decided, _deciding, _mark
+    _record, _decided, _deciding, _mark = None, False, threading.Lock(), _new_mark()
 
 
 if hasattr(os, "register_at_fork"):
@@ -605,9 +642,13 @@ def _decide() -> _Record | None:
 def run(name: str, function: Callable[..., Any], args: Any, mechanism: int | None = None) -> Any:
     """Call ``function`` of the module, and note when it began and that it returned."""
     record = _record if _decided else _decide()
-    if record is None:
+    if record is not None:
+        return record.run(name, function, args, mechanism)
+    try:
         return function(*args)
-    return record.run(name, function, args, mechanism)
+    finally:
+        if not _mark[0]:
+            _end_this_copy()
 
 
 def follow(name: str, args: Any, rv: int) -> None:
@@ -880,6 +921,7 @@ def _line(page: Any) -> dict[str, Any]:
         "keys": _key_rows(page),
         "output_lengths": _length_rows(page),
         "not_listed": page.not_listed,
+        "copied_in": page.copied_in.decode() or None,
     }
 
 
@@ -887,6 +929,8 @@ _lines: Path | None = None
 _before: str | None = None
 #: Lines of processes that have ended, until the disk has room for them.
 _unwritten: list[str] = []
+#: The functions in which the module copied a process, and that returned in the copy too.
+_copied_in: set[str] = set()
 _collecting = threading.Lock()
 
 
@@ -902,6 +946,7 @@ def start_run(path: Path, *, resume: bool = False) -> None:
         return
     _lines, _before = path, os.environ.get(FOLDER_ENV)
     _unwritten.clear()
+    _copied_in.clear()
     os.environ[FOLDER_ENV] = folder
     forget()
 
@@ -945,7 +990,10 @@ def collect(*, everything: bool = False) -> int:
                 page: Any = _Page.from_buffer_copy(data)
                 if page.magic != _MAGIC or not (page.end_is_known or everything):
                     continue
-                line = json.dumps(_line(page)) + "\n"
+                row = _line(page)
+                line = json.dumps(row) + "\n"
+                if row["copied_in"] in row["functions"]:  # a wild write leaves another name there
+                    _copied_in.add(row["copied_in"])
                 if not everything:  # then the whole folder goes, also what is still in use
                     try:
                         path.unlink()
@@ -977,11 +1025,11 @@ def _append(path: Path, data: bytes) -> None:
             raise
 
 
-def finish_run() -> None:
-    """Write the remaining lines and remove the folder of the run."""
+def finish_run() -> list[str]:
+    """Write the remaining lines and remove the folder of the run. Returns what to say about it."""
     global _lines
     if _lines is None:
-        return
+        return []
     collect(everything=True)
     forget()  # on Windows a file that is in use cannot be removed
     folder = os.environ.pop(FOLDER_ENV, None)
@@ -990,3 +1038,10 @@ def finish_run() -> None:
     if _before is not None:
         os.environ[FOLDER_ENV] = _before
     _lines = None
+    if not _copied_in:
+        return []
+    names = " and ".join(sorted(_copied_in))
+    return [
+        f"The module copied its process in {names}, and the call returned in the copy too. "
+        "The copy was ended, or it would have gone on with the tests."
+    ]

@@ -5599,7 +5599,7 @@ def _run_planned_shard(
             own_result_guard.close()
             guard_cm.__exit__(None, None, None)
     finally:
-        process_log.finish_run()
+        _said_at_the_end.extend(process_log.finish_run())
         for _key, _value in saved_env.items():
             if _value is None:
                 os.environ.pop(_key, None)
@@ -6650,7 +6650,7 @@ def test_command(
         )
 
     def restore_caller_environment() -> None:
-        process_log.finish_run()
+        _said_at_the_end.extend(process_log.finish_run())
         end_of_time_factor()
         if had_original_pin:
             os.environ["P11TEST_PIN"] = original_pin or ""
