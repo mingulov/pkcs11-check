@@ -5,10 +5,12 @@ from __future__ import annotations
 import io
 import itertools
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 
 import pytest
 from rich.console import Console
 
+from pkcs11_check.core import file_order
 from pkcs11_check.core._run_units import _unit_file_key
 from pkcs11_check.core.file_order import longest_first
 from pkcs11_check.core.nodeids import testcases_tail as tail_of
@@ -64,9 +66,18 @@ def test_a_file_that_others_wait_for_counts_with_them() -> None:
     ]
 
 
-def test_files_that_need_much_memory_are_long_if_nothing_is_known() -> None:
-    tests = {"a": 5000, **dict.fromkeys(_LARGE, 4), "b": 20}
-    assert _order(tests, {}, tests) == [*_LARGE, "a", "b"]
+def test_files_with_few_but_long_tests_are_early_if_nothing_is_known() -> None:
+    long = [*_LARGE, "test_arithmetic_overflow.py", "test_dsa_complete.py"]
+    tests = {"a": 5000, **dict.fromkeys(long, 4), "b": 20}
+    assert _order(tests, {}, tests) == [*long, "a", "b"]
+    known = dict.fromkeys(long, 0.5) | {"a": 9.0}
+    assert _order(tests, known, tests) == ["a", *long, "b"]
+
+
+def test_each_file_that_the_order_names_is_there() -> None:
+    root = Path(file_order.__file__).parents[1] / "testcases"
+    names = {path.name for path in root.rglob("test_*.py")}
+    assert file_order._LARGE | file_order._FEW_LONG_TESTS <= names
 
 
 def _time(

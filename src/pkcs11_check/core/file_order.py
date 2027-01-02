@@ -31,6 +31,13 @@ _LARGE = frozenset(
 )
 
 
+#: These have few tests, but one of them can take long: it gives the module gigabytes of zeros,
+#: or asks it for new DSA parameters.
+_FEW_LONG_TESTS = frozenset(
+    {"test_arithmetic_overflow.py", "test_dsa_complete.py", "test_ffi_length_boundary.py"}
+)
+
+
 def is_large(unit: str) -> bool:
     return PurePath(unit.split("::", 1)[0]).name in _LARGE
 
@@ -54,7 +61,8 @@ def longest_first(
         if file in seconds:
             return seconds[file]
         # What is not known starts at once: if it is short after all, nothing is lost.
-        return tests[file] * of_a_test if tests.get(file) and not is_large(file) else math.inf
+        tells = not is_large(file) and PurePath(file).name not in _FEW_LONG_TESTS
+        return tests[file] * of_a_test if tests.get(file) and tells else math.inf
 
     length = {file: expected(file) for file in files}
     # Large ones run one after another, so the first of them stands for all that wait behind it.
