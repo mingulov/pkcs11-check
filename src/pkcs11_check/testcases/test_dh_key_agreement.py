@@ -104,7 +104,7 @@ from pkcs11_check.testcases._dh_fixture import (
 from pkcs11_check.testcases._dh_fixture import (
     GROUP14_EXPECTED_SECRET_32 as _DH_RFC3526_GROUP14_EXPECTED_SECRET_32,
 )
-from pkcs11_check.testcases._domain_parameters import PRIME_SEARCH_LIMIT, check_generated_parameters
+from pkcs11_check.testcases._domain_parameters import check_generated_parameters, prime_search_limit
 from pkcs11_check.testcases._error_tuples import ZERO_SIZE_RVS
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
 from pkcs11_check.testcases._usable_sizes import DOMAIN_PARAMETERS, with_usable_size
@@ -1318,7 +1318,7 @@ class TestDHKeyAgreement:
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(PRIME_SEARCH_LIMIT)
+@pytest.mark.timeout(prime_search_limit())
 class TestDHParameterGeneration:
     """Test CKM_DH_PKCS_PARAMETER_GEN (on-token DH parameter generation)."""
 

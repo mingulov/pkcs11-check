@@ -11,11 +11,11 @@ import _scripted_objects as so
 import pytest
 
 from pkcs11_check import classification, plugin
+from pkcs11_check.core import time_factor
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.testcases import _usable_sizes, test_mech_attribute
-from pkcs11_check.testcases._domain_parameters import PRIME_SEARCH_LIMIT
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY
 from pkcs11_check.testcases.test_mech_attribute import KeptParameters
@@ -190,10 +190,15 @@ def test_a_refusal_is_not_asked_for_again() -> None:
     assert len(module.sizes) == asked
 
 
+@pytest.mark.parametrize(("factor", "seconds"), [("1", 900), ("2", 1800)])
 def test_only_the_search_for_a_prime_may_take_as_long_as_in_the_dh_tests(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, factor: str, seconds: int
 ) -> None:
-    """Another mechanism that hangs would hold up the run."""
+    """Another mechanism that hangs would hold up the run.
+
+    The factor is the one of this process. An import may have been in the process it is a copy of.
+    """
+    monkeypatch.setenv(time_factor.ENV, factor)
     entries = [
         MechEntry(mechanism, ckm_name(mechanism), ck.CKF_GENERATE, 0, 0, config)
         for mechanism, config in MECHANISM_REGISTRY.items()
@@ -216,6 +221,6 @@ def test_only_the_search_for_a_prime_may_take_as_long_as_in_the_dh_tests(
     }
     search = {each for each, config in MECHANISM_REGISTRY.items() if config.is_param_gen}
     search -= {ck.CKM_DSA_FIPS_G_GEN}  # it has the primes already
-    assert limits == dict.fromkeys(search, [(PRIME_SEARCH_LIMIT,)])
+    assert limits == dict.fromkeys(search, [(seconds,)])
     assert len(given) == len(entries) > len(limits)
     assert "timeout" not in [each.name for each in getattr(Attributes, "pytestmark", [])]
