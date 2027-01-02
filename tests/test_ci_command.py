@@ -83,6 +83,21 @@ def test_an_older_report_has_its_name_and_revision() -> None:
     assert noted["since"]["missing"] == "no report was given"
 
 
+def test_the_older_reports_are_there_for_the_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """They say how long each test file takes. The baseline is the first to be asked."""
+    seen: list[tuple[Path, ...]] = []
+    execution = ci_cmd.Execution
+
+    def note(options: Any, *more: Any) -> Any:
+        seen.append(options.older_reports)
+        return execution(options, *more)
+
+    monkeypatch.setattr(ci_cmd, "Execution", note)
+    _ci("--since", "release", "--baseline", "main")
+    _ci("--since", "release", "--output-dir", "out2", "--baseline-missing", "none yet")
+    assert seen == [(Path("main"), Path("release")), (Path("release"),)]
+
+
 def test_a_refused_run_has_a_decision_too() -> None:
     noted = _ci("--workers", "3", code=2)
     options, test = noted["phases"]
