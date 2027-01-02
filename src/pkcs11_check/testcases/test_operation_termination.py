@@ -117,6 +117,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._dsa_fixture import DSA_2048_G, DSA_2048_P, DSA_2048_Q
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_use import use_of_imported_key
@@ -213,6 +214,31 @@ def _accepted_signature(function: str, variant: str, mechanism: int, label: str)
     )
 
 
+def _fail_still_active(function: str, name: str, rv: int, operation: str, label: str) -> NoReturn:
+    """``function`` gave its verdict, so it is complete, and yet the operation is active."""
+    always = "always" if operation == "digest" else "ALWAYS"
+    active = operation if operation == "digest" else "verification"
+    classify_lifecycle_effect(
+        label_tells_all=True,
+        claimed_success=True,
+        effect_observed=True,
+        label=f"{label}: {function}({name}) returned {ckr_name(rv)} but left the {operation} "
+        f"operation active (next C_{operation.capitalize()}Init -> CKR_OPERATION_ACTIVE) -- the "
+        f"spec requires {function} to {always} terminate the active {active} operation",
+    )
+    raise AssertionError("unreachable: a claimed success with an effect is a failure")
+
+
+def _judge_code(rv: int, function: str, mechanism: int, label: str) -> None:
+    classify_refusal(
+        rv,
+        label=f"{label}: {function}",
+        allow_ok=True,
+        operation=function,
+        mechanism=ckm_name(mechanism),
+    )
+
+
 def _assert_verify_terminates(
     rs: Any,
     key: int,
@@ -231,47 +257,30 @@ def _assert_verify_terminates(
     raw, sh = rs.raw, rs.sh
     mech = mech_simple(verify_mech)
     accepted: list[Classification] = []
-    codes: list[int] = []
-    for name, bad in _bad_sig_variants(good_sig, wrong_value_sig):
-        expect_rv(raw.C_VerifyInit(sh, mech.byref(), key), CKR_OK)
-        rv = int(raw.C_Verify(sh, to_ubyte_buf(msg), len(msg), to_ubyte_buf(bad), len(bad)))
-        if rv == CKR_OK:
-            accepted.append(_accepted_signature("C_Verify", name, verify_mech, label))
-            continue
-        codes.append(rv)
-        rv2 = int(raw.C_VerifyInit(sh, mech.byref(), key))
-        if rv2 == CKR_OPERATION_ACTIVE:
-            _cancel_operation(
-                raw, sh, int(CKF_VERIFY)
-            )  # tidy (best-effort; session is closed after the test anyway)
-            classify_lifecycle_effect(
-                label_tells_all=True,
-                claimed_success=True,  # C_Verify returned a verdict (op complete per spec)
-                effect_observed=True,  # yet a verify op is still active
-                label=(
-                    f"{label}: C_Verify({name}) returned {ckr_name(rv)} but left the verify "
-                    f"operation active (next C_VerifyInit -> CKR_OPERATION_ACTIVE) -- the spec "
-                    f"requires C_Verify to ALWAYS terminate the active verification operation"
-                ),
-            )
-            return  # unreachable: classify_lifecycle_effect raised
-        # Terminated correctly. rv2 started a fresh verify op -> complete it so the
-        # next variant's C_VerifyInit starts clean.
-        if rv2 == CKR_OK:
-            raw.C_Verify(sh, to_ubyte_buf(msg), len(msg), to_ubyte_buf(bad), len(bad))
-        else:
-            _cancel_operation(raw, sh, int(CKF_VERIFY))
-    if accepted:
-        raise_for_record(accepted[0])
-    for rv in codes:
-        classify_refusal(
-            rv,
-            label=f"{label}: C_Verify",
-            allow_ok=True,
-            operation="C_Verify",
-            mechanism=ckm_name(verify_mech),
-        )
-    # Every probed rejection terminated the operation -> spec-compliant.
+    with Attempts() as answers:
+        for name, bad in _bad_sig_variants(good_sig, wrong_value_sig):
+            expect_rv(raw.C_VerifyInit(sh, mech.byref(), key), CKR_OK)
+            rv = int(raw.C_Verify(sh, to_ubyte_buf(msg), len(msg), to_ubyte_buf(bad), len(bad)))
+            if rv == CKR_OK:
+                accepted.append(_accepted_signature("C_Verify", name, verify_mech, label))
+                continue
+            with answers.one():
+                _judge_code(rv, "C_Verify", verify_mech, label)
+            rv2 = int(raw.C_VerifyInit(sh, mech.byref(), key))
+            if rv2 == CKR_OPERATION_ACTIVE:
+                _cancel_operation(
+                    raw, sh, int(CKF_VERIFY)
+                )  # tidy (best-effort; session is closed after the test anyway)
+                _fail_still_active("C_Verify", name, rv, "verify", label)
+            # Terminated correctly. rv2 started a fresh verify op -> complete it so the
+            # next variant's C_VerifyInit starts clean.
+            if rv2 == CKR_OK:
+                raw.C_Verify(sh, to_ubyte_buf(msg), len(msg), to_ubyte_buf(bad), len(bad))
+            else:
+                _cancel_operation(raw, sh, int(CKF_VERIFY))
+        if accepted:
+            raise_for_record(accepted[0])
+        # Every probed rejection terminated the operation -> spec-compliant.
 
 
 def test_c_verify_terminates_after_rejected_rsa_signature(p11_raw_session: Any) -> None:
@@ -378,48 +387,31 @@ def _assert_verify_final_terminates(
     raw, sh = rs.raw, rs.sh
     mech = mech_simple(verify_mech)
     accepted: list[Classification] = []
-    codes: list[int] = []
-    for name, bad in _bad_sig_variants(good_sig, wrong_value_sig):
-        expect_rv(raw.C_VerifyInit(sh, mech.byref(), key), CKR_OK)
-        for chunk in chunks:
-            expect_rv(raw.C_VerifyUpdate(sh, to_ubyte_buf(chunk), len(chunk)), CKR_OK)
-        rv = int(raw.C_VerifyFinal(sh, to_ubyte_buf(bad), len(bad)))
-        if rv == CKR_OK:
-            accepted.append(_accepted_signature("C_VerifyFinal", name, verify_mech, label))
-            continue
-        codes.append(rv)
-        rv2 = int(raw.C_VerifyInit(sh, mech.byref(), key))
-        if rv2 == CKR_OPERATION_ACTIVE:
-            _cancel_operation(raw, sh, int(CKF_VERIFY))  # tidy; session closed after the test
-            classify_lifecycle_effect(
-                label_tells_all=True,
-                claimed_success=True,  # C_VerifyFinal returned a verdict (op complete per spec)
-                effect_observed=True,  # yet a verify op is still active
-                label=(
-                    f"{label}: C_VerifyFinal({name}) returned {ckr_name(rv)} but left the verify "
-                    f"operation active (next C_VerifyInit -> CKR_OPERATION_ACTIVE) -- the spec "
-                    f"requires C_VerifyFinal to ALWAYS terminate the active verification operation"
-                ),
-            )
-            return  # unreachable: classify_lifecycle_effect raised
-        # Terminated correctly. rv2 started a fresh verify op -> complete it so the
-        # next variant's C_VerifyInit starts clean.
-        if rv2 == CKR_OK:
+    with Attempts() as answers:
+        for name, bad in _bad_sig_variants(good_sig, wrong_value_sig):
+            expect_rv(raw.C_VerifyInit(sh, mech.byref(), key), CKR_OK)
             for chunk in chunks:
-                raw.C_VerifyUpdate(sh, to_ubyte_buf(chunk), len(chunk))
-            raw.C_VerifyFinal(sh, to_ubyte_buf(bad), len(bad))
-        else:
-            _cancel_operation(raw, sh, int(CKF_VERIFY))
-    if accepted:
-        raise_for_record(accepted[0])
-    for rv in codes:
-        classify_refusal(
-            rv,
-            label=f"{label}: C_VerifyFinal",
-            allow_ok=True,
-            operation="C_VerifyFinal",
-            mechanism=ckm_name(verify_mech),
-        )
+                expect_rv(raw.C_VerifyUpdate(sh, to_ubyte_buf(chunk), len(chunk)), CKR_OK)
+            rv = int(raw.C_VerifyFinal(sh, to_ubyte_buf(bad), len(bad)))
+            if rv == CKR_OK:
+                accepted.append(_accepted_signature("C_VerifyFinal", name, verify_mech, label))
+                continue
+            with answers.one():
+                _judge_code(rv, "C_VerifyFinal", verify_mech, label)
+            rv2 = int(raw.C_VerifyInit(sh, mech.byref(), key))
+            if rv2 == CKR_OPERATION_ACTIVE:
+                _cancel_operation(raw, sh, int(CKF_VERIFY))  # tidy; session closed after the test
+                _fail_still_active("C_VerifyFinal", name, rv, "verify", label)
+            # Terminated correctly. rv2 started a fresh verify op -> complete it so the
+            # next variant's C_VerifyInit starts clean.
+            if rv2 == CKR_OK:
+                for chunk in chunks:
+                    raw.C_VerifyUpdate(sh, to_ubyte_buf(chunk), len(chunk))
+                raw.C_VerifyFinal(sh, to_ubyte_buf(bad), len(bad))
+            else:
+                _cancel_operation(raw, sh, int(CKF_VERIFY))
+        if accepted:
+            raise_for_record(accepted[0])
 
 
 def test_c_verify_final_terminates_after_rejected_signature(p11_raw_session: Any) -> None:
@@ -950,43 +942,26 @@ def _assert_digest_terminates(rs: Any, digest_mech: int, label: str) -> None:
     """
     raw, sh = rs.raw, rs.sh
     mech = mech_simple(digest_mech)
-    codes: list[int] = []
-    for name, data in (("empty", b""), ("one-byte", b"\x00"), ("block", b"\x00" * 64)):
-        expect_rv(raw.C_DigestInit(sh, mech.byref()), CKR_OK)
-        out = (ctypes.c_ubyte * 64)()  # >= any SHA-1/2 digest length, so never BUFFER_TOO_SMALL
-        out_len = ctypes.c_ulong(64)
-        rv = int(raw.C_Digest(sh, to_ubyte_buf(data), len(data), out, ctypes.byref(out_len)))
-        codes.append(rv)
-        rv2 = int(raw.C_DigestInit(sh, mech.byref()))
-        if rv2 == CKR_OPERATION_ACTIVE:
-            _cancel_operation(raw, sh, int(CKF_DIGEST))
-            classify_lifecycle_effect(
-                label_tells_all=True,
-                claimed_success=True,  # C_Digest returned a verdict (op complete per spec)
-                effect_observed=True,  # yet a digest op is still active
-                label=(
-                    f"{label}: C_Digest({name}) returned {ckr_name(rv)} but left the digest "
-                    f"operation active (next C_DigestInit -> CKR_OPERATION_ACTIVE) -- the spec "
-                    f"requires C_Digest to always terminate the active digest operation"
-                ),
-            )
-            return  # unreachable: classify_lifecycle_effect raised
-        # Terminated correctly. rv2 started a fresh digest op -> complete it so the
-        # next input's C_DigestInit starts clean.
-        if rv2 == CKR_OK:
-            out2 = (ctypes.c_ubyte * 64)()
-            out2_len = ctypes.c_ulong(64)
-            raw.C_Digest(sh, to_ubyte_buf(data), len(data), out2, ctypes.byref(out2_len))
-        else:
-            _cancel_operation(raw, sh, int(CKF_DIGEST))
-    for rv in codes:
-        classify_refusal(
-            rv,
-            label=f"{label}: C_Digest",
-            allow_ok=True,
-            operation="C_Digest",
-            mechanism=ckm_name(digest_mech),
-        )
+    with Attempts() as answers:
+        for name, data in (("empty", b""), ("one-byte", b"\x00"), ("block", b"\x00" * 64)):
+            expect_rv(raw.C_DigestInit(sh, mech.byref()), CKR_OK)
+            out = (ctypes.c_ubyte * 64)()  # >= any SHA-1/2 digest length, so never BUFFER_TOO_SMALL
+            out_len = ctypes.c_ulong(64)
+            rv = int(raw.C_Digest(sh, to_ubyte_buf(data), len(data), out, ctypes.byref(out_len)))
+            with answers.one():
+                _judge_code(rv, "C_Digest", digest_mech, label)
+            rv2 = int(raw.C_DigestInit(sh, mech.byref()))
+            if rv2 == CKR_OPERATION_ACTIVE:
+                _cancel_operation(raw, sh, int(CKF_DIGEST))
+                _fail_still_active("C_Digest", name, rv, "digest", label)
+            # Terminated correctly. rv2 started a fresh digest op -> complete it so the
+            # next input's C_DigestInit starts clean.
+            if rv2 == CKR_OK:
+                out2 = (ctypes.c_ubyte * 64)()
+                out2_len = ctypes.c_ulong(64)
+                raw.C_Digest(sh, to_ubyte_buf(data), len(data), out2, ctypes.byref(out2_len))
+            else:
+                _cancel_operation(raw, sh, int(CKF_DIGEST))
 
 
 def test_c_digest_terminates_after_each_call(p11_raw_session: Any) -> None:

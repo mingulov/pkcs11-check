@@ -46,6 +46,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import _verify_signature_operation as verify_signature
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
+from pkcs11_check.testcases._attempts import worst
 from pkcs11_check.testcases._genuine_step import step_accepted
 from pkcs11_check.testcases._kept import kept_fixture
 from pkcs11_check.testcases._kept_keys import KeptKeys
@@ -161,7 +162,7 @@ def _start(signer: Signer, function: str, schemes: list[Scheme], *signed: bytes)
             return verify_signature.start(rs.raw, rs.sh, packed, key, signature)
         return start_message(rs.raw, rs.sh, function, packed, key)
 
-    unusable: BaseException | None = None
+    unusable: list[BaseException] = []
     for scheme in schemes:
         if function in signer.unsupported:
             # Ask without a key first, so that a function that does nothing costs no more keys.
@@ -172,12 +173,12 @@ def _start(signer: Signer, function: str, schemes: list[Scheme], *signed: bytes)
             key = signer.key(scheme)
             signatures = [signer.signature(scheme, data) for data in signed]
         except (pytest.skip.Exception, pytest.xfail.Exception) as exc:
-            unusable = unusable or exc
+            unusable.append(exc)
             continue
         except CkrAssertionError as exc:
             if not is_clean_refusal(exc):
                 raise
-            unusable = unusable or exc
+            unusable.append(exc)
             continue
         handle = key.sign if function == "C_MessageSignInit" else key.verify
         rv = send(handle, signatures[0] if signatures else b"")
@@ -198,8 +199,9 @@ def _start(signer: Signer, function: str, schemes: list[Scheme], *signed: bytes)
             continue
         step_accepted(rs, rv, function, scheme.mechanism, what)
         return scheme
-    assert unusable is not None
-    raise unusable
+    end = worst(unusable)
+    assert end is not None
+    raise end
 
 
 def _sign_message(rs: Any, data: bytes, room: int) -> tuple[int, bytes]:

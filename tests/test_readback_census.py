@@ -200,33 +200,34 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # one fixture for what a test file keeps, and the code for a refused parameter set
 # the joined speed branches change the memory probes
 # a refused right request is a deviation in the negative tests
+# answers of earlier attempts are judged whatever ends the next one
 _PINNED = CensusDigest(
-    total=3642,
+    total=3643,
     candidate_total=2961,
     file_total=464,
     statuses=(
         ("explicit_mechanism_grouping", 863),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 681),
+        ("non_readback", 682),
         ("safe_mechanism_free_readback", 345),
         ("unresolved", 1697),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6943),
+        ("explicit_mechanism_grouping", 6944),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2690),
+        ("non_readback", 2686),
         ("safe_mechanism_free_readback", 4254),
-        ("unresolved", 5993),
+        ("unresolved", 5988),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="63085104c0edb0303114dd9f57b6e40793c10f04149cd2249ac18a07d0f0f4db",
-    candidate_digest="c71e3a09e053ab8ce20916cf4c42e20f060650e5b1d53e0c945efc2d126933f7",
+    digest="85ce29aef7d22960f1d020c8b5bab3731a98a04266344c45dc87e5fd26b05e4d",
+    candidate_digest="f1a25b01fdfe642ac77fe65d357dd4265a9f958b93cc0f975ef1ece9e970a312",
     direct_emitter_census=(
         ("assert_correct", 397),
         ("classify", 628),
-        ("fail_as", 826),
+        ("fail_as", 827),
         ("record_as", 589),
         ("xfail_as", 554),
     ),

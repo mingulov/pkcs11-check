@@ -38,7 +38,7 @@ from pkcs11_check.raw.recipes import (
     read_attributes,
     set_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_HASH_OF_CERTIFICATE,
@@ -507,6 +507,8 @@ class TestOwnTrustObjects:
             try:
                 made = create_object(rs.raw, rs.sh, wanted | {CKA_TOKEN: in_token})
             except CkrAssertionError as refusal:
+                if is_undefined_ckr(refusal.rv):
+                    raise
                 refused.append(refusal.rv)
                 continue
             destroy_quietly(rs.raw, rs.sh, made)

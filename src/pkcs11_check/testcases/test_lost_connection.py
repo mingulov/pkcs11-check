@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKR_TOKEN_NOT_PRESENT,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe, time_limit_of_the_test
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import classify_refusal
@@ -162,8 +163,10 @@ def _judge(result: ProbeResult) -> None:
             f"{len(answers)} calls still worked after lost_connection_cmd: it stopped nothing "
             "that they need, or it was back at once"
         )
-    for name, rv in refused:
-        classify_refusal(rv, _ERRORS, label=f"{name} after {_LOST}", operation=name)
+    with Attempts() as attempts:
+        for name, rv in refused:
+            with attempts.one():
+                classify_refusal(rv, _ERRORS, label=f"{name} after {_LOST}", operation=name)
     name, rv = refused[0]
     slowest = max(answers, key=lambda each: each[2])
     note(

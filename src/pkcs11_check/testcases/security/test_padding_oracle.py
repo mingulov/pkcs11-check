@@ -1445,6 +1445,30 @@ class TestRSAPaddingOracle:
 CBC_PAD_FINDING_VERDICTS = frozenset({"accepted_corruption_match", "unchecked_malleability"})
 
 
+def _fail_corruption_taken(probes: int) -> NoReturn:
+    """Judged at once: no refusal of a later round may hide it."""
+    from pkcs11_check.compliance import ComplianceLevel, note
+
+    note(
+        "AES-CBC-PAD returned CKR_OK with the original plaintext for a corrupted ciphertext, "
+        f"probe {probes}. This is a provider defect, not the inherent Vaudenay channel.",
+        ComplianceLevel.CRITICAL,
+        reference="PKCS#11 v3.2: padding validation expected on padded mechanisms",
+    )
+    fail_as(
+        "accepted_invalid",
+        kind="crypto",
+        label="AES-CBC-PAD accepted corrupted ciphertext",
+        operation="C_Decrypt",
+        mechanism="CKM_AES_CBC_PAD",
+        summary="SECURITY: AES-CBC-PAD returned CKR_OK with the original "
+        "plaintext for a corrupted ciphertext (CKR_OK_MATCH). This "
+        "self-contradictory result indicates broken corruption/padding "
+        "handling.",
+        detail={"outcome": "CKR_OK_MATCH", "probes": probes},
+    )
+
+
 def cbc_pad_verdict(outcomes: Iterable[str]) -> str:
     """Classify a CBC-PAD last-block corruption sweep. Pure; no pytest side effects.
 
@@ -1656,11 +1680,9 @@ class TestAESPaddingOracle:
                         all_errors[(trial, pos)] = error
                     else:
                         assert result is not None
-                        # Decrypt succeeded — disambiguate match vs
-                        # different plaintext (Vaudenay-vs-malleability disambiguation).
-                        all_errors[(trial, pos)] = (
-                            "CKR_OK_MATCH" if result == plaintext else "CKR_OK_DIFFERENT"
-                        )
+                        if result == plaintext:
+                            _fail_corruption_taken(len(all_errors) + 1)
+                        all_errors[(trial, pos)] = "CKR_OK_DIFFERENT"
             finally:
                 # A small token has no room for the keys of all rounds.
                 destroy_quietly(rs.raw, rs.sh, key)
@@ -1669,30 +1691,6 @@ class TestAESPaddingOracle:
 
         tally = Counter(all_errors.values())
         verdict = cbc_pad_verdict(all_errors.values())
-
-        if verdict == "accepted_corruption_match":
-            from pkcs11_check.compliance import ComplianceLevel, note
-
-            note(
-                "AES-CBC-PAD returned CKR_OK with the original plaintext for at "
-                f"least one corrupted ciphertext over {trials * 16} probes: "
-                f"{dict(tally)}. This is a provider defect, not the inherent "
-                "Vaudenay channel.",
-                ComplianceLevel.CRITICAL,
-                reference="PKCS#11 v3.2: padding validation expected on padded mechanisms",
-            )
-            classify(
-                "accepted_invalid",
-                kind="crypto",
-                label="AES-CBC-PAD accepted corrupted ciphertext",
-                operation="C_Decrypt",
-                mechanism="CKM_AES_CBC_PAD",
-                summary="SECURITY: AES-CBC-PAD returned CKR_OK with the original "
-                "plaintext for a corrupted ciphertext (CKR_OK_MATCH). This "
-                "self-contradictory result indicates broken corruption/padding "
-                "handling.",
-                detail={"outcome": "CKR_OK_MATCH", "probes": trials * 16},
-            )
 
         if verdict == "inherent_channel":
             # Reported, NOT a finding -- see cbc_pad_verdict for why. Every conforming

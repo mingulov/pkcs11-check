@@ -13,6 +13,7 @@ import pytest
 from pkcs11_check import classification, compliance
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import ckm_name
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_mech_negative
 from pkcs11_check.testcases._derivation_refusals import DERIVATIONS
 from pkcs11_check.testcases._well_formed import reset_well_formed_cache
@@ -184,6 +185,14 @@ def _run(test: _Test, module: _Module, mechanism: int) -> None:
         assert not module.objects  # no key is left
 
 
+def _records(mechanism: int, fault: str) -> Iterator[classification.Classification]:
+    """One for each bad request. HKDF gets an AES key and a private key."""
+    records = classification.get_records()
+    both = fault == "any type" and "_HKDF_" in ckm_name(mechanism)
+    assert len(records) == (2 if both else 1)
+    yield from records
+
+
 def _leave_out_what_has_no_rule(mechanism: int, fault: str) -> None:
     if "parameter" in fault and not MECHANISM_REGISTRY[mechanism].param_required:
         pytest.skip("it needs no parameter")
@@ -209,9 +218,9 @@ def test_each_fault_is_a_failure(mechanism: int, fault: str) -> None:
     _leave_out_what_has_no_rule(mechanism, fault)
     with pytest.raises(pytest.fail.Exception):
         _run(_TESTS[fault], _Module(fault), mechanism)
-    (record,) = classification.get_records()
     policy = fault == "any permission"
-    assert record.reason == ("self_contradiction" if policy else "accepted_invalid")
+    for record in _records(mechanism, fault):
+        assert record.reason == ("self_contradiction" if policy else "accepted_invalid")
 
 
 @_FAULTS
@@ -220,8 +229,8 @@ def test_another_code_is_a_deviation(mechanism: int, fault: str) -> None:
     _leave_out_what_has_no_rule(mechanism, fault)
     with pytest.raises(pytest.xfail.Exception, match="CKR_DEVICE_ERROR"):
         _run(_TESTS[fault], _Module("other code"), mechanism)
-    (record,) = classification.get_records()
-    assert (record.operation, record.mechanism) == ("C_DeriveKey", ckm_name(mechanism))
+    for record in _records(mechanism, fault):
+        assert (record.operation, record.mechanism) == ("C_DeriveKey", ckm_name(mechanism))
 
 
 @_FAULTS
@@ -231,8 +240,8 @@ def test_a_mechanism_that_refuses_every_request_is_a_deviation(mechanism: int, f
     _leave_out_what_has_no_rule(mechanism, fault)
     with pytest.raises(pytest.xfail.Exception, match="valid input was .* CKR_FUNCTION_FAILED"):
         _run(_TESTS[fault], _Module("refuses all"), mechanism)
-    (record,) = classification.get_records()
-    assert (record.reason, record.mechanism) == ("not_operational", ckm_name(mechanism))
+    for record in _records(mechanism, fault):
+        assert (record.reason, record.mechanism) == ("not_operational", ckm_name(mechanism))
 
 
 @pytest.mark.parametrize(
@@ -385,5 +394,52 @@ def test_hkdf_is_tested_with_a_private_key_if_there_are_no_aes_keys(takes: int) 
     with verdict:
         _run(_TESTS["any type"], module, int(ck.CKM_HKDF_DERIVE))
     (told,) = compliance.get_notes()
-    assert "of the wrong keys only CKK_EC was tried" in told.description
+    assert "of the wrong keys, only CKK_EC was tried" in told.description
     assert "CKR_ATTRIBUTE_VALUE_INVALID" in told.description
+
+
+_HKDF = pytest.mark.parametrize("mechanism", [ck.CKM_HKDF_DERIVE, ck.CKM_HKDF_DATA])
+_UNDEFINED = 0x1FF
+
+
+@_HKDF
+@pytest.mark.parametrize(
+    "code",
+    [
+        int(ck.CKR_ATTRIBUTE_VALUE_INVALID),
+        int(ck.CKR_FUNCTION_FAILED),
+        int(ck.CKR_MECHANISM_INVALID),
+        _UNDEFINED,
+    ],
+)
+def test_an_aes_key_that_was_taken_is_a_failure_if_no_pair_can_be_made(
+    mechanism: int, code: int
+) -> None:
+    """Whatever ends the attempt with the private key, the answer for the AES key is judged."""
+
+    class NoPair(_Module):
+        def C_GenerateKeyPair(self, *_args: Any) -> int:
+            return code
+
+    module = NoPair()
+    module.takes = int(ck.CKK_AES)
+    with pytest.raises((pytest.fail.Exception, CkrAssertionError)):
+        _run(_TESTS["any type"], module, int(mechanism))
+    records = classification.get_records()
+    assert [r.outcome for r in records if "wrong key type CKK_AES" in str(r.summary)] == ["fail"]
+
+
+@_HKDF
+def test_the_private_key_is_tried_after_an_error_with_the_aes_key(mechanism: int) -> None:
+    class NoAes(_Module):
+        def C_CreateObject(self, session: int, template: Any, count: int, out: Any) -> int:
+            if parse(template, count)[_KEY_TYPE] == ulong(int(ck.CKK_AES)):
+                return _UNDEFINED
+            return super().C_CreateObject(session, template, count, out)
+
+    module = NoAes()
+    module.takes = _EC
+    with pytest.raises((pytest.fail.Exception, CkrAssertionError)):
+        _run(_TESTS["any type"], module, int(mechanism))
+    records = classification.get_records()
+    assert [r.outcome for r in records if "wrong key type CKK_EC" in str(r.summary)] == ["fail"]

@@ -60,6 +60,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._another_process import result_of
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._further_session import open_alongside
 from pkcs11_check.testcases._hotp import (
     DISTINCT,
@@ -344,15 +345,18 @@ class TestCounterOfTheKey:
         if last["values"]:
             new = len(last["values"])
             _in_order([max(counters[:-new]), *counters[-new:]], "after the end of a process")
-        for function, rv in (done["refused"] for done in (ours, theirs, last) if done["refused"]):
-            skip_refused(
-                rv,
-                "the passwords are right, but the token refused some of them while two processes "
-                f"used it: {ckr_name(rv)}",
-                label="one-time passwords in two processes at the same time",
-                operation=function,
-                mechanism=_HOTP,
-            )
+        refused = [done["refused"] for done in (ours, theirs, last) if done["refused"]]
+        with Attempts() as attempts:
+            for function, rv in refused:
+                with attempts.one():
+                    skip_refused(
+                        rv,
+                        "the passwords are right, but the token refused some of them while two "
+                        f"processes used it: {ckr_name(rv)}",
+                        label="one-time passwords in two processes at the same time",
+                        operation=function,
+                        mechanism=_HOTP,
+                    )
 
 
 def _plain_key(rs: Any, flag: Any, attrs: Mapping[Any, Any]) -> int | None:

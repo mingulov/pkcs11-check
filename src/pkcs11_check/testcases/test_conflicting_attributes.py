@@ -94,6 +94,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
     CKU_USER,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._further_session import READ_ONLY, READ_WRITE, open_alongside
 from pkcs11_check.testcases._own_objects import (
@@ -472,27 +473,31 @@ class _Conflict:
             int(CKA_PRIVATE): self._private,
             int(CKA_CLASS): self._class,
         }[self.attribute]
-        for order in (self.values, self.values[::-1]):
-            label = new_label()
-            rv, made = self.maker.make(self.rs.sh, label, *self._given(*order))
-            if rv != CKR_OK:
-                refused.append(rv)
-                continue
-            try:
-                accepted.append(check(label, made, order))
-            finally:
-                if self.attribute == CKA_PRIVATE and self.pin is not None:
-                    made = self._still_ours(made, label)
-                self._destroy(made)
-        if self.attribute == CKA_TOKEN and (wrong := self._read_only()):
-            accepted.append(wrong)
-        records = [self._accepted(wrong) for wrong in dict.fromkeys(accepted)]
-        shows_nothing = self._control() if refused else None
-        if shows_nothing is None:
-            records += self._refused(refused)
-        elif not records:
-            pytest.skip(shows_nothing)
-        classification.raise_strongest(records)
+        with Attempts() as attempts:
+            for order in (self.values, self.values[::-1]):
+                label = new_label()
+                with attempts.one():
+                    rv, made = self.maker.make(self.rs.sh, label, *self._given(*order))
+                    if rv != CKR_OK:
+                        refused.append(rv)
+                        continue
+                    accepted.append(None)  # whatever the look at the object shows
+                    try:
+                        accepted[-1] = check(label, made, order)
+                    finally:
+                        if self.attribute == CKA_PRIVATE and self.pin is not None:
+                            made = self._still_ours(made, label)
+                        self._destroy(made)
+            with attempts.one():
+                if self.attribute == CKA_TOKEN and (wrong := self._read_only()):
+                    accepted.append(wrong)
+            records = [self._accepted(wrong) for wrong in dict.fromkeys(accepted)]
+            shows_nothing = self._control() if refused else None
+            if shows_nothing is None:
+                records += self._refused(refused)
+            elif not records:
+                pytest.skip(shows_nothing)
+            classification.raise_strongest(records)
 
     def _refused(self, refused: list[int]) -> list[Classification]:
         records = []

@@ -58,6 +58,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
 )
+from pkcs11_check.testcases._attempts import worst
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases.conftest import (
@@ -798,11 +799,10 @@ def _run_pair_oracle(
                 label=relation_label,
                 hard_results=hard_results,
             )
-    # Deliberate chain (not the canonical reducer alone): hard shape findings
-    # first, then the read chain before derive rejections, each in order.
+    # Findings about the shape first, then the worst read, then the derive rejections.
     C.raise_strongest(hard_results)
-    if read_errors:
-        raise read_errors[0]
+    if (error := worst(read_errors)) is not None:
+        raise error
     if read_rejections:
         C.raise_for_record(read_rejections[0])
     if derive_rejections:

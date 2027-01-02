@@ -19,11 +19,9 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from _pytest.outcomes import Failed, XFailed
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from pkcs11_check.classification import Classification, get_records, raise_strongest
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import find_objects, read_attributes, sign_single
 from pkcs11_check.raw.types_std import (
@@ -45,6 +43,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import coord_len_for_curve, read_ec_public_key_or_xfail
 from pkcs11_check.testcases._local_verify import ecdsa_local, rsa_pkcs15_local, verify_roundtrip
@@ -98,116 +97,95 @@ def _match_public(rs: Any, priv_attrs: dict[Any, Any]) -> int | None:
     return None
 
 
+def _check_key(rs: Any, priv: int) -> int:
+    """Sign with the key and verify that. Returns 0 if it cannot be checked here."""
+    attrs = read_attributes(rs.raw, rs.sh, priv, [CKA_SIGN, CKA_KEY_TYPE, CKA_ID, CKA_LABEL])
+    sign_flag = attr_or_record(
+        attrs,
+        CKA_SIGN,
+        label="provisioned private key: CKA_SIGN readback",
+        reason="not_operational",
+        inherit_mechanism=False,
+        strict_delivery=True,
+    )
+    if sign_flag is MISSING_ATTRIBUTE or not sign_flag:
+        return 0
+    pub = _match_public(rs, attrs)
+    if pub is None:
+        return 0
+    kt = attr_or_record(
+        attrs,
+        CKA_KEY_TYPE,
+        label="provisioned private key: CKA_KEY_TYPE readback",
+        reason="not_operational",
+        inherit_mechanism=False,
+        strict_delivery=True,
+    )
+    if kt is MISSING_ATTRIBUTE:
+        return 0
+
+    if kt == int(CKK_RSA):
+        try:
+            sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, _MSG)
+        except AssertionError as exc:
+            # PSS-only (or otherwise non-PKCS1) key cleanly refuses -> skip key.
+            if is_known_error(exc, set(_MECH_NOT_FOR_KEY)):
+                return 0
+            raise
+        rsa_pub = read_rsa_public_key_or_xfail(rs, pub, label="provisioned RSA public key")
+        verify_roundtrip(
+            rs,
+            mechanism=CKM_SHA256_RSA_PKCS,
+            data=_MSG,
+            signature=sig,
+            local=lambda: rsa_pkcs15_local(rsa_pub, _MSG, sig, hashes.SHA256()),
+            module_pub_handle=pub,
+            label="provisioned RSA-PKCS1 sign",
+        )
+        return 1
+
+    elif kt == int(CKK_EC):
+        ec_params = attr_or_record(
+            read_attributes(rs.raw, rs.sh, priv, [CKA_EC_PARAMS]),
+            CKA_EC_PARAMS,
+            label="provisioned private key: CKA_EC_PARAMS readback",
+            reason="not_operational",
+            inherit_mechanism=False,
+        )
+        if ec_params is MISSING_ATTRIBUTE:
+            return 0
+        spec = _EC_PARAMS.get(bytes(ec_params)) if ec_params else None
+        if spec is None:
+            return 0  # curve not in the small map -> not covered here
+        curve, mech, hash_alg = spec
+        try:
+            sig = sign_single(rs.raw, rs.sh, priv, mech, _MSG)
+        except AssertionError as exc:
+            if is_known_error(exc, set(_MECH_NOT_FOR_KEY)):
+                return 0
+            raise
+        ec_pub = read_ec_public_key_or_xfail(rs, pub, curve, label="provisioned EC public key")
+        coord_len = coord_len_for_curve(curve)
+        verify_roundtrip(
+            rs,
+            mechanism=mech,
+            data=_MSG,
+            signature=sig,
+            local=lambda: ecdsa_local(ec_pub, _MSG, sig, hash_alg, coord_len),
+            module_pub_handle=pub,
+            label="provisioned ECDSA sign",
+        )
+        return 1
+    return 0
+
+
 def test_provisioned_signing_keys_are_coherent(p11_module_session: Any) -> None:
     rs = p11_module_session
     priv_handles = find_objects(rs.raw, rs.sh, template_from_dict({CKA_CLASS: CKO_PRIVATE_KEY}))
     verified = 0
-    # Collect-then-judge over the independent-key scan (Devin-F2):
-    # each provisioned key is an independent measurement, so one
-    # key's terminal must not end the scan before a later key's
-    # contradiction is even measured. Each key scans exactly as
-    # standalone (within a key, sign-then-export-then-verify is a
-    # dependent chain and still aborts that key first-terminal-wins);
-    # only the key's terminal joins the deferred judging, and the
-    # strongest terminal wins before the verified == 0 skip.
-    deferred: list[Classification] = []
-    first_outcome: Failed | XFailed | None = None
-    for priv in priv_handles:
-        before = len(get_records())
-        try:
-            attrs = read_attributes(
-                rs.raw, rs.sh, priv, [CKA_SIGN, CKA_KEY_TYPE, CKA_ID, CKA_LABEL]
-            )
-            sign_flag = attr_or_record(
-                attrs,
-                CKA_SIGN,
-                label="provisioned private key: CKA_SIGN readback",
-                reason="not_operational",
-                inherit_mechanism=False,
-                strict_delivery=True,
-            )
-            if sign_flag is MISSING_ATTRIBUTE or not sign_flag:
-                continue
-            pub = _match_public(rs, attrs)
-            if pub is None:
-                continue
-            kt = attr_or_record(
-                attrs,
-                CKA_KEY_TYPE,
-                label="provisioned private key: CKA_KEY_TYPE readback",
-                reason="not_operational",
-                inherit_mechanism=False,
-                strict_delivery=True,
-            )
-            if kt is MISSING_ATTRIBUTE:
-                continue
-
-            if kt == int(CKK_RSA):
-                try:
-                    sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, _MSG)
-                except AssertionError as exc:
-                    # PSS-only (or otherwise non-PKCS1) key cleanly refuses -> skip key.
-                    if is_known_error(exc, set(_MECH_NOT_FOR_KEY)):
-                        continue
-                    raise
-                rsa_pub = read_rsa_public_key_or_xfail(rs, pub, label="provisioned RSA public key")
-                verify_roundtrip(
-                    rs,
-                    mechanism=CKM_SHA256_RSA_PKCS,
-                    data=_MSG,
-                    signature=sig,
-                    local=lambda: rsa_pkcs15_local(rsa_pub, _MSG, sig, hashes.SHA256()),
-                    module_pub_handle=pub,
-                    label="provisioned RSA-PKCS1 sign",
-                )
-                verified += 1
-
-            elif kt == int(CKK_EC):
-                ec_params = attr_or_record(
-                    read_attributes(rs.raw, rs.sh, priv, [CKA_EC_PARAMS]),
-                    CKA_EC_PARAMS,
-                    label="provisioned private key: CKA_EC_PARAMS readback",
-                    reason="not_operational",
-                    inherit_mechanism=False,
-                )
-                if ec_params is MISSING_ATTRIBUTE:
-                    continue
-                spec = _EC_PARAMS.get(bytes(ec_params)) if ec_params else None
-                if spec is None:
-                    continue  # curve not in the small map -> not covered here
-                curve, mech, hash_alg = spec
-                try:
-                    sig = sign_single(rs.raw, rs.sh, priv, mech, _MSG)
-                except AssertionError as exc:
-                    if is_known_error(exc, set(_MECH_NOT_FOR_KEY)):
-                        continue
-                    raise
-                ec_pub = read_ec_public_key_or_xfail(
-                    rs, pub, curve, label="provisioned EC public key"
-                )
-                coord_len = coord_len_for_curve(curve)
-                verify_roundtrip(
-                    rs,
-                    mechanism=mech,
-                    data=_MSG,
-                    signature=sig,
-                    local=lambda: ecdsa_local(ec_pub, _MSG, sig, hash_alg, coord_len),
-                    module_pub_handle=pub,
-                    label="provisioned ECDSA sign",
-                )
-                verified += 1
-        except (Failed, XFailed) as exc:
-            fresh = get_records()[before:]
-            if fresh:
-                deferred.append(fresh[-1])
-            if first_outcome is None:
-                first_outcome = exc
-
-    if first_outcome is not None:
-        raise_strongest(deferred)
-        # A terminal always records, so the raise above ends the
-        # test; re-raise the original outcome only as a fail-closed
-        # backstop ahead of the skip below.
-        raise first_outcome
-    if verified == 0:
-        pytest.skip("Module exposes no findable provisioned signing keys")
+    with Attempts() as keys:
+        for priv in priv_handles:
+            with keys.one():
+                verified += _check_key(rs, priv)
+        if verified == 0:
+            pytest.skip("Module exposes no findable provisioned signing keys")

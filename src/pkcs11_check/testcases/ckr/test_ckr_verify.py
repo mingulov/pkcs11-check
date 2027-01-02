@@ -98,6 +98,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._announced_sizes import outside
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._ec_export import (
     SECP256R1_ORDER,
     assert_exact_dss_width_or_classify,
@@ -556,16 +557,15 @@ class TestVerifyErrors:
             genuine = _genuine_signature(rs, _priv, CKM_ECDSA, data, 64)
             mech = mech_simple(CKM_ECDSA)
             data_buf = (ctypes.c_ubyte * len(data))(*data)
-            answers = {}
-            for size in (63, 32):
-                rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-                judge_valid_start(rs, rv, "C_VerifyInit", CKM_ECDSA)
-                short = to_ubyte_buf(cut_short(genuine, size))
-                answers[size] = rs.raw.C_Verify(rs.sh, data_buf, len(data), short, size)
-            # An accepted signature is the worst answer, so it is judged first.
-            for size, rv in sorted(answers.items(), key=lambda answer: answer[1] != CKR_OK):
-                if size % 2 or rv != CKR_SIGNATURE_INVALID:
-                    assert_ckr(CKR_VERIFY["ecdsa_signature_len_range"], rv, ckr_strict)
+            with Attempts() as lengths:
+                for size in (63, 32):
+                    with lengths.one():
+                        rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
+                        judge_valid_start(rs, rv, "C_VerifyInit", CKM_ECDSA)
+                        short = to_ubyte_buf(cut_short(genuine, size))
+                        rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), short, size)
+                        if size % 2 or rv != CKR_SIGNATURE_INVALID:
+                            assert_ckr(CKR_VERIFY["ecdsa_signature_len_range"], rv, ckr_strict)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, _priv)

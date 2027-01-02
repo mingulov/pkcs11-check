@@ -36,7 +36,7 @@ from pkcs11_check.classification import (
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.recipes import destroy_quietly, output_bytes, to_ubyte_buf
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv, refusal_name
+from pkcs11_check.raw.rv import ckr_name, expect_rv, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKF_END_OF_MESSAGE,
@@ -54,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OPERATION_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._client_iv import message_params, with_any_iv
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._message_operation import end_message, start_message
@@ -194,33 +195,27 @@ class Operation:
         """
         self.start()
         self._running = True
-        try:
-            yield
-        except BaseException as ended:
-            end_message(self.rs.raw, self.rs.sh, self.way.final)
-            self._running = False
-            if isinstance(ended, (AssertionError, OutcomeException)):
-                self._judge_what_came_before()
-            raise
-        finally:
-            self._running = False
-        final = end_message(self.rs.raw, self.rs.sh, self.way.final)
-        if judge_end:
-            expect_rv(final, CKR_OK, operation=self.way.final)
-        for answer, text, label in self._unjudged:
-            self._judge_by_decryption(answer, text, label)
-
-    def _judge_what_came_before(self) -> None:
-        """A later message ended the test. A wrong output before it is worse than a refusal."""
-        for answer, text, label in self._unjudged:
+        # A wrong output of an earlier message is worse than the refusal of a later one.
+        with Attempts() as attempts:
             try:
+                yield
+            except BaseException as ended:
+                end_message(self.rs.raw, self.rs.sh, self.way.final)
+                self._running = False
+                if isinstance(ended, (AssertionError, OutcomeException)):
+                    self._judge_by_decryptions(attempts)
+                raise
+            finally:
+                self._running = False
+            final = end_message(self.rs.raw, self.rs.sh, self.way.final)
+            if judge_end:
+                expect_rv(final, CKR_OK, operation=self.way.final)
+            self._judge_by_decryptions(attempts)
+
+    def _judge_by_decryptions(self, attempts: Attempts) -> None:
+        for answer, text, label in self._unjudged:
+            with attempts.one():
                 self._judge_by_decryption(answer, text, label)
-            except (
-                pytest.xfail.Exception,
-                pytest.skip.Exception,
-                CkrAssertionError,
-            ):  # audit-ok: the reason why the test ends is raised after this
-                continue
 
     def start(self) -> None:
         if self.way.decrypts:
