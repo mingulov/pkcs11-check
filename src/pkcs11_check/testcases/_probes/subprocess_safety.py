@@ -53,6 +53,7 @@ import time
 import uuid
 from collections.abc import Callable
 from ctypes import byref
+from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core.call_counters import note_lost_probe
@@ -99,6 +100,8 @@ from pkcs11_check.testcases._usable_sizes import gen_aes_key
 
 #: Bound on the inherited fork child's lifetime; the outer probe timeout is 15 s.
 _FORK_CHILD_TIMEOUT_S = stretched(10.0)
+#: More time for one that crashed, as long as the system writes its core dump.
+_CORE_DUMP_TIMEOUT_S = stretched(4.0)
 #: Bound on the spawned isolation child's lifetime; the outer probe timeout is 90 s.
 _ISOLATION_CHILD_TIMEOUT_S = stretched(60.0)
 _ISOLATION_CHILD_PROBE = "session_object_isolation_child"
@@ -151,11 +154,20 @@ def _reinitialize_after_finalize(ctx: ProbeContext, _extra: dict[str, Any]) -> N
     raw.C_Finalize(None)
 
 
+def _writes_core_dump(pid: int) -> bool:
+    """Whether the process has crashed, and the system writes its core dump now (Linux)."""
+    try:
+        return "CoreDumping:\t1\n" in Path(f"/proc/{pid}/status").read_text()
+    except OSError:
+        return False
+
+
 def _wait_child_bounded(pid: int, timeout_s: float) -> tuple[str, int | None]:
     """Reap a forked child, SIGKILLing it past *timeout_s* (POSIX-only).
 
     Returns ``("exit", code)``, ``("signal", sig)``, or ``("timeout", None)``. A child
     that exits in the race between the last poll and SIGKILL keeps its real disposition.
+    One whose core dump is written has crashed, and SIGKILL would hide its signal.
     """
     deadline = time.monotonic() + timeout_s
     while True:
@@ -164,7 +176,8 @@ def _wait_child_bounded(pid: int, timeout_s: float) -> tuple[str, int | None]:
             if os.WIFSIGNALED(status):
                 return ("signal", os.WTERMSIG(status))
             return ("exit", os.WEXITSTATUS(status))
-        if time.monotonic() >= deadline:
+        late = time.monotonic() - deadline
+        if late >= 0 and (late >= _CORE_DUMP_TIMEOUT_S or not _writes_core_dump(pid)):
             break
         time.sleep(0.05)
     try:
