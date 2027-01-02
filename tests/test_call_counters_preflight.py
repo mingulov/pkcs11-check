@@ -1040,7 +1040,7 @@ class TestRoleRows:
 
 class TestEvidenceSplice:
     def test_splice_appends_evidence_scope(self, tmp_path: Path) -> None:
-        from pkcs11_check.cli.test_cmd import splice_preflight_evidence
+        from pkcs11_check.cli._preflight_calls import splice_preflight_evidence
 
         jsonl_path = _write_jsonl(
             tmp_path / "report.jsonl",
@@ -1065,7 +1065,7 @@ class TestEvidenceSplice:
         assert payload["complete"] is True
 
     def test_splice_missing_evidence_is_noop(self, tmp_path: Path) -> None:
-        from pkcs11_check.cli.test_cmd import splice_preflight_evidence
+        from pkcs11_check.cli._preflight_calls import splice_preflight_evidence
 
         jsonl_path = _write_jsonl(tmp_path / "report.jsonl", [{"$report_type": "SessionStart"}])
         before = jsonl_path.read_bytes()
@@ -1073,7 +1073,7 @@ class TestEvidenceSplice:
         assert jsonl_path.read_bytes() == before
 
     def test_refresh_results_patches_counters(self, tmp_path: Path) -> None:
-        from pkcs11_check.cli.test_cmd import refresh_results_call_counters
+        from pkcs11_check.cli._preflight_calls import refresh_results_call_counters
 
         synth, _commit = collect_preflight_counters(
             _counters(tmp_path),

@@ -5,7 +5,7 @@
  "src/pkcs11_check/cli/profile_cmd.py::profile_command": 215,
  "src/pkcs11_check/cli/shard_cmd.py": 1503,
  "src/pkcs11_check/cli/shard_cmd.py::_plan_shards_inner": 536,
- "src/pkcs11_check/cli/test_cmd.py": 8633,
+ "src/pkcs11_check/cli/test_cmd.py": 8544,
  "src/pkcs11_check/cli/test_cmd.py::_assemble_json_artifacts_from_jsonl": 173,
  "src/pkcs11_check/cli/test_cmd.py::_finish_cut_off_run": 159,
  "src/pkcs11_check/cli/test_cmd.py::_persist_collection_failure": 215,
