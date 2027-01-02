@@ -132,7 +132,7 @@ def _run(
         json.loads((out / "results.json").read_text(encoding="utf-8")),
         records,
         json.loads((out / "state.json").read_text(encoding="utf-8")),
-        shown.getvalue(),
+        shown.getvalue().replace("\r\n", "\n"),  # a worker writes the line ends of the system
     )
 
 
