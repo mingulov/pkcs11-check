@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import _scripted_objects as so
 import pytest
 
-from pkcs11_check import classification
+from pkcs11_check import classification, plugin
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import ckr_name
-from pkcs11_check.testcases import _usable_sizes
+from pkcs11_check.testcases import _usable_sizes, test_mech_attribute
 from pkcs11_check.testcases._domain_parameters import PRIME_SEARCH_LIMIT
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY
@@ -188,6 +190,32 @@ def test_a_refusal_is_not_asked_for_again() -> None:
     assert len(module.sizes) == asked
 
 
-def test_the_search_for_a_prime_may_take_as_long_as_in_the_dh_tests() -> None:
-    (mark,) = [each for each in Attributes.pytestmark if each.name == "timeout"]
-    assert mark.args == (PRIME_SEARCH_LIMIT,)
+def test_only_the_search_for_a_prime_may_take_as_long_as_in_the_dh_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another mechanism that hangs would hold up the run."""
+    entries = [
+        MechEntry(mechanism, ckm_name(mechanism), ck.CKF_GENERATE, 0, 0, config)
+        for mechanism, config in MECHANISM_REGISTRY.items()
+        if config.expected_flags & (ck.CKF_GENERATE | ck.CKF_GENERATE_KEY_PAIR)
+    ]
+    catalog = SimpleNamespace(filter_registered=lambda _flags: entries)
+    monkeypatch.setattr(plugin, "_ensure_mechanism_catalog", lambda _config: catalog)
+    asked = SimpleNamespace(
+        fixturenames=["mech_keygen_entry"],
+        config=None,
+        definition=SimpleNamespace(path=Path(test_mech_attribute.__file__)),
+        parametrize=lambda _name, values, **_more: given.extend(values),
+    )
+    given: list[Any] = []
+    plugin.pytest_generate_tests(asked)  # type: ignore[arg-type]
+    limits = {
+        each.values[0].mech_id: [mark.args for mark in each.marks]
+        for each in given
+        if not isinstance(each, MechEntry)
+    }
+    search = {each for each, config in MECHANISM_REGISTRY.items() if config.is_param_gen}
+    search -= {ck.CKM_DSA_FIPS_G_GEN}  # it has the primes already
+    assert limits == dict.fromkeys(search, [(PRIME_SEARCH_LIMIT,)])
+    assert len(given) == len(entries) > len(limits)
+    assert "timeout" not in [each.name for each in getattr(Attributes, "pytestmark", [])]

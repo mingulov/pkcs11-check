@@ -316,6 +316,7 @@ from pkcs11_check.raw.types_std import (
     CKF_GENERATE,
     CKF_GENERATE_KEY_PAIR,
 )
+from pkcs11_check.testcases._domain_parameters import with_time_to_search
 from pkcs11_check.testcases.mechanism_selection import (
     AEAD_ROUNDTRIP,
     ENCRYPT_KAT,
@@ -958,11 +959,8 @@ def pytest_configure(config: pytest.Config) -> None:
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     """Parametrize mechanism-driven tests from the module's mechanism list."""
-    requested = None
-    for name in (*_SCENARIO_BY_FIXTURE, *_LEGACY_FLAG_BY_FIXTURE):
-        if name in metafunc.fixturenames:
-            requested = name
-            break
+    names = (*_SCENARIO_BY_FIXTURE, *_LEGACY_FLAG_BY_FIXTURE)
+    requested = next((name for name in names if name in metafunc.fixturenames), None)
     # Another project may use these names for its own fixtures.
     if requested is None or not _is_file_of_the_suite(metafunc.definition.path):
         return
@@ -1002,6 +1000,8 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         ids = ["no_catalog"]
     else:
         ids = [e.mech_name for e in entries]
+        if requested == "mech_keygen_entry":
+            entries = with_time_to_search(entries)
 
     metafunc.parametrize(requested, entries, ids=ids, indirect=False)
 

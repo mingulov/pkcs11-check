@@ -7,14 +7,39 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from pkcs11_check.classification import fail_as
 from pkcs11_check.core.time_factor import stretched
+from pkcs11_check.raw.types_std import (
+    CKM_DH_PKCS_PARAMETER_GEN,
+    CKM_DSA_PARAMETER_GEN,
+    CKM_DSA_PROBABILISTIC_PARAMETER_GEN,
+    CKM_DSA_SHAWE_TAYLOR_PARAMETER_GEN,
+    CKM_X9_42_DH_PARAMETER_GEN,
+)
 
 #: Seconds for a test that lets the module search a safe prime. The time is random: 1 to 50 seconds
 #: for 2048 bits in software on one machine, and more than 180 when that machine was busy.
 PRIME_SEARCH_LIMIT = stretched(900)
+_SEARCH_A_PRIME = (
+    CKM_DSA_PARAMETER_GEN,
+    CKM_DSA_PROBABILISTIC_PARAMETER_GEN,
+    CKM_DSA_SHAWE_TAYLOR_PARAMETER_GEN,
+    CKM_DH_PKCS_PARAMETER_GEN,
+    CKM_X9_42_DH_PARAMETER_GEN,
+)
 
 _SMALL_PRIMES = tuple(n for n in range(2, 150) if all(n % d for d in range(2, n)))
+
+
+def with_time_to_search(entries: list[Any]) -> list[Any]:
+    """``entries`` for a test that generates: one that searches a prime gets the time for it."""
+    limit = pytest.mark.timeout(PRIME_SEARCH_LIMIT)
+    return [
+        pytest.param(each, marks=limit) if each.mech_id in _SEARCH_A_PRIME else each
+        for each in entries
+    ]
 
 
 def is_prime(number: int) -> bool:

@@ -54,7 +54,6 @@ from pkcs11_check.testcases._attribute_values import (
     require_bool_attr,
     require_ulong_attr,
 )
-from pkcs11_check.testcases._domain_parameters import PRIME_SEARCH_LIMIT
 from pkcs11_check.testcases._kept import Kept, kept_fixture
 from pkcs11_check.testcases._usable_sizes import DOMAIN_PARAMETERS, with_usable_size
 from pkcs11_check.testcases.conftest import assert_correct, skip_refused
@@ -273,7 +272,6 @@ def _check(
             )
 
 
-@pytest.mark.timeout(PRIME_SEARCH_LIMIT)
 class TestKeyAttributes:
     """Verify attributes of what each keygen mechanism generates."""
 
