@@ -6032,7 +6032,7 @@ def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
         ) as folder:
             logs = _LOG_FOLDER_CTX.set(folder)
             try:
-                with prepared_processes.of_a_run():
+                with prepared_processes.of_a_run(len(args[0] if args else kwargs["units"])):
                     return _run_isolated_pytest_units_impl(*args, **kwargs)
             finally:
                 _LOG_FOLDER_CTX.reset(logs)
