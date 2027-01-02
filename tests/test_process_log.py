@@ -372,6 +372,26 @@ def test_a_copy_that_comes_back_from_the_module_ends(
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="Windows makes no copy of a process")
+@pytest.mark.parametrize("has_record", [True, False])
+def test_a_wild_write_into_the_mark_ends_no_process(log: Path, has_record: bool) -> None:
+    """The process goes on, and a copy of it is still ended."""
+    body = """
+        def writes():
+            if isinstance(process_log._mark, memoryview):
+                process_log._mark[0] = 0
+        call("C_Initialize", None, does=writes)
+        print("goes on", flush=True)
+        call("C_GetInfo", None, does=copied)
+        print("here", end_of_the_copy(), flush=True)
+        """
+    env = {} if has_record else {process_log.FOLDER_ENV: ""}
+    child = _child(_COPIES + textwrap.dedent(body), **env)
+    assert child.communicate(timeout=60)[0] == "goes on\nhere 0\n" and child.returncode == 0
+    if has_record:
+        assert _rows(log)[0]["copied_in"] == "C_GetInfo"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="Windows makes no copy of a process")
 def test_a_process_of_the_module_that_does_not_come_back_is_left_alone(log: Path) -> None:
     body = """
         def helper():

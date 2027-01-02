@@ -414,7 +414,7 @@ class _Record:
             result = function(*args)
         finally:
             end = time.perf_counter_ns()
-            if not _mark[0]:
+            if not _mark[0] and _is_a_copy():
                 self._page.copied_in = called.encoded
                 _end_this_copy()
             own[_SINCE] = 0
@@ -595,6 +595,14 @@ def _new_mark() -> Any:
     return _SameNumber()
 
 
+def _is_a_copy() -> bool:
+    """Whether the mark is gone because this is a copy, and not because the module wrote there."""
+    if os.getpid() != _marked:
+        return True
+    _mark[0] = 1
+    return False
+
+
 def _end_this_copy() -> None:
     """The module has copied the process, and its function returns in the copy as well, here.
 
@@ -609,12 +617,15 @@ _record: _Record | None = None
 _decided = False
 _deciding = threading.Lock()
 _mark = _new_mark()
+#: The number of the process that made the mark.
+_marked = os.getpid()
 
 
 def forget() -> None:
     """Decide anew at the next call, for example in the child after a fork."""
-    global _record, _decided, _deciding, _mark
+    global _record, _decided, _deciding, _mark, _marked
     _record, _decided, _deciding, _mark = None, False, threading.Lock(), _new_mark()
+    _marked = os.getpid()
 
 
 if hasattr(os, "register_at_fork"):
@@ -647,7 +658,7 @@ def run(name: str, function: Callable[..., Any], args: Any, mechanism: int | Non
     try:
         return function(*args)
     finally:
-        if not _mark[0]:
+        if not _mark[0] and _is_a_copy():
             _end_this_copy()
 
 
