@@ -72,7 +72,6 @@ _xmssmt = KeygenRecipe("pqc", {"parameter_set": "CKP_XMSSMT_SHA2_20_2_256"})
 
 def populate(registry: dict[int, MechConfig]) -> None:
     """Add PQC mechanism entries to the registry."""
-
     # ---------------------------------------------------------------------------
     # ML-KEM (CRYSTALS-Kyber, FIPS 203)
     # ---------------------------------------------------------------------------
@@ -128,6 +127,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=_ML_DSA_SIZES,
         is_keypair=True,
         param_required=True,
+        param_recipe=ParamRecipe("mu_gen"),
         keygen_recipe=_ml_dsa,
         expected_flags=CKF_DIGEST,
         notes="ML-DSA ExternalMu generation (FIPS 204): digest op producing mu for EXTERNAL_MU",

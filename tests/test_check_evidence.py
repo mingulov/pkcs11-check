@@ -52,7 +52,7 @@ def _provider(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list[bytes]:
     """Answer each digest call in turn; without answers, correctly."""
     calls: list[bytes] = []
 
-    def digest(_raw: Any, _sh: int, _mechanism: Any, data: bytes) -> bytes:
+    def digest(_raw: Any, _sh: int, _mechanism: Any, data: bytes, **_parameter: Any) -> bytes:
         calls.append(data)
         answer = answers[len(calls) - 1] if answers else hashlib.sha224(data).digest()
         if isinstance(answer, int):

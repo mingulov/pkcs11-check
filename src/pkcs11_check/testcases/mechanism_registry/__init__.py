@@ -44,6 +44,7 @@ class ParamRecipe:
         "bytes"        -- a fixed structure given as bytes (CK_VERSION, version byte)
         "otp"          -- CK_OTP_PARAMS, with a counter for HOTP and without entries for the others
         "tls_mac"      -- CK_TLS_MAC_PARAMS
+        "mu_gen"       -- CK_MU_GEN_PARAMS with the hash of a public key and a context
     """
 
     style: str = "none"
