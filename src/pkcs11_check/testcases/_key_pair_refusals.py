@@ -21,7 +21,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from pkcs11_check.classification import raise_for_record
+from pkcs11_check.classification import raise_for_record, xfail_as
 from pkcs11_check.raw import key_login
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
@@ -44,7 +44,13 @@ from pkcs11_check.raw.recipes import (
     unwrap_key,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    expect_rv,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CK_X9_42_DH1_DERIVE_PARAMS,
@@ -446,16 +452,28 @@ class Case:
     def judge(
         self, rv: int, late: int | None, expected: tuple[int, ...], label: str, **more: Any
     ) -> None:
-        """``rv``: the answer of the function. ``late``: of the one that did the work after it."""
+        """``rv``: the answer of the function. ``late``: of the one that did the work after it.
+
+        After a late refusal the fault is in the start, which took the key: the codes for the key
+        belong there. An undefined code is a fault of the function that gave it.
+        """
         details = {"label": label, "mechanism": self.name, **more}
         if late is not None and late != CKR_OK:
+            summary = (
+                f"{label}: {self.function} answered CKR_OK, and only {self.use.then} "
+                f"refused, with {ckr_name(late)}"
+            )
+            if is_standard_ckr(late) or is_vendor_defined_ckr(late):
+                xfail_as(
+                    "nonspec_reject",
+                    operation=self.function,
+                    expected=expected,
+                    actual=rv,
+                    summary=summary,
+                    **details,
+                )
             record = negative_rv_record(
-                late,
-                (),
-                operation=self.use.then,
-                summary=f"{label}: {self.function} answered CKR_OK, and only {self.use.then} "
-                f"refused, with {ckr_name(late)}",
-                **details,
+                late, (), operation=self.use.then, summary=summary, **details
             )
         else:
             require_mechanism(

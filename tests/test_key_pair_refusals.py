@@ -12,6 +12,7 @@ import pytest
 from pkcs11_check import classification
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.recipes import OutputLengthOverrunError
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.testcases import _key_pair_refusals as refusals
 from pkcs11_check.testcases import test_mech_message, test_mech_negative, test_mech_sign_recover
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
@@ -238,6 +239,34 @@ def test_a_late_refusal_is_told(judge: _Judge, entry: MechEntry, function: str, 
     wanted = f"{function} answered CKR_OK, and only {then} refused, with CKR_FUNCTION_FAILED"
     with pytest.raises(pytest.xfail.Exception, match=wanted):
         _run(judge, _Module("late"), entry, function)
+    (record,) = classification.get_records()
+    # The start took the key. CKR_FUNCTION_FAILED is a right code of the function after it.
+    assert (record.operation, record.actual_ckr) == (function, "CKR_OK")
+    wrong_type = judge is refusals.refuses_another_type
+    code = ck.CKR_KEY_TYPE_INCONSISTENT if wrong_type else ck.CKR_KEY_FUNCTION_NOT_PERMITTED
+    assert record.expected_ckr == [ckr_name(int(code))]
+    reference = f"PKCS#11 v3.2 · {function} · CKM_{entry.mech_name}"
+    assert (record.reason, record.spec_ref) == ("nonspec_reject", reference)
+
+
+def test_a_late_refusal_with_a_mechanism_of_the_draft_names_the_draft() -> None:
+    entry = _entry(ck.CKM_ML_DSA_EXTERNAL_MU, "ML_DSA_EXTERNAL_MU")
+    with pytest.raises(pytest.xfail.Exception, match="only C_Sign refused"):
+        _run(refusals.refuses_another_type, _Module("late"), entry, "C_SignInit")
+    (record,) = classification.get_records()
+    assert record.spec_ref == "draft of PKCS#11 3.3 · C_SignInit · CKM_ML_DSA_EXTERNAL_MU"
+    assert (record.operation, record.actual_ckr) == ("C_SignInit", "CKR_OK")
+
+
+def test_an_undefined_code_of_the_late_call_is_its_own_fault() -> None:
+    class Undefined(_Module):
+        def C_Sign(self, *_given: Any) -> int:
+            return 0x777
+
+    with pytest.raises(pytest.fail.Exception):
+        _run(refusals.refuses_another_type, Undefined("late"), _CASES[0][0], "C_SignInit")
+    (record,) = classification.get_records()
+    assert (record.operation, record.reason) == ("C_Sign", "self_contradiction")
 
 
 @_JUDGES
