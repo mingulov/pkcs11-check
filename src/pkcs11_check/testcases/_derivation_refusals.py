@@ -121,7 +121,7 @@ from pkcs11_check.testcases._left_keys import handle_fields
 from pkcs11_check.testcases._sp800_108_keys import COUNTER, FEEDBACK, PIPELINE
 from pkcs11_check.testcases._sp800_108_keys import parameters as sp800_108
 from pkcs11_check.testcases._usable_sizes import AES, normal_size
-from pkcs11_check.testcases._well_formed import skip_if_valid_is_refused
+from pkcs11_check.testcases._well_formed import require_right_request
 from pkcs11_check.testcases.conftest import (
     IMPORT_STORAGE_SHAPE_REJECTS,
     classify_negative_rv,
@@ -282,11 +282,12 @@ class _Attempt:
 
     def judge(self, rv: int, expected: tuple[int, ...], label: str, **more: Any) -> None:
         """The verdict on a request that has one fault, which was answered with ``rv``."""
-        skip_if_valid_is_refused(
+        require_right_request(
+            self.rs,
             rv,
-            ("C_DeriveKey", "the right request", self.mechanism),
+            "C_DeriveKey",
+            self.mechanism,
             lambda: self.send(self.right_key(), self.parameter()),
-            f"C_DeriveKey({self.name}) with a right key and a right parameter",
         )
         classify_negative_rv(
             rv, expected, label=label, operation="C_DeriveKey", mechanism=self.name, **more

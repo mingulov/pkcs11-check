@@ -134,7 +134,7 @@ from pkcs11_check.testcases._key_pair_refusals import (
     refuses_another_type,
     refuses_without_permission,
     refuses_wrapped_data,
-    skip_if_own_key_is_refused,
+    require_own_key,
 )
 from pkcs11_check.testcases._key_pair_refusals import claim_false_or_xfail as _claim_false_or_xfail
 from pkcs11_check.testcases._key_pairs import KeyUse
@@ -764,7 +764,7 @@ class TestWrongKeyType:
                 )
             except AssertionError as caught:
                 exc = caught
-                skip_if_own_key_is_refused(rs, entry, "C_SignInit", getattr(exc, "rv", CKR_OK))
+                require_own_key(rs, entry, "C_SignInit", getattr(exc, "rv", CKR_OK))
             reject_or_classify(exc, (CKR_KEY_TYPE_INCONSISTENT,), label=label, kind="crypto")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
@@ -787,7 +787,7 @@ class TestWrongKeyType:
             mech_param = make_mech_param_or_skip(entry)
             mech = mech_param if mech_param is not None else mech_simple(entry.mech_id)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), key)
-            skip_if_own_key_is_refused(rs, entry, "C_VerifyInit", rv)
+            require_own_key(rs, entry, "C_VerifyInit", rv)
             classify_negative_rv(rv, (CKR_KEY_TYPE_INCONSISTENT,), label=label, kind="crypto")
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

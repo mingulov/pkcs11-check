@@ -502,20 +502,23 @@ def skip_missing_function(function: str) -> None:
         pytest.skip(f"{function} is not supported by the module {tag(ObjectCall(function))}")
 
 
-def skip_if_valid_is_refused(
-    rv: int, key: tuple[object, ...], send: Callable[[], int], what: str
+def require_right_request(
+    rs: Any, rv: int, function: str, mechanism: int, send: Callable[[], int]
 ) -> None:
-    """After a bad request was refused with ``rv``: skip if ``send`` is refused too.
+    """After ``function`` refused a bad request with ``rv``: it must accept ``send``.
 
-    ``send`` is the same request without the fault, named by ``key`` and ``what``. Only for a
-    request that other tests judge, because the answer to it gets no verdict here. That is also
-    why a module that reports an own fault for both requests is left to them.
+    ``send`` is the same request without the fault. Unlike for `require_mechanism`, it is not
+    enough that the module accepted another request with ``mechanism``. A refusal gets the
+    verdict that it has in the tests of the mechanism, and it is asked again in each test.
     """
-    if (_is_refusal(rv) or rv in _FAULTS) and (answer := _answer(key, send)) != CKR_OK:
-        pytest.skip(
-            f"{what} is refused too, with {ckr_name(answer)}: the refusal of the request under "
-            "test shows nothing"
-        )
+    key = (function, int(mechanism))
+    if _answers.get(key) == CKR_OK or not (_is_refusal(rv) or rv in _FAULTS):
+        return
+    answer = send()
+    if answer == CKR_FUNCTION_NOT_SUPPORTED:
+        skip_missing_function(function)
+    judge_valid_start(rs, answer, function, mechanism)
+    _answers[key] = answer
 
 
 def require_mechanism(

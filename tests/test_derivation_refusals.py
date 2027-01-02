@@ -226,10 +226,36 @@ def test_another_code_is_a_deviation(mechanism: int, fault: str) -> None:
 
 @_FAULTS
 @_MECHANISMS
-def test_a_module_that_refuses_every_request_gets_no_verdict(mechanism: int, fault: str) -> None:
+def test_a_mechanism_that_refuses_every_request_is_a_deviation(mechanism: int, fault: str) -> None:
+    """Its refusal of the bad request would say nothing, and the token does offer the mechanism."""
     _leave_out_what_has_no_rule(mechanism, fault)
-    with pytest.raises(pytest.skip.Exception, match="is refused too, with CKR_FUNCTION_FAILED"):
+    with pytest.raises(pytest.xfail.Exception, match="valid input was .* CKR_FUNCTION_FAILED"):
         _run(_TESTS[fault], _Module("refuses all"), mechanism)
+    (record,) = classification.get_records()
+    assert (record.reason, record.mechanism) == ("not_operational", ckm_name(mechanism))
+
+
+@pytest.mark.parametrize(
+    ("without", "says"),
+    [
+        ("the mechanism", "CKM_TLS_MASTER_KEY_DERIVE not supported"),
+        ("its flag", "the token does not offer C_DeriveKey"),
+        ("the function", "C_DeriveKey is not supported by the module"),
+    ],
+)
+def test_what_a_token_does_not_offer_is_a_skip(without: str, says: str) -> None:
+    class Without(_Module):
+        def C_DeriveKey(self, *_args: Any) -> int:
+            missing = ck.CKR_FUNCTION_NOT_SUPPORTED, ck.CKR_MECHANISM_INVALID
+            return int(missing[without != "the function"])
+
+    rs = session(Without())
+    if without == "the mechanism":
+        rs.has_mechanism = lambda *_: False
+    if without == "its flag":
+        rs.has_mechanism_flag = lambda *_: False
+    with pytest.raises(pytest.skip.Exception, match=says):
+        _KEY.test_registry_derive_wrong_key_type(rs, _entry(int(ck.CKM_TLS_MASTER_KEY_DERIVE)))
     assert not classification.get_records()
 
 

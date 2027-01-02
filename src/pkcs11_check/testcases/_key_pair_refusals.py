@@ -102,7 +102,8 @@ from pkcs11_check.testcases._well_formed import (
     EC_PUBLIC_KEY,
     judge_valid_start,
     require_mechanism,
-    skip_if_valid_is_refused,
+    require_right_request,
+    skip_missing_function,
 )
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases._x931 import data_to_sign
@@ -414,23 +415,21 @@ class Case:
         self.handles.append(target)
         return target
 
-    def wrap(self, public: int) -> None:
-        """Make the input of C_UnwrapKey."""
-        self.wrapped = wrap_key(
-            self.rs.raw,
-            self.rs.sh,
-            public,
-            self._target(),
-            self.entry.mech_id,
-            mech_param=self.mechanism,
-            output_size_hint=1024,
-        )
-
     def wrap_with(self, public: int) -> None:
-        """The same, and a verdict if the module does not wrap."""
+        """Make the input of C_UnwrapKey, or end the test if the module does not wrap."""
         try:
-            self.wrap(public)
+            self.wrapped = wrap_key(
+                self.rs.raw,
+                self.rs.sh,
+                public,
+                self._target(),
+                self.entry.mech_id,
+                mech_param=self.mechanism,
+                output_size_hint=1024,
+            )
         except CkrAssertionError as exc:
+            if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+                skip_missing_function("C_WrapKey")
             judge_valid_start(self.rs, exc.rv, "C_WrapKey", int(self.entry.mech_id))
             raise
 
@@ -561,19 +560,11 @@ def refuses_wrapped_data(
     def judge(rs: Any, entry: MechEntry, function: str) -> None:
         with Case(rs, entry, function) as case:
             public, private = case.pair()
-            try:
-                case.wrap(public)
-            except CkrAssertionError as exc:
-                pytest.skip(f"{entry.mech_name}: no wrapped key, {ckr_name(exc.rv)}")
+            case.wrap_with(public)
             genuine, case.wrapped = case.wrapped, cut(case.wrapped)
             rv = case.start(private)
             case.wrapped = genuine
-            skip_if_valid_is_refused(
-                rv,
-                (function, "genuine data", entry.mech_id),
-                lambda: case.start(private),
-                f"{function}({case.name}) with genuine data",
-            )
+            require_right_request(rs, rv, function, int(entry.mech_id), lambda: case.start(private))
             label = f"{entry.mech_name} {function} with {what} wrapped blob"
             record = negative_rv_record(
                 rv, expected, label=label, operation=function, mechanism=case.name
@@ -584,7 +575,7 @@ def refuses_wrapped_data(
     return judge
 
 
-def skip_if_own_key_is_refused(
+def require_own_key(
     rs: Any, entry: MechEntry, function: str, rv: int, mechanism: PackedMechanism | None = None
 ) -> None:
     """After a secret key of another type was refused with ``rv``: the right one must work."""
@@ -597,9 +588,7 @@ def skip_if_own_key_is_refused(
                 case.end()
             return answer
 
-    key = (function, "own key", entry.mech_id)
-    what = f"{function}(CKM_{entry.mech_name}) with a key of its own type"
-    skip_if_valid_is_refused(rv, key, send, what)
+    require_right_request(rs, rv, function, int(entry.mech_id), send)
 
 
 def also_with_key_pairs[**P](

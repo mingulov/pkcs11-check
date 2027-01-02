@@ -205,6 +205,21 @@ def test_a_first_target_that_stops_the_run_has_its_name_in_the_results(
 
 
 @pytest.mark.parametrize("stage", ["preflight", "login"])
+def test_a_first_target_that_stops_the_run_is_named_like_the_others(
+    demo: _Demo, stage: str
+) -> None:
+    if stage == "preflight":
+        demo.failing["one"] = {"status": "crashed", "error": "demo"}
+    else:
+        demo.login_status["one"] = "pin_incorrect"
+    result = _test()
+    text = " ".join(result.output.split())
+    reason = "PKCS#11 preflight crashed" if stage == "preflight" else "PIN incorrect for slot 0"
+    assert text.count("worker a:") == 1 and text.index("worker a:") < text.index(reason)
+    assert "worker b:" not in text and [conf for conf, _ in demo.logins] in ([], ["one"])
+
+
+@pytest.mark.parametrize("stage", ["preflight", "login"])
 def test_a_later_target_whose_process_dies_at_its_end_is_named(demo: _Demo, stage: str) -> None:
     ended = "died with SIGSEGV while the process ended"
     if stage == "preflight":
