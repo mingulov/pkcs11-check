@@ -53,6 +53,18 @@ class ResolvedPaths(dict[str | Path, str]):
         return resolved
 
 
+class InheritedMarks(dict[Any, frozenset[str]]):
+    """The names of the marks that the tests of a class or file get from it and around it.
+
+    The key is the parent of a test. They are looked up once, and a file can have thousands of
+    tests.
+    """
+
+    def __missing__(self, parent: Any) -> frozenset[str]:
+        names = self[parent] = frozenset(mark.name for mark in parent.iter_markers())
+        return names
+
+
 def normalize_nodeid(nodeid: str) -> str:
     """Return ``nodeid`` with backslashes in the file-path portion replaced by ``/``.
 

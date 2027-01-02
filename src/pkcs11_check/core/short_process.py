@@ -9,18 +9,20 @@ import sys
 from collections.abc import Callable
 from typing import NoReturn
 
-#: So many new objects make Python look for garbage. Nearly all objects here live until the end,
-#: so to look more often finds nothing.
-_OBJECTS = 20_000
+
+def keep_all_objects() -> None:
+    """Nothing of now is garbage, so the next search for it, as at the end of pytest, is short."""
+    gc.freeze()
 
 
 def run(main: Callable[[], object]) -> NoReturn:
     """Run a program and end it. Only for one that loaded no module and has no threads.
 
+    Python does not look for garbage on the way: nearly all objects live until the end.
     At a normal end Python takes all objects apart one by one, which needs seconds for a million
     of them. Here only what has to happen at the end does: exit functions, and the output.
     """
-    gc.set_threshold(_OBJECTS)
+    gc.disable()
     code = 0
     try:
         main()
