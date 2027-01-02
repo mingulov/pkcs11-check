@@ -428,9 +428,21 @@ def test_another_code_for_wrapped_data_is_a_deviation(test: Any) -> None:
 
 @_BLOB_TESTS
 @pytest.mark.parametrize("fault", ["refuses all", "does not wrap"])
-def test_no_genuine_data_is_no_verdict(test: Any, fault: str) -> None:
-    with pytest.raises(pytest.skip.Exception, match="CKR_FUNCTION_FAILED"):
+def test_genuine_data_that_is_refused_is_a_deviation(test: Any, fault: str) -> None:
+    with pytest.raises(pytest.xfail.Exception, match="valid input was .* CKR_FUNCTION_FAILED"):
         _unwrap(test, _Wraps(fault), _RSA)
+    (record,) = classification.get_records()
+    function = "C_WrapKey" if fault == "does not wrap" else "C_UnwrapKey"
+    assert (record.reason, record.operation) == ("not_operational", function)
+
+
+def test_a_module_that_has_no_c_wrapkey_shows_nothing() -> None:
+    class Without(_Wraps):
+        def C_WrapKey(self, *_args: Any) -> int:
+            return int(ck.CKR_FUNCTION_NOT_SUPPORTED)
+
+    with pytest.raises(pytest.skip.Exception, match="C_WrapKey is not supported"):
+        _unwrap(_BLOBS.test_registry_unwrap_rejects_empty_blob, Without(), _RSA)
     assert classification.get_records() == []
 
 
@@ -464,10 +476,11 @@ def test_an_hmac_with_an_aes_key_is_a_failure(test: Any) -> None:
 
 
 @_HMAC_TESTS
-def test_an_hmac_that_takes_no_key_gets_no_verdict(test: Any) -> None:
-    with pytest.raises(pytest.skip.Exception, match="with a key of its own type is refused too"):
+def test_an_hmac_that_takes_no_key_is_a_deviation(test: Any) -> None:
+    with pytest.raises(pytest.xfail.Exception, match="with valid input was refused"):
         _unwrap(test, _Module("refuses all"), _HMAC)
-    assert classification.get_records() == []
+    (record,) = classification.get_records()
+    assert record.reason == "not_operational"
 
 
 def test_no_mechanism_with_a_generic_secret_gets_one_as_the_wrong_key() -> None:

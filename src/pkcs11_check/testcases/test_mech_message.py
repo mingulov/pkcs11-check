@@ -99,7 +99,7 @@ from pkcs11_check.testcases._key_pair_refusals import (
     also_with_key_pairs,
     refuses_another_type,
     refuses_without_permission,
-    skip_if_own_key_is_refused,
+    require_own_key,
 )
 from pkcs11_check.testcases._key_pair_refusals import claim_false_or_xfail as _claim_false_or_xfail
 from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
@@ -393,7 +393,7 @@ def _message_wrong_key_init_must_reject(
     rv = start_message(rs.raw, rs.sh, init_name, mech, key)
     if rv == CKR_OK:
         end_message(rs.raw, rs.sh, final_name)
-    skip_if_own_key_is_refused(rs, entry, init_name, rv, mech)
+    require_own_key(rs, entry, init_name, rv, mech)
     classify_negative_rv(rv, _MESSAGE_WRONG_KEY_TYPE_RVS, label=label, kind="crypto")
 
 

@@ -199,6 +199,7 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # trial merge of test/more-negatives
 # one fixture for what a test file keeps, and the code for a refused parameter set
 # the joined speed branches change the memory probes
+# a refused right request is a deviation in the negative tests
 _PINNED = CensusDigest(
     total=3642,
     candidate_total=2961,
@@ -216,12 +217,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2690),
         ("safe_mechanism_free_readback", 4254),
-        ("unresolved", 5973),
+        ("unresolved", 5993),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="5dfba8fc8f1379ce3254b770cb0cd08f39e88418fdd36be1eb9540603c4a4a17",
-    candidate_digest="4efd0b7311348185aaf281a099bacfa985c56ffdaed902bd426e6b17118ead93",
+    digest="63085104c0edb0303114dd9f57b6e40793c10f04149cd2249ac18a07d0f0f4db",
+    candidate_digest="c71e3a09e053ab8ce20916cf4c42e20f060650e5b1d53e0c945efc2d126933f7",
     direct_emitter_census=(
         ("assert_correct", 397),
         ("classify", 628),

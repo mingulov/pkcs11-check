@@ -292,7 +292,8 @@ A refusal of a bad request shows something only if the module takes the same req
 without the defect. After such a refusal, call `require_import`, `require_generator` or
 `require_mechanism` (`testcases/_well_formed.py`). They use what the module has already
 accepted, and otherwise make one control request per process. If that is refused too, the
-test ends as a skip (feature not offered) or a deviation, not as a pass.
+test ends as a skip (feature not offered) or a deviation, not as a pass. If only the very
+same request without the defect can show it, use `require_right_request`.
 
 If a test still ends at a clean refusal that it did not judge, one rule does
 (`testcases/_unjudged_refusal.py`): a skip if the module answers
