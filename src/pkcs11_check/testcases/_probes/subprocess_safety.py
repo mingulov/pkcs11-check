@@ -157,9 +157,10 @@ def _reinitialize_after_finalize(ctx: ProbeContext, _extra: dict[str, Any]) -> N
 def _writes_core_dump(pid: int) -> bool:
     """Whether the process has crashed, and the system writes its core dump now (Linux)."""
     try:
-        return "CoreDumping:\t1\n" in Path(f"/proc/{pid}/status").read_text()
+        status = Path(f"/proc/{pid}/status").read_text(encoding="ascii", errors="replace")
     except OSError:
         return False
+    return "CoreDumping:\t1\n" in status
 
 
 def _wait_child_bounded(pid: int, timeout_s: float) -> tuple[str, int | None]:
