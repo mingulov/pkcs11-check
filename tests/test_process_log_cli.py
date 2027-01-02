@@ -18,14 +18,16 @@ from pkcs11_check.report.__main__ import crashes_from_results
 
 _SITE = """
 from pkcs11_check.core import preflight
+from pkcs11_check.core.process_check import ProcessCheck
 def ready(*args, output_path, **kwargs):
     manifest = preflight.CapabilityManifest(
         status="ok", module_path="dummy.so", requested_interface="auto",
         interface_version="3.2", slot_index=0, slot_count=1, mechanisms=[],
     )
     preflight.save_manifest(output_path, manifest)
+    yield
     return manifest
-preflight.run_preflight_subprocess = ready
+preflight.run_preflight_subprocess = ProcessCheck(ready)
 """
 _TEST = """
 import os, signal, subprocess, sys
