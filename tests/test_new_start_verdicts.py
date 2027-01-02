@@ -46,6 +46,10 @@ class Module(HandleModule):
             if self.fault == "undefined code in a child":
                 return 0x1234
             if self.fault == "a child dies":
+                import resource  # POSIX only, as os.fork()
+
+                # No core dump of this large process: writing it can take longer than the limit.
+                resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
                 signal.raise_signal(signal.SIGTRAP)
             if self.fault in ("new start in a child", "login in a child"):
                 self.ready = False
