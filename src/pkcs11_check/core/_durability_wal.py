@@ -20,6 +20,7 @@ import stat
 import time
 import warnings
 from collections import Counter
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -1044,6 +1045,25 @@ def _wal_seg_paths_quiet(sidecar_path: Path) -> list[Path]:
         return [path for _, path in _wal_segments_for_sidecar(sidecar_path, "")]
     except (OSError, ValueError, _DeferProducerError):
         return []
+
+
+def _has_bad_last_line(sidecar_path: Path) -> bool:
+    """Whether the last line of the log of a process cannot be read.
+
+    It was cut off, or something wrote over it. The fold leaves it out without a word, so a call
+    or a return can be missing.
+    """
+    for path in _wal_seg_paths_quiet(sidecar_path)[-1:]:
+        with suppress(OSError):
+            lines, _, cut_off = path.read_bytes().rpartition(b"\n")
+            if cut_off or not lines:
+                return bool(cut_off)
+            last = lines.rpartition(b"\n")[2].decode("utf-8", errors="replace")
+            try:
+                return _valid_wal_line(_json_loads_evidence(last)) is None
+            except ValueError:
+                return True
+    return False
 
 
 def _read_wal_segments_strict(

@@ -604,7 +604,8 @@ machinery lives in the `core/_counters_durability.py` facade
 files/registry, `core/_durability_proc.py` process liveness,
 `core/_durability_staging.py` barrier/seal, `core/_durability_wal.py`
 journal) with the recording half in `core/call_counters.py`
-(registration, flushing, publishing, atomic ingest) and assembly in
+(registration, flushing, publishing, atomic ingest),
+`core/_wal_sink.py` (writing the journal) and assembly in
 `core/_jsonl_extract.py` (partial/lost fold, keyed staging, receipt union).
 
 ### Child side: registration, sidecar, journal
@@ -630,7 +631,11 @@ identity and a fresh journal).
 Worker roles (`unit`, `retry`, `confirmation`) journal one line per
 unit -- call entries and returns, child-evidence ingests, loss notes,
 and spawn records -- and treat snapshots as pure checkpoints carrying
-the `wal_seq` mark. Epoch arms key on the snapshot's `journal_seq`
+the `wal_seq` mark. Each line is one `write`, and the entry comes
+before its call, so a sudden death loses nothing: the system keeps what
+was written, and no sync is needed for that. A segment is never mapped
+into the memory of its process, where a module that writes wildly could
+change it. Epoch arms key on the snapshot's `journal_seq`
 mark and the valid window count, so a kill at a test boundary folds
 each side's evidence exactly once. Segments rotate at 4096 units or 1
 MiB; each rotation checkpoints and deletes fully covered segments
@@ -644,7 +649,10 @@ replays the tail past the mark, joining returns to snapshot cells by
 room (an exit whose entry sits below the mark lands with no double
 count); lone exits conflict and drop, and rewrite-tmp return replay
 stays off for journaled lineages (the mark decides each tmp: covered
-reads debris, anything else refuses and holds).
+reads debris, anything else refuses and holds). A last line that cannot
+be read was cut off, or something wrote over it. It is not counted, and
+the lost record then has `bad_last_line: true`: a call or a return can
+be missing.
 
 SnapshotSink roles (preflight) keep K-window snapshots with no
 journal: flushes happen every K evidence units (default 1, per
@@ -1017,7 +1025,7 @@ which sets no counter state).
 | Per-test entry | `pkcs11_call_counters` user property | `pid`, `total_calls`, counters | `run_id`, `worker_uuid`, `isolation` (Task 5), `receipts`, `consumed_probes` (suppression-only) |
 | Sidecar-partial | `$report_type: CallCountersPartial` (gap-only) | `worker_uuid`, `truncated: true`, `total_calls`, counters | `run_id`, `unit`, `attempt`, `pid`, `receipts`, `role`, `isolation` |
 | Preflight-synth | session-shaped, `role: preflight` | session fields | session optionals; counters must be module-first with only `preflight` content (other buckets absent or zero-call) |
-| Lost | `$report_type: CallCountersLost` (never counts) | `end_state`, `scope_index` | identity (`worker_uuid` and/or `pid`, at least one), `run_id`, `unit`, `attempt`, `origin_shard` |
+| Lost | `$report_type: CallCountersLost` (never counts) | `end_state`, `scope_index` | identity (`worker_uuid` and/or `pid`, at least one), `run_id`, `unit`, `attempt`, `origin_shard`, `role`, `isolation`, `bad_last_line` (only `true`) |
 | Registry file | `registrations/<worker_uuid>.json` | `worker_uuid`, `run_id`, `unit`, `attempt`, `pid`, `role`, `timestamp`, `sidecar`, `birth_token` | none |
 
 Counters on session, entry, and partial records are exactly one of

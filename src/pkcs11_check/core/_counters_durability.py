@@ -347,6 +347,7 @@ from ._durability_wal import _checkpoint_recorded_entries as _checkpoint_recorde
 from ._durability_wal import _checkpoint_recorded_returns as _checkpoint_recorded_returns
 from ._durability_wal import _consistent_sidecar_owner as _consistent_sidecar_owner
 from ._durability_wal import _fold_wal_lines as _fold_wal_lines
+from ._durability_wal import _has_bad_last_line as _has_bad_last_line
 from ._durability_wal import _malformed_loss_entries as _malformed_loss_entries
 from ._durability_wal import _merge_wal_gap_extras as _merge_wal_gap_extras
 from ._durability_wal import _merge_wal_halves as _merge_wal_halves
@@ -6384,6 +6385,7 @@ def _lost_record(
     attempt: int | None,
     role: str = "unit",
     isolation: str = "unknown",
+    sidecar_path: Path | None = None,
 ) -> dict[str, Any] | None:
     """Build an identity-bearing ``CallCountersLost`` record, else None.
 
@@ -6393,26 +6395,18 @@ def _lost_record(
     """
     if worker_uuid is None and pid is None:
         return None
-    record: dict[str, Any] = {
-        REPORT_TYPE_KEY: LOST_REPORT_TYPE,
-        "end_state": end_state,
-        "scope_index": 0,
+    known = {
+        "worker_uuid": worker_uuid,
+        "pid": pid,
+        "run_id": run_id or None,
+        "unit": unit or None,
+        "attempt": attempt,
+        "role": None if role == "unit" else role,
+        "isolation": None if isolation == "unknown" else isolation,
+        "bad_last_line": (sidecar_path is not None and _has_bad_last_line(sidecar_path)) or None,
     }
-    if worker_uuid is not None:
-        record["worker_uuid"] = worker_uuid
-    if pid is not None:
-        record["pid"] = pid
-    if run_id:
-        record["run_id"] = run_id
-    if unit:
-        record["unit"] = unit
-    if attempt is not None:
-        record["attempt"] = attempt
-    if role != "unit":
-        record["role"] = role
-    if isolation != "unknown":
-        record["isolation"] = isolation
-    return record
+    record = {REPORT_TYPE_KEY: LOST_REPORT_TYPE, "end_state": end_state, "scope_index": 0}
+    return record | {name: value for name, value in known.items() if value is not None}
 
 
 def _collect_unreadable_child(
@@ -7494,6 +7488,7 @@ def collect_unit(
             attempt=sidecar.get("attempt") if _is_nonneg_int(sidecar.get("attempt")) else None,
             role=stamp_role,
             isolation=stamp_isolation,
+            sidecar_path=sidecar_path,
         )
         if lost is not None:
             records.append(lost)
@@ -12892,12 +12887,11 @@ def _collect_dead_producer(
                     UserWarning,
                     stacklevel=3,
                 )
-            # The unkeyed remainder has no honored field (the scalar
-            # dies to the winner's supersede), so an uncovered merged
-            # remainder holds the whole family at the gap check above
-            # (#88R42-3) -- never warn-then-delete. A covered remainder
-            # rides the winner's own remainder volume: accounted,
-            # silent.
+            # The unkeyed remainder has no honored field (the scalar dies
+            # to the winner's supersede), so an uncovered merged remainder
+            # holds the whole family at the gap check above (#88R42-3) --
+            # never warn-then-delete. A covered remainder rides the
+            # winner's own remainder volume: accounted, silent.
         records.append(
             _partial_record(
                 worker_uuid=uuid,
@@ -12926,6 +12920,7 @@ def _collect_dead_producer(
         attempt=content["attempt"],
         role=content["role"],
         isolation=content.get("isolation", "unknown"),
+        sidecar_path=sidecar_path if sidecar_raw else None,
     )
     if lost is not None:
         sidecar_missing = not sidecar_raw or _path_state(Path(sidecar_raw)) == "missing"

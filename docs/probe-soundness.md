@@ -381,8 +381,8 @@ function that reads no data, like `C_DestroyObject`, so it can have been in one 
 before.
 
 The module gets the memory of the application itself, and nobody looks at it later, where the
-standard lets it use that memory or does not say. `_USED_LATER`, `LeftOut` and `_WRITTEN` in
-`raw/red_zones.py` have the list:
+standard lets it use that memory or does not say. `_USED_LATER` and `LeftOut` in
+`raw/argument_roles.py`, and `_WRITTEN` in `raw/red_zones.py`, have the list:
 
 - All calls in a session with `CKF_ASYNC_SESSION`, and everything a call got that returned
   `CKR_PENDING` (section 5.6.2, above).
