@@ -4525,18 +4525,17 @@ def _run_isolated_pytest_units_impl(
                     missing = [m for m in required if m not in available_mechanisms]
                     if missing:
                         reason = f"{', '.join(missing)} not supported by module"
-                        # Worker-effective count (tier-1 F5): file, class
-                        # and function units count survivors after baseline
-                        # deselection, like the worker would; single tests
-                        # were already excluded by the planner when disabled.
-                        static_disabled = set(deselect_by_file.get(unit, set()))
+                        # Worker-effective count (tier-1 F5): without the disabled
+                        # tests of a file, class or function. Single tests were
+                        # already excluded by the planner when disabled.
                         try:
                             file_skip_detail = _synthetic_file_skip_detail(
                                 unit,
                                 reason,
                                 pytest_args,
                                 env,
-                                disabled_nodeids=static_disabled,
+                                disabled_nodeids=set(deselect_by_file.get(unit, ())),
+                                known_tests=tests_of(unit),
                             )
                         except ValueError as exc:
                             # Unknown count (typed refusal or collection
