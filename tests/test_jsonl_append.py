@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import errno
 import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -132,6 +134,49 @@ def test_non_transient_raises_without_retry(
         assert len(attempts) == 1
     finally:
         app.close()
+
+
+_CLOSES_TWICE = """
+import os, sys
+from contextlib import suppress
+from pkcs11_check.core._jsonl_append import JsonlAppender
+
+def opens(name):
+    return os.open(name, os.O_WRONLY | os.O_CREAT, 0o600)
+
+if int(sys.argv[1]):
+    import resource
+    most = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    resource.setrlimit(resource.RLIMIT_NOFILE, (int(sys.argv[1]), most))
+first = opens("first")
+os.close(first)
+log = JsonlAppender("log")
+with suppress(OSError):
+    os.close(first)
+assert opens("second") == first
+log.append_line("ours")
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot choose the number of a file")
+@pytest.mark.parametrize("most_files", [0, 256, 64], ids=["usual", "256", "64"])
+def test_a_module_that_closes_a_file_twice_does_not_get_our_lines(
+    tmp_path: Path, most_files: int
+) -> None:
+    command = [sys.executable, "-c", _CLOSES_TWICE, str(most_files)]
+    done = subprocess.run(command, cwd=tmp_path, check=False, capture_output=True, text=True)
+    # With so few files there is no number far away. Then it is as it was, and no error.
+    assert done.returncode == 0, done.stderr
+    ours, second = (tmp_path / name for name in ("log", "second"))
+    assert (second if most_files == 64 else ours).read_text(encoding="utf-8") == "ours\n"
+
+
+def test_the_error_says_that_somebody_else_closed_the_file(tmp_path: Path) -> None:
+    log = JsonlAppender(tmp_path / "log")
+    os.close(log.fileno())
+    with pytest.raises(AppendError, match="closed the file, perhaps the module"):
+        log.append_line("ours")
+    log.close()
 
 
 def test_close_ignores_errors(tmp_path: Path) -> None:
