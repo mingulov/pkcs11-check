@@ -40,7 +40,11 @@ from pkcs11_check.cli._choices import (
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._first_failure import NoteTests, StopAtFirstFailure, stopped_text
 from pkcs11_check.cli._handoff import Handoff
-from pkcs11_check.cli._preflight_calls import fold_preflight_evidence, splice_preflight_evidence
+from pkcs11_check.cli._preflight_calls import (
+    PreflightCalls,
+    fold_preflight_evidence,
+    splice_preflight_evidence,
+)
 from pkcs11_check.cli._resume import as_saved, choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli._second_token import SecondToken
 from pkcs11_check.cli._selection import (
@@ -3637,12 +3641,10 @@ def _run_planned_shard(
         if why := _WHY_NO_SHARD.get(reason):
             why = escape(f"{why}: {detail}" if detail else why)
             console.print(f"[red]Error:[/red] the shard did not run: {why}", soft_wrap=True)
-        # Publish counted-preflight evidence best-effort before the
-        # receipt (tier-2 R7 Imp2): splicing the census into the
-        # report stream and refreshing results counters mirrors
-        # legacy early-failure writers, so a refused-after-census
-        # shard still publishes its census instead of stranding it
-        # in the evidence file. Never fails the terminal itself.
+        # Publish counted-preflight evidence best-effort before the receipt (tier-2 R7 Imp2):
+        # splicing the census into the report stream and refreshing results counters mirrors
+        # legacy early-failure writers, so a refused-after-census shard still publishes its
+        # census instead of stranding it in the evidence file. Never fails the terminal itself.
         _pre_fold_size: int | None = None
         if _preflight_evidence_path is not None:
             try:
@@ -4196,6 +4198,7 @@ def _run_planned_shard(
             pytest_args = append_closed_policy_args(
                 pytest_args, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
             )
+            preflight_calls = PreflightCalls(_preflight_evidence_path, console)
             try:
                 runner_rc = run_isolated_pytest_units(
                     units,
@@ -4206,7 +4209,7 @@ def _run_planned_shard(
                     unit_test_counts=Counter(str(root / n.partition("::")[0]) for n in assigned),
                     state_file=state_file,
                     policy_file=None,
-                    report_config=report_config,
+                    report_config=preflight_calls.for_runner(report_config),
                     resume=resume,
                     stop_on_failure=False,
                     console=console,
@@ -4230,9 +4233,9 @@ def _run_planned_shard(
                 )
             except KeyboardInterrupt:
                 # Without the start check the counters would claim to be complete.
-                fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+                preflight_calls.finish(report_config, interrupted=True)
                 raise
-            fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+            preflight_calls.finish(report_config)
             run_selection = _effective_run_selection(
                 marker=selection.marker,
                 skip_slow=selection.skip_slow,
@@ -7775,7 +7778,7 @@ def test_command(
         _warn_ignored_sessions(sessions, isolation)
         if isolation in {"auto", "file", "test"}:
             collection_phase = True
-
+            preflight_calls = PreflightCalls(preflight_evidence_path, console)
             try:
                 collected_items = None
                 collection_skips: list[CollectedSkip] | None = None
@@ -8053,7 +8056,7 @@ def test_command(
                         timeout=timeout,
                         state_file=state_file,
                         policy_file=policy_file,
-                        report_config=report_config,
+                        report_config=preflight_calls.for_runner(report_config),
                         resume=resume,
                         stop_on_failure=stop_on_failure,
                         console=console,
@@ -8092,7 +8095,7 @@ def test_command(
                 if review is not None and not selection_manifest_committed:
                     # No durable summary from this invocation: never annotate a prior run.
                     raise typer.Exit(review.exit_code(exit_code))
-                fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
+                preflight_calls.finish(report_config)
                 if report_config is not None and report_config.output_format == "json":
                     _stamp_completed_run(
                         review=review,
@@ -8118,7 +8121,7 @@ def test_command(
                 # upgrades 2 to 1, matching the non-isolated path's
                 # report-evidence precedence. The records that the cut-off child had
                 # written count too (with_interrupted_units).
-                fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
+                preflight_calls.finish(report_config, interrupted=True)
                 goes_on = " The same command with --resume goes on with it." if resumable else ""
                 console.print(
                     f"[yellow]Interrupted[/yellow] -- run incomplete.{goes_on}", soft_wrap=True

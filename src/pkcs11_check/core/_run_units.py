@@ -7,7 +7,7 @@ never from file_runner, so the re-export surface in file_runner stays cycle-free
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
@@ -164,6 +164,9 @@ class IsolatedReportConfig:
     # #134: JUnit sidecar path (--junit-file), rendered from the JSON
     # payload after the summary lands. None disables the sidecar.
     junit_path: Path | None = None
+    # Called when only the calls in jsonl_path are still to be added up. It can append more of
+    # them, for example those of the preflight, which no other evaluation may see.
+    before_counting: Callable[[], None] | None = None
 
 
 def _absolute_nodeid(file_key: str, nodeid: str) -> str:

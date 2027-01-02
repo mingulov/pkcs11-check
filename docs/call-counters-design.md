@@ -564,7 +564,7 @@ empty group), never silent loss.
 | `core/file_runner.py`, `core/_run_state.py`, `core/_run_units.py` (rc2 Task 3) | Spawn identity, per-attempt collection, supplements, resume barrier + rerun skips, `counters_dir` state record, fingerprint ignores. |
 | `testcases/_probes/runner.py`, `session.py`, `raw_session.py`, `_emit.py` (rc2 Task 3) | Probe seqno/receipts, probe sidecar flush-then-delete, grandchildren registry strip. |
 | `core/preflight.py` (rc2 Task 4) | `PreflightCounters` engagement, scrubbed child env, re-bucket synthesis, crashed/timeout/error collection, retained evidence appends, harness-error manifest reason. |
-| `core/recovery.py`, `cli/test_cmd.py`, `core/_run_state.py` (rc2 Task 4) | Recovery env auto-engage; start-seeded run id, census engagement, evidence splice + results refresh, failed-preflight reports; evidence-path fingerprint ignore. |
+| `core/recovery.py`, `cli/test_cmd.py`, `cli/_preflight_calls.py`, `core/_run_state.py` (rc2 Task 4) | Recovery env auto-engage; start-seeded run id, census engagement, evidence splice + results refresh, failed-preflight reports; evidence-path fingerprint ignore. |
 | `core/_jsonl_extract.py` (rc2 Task 4) | Session role parse (fail-closed) + conditional `role` row tags. |
 
 ## Enabling
@@ -823,9 +823,13 @@ worker checks, recovery probes, and unit rounds (a stale caller value is dropped
 first and restored after). The evidence file accumulates beside the
 state file for isolated runs (reset on fresh starts, so stale rounds
 never fold in) and rides a temp file for `--isolation none`. The none
-path splices the evidence into the pytest JSONL before assembly; the
-isolated path splices it into the merged `report.jsonl` after the run
-and refreshes the `call_counters` block. Failed preflights keep their
+path splices the evidence into the pytest JSONL before assembly. In an
+isolated run the runner asks for it when only the calls of the merged
+`report.jsonl` are still to be added up (`cli/_preflight_calls.py`):
+no other evaluation sees it, and a large report is read only once for
+the sums. If the runner did not get that far, for example after Ctrl-C,
+the command splices it after the run and refreshes the `call_counters`
+block. Failed preflights keep their
 counter-only JSONL evidence too (as `report.jsonl` for JSON output,
 plus the `call_counters` block for crashed/timed-out runs); rich/junit
 outputs carry no counter artifacts, so preflight evidence drops there
