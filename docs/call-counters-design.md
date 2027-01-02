@@ -564,7 +564,7 @@ empty group), never silent loss.
 | `core/file_runner.py`, `core/_run_state.py`, `core/_run_units.py` (rc2 Task 3) | Spawn identity, per-attempt collection, supplements, resume barrier + rerun skips, `counters_dir` state record, fingerprint ignores. |
 | `testcases/_probes/runner.py`, `session.py`, `raw_session.py`, `_emit.py` (rc2 Task 3) | Probe seqno/receipts, probe sidecar flush-then-delete, grandchildren registry strip. |
 | `core/preflight.py` (rc2 Task 4) | `PreflightCounters` engagement, scrubbed child env, re-bucket synthesis, crashed/timeout/error collection, retained evidence appends, harness-error manifest reason. |
-| `core/recovery.py`, `cli/test_cmd.py`, `core/_run_state.py` (rc2 Task 4) | Recovery env auto-engage; start-seeded run id, census engagement, evidence splice + results refresh, failed-preflight reports; evidence-path fingerprint ignore. |
+| `core/recovery.py`, `cli/test_cmd.py`, `cli/_preflight_calls.py`, `core/_run_state.py` (rc2 Task 4) | Recovery env auto-engage; start-seeded run id, census engagement, evidence splice + results refresh, failed-preflight reports; evidence-path fingerprint ignore. |
 | `core/_jsonl_extract.py` (rc2 Task 4) | Session role parse (fail-closed) + conditional `role` row tags. |
 
 ## Enabling
@@ -604,7 +604,8 @@ machinery lives in the `core/_counters_durability.py` facade
 files/registry, `core/_durability_proc.py` process liveness,
 `core/_durability_staging.py` barrier/seal, `core/_durability_wal.py`
 journal) with the recording half in `core/call_counters.py`
-(registration, flushing, publishing, atomic ingest) and assembly in
+(registration, flushing, publishing, atomic ingest),
+`core/_wal_sink.py` (writing the journal) and assembly in
 `core/_jsonl_extract.py` (partial/lost fold, keyed staging, receipt union).
 
 ### Child side: registration, sidecar, journal
@@ -630,7 +631,11 @@ identity and a fresh journal).
 Worker roles (`unit`, `retry`, `confirmation`) journal one line per
 unit -- call entries and returns, child-evidence ingests, loss notes,
 and spawn records -- and treat snapshots as pure checkpoints carrying
-the `wal_seq` mark. Epoch arms key on the snapshot's `journal_seq`
+the `wal_seq` mark. Each line is one `write`, and the entry comes
+before its call, so a sudden death loses nothing: the system keeps what
+was written, and no sync is needed for that. A segment is never mapped
+into the memory of its process, where a module that writes wildly could
+change it. Epoch arms key on the snapshot's `journal_seq`
 mark and the valid window count, so a kill at a test boundary folds
 each side's evidence exactly once. Segments rotate at 4096 units or 1
 MiB; each rotation checkpoints and deletes fully covered segments
@@ -644,7 +649,10 @@ replays the tail past the mark, joining returns to snapshot cells by
 room (an exit whose entry sits below the mark lands with no double
 count); lone exits conflict and drop, and rewrite-tmp return replay
 stays off for journaled lineages (the mark decides each tmp: covered
-reads debris, anything else refuses and holds).
+reads debris, anything else refuses and holds). A last line that cannot
+be read was cut off, or something wrote over it. It is not counted, and
+the lost record then has `bad_last_line: true`: a call or a return can
+be missing.
 
 SnapshotSink roles (preflight) keep K-window snapshots with no
 journal: flushes happen every K evidence units (default 1, per
@@ -823,9 +831,13 @@ worker checks, recovery probes, and unit rounds (a stale caller value is dropped
 first and restored after). The evidence file accumulates beside the
 state file for isolated runs (reset on fresh starts, so stale rounds
 never fold in) and rides a temp file for `--isolation none`. The none
-path splices the evidence into the pytest JSONL before assembly; the
-isolated path splices it into the merged `report.jsonl` after the run
-and refreshes the `call_counters` block. Failed preflights keep their
+path splices the evidence into the pytest JSONL before assembly. In an
+isolated run the runner asks for it when only the calls of the merged
+`report.jsonl` are still to be added up (`cli/_preflight_calls.py`):
+no other evaluation sees it, and a large report is read only once for
+the sums. If the runner did not get that far, for example after Ctrl-C,
+the command splices it after the run and refreshes the `call_counters`
+block. Failed preflights keep their
 counter-only JSONL evidence too (as `report.jsonl` for JSON output,
 plus the `call_counters` block for crashed/timed-out runs); rich/junit
 outputs carry no counter artifacts, so preflight evidence drops there
@@ -1017,7 +1029,7 @@ which sets no counter state).
 | Per-test entry | `pkcs11_call_counters` user property | `pid`, `total_calls`, counters | `run_id`, `worker_uuid`, `isolation` (Task 5), `receipts`, `consumed_probes` (suppression-only) |
 | Sidecar-partial | `$report_type: CallCountersPartial` (gap-only) | `worker_uuid`, `truncated: true`, `total_calls`, counters | `run_id`, `unit`, `attempt`, `pid`, `receipts`, `role`, `isolation` |
 | Preflight-synth | session-shaped, `role: preflight` | session fields | session optionals; counters must be module-first with only `preflight` content (other buckets absent or zero-call) |
-| Lost | `$report_type: CallCountersLost` (never counts) | `end_state`, `scope_index` | identity (`worker_uuid` and/or `pid`, at least one), `run_id`, `unit`, `attempt`, `origin_shard` |
+| Lost | `$report_type: CallCountersLost` (never counts) | `end_state`, `scope_index` | identity (`worker_uuid` and/or `pid`, at least one), `run_id`, `unit`, `attempt`, `origin_shard`, `role`, `isolation`, `bad_last_line` (only `true`) |
 | Registry file | `registrations/<worker_uuid>.json` | `worker_uuid`, `run_id`, `unit`, `attempt`, `pid`, `role`, `timestamp`, `sidecar`, `birth_token` | none |
 
 Counters on session, entry, and partial records are exactly one of

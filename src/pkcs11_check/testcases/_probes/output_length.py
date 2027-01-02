@@ -77,6 +77,7 @@ from pkcs11_check.testcases._probes._emit import (
 from pkcs11_check.testcases._probes.honeypot import (
     HoneypotUnavailable,
     OutputRegion,
+    in_large_pages,
     output_region,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
@@ -276,6 +277,7 @@ def _demand_zero_pair() -> tuple[mmap.mmap, OutputRegion]:
     except (OSError, ValueError) as exc:
         print(f"SETUP_XFAIL:demand-zero input mmap failed: {exc}")
         raise _SetupXfailError() from exc
+    in_large_pages(in_mm)
     try:
         return in_mm, output_region(OVERSIZE_WRITE_LEN)
     except HoneypotUnavailable as exc:

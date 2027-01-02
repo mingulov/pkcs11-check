@@ -584,14 +584,20 @@ def test_the_server_ends_with_the_one_that_asks(env: dict[str, str], tmp_path: P
     assert _still_runs(int(asked.stdout)) == ""
 
 
-def test_the_first_processes_of_a_run_are_programs(env: dict[str, str]) -> None:
-    servers = ForkServers(["json"])
+@pytest.mark.parametrize(
+    ("expected", "programs"), [(0, 2), (1, 2), (2, 2), (3, 0), (900, 0)], ids=str
+)
+def test_the_processes_of_a_short_run_are_programs(
+    env: dict[str, str], expected: int, programs: int
+) -> None:
+    """A long run uses the prepared process from the begin: its first files can be the longest."""
+    servers = ForkServers(["json"], expected)
     try:
-        assert [servers.get(env) for _ in range(ForkServers._FIRST)] == [None] * ForkServers._FIRST
+        assert [servers.get(env) for _ in range(programs)] == [None] * programs
         prepared = servers.get(env)
         assert prepared is not None and servers.get(env) is prepared
         other = env | {"LC_ALL": "C.UTF-8", "LANG": "x"}
-        assert servers.get(other) is None and servers.get(env) is prepared
+        assert (servers.get(other) is None) == bool(programs) and servers.get(env) is prepared
         for name in ("PKCS11_CHECK_X", "SOFTHSM2_CONF"):  # as each worker of a run has it
             assert servers.get(env | {name: "1"}) is prepared
     finally:

@@ -18,7 +18,8 @@ Build the module and make a token for tests before. The PIN comes only from the 
 `--profile full` measures the first token. Then it compares and decides, whatever became of the
 phases. It runs in the folder where it is called, and `pkcs11_check.toml` counts as with `test`.
 
-- `--workers N` needs a `--worker-config` with at least N tokens.
+- `--workers N` needs a `--worker-config` with at least N tokens. If there is an older report, the
+  test files that took longest in it start first.
 - `--fetch-data "wycheproof cctv"` takes several names, or `all`. The download gets no PIN.
 - `--profile full` needs complete tests, and the same token as the tests.
 - `--known-failures-starter` writes the failed tests into `known-failures.toml`, as a first list

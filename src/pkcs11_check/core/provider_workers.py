@@ -9,7 +9,8 @@ Three rules keep the results those of a run without workers:
 
 * A file belongs to one worker for the whole run, together with every unit that
   is added for it later. A sequence is never divided or reordered, and the crash
-  limit of a file counts exactly what it counts without workers.
+  limit of a file counts exactly what it counts without workers. Only which file
+  starts next can differ, see ``core.file_order``.
 * A target that is lost gets no further files. Before a worker takes a new file after
   one that did not pass, and once more at its end, it confirms that its target is still
   there. The other workers run the files that are left; the last worker goes on like a
@@ -30,13 +31,13 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from pathlib import PurePath
 from typing import Any
 
 from rich.console import Console
 from rich.markup import escape
 
-from pkcs11_check.core._run_units import FileRunResult, _unit_file_key
+from pkcs11_check.core._run_units import FileRunResult, FileRunState, _unit_file_key
+from pkcs11_check.core.file_order import is_large
 from pkcs11_check.core.worker_env import WORKER_ENV as WORKER_ENV
 
 _SPOOL_BYTES = 1 << 20
@@ -44,25 +45,6 @@ _JOIN_POLL_S = 0.2
 _WAIT_POLL_S = 0.2
 #: Results that give no reason to doubt the target.
 _CLEAN = frozenset({"passed", "skipped", "empty"})
-#: The tests in these files give a module more than 4 GiB, and it may copy that several times: up
-#: to 21 GB for one call. Two such files together could take all memory of the computer, so a worker
-#: that finds nothing else to do waits for the other one.
-_LARGE = frozenset(
-    f"test_{name}.py"
-    for name in (
-        "digest_length_truncation",
-        "large_output_buffer",
-        "output_length_truncation",
-        "random_length_truncation",
-        "scalar_attr_length_extended",
-    )
-)
-
-
-def _is_large(unit: str) -> bool:
-    return PurePath(unit.split("::", 1)[0]).name in _LARGE
-
-
 #: Confirms a target: gets a function that must be given the started process, returns
 #: what is wrong or None.
 Check = Callable[[Callable[[subprocess.Popen[bytes]], None]], "str | None"]
@@ -127,8 +109,8 @@ class WorkerLane:
     ) -> int:
         """Position of this worker's next unit, or ``len(units)`` when it has none.
 
-        The rest of a file the worker already owns comes first, in order. Then the next free file.
-        One that needs much memory has to wait for such a file in another worker.
+        The rest of a file the worker already owns comes first, in order. Then the free file whose
+        turn it is. One that needs much memory has to wait for such a file in another worker.
         """
         self.flush()
         self.unit = None
@@ -152,22 +134,27 @@ class WorkerLane:
         return index
 
     def _look(self, units: Sequence[str], pending: Sequence[str]) -> int | None:
+        """Choose the next unit, and change nothing. None: what is left has to wait."""
         pool = self._pool
         waiting = set(pending) - pool.started
-        is_large_now = any(lane.unit is not None and _is_large(lane.unit) for lane in pool.lanes)
-        free, has_to_wait = len(units), False
+        free: dict[str, int] = {}  # each file that nobody has, and its first unit
         for index, unit in enumerate(units):
             if unit not in waiting:
                 continue
             owner = pool.owner_of(unit)
             if owner is self:
                 return index
-            if owner is None and free == len(units):
-                if is_large_now and _is_large(unit):
-                    has_to_wait = True
-                else:
-                    free = index
-        return None if has_to_wait and free == len(units) else free
+            if owner is None:
+                free.setdefault(pool.file_key(unit), index)
+        if not free:
+            return len(units)
+        if any(lane.unit is not None and is_large(lane.unit) for lane in pool.lanes):
+            free = {file: index for file, index in free.items() if not is_large(file)}
+        return free[min(free, key=pool.turn_of)] if free else None
+
+    def started_by_now(self, units: Sequence[str], pending: Sequence[str]) -> int:
+        """For the output. The place of a unit in the list does not say how far the run is."""
+        return len(units) - len(set(pending) - self._pool.started)
 
     # -- the target itself --
 
@@ -283,11 +270,14 @@ class WorkerPool:
         console: Console,
         *,
         kill_tree: Callable[[subprocess.Popen[bytes]], None],
+        turns: Mapping[str, int] | None = None,
     ) -> None:
+        """``turns``: see ``core.file_order``. A file without one comes after all that have one."""
         if len({worker.id for worker in workers}) != len(workers) or not workers:
             raise ValueError("workers need unique names")
         self.console = console
         self.kill_tree = kill_tree
+        self._turns = turns or {}
         #: Held by whoever runs the loop; released only while a process runs.
         self.lock = threading.Lock()
         self.process_lock = threading.Lock()
@@ -298,21 +288,25 @@ class WorkerPool:
         self._error: BaseException | None = None
         self.lanes = [WorkerLane(self, worker) for worker in workers]
 
-    def _file_key(self, unit: str) -> str:
+    def file_key(self, unit: str) -> str:
         key = self._file_keys.get(unit)
         if key is None:
             key = self._file_keys[unit] = _unit_file_key(unit)
         return key
 
+    def turn_of(self, file: str) -> int:
+        """When a free worker should take this file: the lowest number is next."""
+        return self._turns.get(file, len(self._turns))
+
     def owner_of(self, unit: str) -> WorkerLane | None:
-        return self._owners.get(self._file_key(unit))
+        return self._owners.get(self.file_key(unit))
 
     def has_other(self, lane: WorkerLane) -> bool:
         """Whether another worker could run the files that ``lane`` leaves."""
         return any(other is not lane and other.lost is None for other in self.lanes)
 
     def take(self, lane: WorkerLane, unit: str) -> None:
-        if self._owners.setdefault(self._file_key(unit), lane) is not lane or unit in self.started:
+        if self._owners.setdefault(self.file_key(unit), lane) is not lane or unit in self.started:
             raise RuntimeError(f"unit {unit!r} was taken twice")
         self.started.add(unit)
 
@@ -378,3 +372,23 @@ class WorkerPool:
                 for lane in self.lanes
             ],
         }
+
+
+def worker_environment(env: Mapping[str, str], worker: RunWorker) -> dict[str, str]:
+    merged: dict[str, str | None] = {**env, **worker.env, WORKER_ENV: worker.id}
+    return {name: value for name, value in merged.items() if value is not None}
+
+
+def order_by_unit(state: FileRunState) -> None:
+    """Put what several workers recorded into the order of the units."""
+    position: dict[str, int] = {}
+    for index, unit in enumerate(state.units):
+        # Tests given up at the crash limit are not units: they follow their file.
+        position[_unit_file_key(unit)] = index
+    position.update({unit: index for index, unit in enumerate(state.units)})
+
+    def place(target: str) -> int:
+        return position.get(target, position.get(_unit_file_key(target), len(state.units)))
+
+    state.results.sort(key=lambda result: place(result.target))
+    state.process_observations.sort(key=lambda seen: place(str(seen.get("target"))))

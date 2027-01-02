@@ -977,6 +977,8 @@ def _parse_lost_record(record: dict[str, Any]) -> dict[str, Any] | None:
         entry["role"] = role
     if isolation is not None:
         entry["isolation"] = isolation
+    if record.get("bad_last_line") is True:
+        entry["bad_last_line"] = True
     return entry
 
 
@@ -1763,6 +1765,7 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     # pick), and the scope index rebases to the assembly scope.
     lost_by_identity: dict[tuple[str, str, Any], dict[str, Any]] = {}
     lost_end_states: dict[tuple[str, str, Any], set[str]] = {}
+    carried = ("unit", "attempt", "origin_shard", "role", "isolation", "bad_last_line")
     for lost_run, _scope_id, _target, _attempt, rebased, normalized in staged_lost:
         if normalized.get("worker_uuid") is not None:
             identity = (lost_run, "uuid", normalized["worker_uuid"])
@@ -1775,7 +1778,7 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
             lost_by_identity[identity] = merged_entry
             lost_end_states[identity] = {normalized["end_state"]}
             continue
-        for name in ("worker_uuid", "pid", "unit", "attempt", "origin_shard", "role", "isolation"):
+        for name in ("worker_uuid", "pid", *carried):
             if name not in known and normalized.get(name) is not None:
                 known[name] = normalized[name]
         lost_end_states[identity].add(normalized["end_state"])
@@ -1792,16 +1795,7 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         entry["scope_index"] = merged_entry["scope_index"]
         if merged_entry["run"]:
             entry["run_id"] = merged_entry["run"]
-        if merged_entry.get("unit") is not None:
-            entry["unit"] = merged_entry["unit"]
-        if merged_entry.get("attempt") is not None:
-            entry["attempt"] = merged_entry["attempt"]
-        if merged_entry.get("origin_shard"):
-            entry["origin_shard"] = merged_entry["origin_shard"]
-        if merged_entry.get("role") is not None:
-            entry["role"] = merged_entry["role"]
-        if merged_entry.get("isolation") is not None:
-            entry["isolation"] = merged_entry["isolation"]
+        entry |= {name: merged_entry[name] for name in carried if name in merged_entry}
         lost_processes.append(entry)
     lost_processes.sort(key=lambda item: json.dumps(item, sort_keys=True))
     for entry in lost_processes:

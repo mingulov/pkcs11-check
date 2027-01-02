@@ -12,6 +12,7 @@ import pytest
 
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
+from pkcs11_check.core import process_log
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest, PreflightCounters
 from pkcs11_check.core.profile_budget import profile_deadline
@@ -306,6 +307,78 @@ def test_the_target_is_confirmed_through_a_preflight_of_its_own(demo: _Demo) -> 
     ]
     for each in counters:
         assert replace(each, unit="preflight", attempt=0) == demo.counters[0]
+
+
+def test_what_is_to_say_about_the_processes_is_at_the_end(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    finish = process_log.finish_run
+    monkeypatch.setattr(process_log, "finish_run", lambda: [*finish(), "A copy [x] was ended."])
+    result = _test("--output", "json")
+    assert result.exit_code == 0 and "Note: A copy [x] was ended." in result.output
+
+
+def _report(path: Path, **seconds: object) -> None:
+    units = [
+        {"target": f"/another/place/testcases/{name}.py{test}", "duration_s": took}
+        for name, took in seconds.items()
+        for test in ("", "::test_it")
+    ]
+    path.write_text(json.dumps({"units": units}), encoding="utf-8")
+
+
+_TIME_OF_B = {"testcases/test_b.py": 4.0}
+
+
+@pytest.mark.parametrize(
+    ("options", "seconds"),
+    [
+        (["--output=json", "--output-file=own.json"], {"testcases/test_a.py": 3.0}),
+        (["--output=json"], {"testcases/test_d.py": 1.0}),
+        (["--output=json", "--prior-results=other.json"], _TIME_OF_B),
+        (["--output=json", "--output-file=other.json"], _TIME_OF_B),
+        (["--prior-results=other.json"], _TIME_OF_B),
+        (["--prior-results=wrong.json"], {}),
+        (["--output=junit", "--output-file=own.json"], {}),
+        ([], {}),
+    ],
+    ids=" ".join,
+)
+def test_the_times_of_an_earlier_run_come_from_its_report(
+    demo: _Demo, options: list[str], seconds: dict[str, float]
+) -> None:
+    """From the one that is named, or from the one that this run replaces.
+
+    A file that was stopped has no time there, and neither has one of a run in one process.
+    """
+    _report(Path("own.json"), test_a=1.5)
+    _report(Path("other.json"), test_b=2, test_c=None, test_d=0.0)
+    _report(Path("wrong.json"), a=float("nan"), b=-1, c=float("inf"), d=10**400, e=1e308)
+    _report(Path("pkcs11-check-results.json"), test_d=0.5)
+    result = _test(*options)
+    assert result.exit_code == 0 and "earlier run" not in result.output, result.output
+    assert demo.runs[0]["prior_seconds"] == seconds
+
+
+@pytest.mark.parametrize("content", [None, "", "{", "[]", '{"units": [{"duration_s": "x"}]}'])
+def test_a_run_needs_no_times_of_an_earlier_run(
+    demo: _Demo, tmp_path: Path, content: str | None
+) -> None:
+    """They only choose which file starts first. A report that was named and cannot help is told."""
+    path = tmp_path / "earlier [x].json"
+    for option in ("--prior-results", "--output-file"):
+        if content is not None:
+            path.write_text(content, encoding="utf-8")
+        result = _test("--output", "json", option, str(path))
+        assert result.exit_code == 0, result.output
+        assert ("no times of an earlier run" in result.output) == (option == "--prior-results")
+        assert demo.runs.pop()["prior_seconds"] == {}
+
+
+def test_one_worker_has_no_use_for_times(demo: _Demo, tmp_path: Path) -> None:
+    result = _test("--prior-results", str(tmp_path / "missing.json"), count=1)
+    assert result.exit_code == 0 and "earlier run" not in result.output
+    assert demo.runs[0]["prior_seconds"] == {}
 
 
 @pytest.mark.parametrize(

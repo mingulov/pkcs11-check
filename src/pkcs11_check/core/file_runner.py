@@ -536,15 +536,17 @@ from pkcs11_check.core.collection_errors import (
 from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
 from pkcs11_check.core.deviations import deviation_end_lines
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
+from pkcs11_check.core.file_order import longest_first
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
 from pkcs11_check.core.provider_workers import (
-    WORKER_ENV,
     RunWorker,
     WorkerLane,
     WorkerPool,
     WorkerStoppedError,
+    order_by_unit,
+    worker_environment,
 )
 from pkcs11_check.core.recovery import (
     Liveness,
@@ -3565,8 +3567,7 @@ def _write_final_reports(
             if _rollback_pairs
             else None
         )
-        # Assigned in the JSON branch below; initialized for the
-        # post-try secondary block (mypy definite-assignment).
+        # Assigned in the JSON branch below; here for the block after the try (mypy).
         results_payload: dict[str, Any] = {}
         try:
             if report_config.jsonl_path is not None:
@@ -3608,7 +3609,6 @@ def _write_final_reports(
                         per_unit_details,
                     )
                     coverage_data = extract_coverage_from_jsonl(report_config.jsonl_path)
-                    call_counters_data = extract_call_counters_from_jsonl(report_config.jsonl_path)
                     quality_records = extract_quality_report_records_from_jsonl(
                         report_config.jsonl_path
                     )
@@ -3634,6 +3634,10 @@ def _write_final_reports(
                         provisioning_path, json.dumps(provisioning_data, indent=2) + "\n"
                     )
                     announce_provisioning(provisioning_data)
+                # Without a name in the state, the run gets it from the calls of its tests alone.
+                if report_config.before_counting is not None and state.run_ids:
+                    report_config.before_counting()
+                call_counters_data = extract_call_counters_from_jsonl(report_config.jsonl_path)
             else:
                 merged_details = _build_per_unit_details_from_record_sources(
                     state_file,
@@ -3671,11 +3675,10 @@ def _write_final_reports(
                     unfinished_tests=without_result.tests,
                 )
                 if on_summary_saved is not None:
-                    # JX3: the canonical summary is durable -- commit now,
-                    # before the quality.json/JUnit secondaries below.
-                    # Contract: callbacks must not raise -- a raising
-                    # callback would roll back an already-signaled commit
-                    # (today's callbacks are infallible flag-setters).
+                    # JX3: the canonical summary is durable -- commit now, before the
+                    # quality.json/JUnit secondaries below. Contract: callbacks must not raise --
+                    # a raising callback would roll back an already-signaled commit (today's
+                    # callbacks are infallible flag-setters).
                     on_summary_saved()
         except Exception as exc:  # noqa: BLE001  # 039: ANY-fault transaction, rollback+wrap
             if _prior_shard is None:
@@ -3712,12 +3715,11 @@ def _write_final_reports(
                 output_state, per_unit_details=merged_details, owner_aliases=owner_aliases
             )
     else:
-        # No report configured (rich): no files to read the flag from, so
-        # rebuild + probe in memory the way the junit arm does. The rebuild
-        # covers resume-skipped units, whose details never enter the live
-        # map; live details merge over it as supplemental. Built from live
-        # state, not the collection-failure reporting copy (that copy has
-        # cache-shard side effects and exists only to shape artifacts).
+        # No report configured (rich): no files to read the flag from, so rebuild + probe in
+        # memory the way the junit arm does. The rebuild covers resume-skipped units, whose
+        # details never enter the live map; live details merge over it as supplemental. Built
+        # from live state, not the collection-failure reporting copy (that copy has cache-shard
+        # side effects and exists only to shape artifacts).
         inline_report_records_by_unit = {
             unit: records for unit, records in state.report_records_by_unit.items()
         }
@@ -3824,26 +3826,6 @@ def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | Non
     return True
 
 
-def _worker_environment(env: Mapping[str, str], worker: RunWorker) -> dict[str, str]:
-    merged: dict[str, str | None] = {**env, **worker.env, WORKER_ENV: worker.id}
-    return {name: value for name, value in merged.items() if value is not None}
-
-
-def _order_by_unit(state: FileRunState) -> None:
-    """Put what several workers recorded into the order of the units."""
-    position: dict[str, int] = {}
-    for index, unit in enumerate(state.units):
-        # Tests given up at the crash limit are not units: they follow their file.
-        position[_unit_file_key(unit)] = index
-    position.update({unit: index for index, unit in enumerate(state.units)})
-
-    def place(target: str) -> int:
-        return position.get(target, position.get(_unit_file_key(target), len(state.units)))
-
-    state.results.sort(key=lambda result: place(result.target))
-    state.process_observations.sort(key=lambda seen: place(str(seen.get("target"))))
-
-
 def _run_isolated_pytest_units_impl(
     units: list[str],
     pytest_args: list[str],
@@ -3872,13 +3854,15 @@ def _run_isolated_pytest_units_impl(
     on_state_accepted: Callable[[], None] | None = None,
     target_binding: str | None = None,
     workers: Sequence[RunWorker] = (),
+    prior_seconds: Mapping[str, float] | None = None,
     choice: Mapping[str, Any] | None = None,
 ) -> int:
     """Run pytest units in fresh subprocesses and persist progress.
 
-    ``workers`` are independent targets that share the units (see
-    ``core.provider_workers``). ``pytest_args`` and the environment then describe the
-    first of them. Without workers the units run one after another, as always.
+    ``workers`` are independent targets that share the units (see ``core.provider_workers``).
+    ``pytest_args`` and the environment then describe the first of them. Free workers take the
+    files that were long in an earlier run first: ``prior_seconds``, see ``core.file_order``.
+    Without workers the units run one after another, as always.
 
     ``choice`` is what chose the units; the state file keeps it for ``--resume``.
 
@@ -3893,9 +3877,8 @@ def _run_isolated_pytest_units_impl(
     ``on_state_accepted`` is called when the saved state fits this run and before any
     report is written; an exception from it ends the run like a state that does not fit.
 
-    ``quiet_unit_display`` (U6) withholds internal per-unit chatter lines
-    (e.g. the reportlog plugin's tmp-path notice) from live display;
-    captures stay complete.
+    ``quiet_unit_display`` (U6) withholds internal per-unit chatter lines (e.g. the reportlog
+    plugin's tmp-path notice) from live display; captures stay complete.
 
     ``recovery_config`` (default None / mode "off") enables crashing-daemon recovery: the run
     detects a dead daemon between units, pauses for it to return, supersedes the false-failure
@@ -4511,7 +4494,8 @@ def _run_isolated_pytest_units_impl(
             if report_config is not None and not resume:
                 _delete_unit_report_record_cache(state_file, unit)
                 state.report_records_by_unit.pop(unit, None)
-            console.print(f"[cyan][{index + 1}/{len(units)}][/cyan] {escape(unit)}")
+            number = index + 1 if lane is None else lane.started_by_now(units, pending_units)
+            console.print(f"[cyan][{number}/{len(units)}][/cyan] {escape(unit)}")
 
             # -- Static mechanism skip --
             # A file-only synthetic skip cannot prove the disposition of
@@ -4525,10 +4509,9 @@ def _run_isolated_pytest_units_impl(
                     missing = [m for m in required if m not in available_mechanisms]
                     if missing:
                         reason = f"{', '.join(missing)} not supported by module"
-                        # Worker-effective count (tier-1 F5): file, class
-                        # and function units count survivors after baseline
-                        # deselection, like the worker would; single tests
-                        # were already excluded by the planner when disabled.
+                        # Worker-effective count (tier-1 F5): file, class and function units
+                        # count survivors after baseline deselection, like the worker would;
+                        # single tests were already excluded by the planner when disabled.
                         static_disabled = set(deselect_by_file.get(unit, set()))
                         try:
                             file_skip_detail = _synthetic_file_skip_detail(
@@ -5947,10 +5930,11 @@ def _run_isolated_pytest_units_impl(
     stopped: int | None = None
     try:
         if workers:
-            pool = WorkerPool(workers, console, kill_tree=_kill_process_tree)
+            turns = longest_first(map(_unit_file_key, units), prior_seconds or {}, file_test_counts)
+            pool = WorkerPool(workers, console, kill_tree=_kill_process_tree, turns=turns)
             pool.run(
                 lambda lane: drive_units(
-                    _worker_environment(env, lane.worker),
+                    worker_environment(env, lane.worker),
                     list(lane.worker.pytest_args),
                     lane.console,
                     {**outer_tee_kwargs, "lane": lane},
@@ -5972,7 +5956,7 @@ def _run_isolated_pytest_units_impl(
         )
     finally:
         if pool is not None:
-            _order_by_unit(state)
+            order_by_unit(state)
             save_run_state(state_file, state)
         left = without_result()
         if profile_unstarted:
@@ -6032,7 +6016,7 @@ def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
         ) as folder:
             logs = _LOG_FOLDER_CTX.set(folder)
             try:
-                with prepared_processes.of_a_run():
+                with prepared_processes.of_a_run(len(args[0] if args else kwargs["units"])):
                     return _run_isolated_pytest_units_impl(*args, **kwargs)
             finally:
                 _LOG_FOLDER_CTX.reset(logs)

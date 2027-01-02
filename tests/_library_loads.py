@@ -4,6 +4,7 @@ from __future__ import annotations
 
 COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
     # (relpath, enclosing scope) -> (expected CDLL-call count, justification)
+    ("core/_far_memory.py", "_system"): (1, "the C library's mmap; no PKCS#11 module"),
     ("core/linux_process.py", "_prctl"): (1, "the C library's prctl; no PKCS#11 module"),
     ("core/interface_comparison.py", "Exports.__init__"): (
         1,
@@ -26,10 +27,6 @@ COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("testcases/_probes/_closed_pages.py", "_protect"): (
         1,
         "the C library's mprotect; no PKCS#11 module",
-    ),
-    ("testcases/_probes/honeypot.py", "_repeat_memory"): (
-        1,
-        "the C library's mmap; no PKCS#11 module",
     ),
     ("testcases/_probes/large_output_buffer.py", "_pages_in_memory"): (
         1,

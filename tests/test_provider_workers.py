@@ -24,10 +24,17 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from pkcs11_check.core import file_runner, provider_workers
+from pkcs11_check.core import file_order, file_runner
 from pkcs11_check.core._run_units import IsolatedReportConfig
+from pkcs11_check.core.file_order import is_large, longest_first
 from pkcs11_check.core.merge import merge_results_payloads
-from pkcs11_check.core.provider_workers import RunWorker, WorkerLane, WorkerPool
+from pkcs11_check.core.nodeids import testcases_tail as tail_of
+from pkcs11_check.core.provider_workers import (
+    RunWorker,
+    WorkerLane,
+    WorkerPool,
+    worker_environment,
+)
 from pkcs11_check.core.recovery import build_recovery_config
 from pkcs11_check.report.__main__ import main as report_main
 from tests._child_crash import CRASH
@@ -96,6 +103,7 @@ def _run(
     granularity: Any = "mixed",
     test_timeout: int = 2,
     targets: list[RunWorker] | None = None,
+    earlier: dict[str, float] | None = None,
 ) -> tuple[int, dict[str, Any], list[dict[str, Any]], dict[str, Any], str]:
     out.mkdir()
     shown = io.StringIO()
@@ -114,6 +122,7 @@ def _run(
         granularity=granularity,
         max_crashes_per_file=limit,
         workers=targets or (_workers(workers, test_timeout) if workers else ()),
+        prior_seconds=earlier,
     )
     records = [
         json.loads(line) for line in (out / "report.jsonl").read_text(encoding="utf-8").splitlines()
@@ -190,21 +199,33 @@ def test_a_helper_thread_that_still_lives_is_no_difference() -> None:
         assert "Extension modules" in _stable(shown(trace(1)))
 
 
+_SEVERAL = ["test_a_mixed.py", "test_c_crash_limit.py", "test_d_hang.py", "test_f_broken.py"]
+
+
 @pytest.mark.parametrize(
-    ("workers", "names"),
+    ("workers", "names", "last_first"),
     [
-        (1, ["test_a_mixed.py", "test_b_crash_once.py"]),
-        (3, ["test_a_mixed.py", "test_c_crash_limit.py", "test_d_hang.py", "test_f_broken.py"]),
+        (1, ["test_a_mixed.py", "test_b_crash_once.py"], False),
+        (3, _SEVERAL, False),
+        (3, _SEVERAL, True),
     ],
-    ids=["one", "three"],
+    ids=["one", "three", "three, from the last file on"],
 )
 def test_every_result_and_report_matches_a_run_without_workers(
-    tmp_path: Path, workers: int, names: list[str]
+    tmp_path: Path, workers: int, names: list[str], last_first: bool
 ) -> None:
     units = _files(tmp_path, names)
-    plain = _run(tmp_path / "plain", units, workers=0)
-    shared = _run(tmp_path / "shared", units, workers=workers)
+    names = [tail_of(file_runner._unit_file_key(unit)) for unit in units]
+    earlier = {name: float(n) for n, name in enumerate(names)} if last_first else None
+    plain = _run(tmp_path / "plain", units, workers=0, earlier=earlier)
+    shared = _run(tmp_path / "shared", units, workers=workers, earlier=earlier)
 
+    started = re.findall(r"worker w\d: started (.+)", shared[4])
+    in_order = units[::-1] if last_first else units
+    assert started[:workers] == in_order[:workers]
+    number_of = {unit: int(n) for n, unit in re.findall(r"\[(\d+)/\d+\] (.+)", shared[4])}
+    numbers = [number_of[unit] for unit in started]
+    assert numbers[0] == 1 and numbers == sorted(set(numbers))
     assert plain[0] == shared[0] == 1
     block = shared[1].pop("workers")
     assert "workers" not in plain[1]
@@ -527,7 +548,9 @@ def test_targets_work_at_the_same_time_and_never_share_one(tmp_path: Path) -> No
     assert _run(tmp_path / "out", units, workers=2, test_timeout=15)[0] == 0
 
 
-def _schedule(units: list[str], *, workers: int, fails: str = "") -> tuple[int, int, list[str]]:
+def _schedule(
+    units: list[str], *, workers: int, fails: str = "", turns: dict[str, int] | None = None
+) -> tuple[int, int, list[str]]:
     """Let real workers take files that only need time.
 
     Returns how many ran at the same time, how many of those that need much memory, and the order.
@@ -536,6 +559,7 @@ def _schedule(units: list[str], *, workers: int, fails: str = "") -> tuple[int, 
         [RunWorker(str(n), (), {}) for n in range(workers)],
         Console(file=io.StringIO()),
         kill_tree=lambda _: None,
+        turns=turns,
     )
     running: set[str] = set()
     order: list[str] = []
@@ -546,7 +570,7 @@ def _schedule(units: list[str], *, workers: int, fails: str = "") -> tuple[int, 
             unit = units[index]
             order.append(unit)
             running.add(unit)
-            large = [each for each in running if provider_workers._is_large(each)]
+            large = [each for each in running if is_large(each)]
             most[:] = max(most[0], len(running)), max(most[1], len(large))
             with lane.child_running():
                 time.sleep(0.03)
@@ -558,9 +582,10 @@ def _schedule(units: list[str], *, workers: int, fails: str = "") -> tuple[int, 
     return most[0], most[1], order
 
 
-_MUCH = [f"security/{name}" for name in sorted(provider_workers._LARGE)]
+_MUCH = [f"security/{name}" for name in sorted(file_order._LARGE)]
 
 
+@pytest.mark.parametrize("known", [False, True], ids=["as listed", "longest first"])
 @pytest.mark.parametrize("workers", [2, 5])
 @pytest.mark.parametrize(
     "units",
@@ -574,12 +599,16 @@ _MUCH = [f"security/{name}" for name in sorted(provider_workers._LARGE)]
     ids=["only these", "at the begin", "at the end", "single tests", "some of each"],
 )
 def test_never_do_two_files_that_need_much_memory_run_together(
-    units: list[str], workers: int
+    units: list[str], workers: int, known: bool
 ) -> None:
-    together, large, order = _schedule(units, workers=workers)
+    turns = None
+    if known:
+        keys = [file_runner._unit_file_key(unit) for unit in units]
+        turns = longest_first(keys, {}, dict.fromkeys(keys, 1))
+    together, large, order = _schedule(units, workers=workers, turns=turns)
     assert large == 1
     assert sorted(order) == sorted(units)
-    assert together > 1 or all(map(provider_workers._is_large, units))
+    assert together > 1 or all(map(is_large, units))
     for name in _MUCH:  # the tests of a file stay in their order
         of_file = [unit for unit in order if unit.startswith(name)]
         assert of_file == sorted(of_file)
@@ -613,8 +642,8 @@ def test_two_files_that_need_much_memory_do_not_run_together(tmp_path: Path) -> 
 
 
 def test_the_files_that_need_much_memory_exist() -> None:
-    testcases = Path(provider_workers.__file__).parents[1] / "testcases"
-    assert {path.name for path in testcases.rglob("test_*.py")} >= provider_workers._LARGE
+    testcases = Path(file_order.__file__).parents[1] / "testcases"
+    assert {path.name for path in testcases.rglob("test_*.py")} >= file_order._LARGE
 
 
 def test_output_of_a_unit_is_shown_whole(tmp_path: Path) -> None:
@@ -774,8 +803,6 @@ def test_a_test_process_knows_its_worker() -> None:
     """What one token accepted says nothing about another, so each worker has its own notes."""
     from types import SimpleNamespace
 
-    from pkcs11_check.core.file_runner import _worker_environment
-
     worker: Any = SimpleNamespace(id="token-2", env={"P11TEST_PIN": "1", "HOME": None})
-    merged = _worker_environment({"PATH": "/bin", "HOME": "/root"}, worker)
+    merged = worker_environment({"PATH": "/bin", "HOME": "/root"}, worker)
     assert merged == {"PATH": "/bin", "P11TEST_PIN": "1", "PKCS11_CHECK_WORKER": "token-2"}

@@ -63,6 +63,12 @@ def _rows(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
+def _said_after(child: subprocess.Popen[str]) -> list[str]:
+    child.communicate(timeout=60)
+    process_log.note_end(child.pid, child.returncode)
+    return process_log.finish_run()
+
+
 def _row_of(path: Path, body: str, **env: str) -> dict[str, Any]:
     child = _child(body, **env)
     child.communicate(timeout=60)
@@ -148,6 +154,30 @@ def test_the_calls_of_each_thread_are_counted(log: Path) -> None:
     assert row["functions"]["C_GetInfo"]["calls"] == 600
 
 
+def test_threads_that_call_a_function_first_at_the_same_time_share_its_row(log: Path) -> None:
+    row = _row_of(
+        log,
+        """
+        class Rows(dict):
+            def get(self, name, default=None):
+                found = super().get(name, default)
+                if threading.current_thread() in threads:  # each has looked before one makes it
+                    threads.remove(threading.current_thread())
+                    all_have_looked.wait(30)
+                return found
+
+        call("C_Initialize", None)
+        from pkcs11_check.core.process_log import _record
+        _record._functions = Rows(_record._functions)
+        all_have_looked = threading.Barrier(4)
+        work = [threading.Thread(target=call, args=("C_GetInfo", None)) for _ in range(4)]
+        threads = list(work)
+        [t.start() for t in work]; [t.join() for t in work]
+        """,
+    )
+    assert row["functions"]["C_GetInfo"]["calls"] == 4 and row["calls"] == 5
+
+
 @pytest.mark.parametrize("how", ["crash", "kill"])
 def test_the_call_in_which_a_process_ended_is_named(log: Path, how: str) -> None:
     ending = f"import os, signal, sys; {CRASH}" if how == "crash" else "say(); time.sleep(60)"
@@ -177,6 +207,79 @@ def test_the_call_in_which_a_process_ended_is_named(log: Path, how: str) -> None
         assert row["end"] == {"signal": number, "name": signal.Signals(number).name}
     else:
         assert row["end"] == {"exit_code": child.returncode}
+
+
+def test_the_name_of_a_call_is_right_again_after_a_wild_write(log: Path) -> None:
+    """Also if the next call is of the same function."""
+    row = _row_of(
+        log,
+        """
+        import ctypes
+        from pkcs11_check.core import process_log
+        def writes():
+            name = type(row).function
+            ctypes.memset(ctypes.addressof(row) + name.offset, 0x41, name.size)
+        call("C_Initialize", None)
+        row = process_log._record._page.threads[0]
+        call("C_SignUpdate", 5, b"x", 1, does=writes)
+        call("C_SignUpdate", 5, b"x", 1, does=lambda: os._exit(3))
+        """,
+    )
+    (running,) = row["running"]
+    assert running["function"] == "C_SignUpdate" and row["end"] == {"exit_code": 3}
+    assert row["functions"]["C_SignUpdate"]["calls"] == 2
+
+
+@pytest.mark.parametrize("value", [0x00, 0x41, 0xFF])
+def test_no_call_fails_after_a_wild_write_over_the_whole_file(log: Path, value: int) -> None:
+    """The record goes on, so it can still name the call in which the process dies."""
+    child = _child(
+        f"""
+        import ctypes
+        from pkcs11_check.core import process_log
+        def writes():
+            page = process_log._record._page
+            ctypes.memset(ctypes.addressof(page), {value}, ctypes.sizeof(page))
+        length, handle = c_ulong(4), c_ulong(8)
+        mechanism = process_log._U64(0x1)
+        for _ in range(2):
+            call("C_Initialize", None, does=writes)
+            call("C_OpenSession", 2, 4, None, None, byref(handle), does=writes)
+            call("C_Login", 8, 1, b"1234", 4, does=writes)
+            call("C_GenerateKey", 8, byref(mechanism), None, 0, byref(handle), does=writes)
+            call("C_EncryptInit", 8, byref(mechanism), 8, mechanism=1, does=writes)
+            call("C_Encrypt", 8, b"x", 1, None, byref(length), does=writes)
+            call("C_Encrypt", 8, b"x", 1, b"room", byref(length), rv=0x150, does=writes)
+            call("C_Encrypt", 8, b"x", 1, b"room", byref(length), does=writes)
+            call("C_CloseSession", 8, does=writes)
+            call("C_Finalize", None, does=writes)
+        assert process_log._record is not None
+        print("all calls were made")
+        """
+    )
+    assert child.communicate(timeout=60)[0] == "all calls were made\n" and child.returncode == 0
+    process_log.note_end(child.pid, child.returncode)
+    assert process_log.running_calls(child.pid) == []
+    assert _rows(log) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no closed range")
+@pytest.mark.parametrize("start", [-(1 << 20), 1 << 20])
+def test_a_long_write_ends_the_process_before_it_gets_to_its_file(log: Path, start: int) -> None:
+    row = _row_of(
+        log,
+        f"""
+        import ctypes
+        from pkcs11_check.core import process_log
+        def writes():
+            ctypes.memset(ctypes.addressof(process_log._record._page) + {start}, 0x41, 1 << 21)
+        call("C_Initialize", None)
+        call("C_SignInit", 5, None, 7, does=writes, mechanism=0x251)
+        """,
+    )
+    (running,) = row["running"]
+    assert (running["function"], running["mechanism"]) == ("C_SignInit", "0x00000251")
+    assert row["end"]["name"] in ("SIGSEGV", "SIGBUS") and row["calls"] == 2
 
 
 def test_sessions_end_with_their_slot_and_with_the_module(log: Path) -> None:
@@ -223,6 +326,76 @@ def test_a_forked_process_has_a_line_of_its_own(log: Path) -> None:
     assert set(parent["functions"]) == {"C_Initialize", "C_Finalize"}
     assert (set(forked["functions"]), forked["parent_pid"]) == ({"C_GetInfo"}, child.pid)
     assert (parent["end"], forked["end"]) == ({"exit_code": 0}, {"exit_code": 3})
+
+
+#: `copied` calls a function in C that returns twice: here, and in a copy of the process of which
+#: Python knows nothing.
+_COPIES = """
+import ctypes
+from pkcs11_check.core import process_log
+copies = []
+def copied():
+    copies.append(ctypes.CDLL(None).fork())
+def end_of_the_copy():
+    return os.waitstatus_to_exitcode(os.waitpid(copies[-1], 0)[1])
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="Windows makes no copy of a process")
+@pytest.mark.parametrize("asks_for_the_number", [False, True])
+@pytest.mark.parametrize("has_record", [True, False])
+def test_a_copy_that_comes_back_from_the_module_ends(
+    log: Path, asks_for_the_number: bool, has_record: bool
+) -> None:
+    """It would go on with the same tests, and nothing would end it."""
+    body = f"""
+        if {asks_for_the_number}:
+            process_log._mark = process_log._SameNumber()
+        call("C_Initialize", None)
+        call("C_GetInfo", None, does=copied)
+        print("here", end_of_the_copy(), flush=True)
+        call("C_Finalize", None)
+        """
+    env = {} if has_record else {process_log.FOLDER_ENV: ""}
+    child = _child(_COPIES + textwrap.dedent(body), **env)
+    assert child.communicate(timeout=60)[0] == "here 0\n" and child.returncode == 0
+    process_log.note_end(child.pid, 0)
+    remarks = process_log.finish_run()
+    if not has_record:
+        assert remarks == [] and not log.exists()
+        return
+    (row,) = _rows(log)
+    assert (row["copied_in"], row["calls"], row["running"]) == ("C_GetInfo", 3, [])
+    assert row["functions"]["C_GetInfo"]["returned"] == 1
+    (remark,) = remarks
+    assert "in C_GetInfo" in remark
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="Windows makes no copy of a process")
+def test_a_process_of_the_module_that_does_not_come_back_is_left_alone(log: Path) -> None:
+    body = """
+        def helper():
+            copied()
+            if copies[-1] == 0:
+                time.sleep(0.2)
+                os._exit(7)
+        call("C_Initialize", None, does=helper)
+        call("C_GetInfo", None)
+        assert end_of_the_copy() == 7
+        """
+    assert _said_after(_child(_COPIES + textwrap.dedent(body))) == []
+    (row,) = _rows(log)
+    assert (row["copied_in"], row["calls"], row["end"]) == (None, 2, {"exit_code": 0})
+
+
+def test_a_wild_write_is_not_taken_for_a_copy(log: Path) -> None:
+    body = """
+        from pkcs11_check.core import process_log
+        call("C_GetInfo", None)
+        process_log._record._page.copied_in = b"AAAA"
+        """
+    assert _said_after(_child(body)) == []
+    assert _rows(log)[0]["copied_in"] == "AAAA"
 
 
 def test_a_process_nobody_waited_for_has_no_end(log: Path) -> None:

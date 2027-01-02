@@ -13,6 +13,7 @@ from unittest import mock
 
 import pytest
 
+from pkcs11_check.core import _wal_sink, call_counters
 from pkcs11_check.core._counters_durability import CounterPersistenceError
 from pkcs11_check.core.call_counters import WalSink
 
@@ -1590,8 +1591,6 @@ class TestWalSinkCheckpoint:
     def test_checkpoint_clear_delete_failure_nonfatal(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from pkcs11_check.core import call_counters
-
         call_counters.reset_for_tests()
         sink = WalSink(directory=tmp_path, stem="w", units_cap=1)
         try:
@@ -1647,9 +1646,7 @@ class TestWalSinkCheckpoint:
     def test_rotate_open_failure_keeps_old_segment(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from pkcs11_check.core import call_counters
-
-        real_appender = call_counters.JsonlAppender
+        real_appender = _wal_sink.JsonlAppender
         calls = 0
 
         def _fail_once(*args: object, **kwargs: object) -> object:
@@ -1659,7 +1656,7 @@ class TestWalSinkCheckpoint:
                 raise OSError(errno.EACCES, "injected rotation refusal")
             return real_appender(*args, **kwargs)
 
-        monkeypatch.setattr(call_counters, "JsonlAppender", _fail_once)
+        monkeypatch.setattr(_wal_sink, "JsonlAppender", _fail_once)
         sink = _sink(tmp_path)
         try:
             sink.persist("entry", {"module": "m", "bucket": "test", "fn": "A"}, epoch=0)
@@ -1719,7 +1716,6 @@ class TestWalSinkCheckpoint:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from pkcs11_check.core import _counters_durability as durability
-        from pkcs11_check.core import call_counters
 
         sink = _sink(tmp_path)
         try:
@@ -1745,7 +1741,7 @@ class TestWalSinkCheckpoint:
                 raise OSError(errno.EACCES, "injected rotation refusal")
 
             with monkeypatch.context() as scoped:
-                scoped.setattr(call_counters, "JsonlAppender", _refuse)
+                scoped.setattr(_wal_sink, "JsonlAppender", _refuse)
                 with pytest.raises(durability.CounterPersistenceError):
                     sink.note_snapshot(2)
                 assert sink.poisoned is True
