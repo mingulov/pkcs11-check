@@ -603,7 +603,11 @@ class TestCopyableOneWay:
             destroy_quietly(rs.raw, rs.sh, key)
 
     def test_copyable_true_can_be_set_false(self, p11_raw_session: Any) -> None:
-        """CKA_COPYABLE=True can be changed to False (the allowed direction)."""
+        """CKA_COPYABLE=True changes to False, or the module refuses the change.
+
+        "Can't be set to TRUE once it is set to FALSE" (v3.2, table 19) leaves this way open. Below
+        the table, "only the CKA_LABEL attribute can be modified after the object is created".
+        """
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(
             rs,
@@ -646,43 +650,37 @@ class TestCopyableOneWay:
             try:
                 set_attributes(rs.raw, rs.sh, key, {CKA_COPYABLE: False})
             except CkrAssertionError as e:
+                fail_if_done(
+                    e,
+                    _SET_ATTR_ERROR_RVS,
+                    function="C_SetAttributeValue",
+                    label="CKA_COPYABLE:one-way-downgrade",
+                    happened=lambda: told_as(rs, key, CKA_COPYABLE, False),
+                )
                 skip_if_it_stays(e, "CKA_COPYABLE")
                 classification.classify(
                     "not_operational",
                     kind="policy",
                     label="CKA_COPYABLE:one-way-downgrade",
                     operation="C_SetAttributeValue",
-                    expected=CKR_OK,
+                    expected=(CKR_OK, CKR_ATTRIBUTE_READ_ONLY),
                     actual=e.rv,
                     detail={"attribute": CKA_COPYABLE},
-                    summary=(
-                        f"CKA_COPYABLE=True to False was refused with {ckr_name(e.rv)}, "
-                        "although the standard allows this change"
-                    ),
+                    summary=f"CKA_COPYABLE=True to False was refused with {ckr_name(e.rv)}. "
+                    "CKR_ATTRIBUTE_READ_ONLY says that an attribute cannot be changed",
                 )
                 raise
             # The valid transition succeeded; classify a later read refusal as a
             # C_GetAttributeValue deviation, never as a setter rejection.
+            after = "CKA_COPYABLE=False after C_SetAttributeValue"
             attrs2 = _read_attributes_or_xfail(
-                rs.raw,
-                rs.sh,
-                key,
-                [CKA_COPYABLE],
-                label="CKA_COPYABLE=False after C_SetAttributeValue",
-                attr=CKA_COPYABLE,
+                rs.raw, rs.sh, key, [CKA_COPYABLE], label=after, attr=CKA_COPYABLE
             )
-            final = _attribute_value(
-                attrs2,
-                CKA_COPYABLE,
-                label="CKA_COPYABLE=False after C_SetAttributeValue",
-            )
+            final = _attribute_value(attrs2, CKA_COPYABLE, label=after)
             if final is MISSING_ATTRIBUTE:
                 return
             final = _require_bool(
-                final,
-                attr=CKA_COPYABLE,
-                label="CKA_COPYABLE=False after C_SetAttributeValue",
-                producer_operation="C_SetAttributeValue",
+                final, attr=CKA_COPYABLE, label=after, producer_operation="C_SetAttributeValue"
             )
             if final is MISSING_ATTRIBUTE:
                 return
@@ -690,7 +688,7 @@ class TestCopyableOneWay:
                 final,
                 False,
                 attr=CKA_COPYABLE,
-                label="CKA_COPYABLE=False after C_SetAttributeValue",
+                label=after,
                 producer_operation="C_SetAttributeValue",
                 reason="self_contradiction",
                 kind="policy",

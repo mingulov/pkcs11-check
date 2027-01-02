@@ -5270,8 +5270,7 @@ def test_compare_mixed_int_equal_xfails_compat(
     with pytest.raises(_CompareVerdictError, match="xfail_as"):
         _judge_compare(empty=recoded, restated=("refused", code))
     (reason, kw), *_ = _compare_captures["xfail"]
-    assert reason == "honest_deviation"
-    assert "compat" in kw["summary"], kw["summary"]
+    assert (reason, "compat" in kw["summary"]) == ("honest_deviation", True)
     assert _compare_captures["fail"] == []
 
 

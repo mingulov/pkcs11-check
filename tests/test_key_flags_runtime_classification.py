@@ -13,12 +13,16 @@ from pkcs11_check.raw.types_std import (
     CKA_ALWAYS_SENSITIVE,
     CKA_EXTRACTABLE,
     CKA_LOCAL,
+    CKA_NEVER_EXTRACTABLE,
+    CKA_SENSITIVE,
+    CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
 )
-from pkcs11_check.testcases import test_key_flags
+from pkcs11_check.testcases import _wrong_refusal, test_key_flags
+from tests._skip_assert import assert_skips
 
 
 def _session(raw: object | None = None) -> SimpleNamespace:
@@ -190,3 +194,33 @@ def test_present_wrong_imported_local_is_hard_contradiction(
         test_key_flags.TestLocalFlag().test_imported_key_is_not_local(_session())
 
     assert C.get_records()[0].reason == "self_contradiction"
+
+
+@pytest.mark.parametrize(
+    ("attribute", "before", "history"),
+    [
+        (CKA_EXTRACTABLE, True, CKA_NEVER_EXTRACTABLE),
+        (CKA_SENSITIVE, False, CKA_ALWAYS_SENSITIVE),
+    ],
+)
+@pytest.mark.parametrize("made", [True, False], ids=["changed", "as it was"])
+def test_a_refused_change_is_a_skip_only_if_it_was_not_made(
+    monkeypatch: pytest.MonkeyPatch, attribute: int, before: bool, history: int, made: bool
+) -> None:
+    now = {attribute: before}
+
+    def refuse(*_args: Any, **_more: Any) -> None:
+        now[attribute] = (not before) if made else before
+        raise CkrAssertionError("", int(CKR_ATTRIBUTE_READ_ONLY), "C_SetAttributeValue")
+
+    monkeypatch.setattr(test_key_flags, "_gen_aes_key_or_xfail", lambda *_a, **_k: 7)
+    monkeypatch.setattr(test_key_flags, "set_attributes", refuse)
+    monkeypatch.setattr(test_key_flags, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(_wrong_refusal, "told_before_a_failure", lambda *_a: now[attribute])
+    rs = SimpleNamespace(raw=SimpleNamespace(), sh=1)
+    test = test_key_flags.TestHistoryAfterChange().test_change_leaves_the_history
+    if made:
+        with pytest.raises(pytest.fail.Exception, match="but it had an effect all the same"):
+            test(rs, attribute, before, history)
+    else:
+        assert_skips(test, rs, attribute, before, history, match="cannot be changed")
