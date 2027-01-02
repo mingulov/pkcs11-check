@@ -8,7 +8,8 @@ the disk, and parallel workers on one machine wait for each other too.
 For large runs against such a token, keep the token's own files on a RAM disk
 (`tmpfs` on Linux, a RAM disk on macOS or Windows, or `--tmpfs` in Docker)
 while leaving `pkcs11-check` reports on normal storage. Moving only the reports
-to memory does not help; the token's own files make the difference.
+or the [files of the run](#the-files-of-the-run) to memory hardly helps; the
+token's own files make the difference.
 
 The gain depends on the token, so measure before assuming:
 
@@ -65,6 +66,27 @@ If you use `/dev/shm` instead of `--tmpfs`, note that Docker gives a container
 
 Give each worker its own in-memory token directory, such as its own `--tmpfs`
 mount in Docker, so workers do not share token files.
+
+## The files of the run
+
+A run has files of its own: the state file, and beside it a report of each
+finished test file and the list of the calls. `--state-file` moves them all:
+
+```bash
+pkcs11-check test --module /path/to/module.so \
+  --state-file /dev/shm/pk-run/state.json --output-file ./reports/results.json
+```
+
+This makes a run hardly faster, because it does not wait for the disk there. If
+you do it anyway:
+
+- A large run needs up to 500 MB there, besides the memory that the tests need.
+- The files stay after the run. Delete the folder when you have the reports.
+- `--resume` continues from these files. When the machine restarts they are
+  gone, and with them the results of a run that was killed before its reports.
+
+`pkcs11-check ci` keeps these files beside its reports and deletes them at the
+end.
 
 ## Limits
 
