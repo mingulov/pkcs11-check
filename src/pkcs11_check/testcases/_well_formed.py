@@ -511,7 +511,7 @@ def require_right_request(
     enough that the module accepted another request with ``mechanism``. A refusal gets the
     verdict that it has in the tests of the mechanism, and it is asked again in each test.
     """
-    key = (function, int(mechanism))
+    key = ("right request", function, int(mechanism))  # `require_mechanism` keeps another one
     if _answers.get(key) == CKR_OK or not (_is_refusal(rv) or rv in _FAULTS):
         return
     answer = send()

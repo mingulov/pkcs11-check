@@ -309,3 +309,24 @@ def test_read_only_session_is_checked_without_a_generator(monkeypatch: pytest.Mo
     access.TestSessionTypes().test_ro_session_can_read(_rs(module), SimpleNamespace(pin=None))
     assert searched == [9]
     assert "C_GenerateRandom" not in module.calls
+
+
+@pytest.mark.parametrize("right_first", [False, True])
+def test_the_answer_for_another_request_is_not_the_one_for_the_right_request(
+    right_first: bool,
+) -> None:
+    """`require_mechanism` takes any request with the mechanism, `require_right_request` only one.
+
+    Each has to ask by itself: the module may take the one and refuse the other.
+    """
+    asked: list[str] = []
+
+    def ask(name: str, answer: int) -> Any:
+        return lambda: asked.append(name) or int(answer)
+
+    rs = _rs(_Module(), "AES_CBC")
+    rs.has_mechanism_flag = lambda *_: True
+    asks = [(wf.require_mechanism, "any"), (wf.require_right_request, "right")]
+    for require, name in reversed(asks) if right_first else asks:
+        require(rs, int(CKR_ARGUMENTS_BAD), "C_DeriveKey", CKM_AES_CBC, ask(name, int(CKR_OK)))
+    assert sorted(asked) == ["any", "right"]
