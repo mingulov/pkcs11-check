@@ -13,6 +13,8 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_dsa_complete as dsa
 from pkcs11_check.testcases.ckr import _object_policy
+from pkcs11_check.testcases.security import test_api_boundary as sizes
+from pkcs11_check.testcases.security import test_arithmetic_overflow as overflow
 from pkcs11_check.testcases.security import test_ffi_length_boundary as lengths
 from pkcs11_check.testcases.security import test_parameter_validation as parameters
 from pkcs11_check.testcases.security import test_scalar_attr_length_extended as attributes
@@ -126,14 +128,14 @@ def test_a_wrong_tag_after_a_nonce_of_another_variant(
         chacha.test_chacha20_poly1305(rs, "x", vector)
 
 
-_ANSWERS_TO_A_GIGANTIC_LENGTH = pytest.mark.parametrize(
+_MEMORY = pytest.mark.parametrize("rv", [ck.CKR_HOST_MEMORY, ck.CKR_DEVICE_MEMORY])
+
+
+@pytest.mark.parametrize(
     ("rv", "deviates"),
     [(ck.CKR_HOST_MEMORY, False), (ck.CKR_DEVICE_MEMORY, False), (ck.CKR_DEVICE_ERROR, True)],
 )
-
-
-@_ANSWERS_TO_A_GIGANTIC_LENGTH
-def test_no_memory_for_a_length_of_half_the_address_space(rv: int, deviates: bool) -> None:
+def test_no_memory_for_data_of_half_the_address_space(rv: int, deviates: bool) -> None:
     """Each function may return CKR_HOST_MEMORY (5.1.1) and CKR_DEVICE_MEMORY (5.1.3)."""
     with pytest.raises(pytest.xfail.Exception) if deviates else nullcontext():
         lengths._classify_unhonorable_length_outcome(
@@ -141,20 +143,68 @@ def test_no_memory_for_a_length_of_half_the_address_space(rv: int, deviates: boo
         )
 
 
-@_ANSWERS_TO_A_GIGANTIC_LENGTH
-def test_no_memory_for_an_attribute_of_4_gib(
-    monkeypatch: pytest.MonkeyPatch, rv: int, deviates: bool
+_MAX = int(ck._CK_ULONG_MAX)
+
+
+@_MEMORY
+@pytest.mark.parametrize(
+    ("module", "test", "value"),
+    [
+        (lengths, lengths.TestGcmTagBitsLengthBoundary().test_gcm_tag_bits_length_boundary, _MAX),
+        (lengths, lengths.TestCcmMacLengthBoundary().test_ccm_mac_length_boundary, _MAX),
+        (overflow, overflow.TestGcmTagBitsOverflow().test_gcm_tag_bits_overflow, _MAX),
+        (overflow, overflow.TestPssSaltLengthOverflow().test_pss_salt_length_overflow, _MAX),
+        (overflow, overflow.TestKeyValueLenOverflow().test_key_value_len_overflow, "DES3_KEY_GEN"),
+        (sizes, sizes.TestGenerateAesExtremeKeySize().test_generate_aes_extreme_key_size, None),
+        (sizes, sizes.TestGenerateRsaZeroKeySize().test_generate_rsa_zero_key_size, None),
+    ],
+    ids=["tag", "ccm-tag", "tag-wraps", "salt", "des3-size", "aes-size", "rsa-size-zero"],
+)
+def test_no_memory_is_no_answer_to_a_number_with_a_limit(
+    monkeypatch: pytest.MonkeyPatch, module: Any, test: Callable[..., None], value: Any, rv: int
 ) -> None:
+    """ulTagBits: "can be any value between 0 and 128". More memory does not help there."""
+    told = f"TARGET_RV:{int(rv)}\nrv={int(rv)}\ninit_rv={int(rv)}\n"
+    answer = SimpleNamespace(returncode=0, stdout=told, stderr="")
+    nothing = {"gen_aes_key_or_xfail": 3, "gen_rsa_keypair_or_xfail": (3, 4)}
+    nothing |= {"destroy_returned_handles": None, "pin_from_config": None, "run_probe": answer}
+    for name in nothing.keys() & vars(module).keys():
+        monkeypatch.setattr(module, name, _gives(nothing[name]))
+    rs = SimpleNamespace(raw=SimpleNamespace(), sh=1, has_mechanism=_gives(True))
+    values = () if value is None else (value, f"CKM_{value}") if value != _MAX else (value,)
+    with pytest.raises(pytest.xfail.Exception):
+        test(rs, SimpleNamespace(module="m", slot=0), *values)
+
+
+def _create_with_4_gib(monkeypatch: pytest.MonkeyPatch, rv: int, test: Any, *values: Any) -> None:
     _replace(
         monkeypatch,
         attributes,
         _claims_too_much=lambda *_args: nullcontext(),
         fail_if_left_over=_gives(None),
         require_import=_gives(None),
+        skip_unless_create_object_supported=_gives(None),
     )
     rs = SimpleNamespace(raw=SimpleNamespace(C_CreateObject=_gives(int(rv))), sh=1)
-    with pytest.raises(pytest.xfail.Exception) if deviates else nullcontext():
-        attributes.TestWildOversizedAttrInCreate().test_wild_oversized_bool_attr(rs)
+    rs.has_mechanism = _gives(True)
+    test(rs, *values)
+
+
+@_MEMORY
+def test_no_memory_for_a_modulus_of_4_gib(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
+    test = attributes.TestRsaPublicKeyAttrOverlong().test_rsa_pub_attr_wild_oversized_in_create
+    _create_with_4_gib(monkeypatch, rv, test, ck.CKA_MODULUS, "modulus")
+
+
+@_MEMORY
+@pytest.mark.parametrize("which", ["bool", "ulong"])
+def test_no_memory_is_no_answer_to_a_flag_or_a_number_of_4_gib(
+    monkeypatch: pytest.MonkeyPatch, rv: int, which: str
+) -> None:
+    """A CK_BBOOL and a CK_ULONG have one size, so a module needs no memory to see the wrong one."""
+    test = getattr(attributes.TestWildOversizedAttrInCreate(), f"test_wild_oversized_{which}_attr")
+    with pytest.raises(pytest.xfail.Exception):
+        _create_with_4_gib(monkeypatch, rv, test)
 
 
 def test_the_right_aes_key_next_to_a_wrong_pqc_template_has_no_parameter_set() -> None:

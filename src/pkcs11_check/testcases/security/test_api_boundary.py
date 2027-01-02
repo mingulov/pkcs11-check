@@ -87,8 +87,9 @@ _TEMPLATE_RVS = (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-#: No memory is an honest answer to a key of that size.
-_SIZE_RVS = (*_TEMPLATE_RVS, CKR_DEVICE_MEMORY, CKR_HOST_MEMORY, CKR_KEY_SIZE_RANGE)
+_SIZE_RVS = (*_TEMPLATE_RVS, CKR_KEY_SIZE_RANGE)
+#: The standard names no largest RSA key, so no memory is an honest answer to a giant one.
+_GIANT_RSA_KEY_RVS = (*_SIZE_RVS, CKR_DEVICE_MEMORY, CKR_HOST_MEMORY)
 
 # CK_ULONG max for the host ABI (2^64-1 on LP64, 2^32-1 on Win64 LLP64). Used as a
 # literal in subprocess script strings, so it must fit the child's CK_ULONG width.
@@ -516,7 +517,9 @@ class TestGenerateRsaExtremeKeySize:
         )
         context = "C_GenerateKeyPair(CKA_MODULUS_BITS=0xFFFFFFFF)"
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
-        rv = judge_bad_argument(result.stdout, "C_GenerateKeyPair", _SIZE_RVS, context=context)
+        rv = judge_bad_argument(
+            result.stdout, "C_GenerateKeyPair", _GIANT_RSA_KEY_RVS, context=context
+        )
         require_rsa_generation(rs, rv)
 
 

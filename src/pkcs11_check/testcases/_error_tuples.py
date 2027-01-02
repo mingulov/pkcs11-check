@@ -138,8 +138,13 @@ SECURITY_POLICY_ERRORS = (
 )
 
 # The token has no room for one more object. That says nothing about the object, and the
-# standard sets no minimum for their number. No memory is also an honest answer to a length of
-# many gigabytes: each function may give it (v3.2, sections 5.1.1 and 5.1.3).
+# standard sets no minimum for their number.
+#
+# No memory is also an honest answer to data of many gigabytes: each function may return
+# CKR_HOST_MEMORY, and each that uses a token CKR_DEVICE_MEMORY (v3.2, sections 5.1.1 and 5.1.3).
+# The lists of the functions that sign and verify have CKR_TOKEN_RESOURCE_EXCEEDED too. None of
+# them fits a number or a size with a limit, such as ulTagBits, which "can be any value between 0
+# and 128": more memory does not help there.
 NO_ROOM_RVS = (
     CKR_DEVICE_MEMORY,
     CKR_HOST_MEMORY,

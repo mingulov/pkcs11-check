@@ -101,20 +101,19 @@ _ULONG_64BIT_SIGN = 0x8000000000000000
 _SIZEOF_ATTR_OVERFLOW = _ULONG_MAX // 24 + 1
 _ULONG_33BIT = 0x100000000
 
-# `NO_ROOM_RVS`: no memory is an honest answer to a size like that.
+# `NO_ROOM_RVS`: no memory is an honest answer to so much data, or to so many attributes.
 # The length is a valid one, but the output buffer has 256 bytes.
 _DATA_LENGTH_RVS = (CKR_BUFFER_TOO_SMALL, *NO_ROOM_RVS)
-_PARAMETER_RVS = (CKR_MECHANISM_PARAM_INVALID, *NO_ROOM_RVS)
-# All attributes after the first are CKA_CLASS without a value.
-_TEMPLATE_RVS = (
+_ATTRIBUTE_RVS = (
     CKR_ACTION_PROHIBITED,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
-    *NO_ROOM_RVS,
 )
+# All attributes after the first are CKA_CLASS without a value.
+_TEMPLATE_RVS = (*_ATTRIBUTE_RVS, *NO_ROOM_RVS)
 # These two calls have more than one bad argument, and any of them may be found first.
 _TEMPLATE_OP_RVS: dict[str, tuple[int, ...]] = {
     "C_SetAttributeValue": (CKR_OBJECT_HANDLE_INVALID,),
@@ -166,7 +165,10 @@ def _judge_parameter(result: ProbeResult, function: str, *, context: str) -> Non
     """Judge an impossible mechanism parameter: by the start, or by ``function`` after it."""
     started = printed_number(result.stdout, "init_rv") == CKR_OK
     _judge_answer(
-        result, function if started else f"{function}Init", _PARAMETER_RVS, context=context
+        result,
+        function if started else f"{function}Init",
+        (CKR_MECHANISM_PARAM_INVALID,),
+        context=context,
     )
 
 
@@ -831,7 +833,7 @@ class TestKeyValueLenOverflow:
                 summary=f"{context}: CKR_OK, so the impossible length was ignored",
             )
         _judge_answer(
-            result, "C_GenerateKey", (*_TEMPLATE_RVS, CKR_KEY_SIZE_RANGE), context=context
+            result, "C_GenerateKey", (*_ATTRIBUTE_RVS, CKR_KEY_SIZE_RANGE), context=context
         )
 
 

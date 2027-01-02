@@ -209,6 +209,7 @@ def _classify_unhonorable_length_outcome(
     reject_rvs: tuple[Any, ...],
     label_op: str,
     test_id: str,
+    of_data: bool = True,
 ) -> None:
     """Classify the outcome of an un-honorable (2^63) length probe.
 
@@ -225,7 +226,8 @@ def _classify_unhonorable_length_outcome(
       exonerate a provider crash or hang.
     - SETUP_XFAIL line present -> see `judge_unfinished_setup`.
     - CKR_OK -> fail (accepted_invalid: silent truncation of an un-honorable length).
-    - rv in reject_rvs, or no memory for such a length -> pass.
+    - rv in reject_rvs, or no memory for so much data -> pass. Not ``of_data``: the number has a
+      limit in the standard, and more memory does not help.
     - other clean code -> xfail (nonspec_reject).
     """
 
@@ -301,7 +303,8 @@ def _classify_unhonorable_length_outcome(
             f"{label_op} returned CKR_OK — silent truncation of an"
             f" un-honorable 2^63 length{out_len_line}"
         )
-    classify_negative_rv(rv, (*reject_rvs, *NO_ROOM_RVS), label=label, kind="crypto")
+    right = (*reject_rvs, *NO_ROOM_RVS) if of_data else reject_rvs
+    classify_negative_rv(rv, right, label=label, kind="crypto")
 
 
 @requires_64bit_ck_ulong
@@ -2530,11 +2533,7 @@ class TestGcmTagBitsLengthBoundary:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_GCM"):
             pytest.skip("CKM_AES_GCM not supported")
-        setup_key = gen_aes_key_or_xfail(
-            rs,
-            256,
-            purpose="AES-GCM tag-bits crash probe setup",
-        )
+        setup_key = gen_aes_key_or_xfail(rs, 256, purpose="AES-GCM tag-bits crash probe setup")
         destroy_returned_handles(rs, setup_key)
         result = run_probe(
             "ffi_length",
@@ -2556,6 +2555,7 @@ class TestGcmTagBitsLengthBoundary:
             reject_rvs=_MESSAGE_LENGTH_REJECT_RVS,
             label_op=f"C_Encrypt(AES_GCM, ulTagBits={tag_bits:#x})",
             test_id="test_gcm_tag_bits_length_boundary",
+            of_data=False,
         )
 
 
@@ -2643,11 +2643,7 @@ class TestCcmMacLengthBoundary:
         rs = p11_raw_session
         if not rs.has_mechanism("AES_CCM"):
             pytest.skip("CKM_AES_CCM not supported")
-        setup_key = gen_aes_key_or_xfail(
-            rs,
-            256,
-            purpose="AES-CCM MAC-length crash probe setup",
-        )
+        setup_key = gen_aes_key_or_xfail(rs, 256, purpose="AES-CCM MAC-length crash probe setup")
         destroy_returned_handles(rs, setup_key)
         result = run_probe(
             "ffi_length",
@@ -2669,6 +2665,7 @@ class TestCcmMacLengthBoundary:
             reject_rvs=_MESSAGE_LENGTH_REJECT_RVS,
             label_op=f"C_Encrypt(AES_CCM, ulMACLen={mac_len:#x})",
             test_id="test_ccm_mac_length_boundary",
+            of_data=False,
         )
 
 

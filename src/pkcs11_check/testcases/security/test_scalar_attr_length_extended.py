@@ -127,7 +127,8 @@ pytestmark = pytest.mark.security
 # moderate overlong (CK_ULONG-sized for bool, sizeof+1 for ulong) used by
 # the existing make_bool_attr_overlong / make_ulong_attr_with_length helpers.
 _WILD_OVERSIZED_LENGTH = 0xFFFFFFFF
-#: TEMPLATE_ERRORS, or that there is no memory to copy a value of this length.
+#: TEMPLATE_ERRORS, or that there is no memory for a part of an RSA key of this length. A
+#: CK_BBOOL or a CK_ULONG has one size, so a lack of memory is no answer there.
 _WILD_OVERSIZED_RVS = (*TEMPLATE_ERRORS, *NO_ROOM_RVS)
 #: The zeros of the caller take no memory, but each copy that the module makes does. A call with
 #: such a modulus took 21 GB in one module.
@@ -474,7 +475,7 @@ class TestWildOversizedAttrInCreate:
         )
         classify_negative_rv(
             rv,
-            _WILD_OVERSIZED_RVS,
+            TEMPLATE_ERRORS,
             label="C_CreateObject with wildly oversized CKA_ENCRYPT bool attribute",
         )
         require_import(rs, rv, DATA_OBJECT, "data object")
@@ -502,7 +503,7 @@ class TestWildOversizedAttrInCreate:
         )
         classify_negative_rv(
             rv,
-            _WILD_OVERSIZED_RVS,
+            TEMPLATE_ERRORS,
             label="C_CreateObject with wildly oversized CKA_VALUE_LEN ulong attribute",
         )
         require_import(rs, rv, {**aes_key(rs), CKA_SENSITIVE: False}, "AES key")
