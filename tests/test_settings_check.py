@@ -29,6 +29,7 @@ from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.fixtures import resolve_cli_settings
 from tests._plain_cli_runner import PlainCliRunner
+from tests._process_checks import answering
 
 _SECRET = "98765"
 
@@ -65,8 +66,8 @@ def provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Provider:
     monkeypatch.chdir(tmp_path)
     provider = _Provider()
     for command in (test_cmd, doctor_cmd):
-        monkeypatch.setattr(command, "run_preflight_subprocess", provider.preflight)
-        monkeypatch.setattr(command, "run_login_probe_subprocess", provider.login)
+        monkeypatch.setattr(command, "run_preflight_subprocess", answering(provider.preflight))
+        monkeypatch.setattr(command, "run_login_probe_subprocess", answering(provider.login))
     monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", provider.run)
     monkeypatch.setattr(
         test_cmd,

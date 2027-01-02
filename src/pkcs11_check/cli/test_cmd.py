@@ -40,6 +40,7 @@ from pkcs11_check.cli._choices import (
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._first_failure import NoteTests, StopAtFirstFailure, stopped_text
 from pkcs11_check.cli._handoff import Handoff
+from pkcs11_check.cli._login_refusals import in_short, login_refusal, refusals_of_workers
 from pkcs11_check.cli._resume import as_saved, choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli._second_token import SecondToken
 from pkcs11_check.cli._selection import (
@@ -172,11 +173,7 @@ from pkcs11_check.core.disabled_baseline import (
     format_disabled_baseline_zero_match_warning,
     resolve_disabled_nodeids,
 )
-from pkcs11_check.core.doctor_probe import (
-    TOKEN_NOT_INITIALIZED,
-    LoginProbe,
-    run_login_probe_subprocess,
-)
+from pkcs11_check.core.doctor_probe import LoginProbe, run_login_probe_subprocess
 from pkcs11_check.core.file_runner import (
     _OUTPUT_SIDECAR_NAMES,
     _TIMEOUT_RETURN_CODE,
@@ -235,6 +232,7 @@ from pkcs11_check.core.preflight import (
     preflight_evidence_path_for_state,
     run_preflight_subprocess,
 )
+from pkcs11_check.core.process_check import Begun
 from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     build_process_observation,
@@ -509,27 +507,6 @@ def _say_how_workers_ended(workers: WorkerSet | None) -> None:
     for name, died in workers.endings() if workers is not None else ():
         text = f"worker {name}: {note_on_end(died)}."
         console.print(f"[yellow]Note:[/yellow] {escape(text)}", soft_wrap=True)
-
-
-def _login_refusal(probe: LoginProbe, slot: int) -> str | None:
-    """Why no test could log in, so that none of them has to try the PIN again."""
-    of_so = probe.status.startswith("so_")
-    what, status = "SO PIN" if of_so else "PIN", probe.status.removeprefix("so_")
-    said = f" ({probe.detail})" if probe.detail else ""
-    if status == "pin_incorrect":
-        next_step = "check --so-pin or P11TEST_SO_PIN" if of_so else "run `pkcs11-check doctor`"
-        return f"{what} incorrect for slot {slot}{said} — {next_step}"
-    if status == "pin_locked":
-        next_step = "unlock the token first"
-        if of_so:
-            next_step += ", or remove --so-pin or P11TEST_SO_PIN to run the tests without it"
-        why = said or " (too many wrong tries)"
-        return f"{what} locked for slot {slot}{why} — {next_step}"
-    if status == "pin_unusable":
-        return f"{what} for slot {slot}: {probe.detail}"
-    if probe.status == "token_not_recognized":
-        return f"token in slot {slot}: {TOKEN_NOT_INITIALIZED}"
-    return None
 
 
 def _merged(option: str | None, setting: SecretStr | None) -> str | None:
@@ -3996,7 +3973,7 @@ def _run_planned_shard(
                     expected_slot_id=manifest.selected_slot_id,
                     **so_check,
                 )
-                refusal = _login_refusal(login_probe, plan.slot_selector_value)
+                refusal = login_refusal(login_probe, plan.slot_selector_value)
                 if refusal is not None:
                     console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
                     return _pre_dispatch_terminal(login_probe.status, 2, "harness_or_config")
@@ -4006,8 +3983,10 @@ def _run_planned_shard(
                     os.environ[changed_pins.ACCEPTED_ENV] = "1"
             if worker_set is not None and worker_set.parallel:
 
-                def probe(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
-                    return run_preflight_subprocess(
+                def probe(
+                    target: WorkerTarget, path: Path, position: int
+                ) -> Begun[CapabilityManifest]:
+                    return run_preflight_subprocess.begin(
                         module_resolved,
                         interface=plan.requested_interface,
                         slot=target.slot or 0,
@@ -4028,10 +4007,8 @@ def _run_planned_shard(
                     console.print(f"[red]✗[/red] worker {worker_set.failed}: preflight failed")
                     return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config")
 
-                accepted: list[bool] = []
-
-                def login(ready: PreparedTarget, own_pin: str, position: int) -> LoginProbe:
-                    result = run_login_probe_subprocess(
+                def login(ready: PreparedTarget, own_pin: str, position: int) -> Begun[LoginProbe]:
+                    return run_login_probe_subprocess.begin(
                         module_resolved,
                         interface=plan.requested_interface,
                         slot=ready.slot,
@@ -4044,8 +4021,6 @@ def _run_planned_shard(
                         expected_identity=ready.manifest.target_identity,
                         **_so_pin_check_of_worker(so_check),
                     )
-                    accepted.append(bool(own_pin) and result.status == "ok")
-                    return result
 
                 try:
                     refused = worker_set.check_logins(login, so_pin=bool(so_check))
@@ -4053,15 +4028,11 @@ def _run_planned_shard(
                     console.print(f"[red]Error:[/red] {escape(str(exc))}")
                     return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
                 if refused is not None:
-                    failed = worker_set.failed or worker_set.first.id
-                    slot = worker_set.slot_of(failed)
-                    why = _login_refusal(refused, slot) or (
-                        f"login probe {refused.status} for slot {slot} ({refused.detail})"
-                    )
-                    console.print(f"[red]✗[/red] {escape(f'worker {failed}: {why}')}")
+                    for text in refusals_of_workers(worker_set):
+                        console.print(f"[red]✗[/red] {escape(text)}")
                     return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
                 _say_how_workers_ended(worker_set)
-                if accepted and all(accepted):
+                if worker_set.pins_accepted:
                     os.environ[changed_pins.ACCEPTED_ENV] = "1"
             # --- tree / policy / corpus drift gates ---
             from pkcs11_check.provenance import corpus_receipt_v1
@@ -7237,8 +7208,8 @@ def test_command(
         if second is not None or (worker_set is not None and worker_set.parallel) or handoff:
             preflight_options["identify"] = True
 
-        def look_up(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
-            return run_preflight_subprocess(
+        def look_up(target: WorkerTarget, path: Path, position: int) -> Begun[CapabilityManifest]:
+            return run_preflight_subprocess.begin(
                 module,
                 interface=interface,
                 slot=target.slot or 0,
@@ -7271,7 +7242,7 @@ def test_command(
                     console.print(worker_set.summary_of_seconds())
             elif second is not None and manifest.status == "ok":
                 with tempfile.TemporaryDirectory(prefix="pkcs11-check-second-") as folder:
-                    of_second = look_up(second.target, Path(folder) / "manifest.json", 1)
+                    of_second = look_up(second.target, Path(folder) / "manifest.json", 1).answer()
                 if of_second.status != "ok":
                     manifest = of_second
                     console.print(f"[red]✗[/red] {second.target.id}:")
@@ -7543,12 +7514,12 @@ def test_command(
                     and login_probe.status not in LOGIN_REFUSALS
                 ):
 
-                    def login(ready: PreparedTarget, own_pin: str, position: int) -> LoginProbe:
-                        return run_login_probe_subprocess(
+                    def login(ready: PreparedTarget, pin: str, position: int) -> Begun[LoginProbe]:
+                        return run_login_probe_subprocess.begin(
                             module,
                             interface=interface,
                             slot=ready.slot,
-                            pin=own_pin.encode("utf-8", "surrogateescape"),
+                            pin=pin.encode("utf-8", "surrogateescape"),
                             timeout=_login_timeout_seconds(timeout),
                             counters=_dataclass_replace(probe_counters, attempt=2 * position + 1),
                             expected_slot_id=ready.manifest.selected_slot_id,
@@ -7600,17 +7571,16 @@ def test_command(
                     f"[yellow]Note:[/yellow] {escape(login_probe.detail)}. The tests run in "
                     "read-only sessions; those that need more are skipped."
                 )
-            refusal = _login_refusal(login_probe, login_slot)
-            of_worker = worker_set is not None and worker_set.failed in {
-                target.id for target in worker_set.targets
-            }
+            refusal = login_refusal(login_probe, login_slot)
+            of_worker = worker_set is not None and worker_set.is_tested(worker_set.failed)
             if refusal is not None and login_slot != slot and not of_worker:
                 refusal = _second_token.refusal_text(refusal)
             failed_worker = run_selection.get("failed_worker")
+            others = refusals_of_workers(worker_set)[1:]
             if refusal is not None and not profile_user:
-                console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
-                what, _, _ = refusal.partition(" — ")
-                handoff.refuse(login_probe.status, what, failed_worker)
+                for text in (refusal, *others):
+                    console.print(f"[red]✗[/red] {escape(text)}", soft_wrap=True)
+                handoff.refuse(login_probe.status, in_short([refusal, *others]), failed_worker)
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
             if effective_pin and login_probe.status == "ok":
                 os.environ[changed_pins.ACCEPTED_ENV] = "1"
@@ -7623,17 +7593,15 @@ def test_command(
                     f"[red]✗[/red] login probe {login_probe.status} for slot {login_slot}"
                     f" ({escape(login_probe.detail)}) — refusing to run the suite"
                 )
+                for text in others:
+                    console.print(f"[red]✗[/red] {escape(text)}", soft_wrap=True)
                 what = f"login to slot {login_slot}: {login_probe.detail or login_probe.status}"
-                handoff.refuse(login_probe.status, what, failed_worker)
+                handoff.refuse(login_probe.status, in_short([what, *others]), failed_worker)
                 # Exit 1 claims something happened: the requested JSON report
                 # must exist (R19-1), mirroring the manifest-crash artifacts.
-                probe_returncode = (
-                    124
-                    if login_probe.status == "timeout"
-                    else (login_probe.returncode if isinstance(login_probe.returncode, int) else 1)
-                )
-                if login_probe.status == "target_unconfirmed":
-                    probe_returncode = 1
+                probe_returncode = 124 if login_probe.status == "timeout" else 1
+                if login_probe.status == "crashed" and login_probe.returncode is not None:
+                    probe_returncode = login_probe.returncode
                 # B1: one prior-state load feeds both writers (same agreed
                 # merge-vs-fresh rule as the manifest path above, including
                 # the R2-F2 cross-provider refusal, which also skips the

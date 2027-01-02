@@ -13,7 +13,9 @@ import pytest
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.core import preflight
 from pkcs11_check.core.doctor_probe import LoginProbe
+from pkcs11_check.core.process_check import ProcessCheck
 from tests._child_crash import CRASH
+from tests._process_checks import answering
 from tests.test_shard_worker import (  # noqa: F401  # fixtures
     _build_plan,
     _invoke,
@@ -120,6 +122,7 @@ def test_the_calls_of_every_look_at_a_target_are_counted(
 ) -> None:
     started: list[int] = []
 
+    @ProcessCheck
     def look(*arguments: Any, **options: Any) -> Any:
         given = options.pop("on_start", None)
 
@@ -128,7 +131,9 @@ def test_the_calls_of_every_look_at_a_target_are_counted(
             if given is not None:
                 given(process)
 
-        return original(*arguments, on_start=note, **options)
+        begun = original.begin(*arguments, on_start=note, **options)
+        yield
+        return begun.answer()
 
     original = preflight.run_preflight_subprocess
     for owner in (test_cmd, preflight):
@@ -193,7 +198,7 @@ def test_a_shard_tries_every_pin_once_before_a_test_runs(
         pins.append(options["pin"])
         return LoginProbe(answers[len(pins) - 1])
 
-    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", login)
+    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", answering(login))
     monkeypatch.setenv("DEMO_PIN_A", "1111")
     monkeypatch.setenv("DEMO_PIN_B", "2222")
     workers = [_worker(n, f'independent = true\npin_env = "DEMO_PIN_{n.upper()}"') for n in "ab"]
@@ -217,7 +222,7 @@ def test_a_shard_tries_the_so_pin_of_every_token_once(
         pins.append((options["pin"], options["so_pin"]))
         return LoginProbe("ok" if len(pins) == 1 else "so_pin_incorrect")
 
-    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", login)
+    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", answering(login))
     if user_pin:
         monkeypatch.setenv("P11TEST_PIN", "1111")
     else:
