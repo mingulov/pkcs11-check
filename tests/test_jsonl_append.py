@@ -164,7 +164,7 @@ def test_a_module_that_closes_a_file_twice_does_not_get_our_lines(
     tmp_path: Path, most_files: int
 ) -> None:
     command = [sys.executable, "-c", _CLOSES_TWICE, str(most_files)]
-    done = subprocess.run(command, cwd=tmp_path, check=False, capture_output=True, text=True)
+    done = subprocess.run(command, cwd=tmp_path, check=False, capture_output=True, encoding="utf-8")
     # With so few files there is no number far away. Then it is as it was, and no error.
     assert done.returncode == 0, done.stderr
     ours, second = (tmp_path / name for name in ("log", "second"))
