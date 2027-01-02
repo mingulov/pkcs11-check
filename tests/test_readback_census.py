@@ -191,29 +191,30 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The attributes of generated domain parameters: one check for three attributes instead
 # of a copy for each kind of object.
 # a late refusal is a fault of the start
+# wrong keys of derivations, and a signature with each size of key
 _PINNED = CensusDigest(
     total=3645,
     candidate_total=2965,
     file_total=464,
     statuses=(
-        ("explicit_mechanism_grouping", 866),
+        ("explicit_mechanism_grouping", 865),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 680),
         ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1697),
+        ("unresolved", 1698),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6945),
+        ("explicit_mechanism_grouping", 6943),
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2689),
         ("safe_mechanism_free_readback", 4284),
-        ("unresolved", 5969),
+        ("unresolved", 5975),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="86e6b4f23b24fb3f986e0d34c2d6b8ab2b8f5a029b0df60f4febe07631e3f00c",
-    candidate_digest="6ddc55efb655bb53c43a9140157010ead88c251df1590e83d396852d41f6c631",
+    digest="2fe2290661867f5f6eeb788038e6670c18247eff028d5d38ae9e1ef30888a198",
+    candidate_digest="7f274ad53e7ab8fa44359938b19230cdb69a45fbd38287884bca017bf560b09e",
     direct_emitter_census=(
         ("assert_correct", 397),
         ("classify", 629),
