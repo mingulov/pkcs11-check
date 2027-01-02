@@ -4494,7 +4494,8 @@ def _run_isolated_pytest_units_impl(
             if report_config is not None and not resume:
                 _delete_unit_report_record_cache(state_file, unit)
                 state.report_records_by_unit.pop(unit, None)
-            console.print(f"[cyan][{index + 1}/{len(units)}][/cyan] {escape(unit)}")
+            number = index + 1 if lane is None else lane.started_by_now(units, pending_units)
+            console.print(f"[cyan][{number}/{len(units)}][/cyan] {escape(unit)}")
 
             # -- Static mechanism skip --
             # A file-only synthetic skip cannot prove the disposition of
@@ -4508,10 +4509,9 @@ def _run_isolated_pytest_units_impl(
                     missing = [m for m in required if m not in available_mechanisms]
                     if missing:
                         reason = f"{', '.join(missing)} not supported by module"
-                        # Worker-effective count (tier-1 F5): file, class
-                        # and function units count survivors after baseline
-                        # deselection, like the worker would; single tests
-                        # were already excluded by the planner when disabled.
+                        # Worker-effective count (tier-1 F5): file, class and function units
+                        # count survivors after baseline deselection, like the worker would;
+                        # single tests were already excluded by the planner when disabled.
                         static_disabled = set(deselect_by_file.get(unit, set()))
                         try:
                             file_skip_detail = _synthetic_file_skip_detail(

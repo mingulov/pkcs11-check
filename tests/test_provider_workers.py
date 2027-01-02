@@ -223,6 +223,9 @@ def test_every_result_and_report_matches_a_run_without_workers(
     started = re.findall(r"worker w\d: started (.+)", shared[4])
     in_order = units[::-1] if last_first else units
     assert started[:workers] == in_order[:workers]
+    number_of = {unit: int(n) for n, unit in re.findall(r"\[(\d+)/\d+\] (.+)", shared[4])}
+    numbers = [number_of[unit] for unit in started]
+    assert numbers[0] == 1 and numbers == sorted(set(numbers))
     assert plain[0] == shared[0] == 1
     block = shared[1].pop("workers")
     assert "workers" not in plain[1]

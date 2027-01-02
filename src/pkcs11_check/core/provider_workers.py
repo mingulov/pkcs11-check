@@ -152,6 +152,10 @@ class WorkerLane:
             free = {file: index for file, index in free.items() if not is_large(file)}
         return free[min(free, key=pool.turn_of)] if free else None
 
+    def started_by_now(self, units: Sequence[str], pending: Sequence[str]) -> int:
+        """For the output. The place of a unit in the list does not say how far the run is."""
+        return len(units) - len(set(pending) - self._pool.started)
+
     # -- the target itself --
 
     def _check_is_due(self, results: Sequence[FileRunResult], *, last: bool) -> bool:
