@@ -51,6 +51,16 @@ def output_problem(outputs: Iterable[Path], inputs: Iterable[Path]) -> str | Non
     return None
 
 
+def same_file(first: Path, second: Path) -> bool:
+    """True when two paths name the same file (aliases and hard links included)."""
+    if first.resolve() == second.resolve():
+        return True
+    try:
+        return first.exists() and second.exists() and os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
 def replace_when_free(source: Path | str, target: Path | str) -> None:
     """``Path.replace``, tried again for up to two seconds while the target is in use.
 

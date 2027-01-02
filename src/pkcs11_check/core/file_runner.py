@@ -3567,8 +3567,7 @@ def _write_final_reports(
             if _rollback_pairs
             else None
         )
-        # Assigned in the JSON branch below; initialized for the
-        # post-try secondary block (mypy definite-assignment).
+        # Assigned in the JSON branch below; here for the block after the try (mypy).
         results_payload: dict[str, Any] = {}
         try:
             if report_config.jsonl_path is not None:
@@ -3610,7 +3609,6 @@ def _write_final_reports(
                         per_unit_details,
                     )
                     coverage_data = extract_coverage_from_jsonl(report_config.jsonl_path)
-                    call_counters_data = extract_call_counters_from_jsonl(report_config.jsonl_path)
                     quality_records = extract_quality_report_records_from_jsonl(
                         report_config.jsonl_path
                     )
@@ -3636,6 +3634,10 @@ def _write_final_reports(
                         provisioning_path, json.dumps(provisioning_data, indent=2) + "\n"
                     )
                     announce_provisioning(provisioning_data)
+                # Without a name in the state, the run gets it from the calls of its tests alone.
+                if report_config.before_counting is not None and state.run_ids:
+                    report_config.before_counting()
+                call_counters_data = extract_call_counters_from_jsonl(report_config.jsonl_path)
             else:
                 merged_details = _build_per_unit_details_from_record_sources(
                     state_file,
@@ -3673,11 +3675,10 @@ def _write_final_reports(
                     unfinished_tests=without_result.tests,
                 )
                 if on_summary_saved is not None:
-                    # JX3: the canonical summary is durable -- commit now,
-                    # before the quality.json/JUnit secondaries below.
-                    # Contract: callbacks must not raise -- a raising
-                    # callback would roll back an already-signaled commit
-                    # (today's callbacks are infallible flag-setters).
+                    # JX3: the canonical summary is durable -- commit now, before the
+                    # quality.json/JUnit secondaries below. Contract: callbacks must not raise --
+                    # a raising callback would roll back an already-signaled commit (today's
+                    # callbacks are infallible flag-setters).
                     on_summary_saved()
         except Exception as exc:  # noqa: BLE001  # 039: ANY-fault transaction, rollback+wrap
             if _prior_shard is None:
@@ -3714,12 +3715,11 @@ def _write_final_reports(
                 output_state, per_unit_details=merged_details, owner_aliases=owner_aliases
             )
     else:
-        # No report configured (rich): no files to read the flag from, so
-        # rebuild + probe in memory the way the junit arm does. The rebuild
-        # covers resume-skipped units, whose details never enter the live
-        # map; live details merge over it as supplemental. Built from live
-        # state, not the collection-failure reporting copy (that copy has
-        # cache-shard side effects and exists only to shape artifacts).
+        # No report configured (rich): no files to read the flag from, so rebuild + probe in
+        # memory the way the junit arm does. The rebuild covers resume-skipped units, whose
+        # details never enter the live map; live details merge over it as supplemental. Built
+        # from live state, not the collection-failure reporting copy (that copy has cache-shard
+        # side effects and exists only to shape artifacts).
         inline_report_records_by_unit = {
             unit: records for unit, records in state.report_records_by_unit.items()
         }
