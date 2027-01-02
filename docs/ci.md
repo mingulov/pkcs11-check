@@ -107,7 +107,7 @@ libraries that the system loads together with the module.
 | A mechanism is gone | fail | fail | shown |
 | A new failure, or an old one | review | fail | shown |
 | A new deviation, or an old one | review | review | shown |
-| A failure that the list of known failures does not have | fail | fail | shown |
+| A failure that neither the list of known failures nor the baseline has | fail | fail | shown |
 | A known failure is not as listed any more | fail | fail | shown |
 | The list cannot be applied, for example because the log is not whole | fail | fail | shown |
 | A crash, no answer in time, or an error around a test | fail | fail | fail |
