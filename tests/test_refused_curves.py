@@ -265,10 +265,19 @@ def test_curves_of_edwards_and_montgomery_have_one_size_each(
     assert _both(_generate(curve, mechanism), module) == {outcome}
 
 
+def _judge_the_code(module: _Curves, curve: str) -> tuple[str, str]:
+    try:
+        return _run(lambda rs: curves.test_code_for_a_refused_curve(rs, curve), _session(module))
+    except pytest.skip.Exception as exc:
+        return "skipped", str(exc)
+
+
 @pytest.mark.parametrize(
     ("code", "curve", "outcome"),
     [
-        (CURVE, "brainpoolp256r1", "skipped"),
+        (CURVE, "brainpoolp256r1", "passed"),
+        (CURVE, "secp224r1", "passed"),
+        (CURVE, "sect283k1", "passed"),
         (DOMAIN, "brainpoolp256r1", "skipped"),
         (VALUE, "brainpoolp256r1", "xfail"),
         (FAILED, "brainpoolp256r1", "xfail"),
@@ -281,17 +290,45 @@ def test_curves_of_edwards_and_montgomery_have_one_size_each(
 def test_one_test_judges_the_code_for_a_curve(code: int, curve: str, outcome: str) -> None:
     module = _Curves(code)
     module.takes = (encode_named_curve_parameters("secp256r1"),)
-    ends = pytest.skip.Exception if outcome == "skipped" else pytest.xfail.Exception
-    with pytest.raises(ends, match=curve):
-        curves.test_code_for_a_refused_curve(_session(module), curve)
+    ended, text = _judge_the_code(module, curve)
+    assert ended == outcome, text
+    assert outcome == "passed" or curve in text
 
 
-def test_a_token_that_refuses_each_key_does_not_speak_of_a_curve() -> None:
-    with pytest.raises(pytest.skip.Exception, match="the same for secp256r1"):
-        curves.test_code_for_a_refused_curve(_session(_Curves(VALUE)), "brainpoolp256r1")
+@pytest.mark.parametrize("curve", ["brainpoolp256r1", "secp256r1"])
+def test_a_token_that_refuses_each_key_does_not_speak_of_a_curve(curve: str) -> None:
+    outcome, text = _judge_the_code(_Curves(VALUE), curve)
+    assert outcome == "skipped" and "the same for secp256r1" in text
 
 
-def test_a_curve_that_is_there_passes() -> None:
+@pytest.mark.parametrize("curve", ["brainpoolp256r1", "secp256r1"])
+def test_a_token_may_have_none_of_the_curves(curve: str) -> None:
+    """The code names the curve, so it needs no other curve to compare with."""
+    assert _judge_the_code(_Curves(CURVE), curve)[0] == "passed"
+
+
+def test_one_right_code_does_not_hide_another_refusal() -> None:
+    class Mixed(_Curves):
+        """It makes no pair and imports no key, with two codes."""
+
+        def C_CreateObject(self, *args: Any) -> int:  # noqa: N802
+            rv = super().C_CreateObject(*args)
+            return other if rv == CURVE else rv
+
+    for other, curve, outcome in (
+        (VALUE, "brainpoolp256r1", "xfail"),
+        (VALUE, "secp224r1", "skipped"),
+        (DOMAIN, "brainpoolp256r1", "skipped"),
+    ):
+        module = Mixed(CURVE)
+        module.takes = (encode_named_curve_parameters("secp256r1"),)
+        C.clear()
+        ended, text = _judge_the_code(module, curve)
+        assert ended == outcome, text
+
+
+def test_a_curve_that_is_there_gives_nothing_to_judge() -> None:
     module = _Curves()
     module.refuses_objects = module.refuses_keygen = False
-    curves.test_code_for_a_refused_curve(_session(module), "secp256r1")
+    outcome, text = _judge_the_code(module, "secp256r1")
+    assert outcome == "skipped" and "takes secp256r1" in text

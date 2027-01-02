@@ -625,6 +625,9 @@ def test_code_for_a_refused_curve(p11_raw_session: Any, curve: str) -> None:
 
     A token cannot announce a single curve. So the many tests with vectors of a curve skip if it
     is refused with a code for a wrong template, and this one judges the code.
+
+    It passes if each refusal has this code. A refusal that says nothing about the curve, or that
+    the announced limits explain, is a skip with the reason, and so is a curve that is taken.
     """
     rs = p11_raw_session
     if not any(map(rs.has_mechanism, ("EC_KEY_PAIR_GEN", "ECDSA", "ECDH1_DERIVE"))):
@@ -639,17 +642,20 @@ def test_code_for_a_refused_curve(p11_raw_session: Any, curve: str) -> None:
             destroy_quietly(rs.raw, rs.sh, key)
         return None
 
-    refused = []
+    refusals, unclear = 0, []
     for ask in (_make_a_pair, _import_a_private_key, _import_a_public_key):
         if (exc := refusal(ask, curve)) is None:
+            continue
+        refusals += 1
+        if exc.rv == CKR_CURVE_NOT_SUPPORTED:
             continue
         function = exc.called or exc.operation
         usual = refusal(ask, "secp256r1")
         if usual is not None and usual.rv == exc.rv:
-            refused.append(f"{function}: {ckr_name(exc.rv)}, and the same for secp256r1")
+            unclear.append(f"{function}: {ckr_name(exc.rv)}, and the same for secp256r1")
             continue
         text = outside(rs, exc)
-        refused.append(text or f"{function}: {ckr_name(exc.rv)}")
+        unclear.append(text or f"{function}: {ckr_name(exc.rv)}")
         if text is None:
             reject_or_classify(
                 exc,
@@ -658,8 +664,10 @@ def test_code_for_a_refused_curve(p11_raw_session: Any, curve: str) -> None:
                 kind="metadata",
                 operation=function,
             )
-    if refused:
-        pytest.skip(f"the token does not take {curve}: {'; '.join(refused)}")
+    if unclear:
+        pytest.skip(f"the token does not take {curve}: {'; '.join(unclear)}")
+    if not refusals:
+        pytest.skip(f"the token takes {curve}, so there is no refusal to judge")
 
 
 class TestECKeygen:
