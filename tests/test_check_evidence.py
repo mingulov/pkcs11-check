@@ -194,7 +194,7 @@ def test_a_repeated_output_is_no_reference(monkeypatch: pytest.MonkeyPatch) -> N
 def test_a_refusal_is_no_digest(monkeypatch: pytest.MonkeyPatch, answer: Any) -> None:
     from pkcs11_check.testcases import _capability_claims
 
-    monkeypatch.setattr(_capability_claims, "_validation_objects_present", lambda _rs: "no")
+    monkeypatch.setattr(_capability_claims, "validation_objects_present", lambda _rs: "no")
     _provider(monkeypatch, int(answer))
     test = test_mech_digest.TestMechDigest().test_known_empty
     if answer == CKR_ARGUMENTS_BAD:
