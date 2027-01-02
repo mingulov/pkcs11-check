@@ -74,7 +74,7 @@ def _default_args(**overrides: object) -> dict[str, object]:
 class _FakeSettings:
     def __init__(self, timeout: float) -> None:
         self.timeout = timeout
-        self.method = "thread"  # pytest-timeout has it since before 2.3, our oldest version
+        self.method = "thread"  # pytest-timeout has it since before 2.4, our oldest version
         self.func_only = False
 
 

@@ -30,7 +30,7 @@ def test_it_follows_what_the_process_takes_and_gives_back() -> None:
     call = "from tests.test_memory_use import _take_and_give_back; _take_and_give_back()"
     root = Path(__file__).resolve().parents[1]
     done = subprocess.run(
-        [sys.executable, "-c", call], cwd=root, capture_output=True, text=True, timeout=50
+        [sys.executable, "-c", call], cwd=root, capture_output=True, encoding="utf-8", timeout=50
     )
     assert done.returncode == 0, done.stderr
 
