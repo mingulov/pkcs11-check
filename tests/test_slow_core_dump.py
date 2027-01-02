@@ -36,7 +36,7 @@ def test_a_core_dump_that_takes_long_is_no_hang(
             return pid, int(signal.SIGKILL)  # this signal replaces the first one
         return (pid, int(signal.SIGSEGV)) if now[0] >= 10 + ends_after else (0, 0)
 
-    def read_text(path: Path) -> str:
+    def read_text(path: Path, **_encoding: str) -> str:
         assert path == Path("/proc/17/status")
         if not status:
             raise FileNotFoundError(path)
