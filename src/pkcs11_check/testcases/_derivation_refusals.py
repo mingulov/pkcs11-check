@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import PackedMechanism, mech_bytes, mech_simple, mech_ulong
 from pkcs11_check.raw.pack_mechanisms import (
     mech_hkdf,
@@ -527,8 +528,12 @@ def refuses_another_type(rs: Any, entry: MechEntry) -> None:
                 no_key = exc  # the token may have the other type
                 continue
             answers.append((attempt.send(key, mechanism), key_type))
-        if not answers and no_key is not None:
-            raise no_key
+        if no_key is not None:
+            if not answers:
+                raise no_key
+            tried = ", ".join(str(key_type) for _, key_type in answers)
+            text = f"{entry.mech_name}: of the wrong keys only {tried} was tried. {no_key}"
+            note(text, ComplianceLevel.STANDARD, reference="PKCS#11 C_DeriveKey")
         # A key that was taken counts more than a poor code for another one.
         for rv, key_type in sorted(answers, key=lambda each: each[0] != CKR_OK):
             label = f"{entry.mech_name} derive with wrong key type {key_type!s}"

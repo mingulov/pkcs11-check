@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Iterator
 from ctypes import POINTER, c_ulong, cast
 from typing import Any
 
 import pytest
 
-from pkcs11_check import classification
+from pkcs11_check import classification, compliance
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.testcases import test_mech_negative
@@ -334,7 +335,10 @@ def test_hkdf_takes_neither_an_aes_key_nor_a_private_key(
         _run(_TESTS["any type"], module, int(mechanism))
 
 
-def test_hkdf_is_tested_with_a_private_key_if_there_are_no_aes_keys() -> None:
+@pytest.mark.parametrize("takes", [0, _EC])
+def test_hkdf_is_tested_with_a_private_key_if_there_are_no_aes_keys(takes: int) -> None:
+    """The result says that the other key was not tried."""
+
     class NoAes(_Module):
         def C_CreateObject(self, session: int, template: Any, count: int, out: Any) -> int:
             if parse(template, count)[_KEY_TYPE] == ulong(int(ck.CKK_AES)):
@@ -345,6 +349,15 @@ def test_hkdf_is_tested_with_a_private_key_if_there_are_no_aes_keys() -> None:
             return int(ck.CKR_MECHANISM_INVALID)
 
     module = NoAes()
-    module.takes = _EC
-    with pytest.raises(pytest.fail.Exception, match="wrong key type CKK_EC"):
+    module.takes = takes
+    compliance.clear_notes()
+    verdict: Any = (
+        pytest.raises(pytest.fail.Exception, match="wrong key type CKK_EC")
+        if takes
+        else contextlib.nullcontext()
+    )
+    with verdict:
         _run(_TESTS["any type"], module, int(ck.CKM_HKDF_DERIVE))
+    (told,) = compliance.get_notes()
+    assert "of the wrong keys only CKK_EC was tried" in told.description
+    assert "CKR_ATTRIBUTE_VALUE_INVALID" in told.description
