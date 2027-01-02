@@ -604,7 +604,8 @@ machinery lives in the `core/_counters_durability.py` facade
 files/registry, `core/_durability_proc.py` process liveness,
 `core/_durability_staging.py` barrier/seal, `core/_durability_wal.py`
 journal) with the recording half in `core/call_counters.py`
-(registration, flushing, publishing, atomic ingest) and assembly in
+(registration, flushing, publishing, atomic ingest),
+`core/_wal_sink.py` (writing the journal) and assembly in
 `core/_jsonl_extract.py` (partial/lost fold, keyed staging, receipt union).
 
 ### Child side: registration, sidecar, journal
@@ -630,7 +631,11 @@ identity and a fresh journal).
 Worker roles (`unit`, `retry`, `confirmation`) journal one line per
 unit -- call entries and returns, child-evidence ingests, loss notes,
 and spawn records -- and treat snapshots as pure checkpoints carrying
-the `wal_seq` mark. Epoch arms key on the snapshot's `journal_seq`
+the `wal_seq` mark. Each line is one `write`, and the entry comes
+before its call, so a sudden death loses nothing: the system keeps what
+was written, and no sync is needed for that. A segment is never mapped
+into the memory of its process, where a module that writes wildly could
+change it. Epoch arms key on the snapshot's `journal_seq`
 mark and the valid window count, so a kill at a test boundary folds
 each side's evidence exactly once. Segments rotate at 4096 units or 1
 MiB; each rotation checkpoints and deletes fully covered segments
