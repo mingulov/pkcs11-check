@@ -353,6 +353,7 @@ after a crash or a kill.
 | `keys` | one entry for each kind of key, see below |
 | `output_lengths` | for each `function` and `mechanism`: `lengths`, how often an output had this number of bytes. Only calls that worked and had a buffer count |
 | `not_listed` | how many notes about keys and lengths found no room; normally 0 |
+| `copied_in` | the last function in which the module copied the process and that returned in the copy as well, or `null`. Such a copy is ended at once, and the end of the run says so |
 
 `histogram_us` counts calls by time: the key `"8"` is for 4 to less than 8 microseconds. The times
 are those of the module and of the call from Python. The numbers of sessions, slots and logins

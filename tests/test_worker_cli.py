@@ -12,6 +12,7 @@ import pytest
 
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
+from pkcs11_check.core import process_log
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest, PreflightCounters
 from pkcs11_check.core.profile_budget import profile_deadline
@@ -306,6 +307,15 @@ def test_the_target_is_confirmed_through_a_preflight_of_its_own(demo: _Demo) -> 
     ]
     for each in counters:
         assert replace(each, unit="preflight", attempt=0) == demo.counters[0]
+
+
+def test_what_is_to_say_about_the_processes_is_at_the_end(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    finish = process_log.finish_run
+    monkeypatch.setattr(process_log, "finish_run", lambda: [*finish(), "A copy [x] was ended."])
+    result = _test("--output", "json")
+    assert result.exit_code == 0 and "Note: A copy [x] was ended." in result.output
 
 
 def _report(path: Path, **seconds: object) -> None:
