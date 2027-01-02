@@ -22,7 +22,7 @@ _JOBS = {
 
 
 #: lists of known findings: they run, and the job names them
-_LISTED = ("tessera", "freehsm", "haskoki", "bouncyhsm")
+_LISTED = ("tessera", "freehsm", "bouncyhsm")
 #: list of tests that do not run: how many there are. The other lists are for NSS.
 _LEFT_OUT = {
     "freehsm/left-out-tests.txt": 1,

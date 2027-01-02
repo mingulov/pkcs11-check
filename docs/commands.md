@@ -177,7 +177,7 @@ P11TEST_SO_PIN=12345678 bash .github/bouncyhsm/with-tokens.sh ~/bouncyhsm 4 \
   uv run pkcs11-check test --module ~/bouncyhsm/native/Linux-x64/BouncyHsm.Pkcs11Lib.so --pin 1234
 
 # Haskoki: four tokens, each with a store of its own.
-export VERSION=0.9.0.0 SHA256=3575a8c9c392768abe4663d38e90c8ebda8f92598a6e2757a6f27dc5f6d2b146
+export VERSION=0.10.0.0 SHA256=4f7e2646bf4e043cda9c2497d0424cbd3c16c47c2b18418c4bf9cc0eb3e7cc41
 bash .github/haskoki/fetch.sh ~/haskoki
 P11TEST_SO_PIN=12345678 bash .github/haskoki/with-tokens.sh ~/haskoki 4 \
   uv run pkcs11-check test --module ~/haskoki/lib/libhaskoki.so --pin 1234
