@@ -40,17 +40,17 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_PSS,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS_PSS,
-    CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_SIZE_RANGE,
-    CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases import _generated_iv as generated_iv
+from pkcs11_check.testcases._error_tuples import MALFORMED_PARAMETER_RVS
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
 from pkcs11_check.testcases._genuine_step import step_accepted
+from pkcs11_check.testcases._kept import kept_fixture
 from pkcs11_check.testcases._kept_keys import KeptKeys
 from pkcs11_check.testcases._message_case import (
     DECRYPT,
@@ -77,9 +77,6 @@ from pkcs11_check.testcases.test_message_encrypt_aead import ENCRYPT as ENCRYPT_
 from pkcs11_check.testcases.test_message_encrypt_aead import FIRST, Way, _ready
 
 pytestmark = [pytest.mark.message_based, pytest.mark.v30]
-
-#: The return lists of the calls for a message have both codes.
-_BAD_PARAMETER_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
 
 
 # --- The parameter of a message ---------------------------------------------------------------
@@ -118,7 +115,7 @@ def _judge_valid(case: MessageCase, answers: dict[str, int]) -> list[Classificat
             continue
         record = negative_rv_record(
             rv,
-            _BAD_PARAMETER_RVS,
+            MALFORMED_PARAMETER_RVS,
             label=label,
             operation=function,
             mechanism=case.name,
@@ -199,7 +196,7 @@ def _check_message_parameter(rs: RawSession, entry: MechEntry, direction: Direct
         else:
             record = negative_rv_record(
                 rv,
-                _BAD_PARAMETER_RVS,
+                MALFORMED_PARAMETER_RVS,
                 label=f"{case.name}: {direction.message} with a parameter of a wrong length",
                 operation=direction.message,
                 mechanism=case.name,
@@ -238,16 +235,8 @@ class TestMessageParameter:
 # --- A parameter that does not fit the key ------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def _kept_keys() -> Signer:
-    return KeptKeys()
-
-
-@pytest.fixture
-def signer(p11_module_session: Any, _p11_module_session_holder: Any, _kept_keys: Signer) -> Signer:
-    """The keys of this file, for the session of this test."""
-    rs = p11_module_session
-    return _kept_keys.use(rs, lambda: (rs.sh, _p11_module_session_holder.reopen_count))
+#: The keys of this file, for the session of each test.
+signer = kept_fixture(KeptKeys)
 
 
 class _Unfit(NamedTuple):
@@ -368,7 +357,7 @@ class TestParameterThatDoesNotFit:
         function, rv = attempt(unfit.wrong(scheme, key.size))
         classify_negative_rv(
             rv,
-            (*_BAD_PARAMETER_RVS, CKR_KEY_SIZE_RANGE),
+            (*MALFORMED_PARAMETER_RVS, CKR_KEY_SIZE_RANGE),
             label=f"{scheme.name}: {function} with {unfit.what}",
             kind="crypto",
             operation=function,

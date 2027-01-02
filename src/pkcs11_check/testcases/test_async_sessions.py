@@ -110,6 +110,7 @@ from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_sk
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._further_session import further_or_own_session
 from pkcs11_check.testcases._generated_iv import key_with_value
+from pkcs11_check.testcases._kept import kept_fixture
 from pkcs11_check.testcases._kept_keys import KeptKeys
 from pkcs11_check.testcases._named_length import MAX_QUERY_EXCESS
 from pkcs11_check.testcases._probes.runner import default_probe_timeout, run_probe
@@ -567,17 +568,8 @@ def _require_untouched(call: Call, contents: bytes, since: str) -> None:
         )
 
 
-@pytest.fixture(scope="module")
-def _kept_kit() -> Kit:
-    return Kit()
-
-
-@pytest.fixture
-def any_kit(p11_module_session: Any, _p11_module_session_holder: Any, _kept_kit: Kit) -> Kit:
-    """For the session of this test, also if the token does not offer asynchronous sessions."""
-    rs = p11_module_session
-    _kept_kit.use(rs, lambda: (rs.sh, _p11_module_session_holder.reopen_count))
-    return _kept_kit
+#: For the session of each test, also if the token does not offer asynchronous sessions.
+any_kit = kept_fixture(Kit)
 
 
 @pytest.fixture

@@ -93,6 +93,7 @@ from pkcs11_check.testcases._capability import cached_info
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_export import NistCurve, judge_wrong_width, nist_curve
 from pkcs11_check.testcases._generated_key import generated_instead, secret_key_for_mechanism
+from pkcs11_check.testcases._kept import Kept
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._known_domains import known_domain
 from pkcs11_check.testcases._local_verify import (
@@ -479,24 +480,18 @@ def _pair_that_must_not_sign(rs: Any, family: str) -> SigningKey:
 _FAMILY_OF = {scheme.mechanism: name for name, schemes in FAMILIES.items() for scheme in schemes}
 
 
-class Signer:
-    """The keys and signatures of a test file, made when a test needs them and then kept.
-
-    ``session`` tells which session holds them: a new one has lost them all.
-    """
+class Signer(Kept):
+    """The keys and signatures of a test file, made when a test needs them and then kept."""
 
     def __init__(self) -> None:
-        self.rs: Any = None
+        super().__init__()
         #: Functions that answered CKR_FUNCTION_NOT_SUPPORTED to a valid start.
         self.unsupported: set[str] = set()
-        self._session: Callable[[], object] = lambda: None
-        self._kept_for: object = None
-        self._made: dict[object, Any] = {}
         self._signatures: dict[tuple[int, bytes], bytes] = {}
 
-    def use(self, rs: Any, session: Callable[[], object]) -> Signer:
-        self.rs, self._session = rs, session
-        return self
+    def _forget(self) -> None:
+        super()._forget()
+        self._signatures.clear()
 
     def listed(self, family: str, *flags: int) -> list[Scheme]:
         """The mechanisms of a family that the token lists with all these flags.
@@ -513,19 +508,6 @@ class Signer:
             fits = nist_curve(made.verify if made else "secp256r1").fits
             found.sort(key=lambda scheme: scheme.mechanism != fits)
         return found
-
-    def _once(self, kind: object, make: Callable[[], Any]) -> Any:
-        """What ``make`` gives, asked for once in a session, also if the module refuses."""
-        if self._session() != self._kept_for:
-            self._made.clear()
-            self._signatures.clear()
-            self._kept_for = self._session()
-        if kind not in self._made:
-            self._made[kind] = None  # stays if the module refuses, which ends this test
-            self._made[kind] = make()
-        if self._made[kind] is None:
-            pytest.skip(f"no key for {kind}: an earlier test of this file did not get one")
-        return self._made[kind]
 
     def key(self, scheme: Scheme) -> SigningKey:
         family = _FAMILY_OF[scheme.mechanism]

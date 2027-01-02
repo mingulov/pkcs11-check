@@ -96,6 +96,7 @@ from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._error_tuples import not_permitted_rvs
 from pkcs11_check.testcases._generated_iv import CCM, GCM
+from pkcs11_check.testcases._kept import kept_fixture
 from pkcs11_check.testcases._kept_keys import KeptKeys
 from pkcs11_check.testcases._key_pairs import (
     KeyUse,
@@ -481,17 +482,8 @@ def send(keys: Keys, use: Use, mechanism: int, key: int) -> None:
         destroy_quietly(raw, sh, made)
 
 
-@pytest.fixture(scope="module")
-def _kept_keys() -> Keys:
-    return Keys()
-
-
-@pytest.fixture
-def keys(p11_module_session: Any, _p11_module_session_holder: Any, _kept_keys: Keys) -> Keys:
-    """The keys of this file, for the session of this test."""
-    rs = p11_module_session
-    _kept_keys.use(rs, lambda: (rs.sh, _p11_module_session_holder.reopen_count))
-    return _kept_keys
+#: The keys of this file, for the session of each test.
+keys = kept_fixture(Keys)
 
 
 @pytest.mark.parametrize("name", CASES)

@@ -81,6 +81,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._capability import cached_info
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._kept import kept_fixture
 from pkcs11_check.testcases._kept_keys import KeptKeys
 from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._known_domains import dsa_domain
@@ -233,17 +234,8 @@ class _Pairs(KeptKeys):
             )
 
 
-@pytest.fixture(scope="module")
-def _kept_pairs() -> _Pairs:
-    return _Pairs()
-
-
-@pytest.fixture
-def pairs(p11_module_session: Any, _p11_module_session_holder: Any, _kept_pairs: _Pairs) -> _Pairs:
-    """The key pairs of this file, for the session of this test."""
-    rs = p11_module_session
-    _kept_pairs.use(rs, lambda: (rs.sh, _p11_module_session_holder.reopen_count))
-    return _kept_pairs
+#: The key pairs of this file, for the session of each test.
+pairs = kept_fixture(_Pairs)
 
 
 def _skip_unless_announced(rs: Any, mechanism: int, bits: int) -> None:

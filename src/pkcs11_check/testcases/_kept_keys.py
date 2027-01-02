@@ -7,7 +7,7 @@ key that a test wants, as long as this file holds others that the test does not 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Self
 
 from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -29,7 +29,7 @@ class KeptKeys(Signer):
         #: What the test that runs now has asked for.
         self._in_use: set[object] = set()
 
-    def use(self, rs: Any, session: Callable[[], object]) -> Signer:
+    def use(self, rs: Any, session: Callable[[], object]) -> Self:
         self._in_use.clear()
         return super().use(rs, session)
 

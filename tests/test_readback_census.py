@@ -192,7 +192,8 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # merge of release/notes-052
 # one look at the curve of a key that names no curve
 # More refused derivations, wrapped data and HMAC keys: one table instead of the code in four tests.
-# The attributes of generated domain parameters: one check for three attributes instead of a copy for each kind of object.
+# The attributes of generated domain parameters: one check for three attributes instead
+# of a copy for each kind of object.
 # a late refusal is a fault of the start
 # wrong keys of derivations, and a signature with each size of key
 # trial merge of test/more-negatives

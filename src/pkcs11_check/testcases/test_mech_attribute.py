@@ -55,7 +55,7 @@ from pkcs11_check.testcases._attribute_values import (
     require_ulong_attr,
 )
 from pkcs11_check.testcases._domain_parameters import PRIME_SEARCH_LIMIT
-from pkcs11_check.testcases._signature_schemes import Signer
+from pkcs11_check.testcases._kept import Kept, kept_fixture
 from pkcs11_check.testcases._usable_sizes import DOMAIN_PARAMETERS, with_usable_size
 from pkcs11_check.testcases.conftest import assert_correct, skip_refused
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -202,7 +202,7 @@ def _domain_parameters(rs: RawSession, entry: MechEntry) -> int:
         skip_refused(int(exc.rv), refused, label=what, operation="C_GenerateKey")
 
 
-class KeptParameters(Signer):
+class KeptParameters(Kept):
     """One set for each mechanism and session, for all tests of this file."""
 
     def of(self, entry: MechEntry) -> int:
@@ -213,21 +213,8 @@ class KeptParameters(Signer):
         return handle
 
 
-@pytest.fixture(scope="module")
-def _kept_parameters() -> KeptParameters:
-    return KeptParameters()
-
-
-@pytest.fixture
-def parameters(
-    p11_module_session: RawSession,
-    _p11_module_session_holder: Any,
-    _kept_parameters: KeptParameters,
-) -> KeptParameters:
-    """The domain parameters of this file, for the session of this test."""
-    rs, holder = p11_module_session, _p11_module_session_holder
-    _kept_parameters.use(rs, lambda: (rs.sh, holder.reopen_count))
-    return _kept_parameters
+#: The domain parameters of this file, for the session of each test.
+parameters = kept_fixture(KeptParameters)
 
 
 def _config(entry: MechEntry) -> MechConfig:

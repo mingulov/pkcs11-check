@@ -47,6 +47,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _verify_signature_operation as verify_signature
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._genuine_step import step_accepted
+from pkcs11_check.testcases._kept import kept_fixture
 from pkcs11_check.testcases._kept_keys import KeptKeys
 from pkcs11_check.testcases._key_pair_refusals import (
     refuses_another_type,
@@ -82,16 +83,8 @@ pytestmark = [pytest.mark.sign, pytest.mark.full]
 _each_family = pytest.mark.parametrize("family", list(FAMILIES))
 
 
-@pytest.fixture(scope="module")
-def _kept_keys() -> Signer:
-    return KeptKeys()
-
-
-@pytest.fixture
-def signer(p11_module_session: Any, _p11_module_session_holder: Any, _kept_keys: Signer) -> Signer:
-    """The keys of this file, for the session of this test."""
-    rs = p11_module_session
-    return _kept_keys.use(rs, lambda: (rs.sh, _p11_module_session_holder.reopen_count))
+#: The keys of this file, for the session of each test.
+signer = kept_fixture(KeptKeys)
 
 
 def _require_functions(rs: Any, *functions: str) -> None:
