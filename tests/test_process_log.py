@@ -148,6 +148,30 @@ def test_the_calls_of_each_thread_are_counted(log: Path) -> None:
     assert row["functions"]["C_GetInfo"]["calls"] == 600
 
 
+def test_threads_that_call_a_function_first_at_the_same_time_share_its_row(log: Path) -> None:
+    row = _row_of(
+        log,
+        """
+        class Rows(dict):
+            def get(self, name, default=None):
+                found = super().get(name, default)
+                if threading.current_thread() in threads:  # each has looked before one makes it
+                    threads.remove(threading.current_thread())
+                    all_have_looked.wait(30)
+                return found
+
+        call("C_Initialize", None)
+        from pkcs11_check.core.process_log import _record
+        _record._functions = Rows(_record._functions)
+        all_have_looked = threading.Barrier(4)
+        work = [threading.Thread(target=call, args=("C_GetInfo", None)) for _ in range(4)]
+        threads = list(work)
+        [t.start() for t in work]; [t.join() for t in work]
+        """,
+    )
+    assert row["functions"]["C_GetInfo"]["calls"] == 4 and row["calls"] == 5
+
+
 @pytest.mark.parametrize("how", ["crash", "kill"])
 def test_the_call_in_which_a_process_ended_is_named(log: Path, how: str) -> None:
     ending = f"import os, signal, sys; {CRASH}" if how == "crash" else "say(); time.sleep(60)"
