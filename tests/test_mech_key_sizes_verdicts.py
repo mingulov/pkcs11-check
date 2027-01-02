@@ -174,6 +174,20 @@ def test_a_key_that_the_module_does_not_make_shows_nothing() -> None:
         _others(module, _entry(*_POLY, 32, 32))
 
 
+def test_the_test_says_so_if_it_knows_no_other_size() -> None:
+    """That is a limit of the test, and not of the token."""
+    module = _Module(range(5000))
+    with pytest.raises(pytest.skip.Exception, match="no size outside .* is known here"):
+        _others(module, _entry(*_HMAC, 1, 4096))
+    assert not module.objects
+
+
+def test_a_mechanism_with_parameter_sets_is_not_compared() -> None:
+    dsa = (int(ck.CKM_DSA_SHA256), "DSA_SHA256")
+    with pytest.raises(pytest.skip.Exception, match="give the size of its keys"):
+        _offered(_Module(set()), _entry(*dsa, 1024, 3072))
+
+
 @pytest.mark.parametrize(
     ("start", "then", "text"),
     [(_RANGE, 0, "C_SignInit.* was refused with"), (0, _GENERAL, "C_Sign.* refused valid data")],
