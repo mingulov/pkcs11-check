@@ -141,6 +141,7 @@ def _effective(**overrides):
         "rv_trace_compact": None,
         "max_sessions": 1,
         "watch_memory": True,
+        "watch_reads": True,
         "unload_module": True,
         "time_factor": 1.0,
         "stress_seconds": 0,
@@ -163,8 +164,9 @@ def test_a_planned_shard_need_not_unload_the_module(tmp_path):
     """The unload comes after the last test, so it changes no test."""
     plan = _plan(tmp_path)
     se.validate_effective_options(plan, _effective(unload_module=False))
-    with pytest.raises(se.ShardAdmissionError, match="watch_memory"):
-        se.validate_effective_options(plan, _effective(watch_memory=False))
+    for name in ("watch_memory", "watch_reads"):
+        with pytest.raises(se.ShardAdmissionError, match=name):
+            se.validate_effective_options(plan, _effective(**{name: False}))
 
 
 def _started(binding: se.ShardBinding) -> se.ShardReceiptV2:

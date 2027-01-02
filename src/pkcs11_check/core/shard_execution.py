@@ -927,6 +927,7 @@ _REFUSE_NONDEFAULT: tuple[tuple[str, Any], ...] = (
     ("rv_trace_compact", None),
     ("max_sessions", 1),
     ("watch_memory", True),
+    ("watch_reads", True),
     ("time_factor", 1.0),
     ("stress_seconds", 0),
     ("idle_seconds", 0),

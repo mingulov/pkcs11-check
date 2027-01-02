@@ -292,8 +292,9 @@ some modules do. GitHub does not say why.
 - The end of the run says that another process read the memory.
 
 A reader that stops in the middle of a block, or reads only single pages, cannot be told from the
-module. If such a finding makes no sense, run the test on another machine, or with `watch_memory`
-set to `false`.
+module. If such a finding makes no sense, run the test on another machine, or set `watch_reads`
+(`P11TEST_WATCH_READS`) to `false`. Then only reads are no findings: writes beside the data, writes
+after the call and output that was not written are still found.
 
 What the check cannot see:
 

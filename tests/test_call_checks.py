@@ -213,6 +213,13 @@ def test_a_check_that_is_switched_off() -> None:
     assert _one(_digests()).checks == {**_ALL, "written": OFF, "neighbours": OFF}
 
 
+@pytest.mark.skipif(bool(forbidden_pages.why_not()), reason="this system cannot tell")
+def test_reads_that_are_switched_off() -> None:
+    red_zones.watch_memory(reads=False)
+    checks = _one(_digests()).checks
+    assert checks == {**_ALL, "neighbours": Check("partly", ("reads are not looked for",))}
+
+
 def test_a_call_without_buffers_has_nothing_to_look_at() -> None:
     raw = _digests()
     with call_checks.observe() as seen:

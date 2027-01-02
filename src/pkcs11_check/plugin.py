@@ -856,7 +856,7 @@ def _use_settings(config: pytest.Config) -> None:
         return  # the fixture with the settings says what is wrong
     config.add_cleanup(use_time_factor(settings.time_factor))
     config.stash[_UNLOAD_WANTED] = settings.unload_module
-    red_zones.watch_memory(settings.watch_memory, changed_pins.remark)
+    red_zones.watch_memory(settings.watch_memory, changed_pins.remark, reads=settings.watch_reads)
     config.add_cleanup(lambda: red_zones.watch_memory(False))
 
 
