@@ -197,16 +197,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # a late refusal is a fault of the start
 # wrong keys of derivations, and a signature with each size of key
 # trial merge of test/more-negatives
+# one fixture for what a test file keeps, and the code for a refused parameter set
 _PINNED = CensusDigest(
-    total=3642,
-    candidate_total=2961,
-    file_total=464,
+    total=3643,
+    candidate_total=2962,
+    file_total=465,
     statuses=(
         ("explicit_mechanism_grouping", 863),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 681),
         ("safe_mechanism_free_readback", 345),
-        ("unresolved", 1697),
+        ("unresolved", 1698),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -214,12 +215,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2690),
         ("safe_mechanism_free_readback", 4254),
-        ("unresolved", 5973),
+        ("unresolved", 5974),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="fd2292a5e00ec70f7a030f47e568bd5dbbf1846637151681ad8d9af18c8ab0b0",
-    candidate_digest="b234fc4fb7d0e4c54468ab1c6a2aa139024c3b6910b94ab31f3595cad68e9004",
+    digest="ac252ec2afae356e6ae34521a113f54e1005cfa01b30a0811c2e2ab4cdc739d3",
+    candidate_digest="f8b4068c18c0eaa7f0612846689cc292ffbeb1acf5c80d672eaeef0349697ef5",
     direct_emitter_census=(
         ("assert_correct", 397),
         ("classify", 628),
