@@ -37,6 +37,7 @@ The values stay here: a finding has only sizes and positions.
 from __future__ import annotations
 
 import ctypes
+import os
 import re
 import sys
 import threading
@@ -678,6 +679,8 @@ def _note_what_is_off(note: CallChecks) -> None:
         note.is_off("written")
     if not _state.watches_pages:
         note.is_off("neighbours")
+    elif not _state.watches_reads:
+        note.left_out("reads are not looked for", ("neighbours",))
 
 
 def _why_not(name: str, args: tuple[Any, ...]) -> str:
@@ -1576,9 +1579,14 @@ def _has_reader() -> bool:
     return True
 
 
-def _is_only_zeros(hit: Hit) -> bool:
-    """A module may have locked its data in memory (mlock), and a page more. That is no fault."""
+def _is_no_finding(hit: Hit) -> bool:
+    """A read counts only if it is looked for.
+
+    A module may have locked its data in memory (mlock), and a page more. That is no fault.
+    """
     tag: Any = hit.region.tag
+    if hit.access == "read":
+        return not _state.watches_reads
     if hit.access == "zeros":
         _state.left_out[tag.function, "zeros or a lock in the page next to it"] += 1
     return hit.access == "zeros"
@@ -1600,7 +1608,7 @@ def _look_at_pages(name: str, inputs: _Inputs, rv: int, found: list[_Found]) -> 
         if hit.where == "after the call":
             _add_late_use(hit, name, rv, inputs.note)
             continue
-        if _is_only_zeros(hit):
+        if _is_no_finding(hit):
             continue
         tag: Any = hit.region.tag
         away = tag.gap if hit.where == "behind" else 0
@@ -1634,7 +1642,7 @@ def _add_late_use(hit: Hit, name: str | None, rv: int, note: CallChecks | None =
     from .api import ckm_name
 
     tag: Any = hit.region.tag
-    if tag is None or _is_only_zeros(hit):  # None: nobody has had this memory yet
+    if tag is None or _is_no_finding(hit):  # None: nobody has had this memory yet
         return
     where = _where(tag.function, tag.what)
     used = None if tag.mechanism is None else ckm_name(tag.mechanism)
@@ -1779,6 +1787,8 @@ class _State:
     left_out: Counter[tuple[str, str]] = field(default_factory=Counter)
     #: What is only read stands next to pages that nobody may touch.
     watches_pages: bool = False
+    #: A read there is a finding as well. Another process can read there, but it does not write.
+    watches_reads: bool = True
     told_of_reader: bool = False
     waited_for_reader: bool = False
     #: The number of the last call, see `_next_turn`.
@@ -1944,10 +1954,13 @@ def end_of_test() -> None:
     _state.tests += 1
 
 
-def watch_memory(wanted: bool = True, tell: Callable[[str], bool] = _nobody) -> None:
+def watch_memory(
+    wanted: bool = True, tell: Callable[[str], bool] = _nobody, *, reads: bool = True
+) -> None:
     """From now on look for more: output that is missing, and accesses next to data.
 
-    The second only if this system can tell. ``tell`` gets the text if it stops to do so.
+    The second only if this system can tell. ``tell`` gets the text if it stops to do so. Without
+    ``reads`` only writes are findings there.
     """
     if _state.remark:
         print(_state.remark, file=sys.stderr)
@@ -1955,6 +1968,13 @@ def watch_memory(wanted: bool = True, tell: Callable[[str], bool] = _nobody) -> 
     _state.tell = tell
     _state.fills_outputs = wanted
     _state.watches_pages = wanted and forbidden_pages.available()
+    _state.watches_reads = reads
+
+
+def watch_like_parent(tell: Callable[[str], bool] = _nobody) -> None:
+    """`watch_memory` in a probe process, with what `environment` told it."""
+    told = os.environ.get(WATCH_ENV)
+    watch_memory(told is not None, tell, reads=told != "writes")
 
 
 def let_a_reader_finish() -> None:
@@ -1976,13 +1996,15 @@ HAS_READER = (
     "Another process read the memory of the tests in a part of the run. That is no fault of the "
     "module, but PINs and keys of the token are in this memory."
 )
-#: Set for a probe process if its parent does `watch_memory`.
+#: Set for a probe process if its parent does `watch_memory`: "1", or "writes" without the reads.
 WATCH_ENV = "_P11CHECK_WATCH_MEMORY"
 
 
 def environment() -> dict[str, str]:
     """What a probe process has to know, as environment variables."""
-    return {WATCH_ENV: "1"} if _state.fills_outputs else {}
+    if not _state.fills_outputs:
+        return {}
+    return {WATCH_ENV: "1" if _state.watches_reads else "writes"}
 
 
 def forget_everything() -> None:
@@ -2025,5 +2047,6 @@ __all__ = [
     "take_findings",
     "take_from_probe",
     "tell_parent",
+    "watch_like_parent",
     "watch_memory",
 ]

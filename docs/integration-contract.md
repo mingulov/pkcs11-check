@@ -622,7 +622,8 @@ salvage/diagnostic arms, and counters guarantees are specified in
 A direct `results.json` may carry `run`: UTC `started_at` and `finished_at`,
 monotonic `wall_seconds`, latest `mode` (`fresh` or `resume`), and when
 available `isolation` and `selection`. `selection.memory_watch` is there only if not all of the
-memory of a call was watched: `writes` (this system cannot see reads) or `off` (the setting).
+memory of a call was watched: `writes` (this system cannot see reads, or `watch_reads` is off) or
+`off` (`watch_memory` is off).
 With prior recorded segments,
 `started_at` is the first start, `finished_at` the latest finish and
 `wall_seconds` sums the rounded durations in `segments`, **not** gaps

@@ -440,8 +440,8 @@ def _keep_inputs(
                 raise ConfigurationError(f"{option} would overwrite {name}, which is {path}")
 
 
-def _say_if_reads_are_not_seen(watch_memory: bool) -> dict[str, str]:
-    """At the end of the run: this system cannot do what the setting asks for.
+def _say_if_reads_are_not_seen(watch_memory: bool, reads: bool = True) -> dict[str, str]:
+    """At the end of the run: this system cannot do what the settings ask for.
 
     The return value is for the results. It is empty if all of the memory was watched.
     """
@@ -450,7 +450,7 @@ def _say_if_reads_are_not_seen(watch_memory: bool) -> dict[str, str]:
     if why := forbidden_pages.why_not():
         _said_at_the_end.append(f"{red_zones.NOT_WATCHED}: {why}. Writes next to an output were.")
         return {"memory_watch": "writes"}
-    return {}
+    return {} if reads else {"memory_watch": "writes"}
 
 
 def _announce_missing_pin(token_flags: int | None) -> bool:
@@ -6268,6 +6268,7 @@ def test_command(
             "disabled_baseline_sha256": _disabled_digest,
             "max_sessions": int(settings.max_sessions),
             "watch_memory": bool(settings.watch_memory),
+            "watch_reads": bool(settings.watch_reads),
             "unload_module": bool(settings.unload_module),
             "time_factor": float(settings.time_factor),
             "stress_seconds": int(settings.stress_seconds),
@@ -6470,7 +6471,7 @@ def test_command(
             targets = list(saved_files)
             run_selection["targets"] = targets
     _say_if_whole_suite(run_selection, case_selection, shard=_shard_requested)
-    run_selection |= _say_if_reads_are_not_seen(settings.watch_memory)
+    run_selection |= _say_if_reads_are_not_seen(settings.watch_memory, settings.watch_reads)
 
     if not module.exists():
         console.print(f"[red]Error:[/red] Module not found: {module}")

@@ -74,6 +74,7 @@ TEST_LAYER_TRUTH: tuple[ConfigKeyTruth, ...] = (
     ConfigKeyTruth("time_factor", "--time-factor", ("cli", "env", "toml"), 1.0),
     ConfigKeyTruth("destructive", "--destructive", ("cli",), False, "only --destructive applies"),
     ConfigKeyTruth("watch_memory", None, ("env", "toml"), True),
+    ConfigKeyTruth("watch_reads", None, ("env", "toml"), True),
     ConfigKeyTruth("unload_module", None, ("env", "toml"), True),
     ConfigKeyTruth("stress_seconds", None, ("env", "toml"), 0),
     ConfigKeyTruth("idle_seconds", None, ("env", "toml"), 0),
