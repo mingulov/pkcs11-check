@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterator
 from ctypes import POINTER, c_ulong, cast
 from typing import Any
@@ -18,7 +17,7 @@ from pkcs11_check.testcases._derivation_refusals import DERIVATIONS
 from pkcs11_check.testcases._well_formed import reset_well_formed_cache
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY, get_config
-from tests._scripted_objects import KeyMakingStore, parse, session, ulong
+from tests._scripted_objects import Attributes, KeyMakingStore, parse, session, ulong
 
 _OK, _WRONG_TYPE = int(ck.CKR_OK), int(ck.CKR_KEY_TYPE_INCONSISTENT)
 _DENIED, _BAD_PARAMETER = (
@@ -40,18 +39,35 @@ _TYPE_OF_GENERATOR = {
     for config in MECHANISM_REGISTRY.values()
     if config.keygen_mech is not None and config.key_type is not None
 } | {int(ck.CKM_GENERIC_SECRET_KEY_GEN): _GENERIC}
-_FROM_A_GENERIC_SECRET = re.compile(r"(MASTER_KEY_DERIVE|KEY_AND_MAC_DERIVE|KEY_SAFE|IKE_PRF|WTLS)")
+_SIZES = {"DES": {8}, "DES3": {24}, "SEED": {16}}
 
 
 def _right_types(name: str) -> set[int] | None:
-    """The types of a base key that the standard names, or None for every secret key."""
-    if name.endswith("_ENCRYPT_DATA"):
+    """The types of a base key that the standard names, or None for every secret key.
+
+    Read from the text of PKCS#11 v3.2 and not from `DERIVATIONS`, so that a wrong row shows.
+    """
+    if name.endswith("_ENCRYPT_DATA"):  # 6.17
         return {int(_TYPES[name.split("_")[1]])}
-    if "_IKE1_" in name or "_IKE2_" in name:
+    if "_IKE1_" in name or "_IKE2_" in name:  # 6.64.4 to 6.64.6
         return {int(ck.CKK_SHA256_HMAC)}
-    if "_HKDF_" in name:
+    if "_HKDF_" in name:  # 6.62.3
         return {_GENERIC, int(ck.CKK_HKDF)}
-    return {_GENERIC} if _FROM_A_GENERIC_SECRET.search(name) else None
+    if "_IKE_PRF" in name:  # 6.64.3
+        return {_GENERIC}
+    # 6.39.4, 6.39.5, 6.40.4 and 6.40.5. WTLS takes a "variable length secret key", 6.41.4, and
+    # the derivations of key material name no type: 6.39.6, 6.40.6 and 6.40.7.
+    return {_GENERIC} if "MASTER_KEY_DERIVE" in name and "WTLS" not in name else None
+
+
+def _right_sizes(name: str) -> set[int] | None:
+    """The sizes of a base key that the standard names, or None for "arbitrary length"."""
+    if name.endswith("_ENCRYPT_DATA"):
+        return _SIZES.get(name.split("_")[1], {16, 24, 32})
+    if "_HKDF_" in name:  # the size of SHA-256
+        return {32}
+    exact = "MASTER_KEY_DERIVE" in name and "WTLS" not in name and not name.endswith("_DH")
+    return {48} if exact else None
 
 
 class _Module(KeyMakingStore):
@@ -60,6 +76,11 @@ class _Module(KeyMakingStore):
     def __init__(self, fault: str = "") -> None:
         super().__init__(fault)
         self.asked = 0
+        #: A wrong type of key that it takes.
+        self.takes = 0
+
+    def wrong_type(self, name: str, key: Attributes) -> int:
+        return _WRONG_TYPE
 
     def C_GenerateKey(self, sh: int, mechanism: Any, template: Any, count: int, out: Any) -> int:
         kind = {_KEY_TYPE: ulong(_TYPE_OF_GENERATOR[mechanism._obj.mechanism])}
@@ -77,9 +98,11 @@ class _Module(KeyMakingStore):
         kind = c_ulong.from_buffer_copy(key[_KEY_TYPE]).value
         right = _right_types(name)
         wrong = kind == _EC if right is None else kind not in right
-        if wrong and self.fault != "any type":
-            return _WRONG_TYPE
-        if key.get(_DERIVE) == b"\0" and self.fault != "any permission":
+        if wrong and self.fault != "any type" and kind != self.takes:
+            return self.wrong_type(name, key)
+        # CKA_DERIVE is about "other keys", 4.8, and CKM_HKDF_DATA makes a data object, 6.62.4.
+        denied = key.get(_DERIVE) == b"\0" and name != "CKM_HKDF_DATA"
+        if denied and self.fault != "any permission":
             return _DENIED
         needs = MECHANISM_REGISTRY[mechanism.mechanism].param_required
         if needs and not mechanism.pParameter and self.fault != "no parameter":
@@ -173,7 +196,9 @@ def test_a_right_module_passes(mechanism: int, fault: str) -> None:
     _leave_out_what_has_no_rule(mechanism, fault)
     module = _Module()
     _run(_TESTS[fault], module, mechanism)
-    assert module.asked == 2  # the bad request, and the right one
+    # The bad request, and the right one. HKDF gets an AES key and a private key.
+    both = fault == "any type" and "_HKDF_" in ckm_name(mechanism)
+    assert module.asked == (3 if both else 2)
     assert not classification.get_records()
 
 
@@ -222,8 +247,8 @@ def test_a_module_without_open_keys_gets_no_verdict(fault: str) -> None:
     assert not classification.get_records()
 
 
-@pytest.mark.parametrize("mechanism", [ck.CKM_TLS_PRF, ck.CKM_WTLS_PRF])
-def test_bytes_are_no_other_key(mechanism: int) -> None:
+@pytest.mark.parametrize("mechanism", [ck.CKM_TLS_PRF, ck.CKM_WTLS_PRF, ck.CKM_HKDF_DATA])
+def test_bytes_and_data_are_no_other_key(mechanism: int) -> None:
     with pytest.raises(pytest.skip.Exception, match="it makes no key"):
         _run(_TESTS["any permission"], _Module(), int(mechanism))
 
@@ -233,15 +258,93 @@ def test_a_mechanism_without_a_request_says_so() -> None:
         _run(_TESTS["any type"], _Module(), int(ck.CKM_PKCS5_PBKD2))
 
 
-def test_the_size_of_a_key_may_be_what_a_module_looks_at_first() -> None:
-    """An AES key has never the 48 bytes of a master secret, and no order is given for the two."""
+class _SizeFirst(_Module):
+    """It looks at the size of a key before the type. No order is given for the two."""
 
-    class SizeFirst(_Module):
-        def _look(self, mechanism: Any, base: int) -> int:
-            rv = super()._look(mechanism, base)
-            return int(ck.CKR_KEY_SIZE_RANGE) if rv == _WRONG_TYPE else rv
+    def wrong_type(self, name: str, key: Attributes) -> int:
+        value, right = key.get(int(ck.CKA_VALUE)), _right_sizes(name)
+        fits = value is None or right is None or len(value) in right
+        return _WRONG_TYPE if fits else int(ck.CKR_KEY_SIZE_RANGE)
 
-    _run(_TESTS["any type"], SizeFirst(), int(ck.CKM_TLS12_KEY_AND_MAC_DERIVE))
+
+@_MECHANISMS
+def test_a_module_may_look_at_the_size_first(mechanism: int) -> None:
+    """Only the type of the key is wrong, or the size is an answer of its own."""
+    _run(_TESTS["any type"], _SizeFirst(), mechanism)
     assert not classification.get_records()
+
+
+_ANY_LENGTH = (
+    ck.CKM_SSL3_MASTER_KEY_DERIVE_DH,
+    ck.CKM_TLS_MASTER_KEY_DERIVE_DH,
+    ck.CKM_TLS12_MASTER_KEY_DERIVE_DH,
+    ck.CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH,
+    ck.CKM_IKE2_PRF_PLUS_DERIVE,
+    ck.CKM_HKDF_DERIVE,
+)
+
+
+@pytest.mark.parametrize("mechanism", _ANY_LENGTH)
+def test_the_size_is_no_answer_if_it_is_right(mechanism: int) -> None:
+    """6.39.5 and 6.40.5 take a key of "arbitrary length"."""
+
+    class Size(_Module):
+        def wrong_type(self, name: str, key: Attributes) -> int:
+            return int(ck.CKR_KEY_SIZE_RANGE)
+
     with pytest.raises(pytest.xfail.Exception, match="CKR_KEY_SIZE_RANGE"):
-        _run(_TESTS["any type"], SizeFirst(), int(ck.CKM_IKE2_PRF_PLUS_DERIVE))
+        _run(_TESTS["any type"], Size(), int(mechanism))
+
+
+_KEY_MATERIAL = (
+    ck.CKM_SSL3_KEY_AND_MAC_DERIVE,
+    ck.CKM_TLS_KEY_AND_MAC_DERIVE,
+    ck.CKM_TLS12_KEY_AND_MAC_DERIVE,
+    ck.CKM_TLS12_KEY_SAFE_DERIVE,
+)
+
+
+@pytest.mark.parametrize("mechanism", _KEY_MATERIAL)
+def test_key_material_comes_from_any_secret_key(mechanism: int) -> None:
+    """6.39.6, 6.40.6 and 6.40.7 name no type, so a module may take an AES key."""
+    module = _Module()
+    module.takes = int(ck.CKK_AES)
+    _run(_TESTS["any type"], module, int(mechanism))
+    assert not classification.get_records()
+    module.takes = _EC
+    with pytest.raises(pytest.fail.Exception):
+        _run(_TESTS["any type"], module, int(mechanism))
+
+
+@pytest.mark.parametrize("mechanism", [ck.CKM_HKDF_DERIVE, ck.CKM_HKDF_DATA])
+@pytest.mark.parametrize(("takes", "named"), [(ck.CKK_AES, "CKK_AES"), (ck.CKK_EC, "CKK_EC")])
+@pytest.mark.parametrize("code", [_WRONG_TYPE, int(ck.CKR_KEY_HANDLE_INVALID)])
+def test_hkdf_takes_neither_an_aes_key_nor_a_private_key(
+    mechanism: int, takes: int, named: str, code: int
+) -> None:
+    """6.62.3. A key that is taken comes before a poor code for the other one."""
+
+    class One(_Module):
+        def wrong_type(self, name: str, key: Attributes) -> int:
+            return code
+
+    module = One()
+    module.takes = int(takes)
+    with pytest.raises(pytest.fail.Exception, match=f"wrong key type {named}"):
+        _run(_TESTS["any type"], module, int(mechanism))
+
+
+def test_hkdf_is_tested_with_a_private_key_if_there_are_no_aes_keys() -> None:
+    class NoAes(_Module):
+        def C_CreateObject(self, session: int, template: Any, count: int, out: Any) -> int:
+            if parse(template, count)[_KEY_TYPE] == ulong(int(ck.CKK_AES)):
+                return int(ck.CKR_ATTRIBUTE_VALUE_INVALID)
+            return super().C_CreateObject(session, template, count, out)
+
+        def C_GenerateKey(self, sh: int, mechanism: Any, *rest: Any) -> int:
+            return int(ck.CKR_MECHANISM_INVALID)
+
+    module = NoAes()
+    module.takes = _EC
+    with pytest.raises(pytest.fail.Exception, match="wrong key type CKK_EC"):
+        _run(_TESTS["any type"], module, int(ck.CKM_HKDF_DERIVE))

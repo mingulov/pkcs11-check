@@ -46,8 +46,13 @@ from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_TOKEN,
     CKA_VALUE_LEN,
+    CKK,
     CKK_AES,
+    CKK_DES,
+    CKK_DES3,
+    CKK_EC,
     CKK_GENERIC_SECRET,
+    CKK_SEED,
     CKK_SHA256_HMAC,
     CKM_AES_CBC_ENCRYPT_DATA,
     CKM_AES_ECB_ENCRYPT_DATA,
@@ -114,6 +119,7 @@ from pkcs11_check.testcases._key_type_contracts import DERIVES_FROM_ANY_SECRET_K
 from pkcs11_check.testcases._left_keys import handle_fields
 from pkcs11_check.testcases._sp800_108_keys import COUNTER, FEEDBACK, PIPELINE
 from pkcs11_check.testcases._sp800_108_keys import parameters as sp800_108
+from pkcs11_check.testcases._usable_sizes import AES, normal_size
 from pkcs11_check.testcases._well_formed import skip_if_valid_is_refused
 from pkcs11_check.testcases.conftest import (
     IMPORT_STORAGE_SHAPE_REJECTS,
@@ -126,7 +132,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
-from pkcs11_check.testcases.mechanism_helpers import gen_symmetric_key
+from pkcs11_check.testcases.mechanism_helpers import gen_symmetric_key, pick_key_size
 
 _KEY_REFUSED_RVS = refusal_codes(
     *IMPORT_STORAGE_SHAPE_REJECTS, CKR_KEY_SIZE_RANGE, CKR_KEY_TYPE_INCONSISTENT
@@ -147,10 +153,16 @@ _KEY_MATERIAL: dict[Any, Any] = {
 _BASE_KEY: dict[int, Any] = {CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
 #: The largest AES key. No AES key has the 48 bytes of a secret of SSL and TLS.
 _AES_BYTES = 32
+#: The ciphers with one size of key, and that size in bytes.
+_ONE_SIZE = {int(CKK_DES): 8, int(CKK_DES3): 24, int(CKK_SEED): 16}
 
 
 def _secret(length: int) -> dict[Any, Any]:
     return {**DERIVED_SECRET, CKA_VALUE_LEN: length}
+
+
+#: The wrong key of this type is the private half of a pair.
+_PRIVATE = CKK_EC
 
 
 class Derivation(NamedTuple):
@@ -160,14 +172,16 @@ class Derivation(NamedTuple):
     parameter: Callable[[int, _Attempt], PackedMechanism | None]
     #: The type and the size of the base key. None for a cipher: the registry makes its key.
     base: tuple[int, int] | None = (CKK_GENERIC_SECRET, 32)
-    #: A type of secret key that the standard does not let it take. None if it takes any, or if
-    #: the standard does not say it clearly: a private key is the wrong one then.
-    wrong: int | None = None
+    #: The types of key that the standard does not let it take. `_PRIVATE` is a private key, the
+    #: only one that is wrong if the standard names no type of secret key.
+    wrong: tuple[CKK, ...] = (_PRIVATE,)
     template: Mapping[Any, Any] = DERIVED_SECRET
     #: Whether phKey receives the handle. The others write what they make to their parameter.
     handle: bool = True
     #: Whether what comes out are keys. CKA_DERIVE is about "other keys", section 4.8.
     keys: bool = True
+    #: Whether the standard names the size of the base key. A wrong key may have another one then.
+    sized: bool = False
 
 
 class _Attempt:
@@ -223,16 +237,25 @@ class _Attempt:
         self.handles.append(key)
         return key
 
-    def wrong_key(self) -> int:
-        """A base key that only has the wrong type."""
-        if self.case.wrong is None:
+    def wrong_key(self, key_type: int) -> int:
+        """A base key that has only the wrong type, and the right size if the type has it."""
+        if key_type == _PRIVATE:
             pair = gen_nist_keypair_or_xfail(
                 self.rs, private_attrs={CKA_DERIVE: True}, needs=KeyUse.DERIVE
             )
             self.handles.extend(pair)
             return pair[1]
-        size = self.case.base[1] if self.case.base else _AES_BYTES
-        return self.secret_key(self.case.wrong, min(size, _AES_BYTES))
+        size = self.case.base[1] if self.case.base else self._cipher_bytes()
+        return self.secret_key(key_type, min(size, _AES_BYTES))
+
+    def _cipher_bytes(self) -> int:
+        """The size of `right_key` for a cipher."""
+        config = self.entry.config
+        assert config is not None and config.key_type is not None
+        if (size := _ONE_SIZE.get(int(config.key_type))) is not None:
+            return size
+        bits = pick_key_size(self.entry, config) or 8 * _AES_BYTES
+        return int(normal_size(self.rs, AES, bits) if config.key_type == CKK_AES else bits) // 8
 
     def parameter(self) -> PackedMechanism:
         return self.case.parameter(self.mechanism, self) or mech_simple(self.mechanism)
@@ -335,8 +358,10 @@ _PRF_BASE = (CKK_SHA256_HMAC, 32)
 _WTLS_BASE = (CKK_GENERIC_SECRET, 20)
 
 
-def _master(parameter: Callable[[int, _Attempt], PackedMechanism]) -> Derivation:
-    return Derivation(parameter, _TLS_BASE, CKK_AES, _secret(48))
+def _master(
+    parameter: Callable[[int, _Attempt], PackedMechanism], *, sized: bool = False
+) -> Derivation:
+    return Derivation(parameter, _TLS_BASE, (CKK_AES,), _secret(48), sized=sized)
 
 
 def _ssl3_material(mechanism: int, _attempt: _Attempt) -> PackedMechanism:
@@ -365,7 +390,7 @@ def _wtls_master(mechanism: int, _attempt: _Attempt) -> PackedMechanism:
 def _by_encryption() -> dict[int, Derivation]:
     """Section 6.17, and the same for the other ciphers: the base key encrypts the data."""
     rows = {
-        int(mechanism): Derivation(_data, None, CKK_GENERIC_SECRET)
+        int(mechanism): Derivation(_data, None, (CKK_GENERIC_SECRET,))
         for mechanism in (
             CKM_AES_ECB_ENCRYPT_DATA,
             CKM_DES_ECB_ENCRYPT_DATA,
@@ -378,7 +403,7 @@ def _by_encryption() -> dict[int, Derivation]:
     structures[int(CKM_AES_CBC_ENCRYPT_DATA)] = CK_AES_CBC_ENCRYPT_DATA_PARAMS
     for mechanism, structure in structures.items():
         make = _data if structure is None else _cbc(structure)
-        rows[mechanism] = Derivation(make, None, CKK_GENERIC_SECRET)
+        rows[mechanism] = Derivation(make, None, (CKK_GENERIC_SECRET,))
     return rows
 
 
@@ -394,11 +419,14 @@ DERIVATIONS: dict[int, Derivation] = {
     CKM_CONCATENATE_BASE_AND_KEY: Derivation(
         lambda number, attempt: mech_ulong(number, attempt.right_key())
     ),
-    # Section 6.62.3: CKK_HKDF or CKK_GENERIC_SECRET, of the size of the hash.
-    CKM_HKDF_DERIVE: Derivation(_hkdf),
+    # Section 6.62.3: "must be of type CKK_HKDF or CKK_GENERIC_SECRET", of the size of the hash.
+    CKM_HKDF_DERIVE: Derivation(_hkdf, wrong=(CKK_AES, _PRIVATE)),
+    # 6.62.4: the same, but it makes a data object.
     CKM_HKDF_DATA: Derivation(
         _hkdf,
+        wrong=(CKK_AES, _PRIVATE),
         template={CKA_CLASS: CKO_DATA, CKA_VALUE_LEN: 32, CKA_TOKEN: False},
+        keys=False,
     ),
     # Section 6.42: "a symmetric base key". Which types fit to an HMAC is not said there.
     **{
@@ -411,14 +439,14 @@ DERIVATIONS: dict[int, Derivation] = {
     },
     # Section 6.64.3: with bDataAsKey the base key "must be of type CKK_GENERIC_SECRET", and the
     # output has the length of the PRF. 6.64.4 to 6.64.6: "must be the key type of the prf".
-    CKM_IKE_PRF_DERIVE: Derivation(_ike_prf, wrong=CKK_AES, template=_secret(32)),
-    CKM_IKE1_PRF_DERIVE: Derivation(_ike1_prf, _PRF_BASE, CKK_AES, _secret(32)),
+    CKM_IKE_PRF_DERIVE: Derivation(_ike_prf, wrong=(CKK_AES,), template=_secret(32)),
+    CKM_IKE1_PRF_DERIVE: Derivation(_ike1_prf, _PRF_BASE, (CKK_AES,), _secret(32)),
     CKM_IKE2_PRF_PLUS_DERIVE: Derivation(
         lambda number, _: mech_ike2_prf_plus_derive(
             number, prf_mechanism=CKM_SHA256_HMAC, seed_data=_CLIENT + _SERVER
         ),
         _PRF_BASE,
-        CKK_AES,
+        (CKK_AES,),
         _secret(48),
     ),
     CKM_IKE1_EXTENDED_DERIVE: Derivation(
@@ -426,20 +454,22 @@ DERIVATIONS: dict[int, Derivation] = {
             number, prf_mechanism=CKM_SHA256_HMAC, extra_data=_CLIENT
         ),
         _PRF_BASE,
-        CKK_AES,
+        (CKK_AES,),
         _secret(48),
     ),
-    # Sections 6.39.4 to 6.39.6 and 6.40.4 to 6.40.7: from a "generic secret key" of 48 bytes.
-    CKM_SSL3_MASTER_KEY_DERIVE: _master(_ssl3_master),
+    # Sections 6.39.4 and 6.40.4: from a "48-byte generic secret key".
+    CKM_SSL3_MASTER_KEY_DERIVE: _master(_ssl3_master, sized=True),
+    CKM_TLS_MASTER_KEY_DERIVE: _master(_ssl3_master, sized=True),
+    CKM_TLS12_MASTER_KEY_DERIVE: _master(_tls12_master, sized=True),
+    CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE: _master(_tls12_extended, sized=True),
+    # 6.39.5 and 6.40.5: from an "arbitrary length generic secret key".
     CKM_SSL3_MASTER_KEY_DERIVE_DH: _master(_ssl3_master),
-    CKM_TLS_MASTER_KEY_DERIVE: _master(_ssl3_master),
     CKM_TLS_MASTER_KEY_DERIVE_DH: _master(_ssl3_master),
-    CKM_TLS12_MASTER_KEY_DERIVE: _master(_tls12_master),
     CKM_TLS12_MASTER_KEY_DERIVE_DH: _master(_tls12_master),
-    CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE: _master(_tls12_extended),
     CKM_TLS12_EXTENDED_MASTER_KEY_DERIVE_DH: _master(_tls12_extended),
+    # 6.39.6, 6.40.6 and 6.40.7: from "the master_secret key". No type is named.
     **{
-        int(mechanism): Derivation(make, _TLS_BASE, CKK_AES, _KEY_MATERIAL, handle=False)
+        int(mechanism): Derivation(make, _TLS_BASE, template=_KEY_MATERIAL, handle=False)
         for mechanism, make in (
             (CKM_SSL3_KEY_AND_MAC_DERIVE, _ssl3_material),
             (CKM_TLS_KEY_AND_MAC_DERIVE, _ssl3_material),
@@ -456,7 +486,7 @@ DERIVATIONS: dict[int, Derivation] = {
         template=_secret(48),
         keys=False,
     ),
-    # Section 6.41. No secret key of 20 bytes has another type, so a private key is the wrong one.
+    # Sections 6.41.4 and 6.41.5 only say "variable length secret key", and the others no more.
     **{
         int(mechanism): Derivation(_wtls_master, _WTLS_BASE, template=_secret(20))
         for mechanism in (CKM_WTLS_MASTER_KEY_DERIVE, CKM_WTLS_MASTER_KEY_DERIVE_DH_ECC)
@@ -486,12 +516,23 @@ def _case(entry: MechEntry) -> Derivation:
 def refuses_another_type(rs: Any, entry: MechEntry) -> None:
     """C_DeriveKey must not take a base key of a type that the mechanism does not take."""
     with _Attempt(rs, entry) as attempt:
-        mechanism, key = attempt.parameter(), attempt.wrong_key()
         expected: tuple[int, ...] = (CKR_KEY_TYPE_INCONSISTENT,)
-        if attempt.case.wrong == CKK_AES and attempt.case.base == _TLS_BASE:
-            expected = (*expected, CKR_KEY_SIZE_RANGE)  # it has the wrong size too
-        rv = attempt.send(key, mechanism)
-        attempt.judge(rv, expected, f"{entry.mech_name} derive with wrong key type", kind="policy")
+        if attempt.case.sized:
+            expected = (*expected, CKR_KEY_SIZE_RANGE)  # an AES key has the wrong size too
+        answers, no_key = [], None
+        for key_type in attempt.case.wrong:
+            try:
+                mechanism, key = attempt.parameter(), attempt.wrong_key(key_type)
+            except pytest.skip.Exception as exc:
+                no_key = exc  # the token may have the other type
+                continue
+            answers.append((attempt.send(key, mechanism), key_type))
+        if not answers and no_key is not None:
+            raise no_key
+        # A key that was taken counts more than a poor code for another one.
+        for rv, key_type in sorted(answers, key=lambda each: each[0] != CKR_OK):
+            label = f"{entry.mech_name} derive with wrong key type {key_type!s}"
+            attempt.judge(rv, expected, label, kind="policy")
 
 
 def refuses_without_permission(rs: Any, entry: MechEntry) -> None:

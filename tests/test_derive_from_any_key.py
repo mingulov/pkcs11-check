@@ -122,9 +122,7 @@ def _wrong_type(mechanism: int, fault: str = "") -> _Module:
     return module
 
 
-@pytest.mark.parametrize(
-    "mechanism", [ck.CKM_XOR_BASE_AND_DATA, ck.CKM_SHA256_KEY_DERIVATION, ck.CKM_HKDF_DERIVE]
-)
+@pytest.mark.parametrize("mechanism", [ck.CKM_XOR_BASE_AND_DATA, ck.CKM_SHA256_KEY_DERIVATION])
 def test_an_ec_private_key_is_the_wrong_one_for_these(
     monkeypatch: pytest.MonkeyPatch, mechanism: int
 ) -> None:
