@@ -190,36 +190,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # no read of the value of a sensitive key
 # a key of one byte may be refused
 # merge of release/notes-052
+# one look at the curve of a key that names no curve
 _PINNED = CensusDigest(
     total=3641,
     candidate_total=2960,
     file_total=463,
-    statuses=(
-        ("explicit_mechanism_grouping", 864),
-        ("explicit_mechanism_readback", 56),
-        ("non_readback", 681),
-        ("safe_mechanism_free_readback", 345),
-        ("unresolved", 1695),
-        ("unsafe_inherited_readback", 0),
-    ),
-    state_statuses=(
-        ("explicit_mechanism_grouping", 6945),
-        ("explicit_mechanism_readback", 391),
-        ("non_readback", 2689),
-        ("safe_mechanism_free_readback", 4282),
-        ("unresolved", 5979),
-        ("unsafe_inherited_readback", 25),
-    ),
+    statuses=(('explicit_mechanism_grouping', 864), ('explicit_mechanism_readback', 56), ('non_readback', 681), ('safe_mechanism_free_readback', 345), ('unresolved', 1695), ('unsafe_inherited_readback', 0)),
+    state_statuses=(('explicit_mechanism_grouping', 6945), ('explicit_mechanism_readback', 391), ('non_readback', 2690), ('safe_mechanism_free_readback', 4282), ('unresolved', 5979), ('unsafe_inherited_readback', 25)),
     mixed_unsafe_states=25,
-    digest="e0633aa61535a7a3ad651392e01ce63da3f7e9260e03a73d3323aa2b43d505ef",
-    candidate_digest="bd5b6b477151b398239e8ee90ed287ab8c2e6c0a3d6f1fb0f6f9dbe5c6ae3ff4",
-    direct_emitter_census=(
-        ("assert_correct", 403),
-        ("classify", 628),
-        ("fail_as", 826),
-        ("record_as", 589),
-        ("xfail_as", 553),
-    ),
+    digest='45139ce4360390fe58a0fa51da719d22bc12cd923b59bcd74ec270d9233d5cb4',
+    candidate_digest='bd5b6b477151b398239e8ee90ed287ab8c2e6c0a3d6f1fb0f6f9dbe5c6ae3ff4',
+    direct_emitter_census=(('assert_correct', 403), ('classify', 628), ('fail_as', 826), ('record_as', 589), ('xfail_as', 553)),
 )
 
 

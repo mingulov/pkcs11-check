@@ -13,6 +13,7 @@ import pytest
 
 from pkcs11_check import classification
 from pkcs11_check.raw import types_std as ck
+from pkcs11_check.testcases import _key_on_no_curve
 from pkcs11_check.testcases.security import test_curve_oid_confusion, test_cve_regression
 
 _OK, _INVALID = int(ck.CKR_OK), int(ck.CKR_SIGNATURE_INVALID)
@@ -44,7 +45,7 @@ def _taken_and_kept(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     classification.clear()
     curve = test_curve_oid_confusion
     monkeypatch.setattr(curve, "import_ec_public_key_negotiated", lambda *_a, **_k: 7)
-    monkeypatch.setattr(curve, "ec_public_key_binding_defect", lambda *_a: None)
+    monkeypatch.setattr(_key_on_no_curve, "ec_public_key_binding_defect", lambda *_a: None)
     for module in (curve, test_cve_regression):
         monkeypatch.setattr(module, "destroy_quietly", lambda rs, *_a: rs.calls.append("destroy"))
     monkeypatch.setattr(test_cve_regression, "create_object", lambda *_a: 7)
@@ -85,10 +86,32 @@ def test_without_ecdsa_nothing_is_called(run: Any) -> None:
     assert rs.calls == ["destroy"]
 
 
-def test_keeping_the_broken_name_stays_a_deviation() -> None:
-    with pytest.raises(pytest.xfail.Exception, match="C?.*CKR_SIGNATURE_INVALID"):
-        _broken_name(_Session())
+@pytest.mark.parametrize("run", [_broken_name, _unknown_name])
+def test_keeping_the_name_stays_a_deviation(run: Any) -> None:
+    with pytest.raises(pytest.xfail.Exception, match="CKR_SIGNATURE_INVALID"):
+        run(_Session())
     assert classification.get_records()[-1].reason == "honest_deviation"
+
+
+@pytest.mark.parametrize("run", [_broken_name, _unknown_name])
+def test_a_key_bound_to_another_curve_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch, run: Any
+) -> None:
+    """The module shows P-256 for a name that is not that of P-256, and uses the key there."""
+    asked: list[bytes] = []
+
+    def defect(_rs: Any, _key: int, params: bytes) -> str:
+        asked.append(params)
+        return "object reports P-256"
+
+    monkeypatch.setattr(_key_on_no_curve, "ec_public_key_binding_defect", defect)
+    rs = _Session()
+    with pytest.raises(pytest.fail.Exception, match="object reports P-256"):
+        run(rs)
+    record = classification.get_records()[-1]
+    assert (record.reason, record.kind) == ("self_contradiction", "crypto")
+    assert asked == [asked[0]] and asked[0].startswith(b"\x06")
+    assert rs.calls[-1] == "destroy"
 
 
 @pytest.mark.parametrize("run", [_broken_name, _unknown_name])

@@ -1180,7 +1180,8 @@ class TestInvalidECCurve:
 
         "If an attempt to create [...] an EC key of an unsupported curve is made, the attempt
         should fail with the error code CKR_CURVE_NOT_SUPPORTED" (v3.2, section 6.3). A key that is
-        only kept is a deviation. One that verifies a made-up signature is a failure.
+        only kept is a deviation. One that is bound to another curve, or that verifies a made-up
+        signature, is a failure.
         """
         rs = p11_raw_session
         skip_unless_create_object_supported(rs)
@@ -1207,7 +1208,8 @@ class TestInvalidECCurve:
             require_import(rs, exc.rv, well_formed, "EC public key")
             return
         try:  # a module that did not look at the curve may crash only here
-            used = use_key_on_no_curve(rs, obj, label="EC public key with an unknown curve OID")
+            what = "EC public key with an unknown curve OID"
+            used = use_key_on_no_curve(rs, obj, bad_oid, label=what)
         finally:
             destroy_quietly(rs.raw, rs.sh, obj)
         classify(

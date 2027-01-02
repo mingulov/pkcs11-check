@@ -10,6 +10,7 @@ from pkcs11_check.raw.recipes import to_ubyte_buf
 from pkcs11_check.raw.rv import ckr_name, is_undefined_ckr
 from pkcs11_check.raw.types_std import CKM_ECDSA, CKR_OK
 from pkcs11_check.testcases._copy_mutability import classify_rv_validity_or_none
+from pkcs11_check.testcases.conftest import ec_public_key_binding_defect
 
 ECDSA_DIGEST = bytes(range(1, 33))
 
@@ -24,13 +25,22 @@ def verify_ecdsa(rs: Any, key: int, signature: bytes) -> tuple[int, int]:
     return init, int(rs.raw.C_Verify(rs.sh, data, len(ECDSA_DIGEST), sig, len(signature)))
 
 
-def use_key_on_no_curve(rs: Any, key: int, *, label: str) -> str:
+def use_key_on_no_curve(rs: Any, key: int, params: bytes, *, label: str) -> str:
     """Verify a made-up signature with *key* and tell what happened.
 
-    A module that stores the key without a look at the curve has no group for it, and may
-    crash in its first C_VerifyInit. That is found only by using the key. A refusal, with a code
-    of the vendor too, ends in the text: that the module took the key is still to be judged.
+    A module that names another curve than the *params* of the template has bound the key to it:
+    that is a failure. A module that stores the key without a look at the curve has no group for
+    it, and may crash in its first C_VerifyInit. That is found only by using the key. A refusal,
+    with a code of the vendor too, ends in the text: that the module took the key is still to be
+    judged.
     """
+    if defect := ec_public_key_binding_defect(rs, key, params):
+        fail_as(
+            "self_contradiction",
+            kind="crypto",
+            label=f"{label}: the module took the key, and {defect}",
+            operation="C_CreateObject",
+        )
     if not rs.has_mechanism("ECDSA"):
         return "not used: no CKM_ECDSA"
     init, verified = verify_ecdsa(rs, key, bytes([1]) * 64)

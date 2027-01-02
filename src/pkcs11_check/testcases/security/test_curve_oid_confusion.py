@@ -75,7 +75,6 @@ from pkcs11_check.testcases._key_use import fail_if_key_is_unknown
 from pkcs11_check.testcases._well_formed import EC_PUBLIC_KEY, judge_valid_start, require_import
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
-    ec_public_key_binding_defect,
     gen_ec_keypair_or_xfail,
     import_ec_public_key_negotiated,
     skip_unless_create_object_supported,
@@ -157,29 +156,19 @@ def _probe_malformed_ec_params(
 
     # The module accepted. Inspect the stored object.
     try:
-        defect = ec_public_key_binding_defect(rs, handle, malformed_params)
-        if defect is not None:
-            # Module accepted AND silently rebound to a different curve.
-            fail_as(
-                "self_contradiction",
-                kind="crypto",
-                label=(f"module accepted a short/ambiguous EC_PARAMS OID and {defect} ({label})"),
-                operation="C_CreateObject",
-            )
-        else:
-            # Module accepted AND stored the malformed OID faithfully — lenient,
-            # but not curve-confused.  Record as honest deviation, not a hard fail,
-            # unless its first use shows more.
-            used = use_key_on_no_curve(rs, handle, label=f"malformed EC_PARAMS OID ({label})")
-            xfail_as(
-                "honest_deviation",
-                kind="crypto",
-                label=(
-                    "module accepted a malformed/short EC_PARAMS OID but stored it "
-                    f"faithfully (no curve confusion) ({label})"
-                ),
-                summary=f"malformed EC_PARAMS OID accepted and stored ({label}); {used}",
-            )
+        # A module that stored another curve fails here. One that kept the broken OID as it is is
+        # lenient, but not confused: a deviation, unless its first use shows more.
+        what = f"malformed EC_PARAMS OID ({label})"
+        used = use_key_on_no_curve(rs, handle, malformed_params, label=what)
+        xfail_as(
+            "honest_deviation",
+            kind="crypto",
+            label=(
+                "module accepted a malformed/short EC_PARAMS OID but stored it "
+                f"faithfully (no curve confusion) ({label})"
+            ),
+            summary=f"malformed EC_PARAMS OID accepted and stored ({label}); {used}",
+        )
     finally:
         destroy_quietly(rs.raw, rs.sh, handle)
 

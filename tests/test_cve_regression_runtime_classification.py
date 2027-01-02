@@ -1,11 +1,12 @@
 """Runtime classification meta-tests for CVE regression crypto reclassification.
 
-Drives the invalid-EC-curve-OID import (CVE-2021-3798 pattern) offline with a
-fake create_object, asserting the three-way model:
+Drives the import of a key on an unknown curve (CVE-2021-3798 pattern) offline with a fake
+create_object:
 
-- module ACCEPTS the bogus-OID key (returns a handle) -> fail (crypto-correctness),
-- module rejects with an expected curve/param code -> pass,
-- module rejects with another clean code -> xfail.
+- the module takes the key and keeps the name of the curve -> deviation. What is a failure after
+  that is in test_use_of_a_key_on_no_curve.py,
+- it refuses with a code for the curve or its parameters -> pass,
+- it refuses with another clean code -> deviation.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
     CKR_OK,
 )
+from pkcs11_check.testcases import _key_on_no_curve
 from pkcs11_check.testcases.security import test_cve_regression
 
 
@@ -41,6 +43,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, *, accepted: bool, reject_rv: int = 0)
 
         monkeypatch.setattr(test_cve_regression, "create_object", _reject)
     monkeypatch.setattr(test_cve_regression, "destroy_quietly", lambda *_a, **_k: None)
+    monkeypatch.setattr(_key_on_no_curve, "ec_public_key_binding_defect", lambda *_a: None)
     monkeypatch.setattr(
         test_cve_regression,
         "skip_unless_create_object_supported",
