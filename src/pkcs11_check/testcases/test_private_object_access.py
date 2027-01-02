@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_ALREADY_LOGGED_IN,
     CKU_USER,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import AES_ECB, BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._further_session import further_or_own_session
@@ -301,12 +302,13 @@ def _attempts(
         refusals.append((_USE[kind], rv))
         if rv == CKR_OK and (output == expected or seen or handle in found):
             breaches.append(f"{how} can use it")
-    if not breaches:
-        for operation, rv in refusals:
-            classify_refusal(
-                rv,
-                label=f"{operation} with a private object that is closed",
-                allow_ok=True,
-                operation=operation,
-            )
+    with Attempts() as attempts:
+        for operation, rv in dict.fromkeys(refusals) if not breaches else ():
+            with attempts.one():
+                classify_refusal(
+                    rv,
+                    label=f"{operation} with a private object that is closed",
+                    allow_ok=True,
+                    operation=operation,
+                )
     return breaches

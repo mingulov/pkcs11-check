@@ -95,6 +95,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SESSION_COUNT,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._further_session import check_session_count_refusal
 from pkcs11_check.testcases._key_pairs import gen_rsa_keypair
 from pkcs11_check.testcases._usable_sizes import AES, EC, RSA, normal_size
@@ -853,29 +854,30 @@ class TestLengthOutputsWritten:
         key = gen_aes_key_or_xfail(rs, 128)
         try:
             data = (c_ubyte * 5)()
-            ends: list[int] = []
+            ends = Attempts()
 
             def finish() -> None:
                 # Ends the operation; an unpadded mode refuses the 5 buffered bytes.
                 tail = (c_ubyte * _BUFFER)()
-                ends.append(int(rs.raw.C_EncryptFinal(rs.sh, tail, byref(CK_ULONG(_BUFFER)))))
+                rv = int(rs.raw.C_EncryptFinal(rs.sh, tail, byref(CK_ULONG(_BUFFER))))
+                with ends.one():
+                    classify_refusal(
+                        rv,
+                        (CKR_DATA_LEN_RANGE,),
+                        label="C_EncryptFinal after 5 bytes",
+                        allow_ok=True,
+                        operation="C_EncryptFinal",
+                    )
 
-            _check_lengths(
-                "C_EncryptUpdate",
-                lambda: _require_ok(
-                    "C_EncryptInit", rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-                ),
-                lambda out, n: rs.raw.C_EncryptUpdate(rs.sh, data, len(data), out, n),
-                finish=finish,
-                empty_output=True,
-            )
-            for rv in ends:
-                classify_refusal(
-                    rv,
-                    (CKR_DATA_LEN_RANGE,),
-                    label="C_EncryptFinal after 5 bytes",
-                    allow_ok=True,
-                    operation="C_EncryptFinal",
+            with ends:
+                _check_lengths(
+                    "C_EncryptUpdate",
+                    lambda: _require_ok(
+                        "C_EncryptInit", rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
+                    ),
+                    lambda out, n: rs.raw.C_EncryptUpdate(rs.sh, data, len(data), out, n),
+                    finish=finish,
+                    empty_output=True,
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)

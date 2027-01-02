@@ -342,9 +342,10 @@ class TestMLDSASignVerify:
         _skip_if_no(rs, "ML_DSA")
         pub, priv = _generate_ml_dsa_keypair(rs)
         try:
-            made = [_sign_or_xfail(rs, priv, CKM_ML_DSA) for _ in range(2)]
-            for signature in made:
-                result = verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, _PLAINTEXT, signature)
+            made = []
+            for _ in range(2):
+                made.append(_sign_or_xfail(rs, priv, CKM_ML_DSA))
+                result = verify_single(rs.raw, rs.sh, pub, CKM_ML_DSA, _PLAINTEXT, made[-1])
                 require_verified(result, mechanism=CKM_ML_DSA)
             if made[0] == made[1]:
                 note(

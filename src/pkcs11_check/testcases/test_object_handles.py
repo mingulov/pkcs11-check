@@ -77,6 +77,7 @@ from pkcs11_check.raw.types_std import (
     CKU_USER,
 )
 from pkcs11_check.testcases._another_process import result_of
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._error_tuples import HANDLE_ERRORS, NO_ROOM_RVS
 from pkcs11_check.testcases._further_session import READ_WRITE
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
@@ -454,8 +455,11 @@ class _OldHandles:
         if self.worked:
             faults = [self._sentence(own, found) for own, found in self.worked.items()]
             _fail(label, faults, self.first, kind="crypto" if self.crypto else "lifecycle")
-        for function, rv in dict(self.refusals).items():
-            classify_refusal(rv, HANDLE_ERRORS, label=f"{function}: {label}", operation=function)
+        with Attempts() as attempts:
+            for function, rv in dict.fromkeys(self.refusals):
+                with attempts.one():
+                    what = f"{function}: {label}"
+                    classify_refusal(rv, HANDLE_ERRORS, label=what, operation=function)
 
 
 def _new_session(rs: Any, pin: bytes | None) -> None:

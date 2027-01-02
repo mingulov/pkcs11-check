@@ -315,6 +315,44 @@ def test_undefined_import_answer_does_not_replace_a_mismatch(
     assert "SUBJECT mismatch" in str(failure.value)
 
 
+def test_a_refused_read_does_not_replace_a_mismatch(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    def create(*_args: Any, attempts: list[Any], **_kwargs: Any) -> int:
+        attempts.append({"supplied": []})
+        return 7
+
+    def compare(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        compared.append(1)
+        if len(compared) == 2:
+            raise CkrAssertionError("refused 0x1234", 0x1234, "C_GetAttributeValue")
+        return {"SUBJECT": (False, b"a", b"b", True)}
+
+    compared: list[int] = []
+    _patch(
+        monkeypatch,
+        test_attribute_parity,
+        pem_to_der=lambda _pem: DER,
+        import_cert_object=create,
+        verify_attribute_parity=compare,
+    )
+    cases = [
+        {"id": name, "peer_certificate": "pem", "expected_result": "SUCCESS"}
+        for name in ("first", "second")
+    ]
+    with pytest.raises(pytest.fail.Exception, match="SUBJECT mismatch") as failure:
+        test_attribute_parity.test_limbo_attribute_parity(
+            _session(),
+            True,
+            cases,
+            lambda given, limit: given,
+            "3.0",
+            request,
+            SimpleNamespace(interface="auto"),  # type: ignore[arg-type]
+        )
+    assert "0x1234" in str(failure.value)
+
+
 def test_no_certificate_value_is_excused(monkeypatch: pytest.MonkeyPatch) -> None:
     """A fixed value that a module gives for every certificate is a wrong value."""
     values = {CKA_VALUE: b"Hello world!", CKA_CERTIFICATE_TYPE: CKC_X_509}

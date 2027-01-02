@@ -116,6 +116,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import (
     nist_curve,
@@ -589,34 +590,34 @@ class TestAeadLengthsOutOfRange:
         try:
             sealed = self._run(rs, name, key, "Encrypt", _AEAD_TEXT, {}, 1)
             judge_valid_request(sealed[0], f"{name} encryption", "C_Encrypt")
-            answers = {}
+            works: dict[str, tuple[int, bytes]] = {}
             # A module may take each IV for one encryption only.
-            answers["Encrypt"] = self._run(rs, name, key, "Encrypt", _AEAD_TEXT, lengths, 2)[0]
-            again = self._run(rs, name, key, "Encrypt", _AEAD_TEXT, {}, 3)
-            self._judge_the_next("Encrypt", name, answers["Encrypt"], again[0])
-            answers["Decrypt"] = self._run(rs, name, key, "Decrypt", sealed[1], lengths, 1)[0]
-            opened = self._run(rs, name, key, "Decrypt", sealed[1], {}, 1)
-            self._judge_the_next("Decrypt", name, answers["Decrypt"], opened[0])
-            second = self._run(rs, name, key, "Decrypt", again[1], {}, 3)
-            for function, (rv, given) in (("Decrypt", opened), ("Encrypt", second)):
-                expect_rv(rv, CKR_OK, operation="C_Decrypt")
-                assert_correct(
-                    actual=given,
-                    expected=_AEAD_TEXT,
-                    label=f"C_{function} after refused {name} parameters",
-                    operation=f"C_{function}",
-                    mechanism=f"CKM_{name}",
-                )
-            for function, rv in answers.items():
-                classify_negative_rv(
-                    rv,
-                    _WEAK_PARAM_REJECT_RVS,
-                    label=f"C_{function} with {name}, "
-                    + ", ".join(f"{what} {size}" for what, size in lengths.items()),
-                    kind="crypto",
-                    operation=f"C_{function}Init",
-                    mechanism=f"CKM_{name}",
-                )
+            steps = (("Encrypt", _AEAD_TEXT, 2, 3), ("Decrypt", sealed[1], 1, 1))
+            with Attempts() as attempts:
+                for function, data, bad_iv, iv in steps:
+                    refusal = self._run(rs, name, key, function, data, lengths, bad_iv)[0]
+                    with attempts.one():
+                        classify_negative_rv(
+                            refusal,
+                            _WEAK_PARAM_REJECT_RVS,
+                            label=f"C_{function} with {name}, "
+                            + ", ".join(f"{what} {size}" for what, size in lengths.items()),
+                            kind="crypto",
+                            operation=f"C_{function}Init",
+                            mechanism=f"CKM_{name}",
+                        )
+                    works[function] = self._run(rs, name, key, function, data, {}, iv)
+                    self._judge_the_next(function, name, refusal, works[function][0])
+                works["Encrypt"] = self._run(rs, name, key, "Decrypt", works["Encrypt"][1], {}, 3)
+                for function in ("Decrypt", "Encrypt"):
+                    expect_rv(works[function][0], CKR_OK, operation="C_Decrypt")
+                    assert_correct(
+                        actual=works[function][1],
+                        expected=_AEAD_TEXT,
+                        label=f"C_{function} after refused {name} parameters",
+                        operation=f"C_{function}",
+                        mechanism=f"CKM_{name}",
+                    )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

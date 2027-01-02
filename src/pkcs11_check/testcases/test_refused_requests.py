@@ -22,7 +22,7 @@ from asn1crypto.core import OctetString  # type: ignore[import-untyped]
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from pkcs11_check.classification import Classification, raise_strongest, record_as
+from pkcs11_check.classification import classify
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import attr_bytes
 from pkcs11_check.raw.recipes import (
@@ -64,6 +64,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._ec_export import nist_curve
 from pkcs11_check.testcases._given_key_material import judge_given_material
 from pkcs11_check.testcases._new_object_calls import (
@@ -140,43 +141,37 @@ def _must_leave_nothing(
     last request.
     """
     rv = int(CKR_OK)
-    accepted: list[Classification] = []
-    refused: dict[str, int] = {}
     searched = True
-    for what, request in requests.items():
-        labels = [new_label() for _ in range(objects)]
-        rv = _send(rs, partial(request, *labels))
-        label = f"{function}: {what}"
-        if rv == CKR_OK:
-            accepted.append(
-                record_as(
-                    "honest_deviation" if what in _ONLY_NOTED else "accepted_invalid",
-                    kind="metadata",
-                    label=label,
-                    operation=function,
-                    inherit_mechanism=False,
-                    actual=rv,
-                    summary=f"{function} accepted a bad request: {what}",
-                )
-            )
-            continue
-        refused[label] = rv
-        found = [made_with_label(rs, each) for each in labels]
-        left = next((each for each in found if each), "")
-        if left:
-            fail_if_it_happened(
-                rv,
-                function=function,
-                label=label,
-                happened=partial(str, left),
-                kind="lifecycle",
-            )
-        searched = searched and None not in found
-    raise_strongest(accepted)
-    if not searched:
-        pytest.skip("the module has no search that shows whether an object was left")
-    for label, code in refused.items():
-        classify_refusal(code, label=label, operation=function)
+    with Attempts() as attempts:
+        for what, request in requests.items():
+            labels = [new_label() for _ in range(objects)]
+            label = f"{function}: {what}"
+            with attempts.one():
+                rv = _send(rs, partial(request, *labels))
+                if rv == CKR_OK:
+                    classify(
+                        "honest_deviation" if what in _ONLY_NOTED else "accepted_invalid",
+                        kind="metadata",
+                        label=label,
+                        operation=function,
+                        inherit_mechanism=False,
+                        actual=rv,
+                        summary=f"{function} accepted a bad request: {what}",
+                    )
+                found = [made_with_label(rs, each) for each in labels]
+                left = next((each for each in found if each), "")
+                if left:
+                    fail_if_it_happened(
+                        rv,
+                        function=function,
+                        label=label,
+                        happened=partial(str, left),
+                        kind="lifecycle",
+                    )
+                searched = searched and None not in found
+                classify_refusal(rv, label=label, operation=function)
+        if not searched:
+            pytest.skip("the module has no search that shows whether an object was left")
     return rv
 
 

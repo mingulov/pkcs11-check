@@ -16,7 +16,7 @@ from ctypes import byref
 from typing import Any, NamedTuple, NoReturn
 
 import pytest
-from _pytest.outcomes import Failed, Skipped, XFailed
+from _pytest.outcomes import Skipped, XFailed
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -129,6 +129,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
@@ -2629,44 +2630,17 @@ def _run_protection_case(
                     mechanism="CKM_GENERIC_SECRET_KEY_GEN",
                     summary=f"{label}: sealed-source setup refused, so this check is not possible",
                 )
-        # Collect-then-judge over the already-created batch (Devin-F1):
-        # every source premise is independent evidence, so a terminal
-        # in one source must not abort the batch before a sibling
-        # source's contradiction is even read. Each source reads
-        # exactly as standalone (every observation stays on the
-        # wire); only its terminal -- the verdict it reached, always
-        # the last record before its raise -- joins the deferred
-        # judging, and the strongest terminal wins (the file's own
-        # _run_success_checks model: record all, raise strongest).
-        # Judging runs before any expectation or derive, which never
-        # sees incomplete premises. A fail-strength observation
-        # buried under an xfail terminal still fails the report via
-        # the plugin's recorded-fail promotion, exactly as
-        # single-source reads behave today.
+        # Every source is evidence of its own, so each one is read before one of them ends the
+        # test. The derive never sees incomplete premises.
         premises: list[_SourcePremise] = []
-        deferred: list[Classification] = []
-        first_outcome: Failed | XFailed | None = None
-        for handle, source_seal in zip(sources, source_seals, strict=True):
-            before = len(get_records())
-            try:
-                premises.append(
-                    _read_source_premise(
-                        rs, handle, seal=source_seal, label=label, mechanism=mechanism
+        with Attempts() as reads:
+            for handle, source_seal in zip(sources, source_seals, strict=True):
+                with reads.one():
+                    premises.append(
+                        _read_source_premise(
+                            rs, handle, seal=source_seal, label=label, mechanism=mechanism
+                        )
                     )
-                )
-            except (Failed, XFailed) as exc:
-                fresh = get_records()[before:]
-                if fresh:
-                    deferred.append(fresh[-1])
-                if first_outcome is None:
-                    first_outcome = exc
-        if first_outcome is not None:
-            raise_strongest(deferred)
-            # A terminal always records, so the raise above ends the
-            # test; re-raise the original outcome only as a
-            # fail-closed backstop that keeps incomplete premises
-            # from ever reaching the derive below.
-            raise first_outcome
         expected_sensitive = any(premise.sensitive for premise in premises)
         expected_extractable = all(premise.extractable for premise in premises)
         child_attrs: dict[int, Any] = {

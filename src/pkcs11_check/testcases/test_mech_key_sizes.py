@@ -50,6 +50,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_SIZE_RANGE,
     CKR_OK,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._key_pair_refusals import Case
 from pkcs11_check.testcases._key_size_limits import uses_key_sizes
 from pkcs11_check.testcases._well_formed import judge_valid_start
@@ -266,19 +267,20 @@ def _offered_sizes_work(rs: RawSession, entry: MechEntry, keys: _Keys, function:
         pytest.skip(f"{entry.mech_name}: the token offers one size of key only, or tells no range")
     bad: list[tuple[str, int]] = []
     made = 0
-    with Case(rs, entry, function) as case:
+    with Case(rs, entry, function) as case, Attempts() as tries:
         _usual_key_works(case, keys, sizes.usual)
         for bits in sizes.offered:
             if bits == sizes.usual:
                 continue
-            try:
-                key = keys.of(case, bits)
-            except CkrAssertionError:  # audit-ok: no such key; C_GenerateKey has its own test
-                continue
-            made += 1
-            last, rv = _try(case, key)
-            if rv != CKR_OK:
-                bad.append((f"{last} refused {_words(case, bits)} with {ckr_name(rv)}", rv))
+            with tries.one():
+                try:
+                    key = keys.of(case, bits)
+                except CkrAssertionError:  # audit-ok: no such key; C_GenerateKey has its own test
+                    continue
+                made += 1
+                last, rv = _try(case, key)
+                if rv != CKR_OK:
+                    bad.append((f"{last} refused {_words(case, bits)} with {ckr_name(rv)}", rv))
         if bad:
             xfail_as(
                 "not_operational",
@@ -301,37 +303,41 @@ def _other_sizes_are_refused(rs: RawSession, entry: MechEntry, keys: _Keys, func
         pytest.skip(f"{entry.mech_name}: no size outside the range of the token is known here")
     late: list[tuple[str, int]] = []
     works: list[str] = []
-    with Case(rs, entry, function) as case:
+    with Case(rs, entry, function) as case, Attempts() as tries:
         for bits in sizes.outside:
-            try:
-                key = keys.of(case, bits)
-            except CkrAssertionError:  # audit-ok: refused before it can be used, which is right
-                continue
-            if not made:
-                _usual_key_works(case, keys, sizes.usual)
-            made += 1
-            last, rv = _try(case, key)
-            words = f"a key of {_words(case, bits)}"
-            if rv == CKR_OK and bits in sizes.impossible:
-                fail_as(
-                    "accepted_invalid",
-                    kind="crypto",
-                    label=f"{entry.mech_name} with a key length that the algorithm does not have",
-                    operation=last,
-                    mechanism=case.name,
-                    expected=CKR_KEY_SIZE_RANGE,
-                    actual=rv,
-                    summary=f"{case.name} worked with {words}, a length that does not exist",
-                )
-            elif rv == CKR_OK:
-                # A longer key than announced does no harm. A shorter one is weaker than promised.
-                if sizes.offered and bits < sizes.offered[0]:
-                    works.append(words)
-            elif last != function:
-                text = f"{function} took {words}, and only {last} refused it with {ckr_name(rv)}"
-                late.append((text, rv))
-            elif rv != CKR_KEY_SIZE_RANGE:
-                late.append((f"{function} refused {words} with {ckr_name(rv)}", rv))
+            with tries.one():
+                try:
+                    key = keys.of(case, bits)
+                except CkrAssertionError:  # audit-ok: refused before it can be used, which is right
+                    continue
+                if not made:
+                    _usual_key_works(case, keys, sizes.usual)
+                made += 1
+                last, rv = _try(case, key)
+                words = f"a key of {_words(case, bits)}"
+                if rv == CKR_OK and bits in sizes.impossible:
+                    fail_as(
+                        "accepted_invalid",
+                        kind="crypto",
+                        label=f"{entry.mech_name} with a key length that the algorithm "
+                        "does not have",
+                        operation=last,
+                        mechanism=case.name,
+                        expected=CKR_KEY_SIZE_RANGE,
+                        actual=rv,
+                        summary=f"{case.name} worked with {words}, a length that does not exist",
+                    )
+                elif rv == CKR_OK:
+                    # A longer key than announced does no harm. A shorter one is weaker than that.
+                    if sizes.offered and bits < sizes.offered[0]:
+                        works.append(words)
+                elif last != function:
+                    text = (
+                        f"{function} took {words}, and only {last} refused it with {ckr_name(rv)}"
+                    )
+                    late.append((text, rv))
+                elif rv != CKR_KEY_SIZE_RANGE:
+                    late.append((f"{function} refused {words} with {ckr_name(rv)}", rv))
         if late:
             xfail_as(
                 "nonspec_reject",

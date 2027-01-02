@@ -106,6 +106,7 @@ from pkcs11_check.testcases._async_operation import (
     token_offers_it,
     wait_in_turn,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
 from pkcs11_check.testcases._further_session import further_or_own_session
@@ -767,15 +768,6 @@ class TestResults:
             work.deliver(kit.rs, session, call)
 
 
-#: How a check can end early. A skip for one session must not cover a fault of another one.
-_WORST_FIRST: tuple[type[BaseException], ...] = (
-    pytest.fail.Exception,
-    CkrAssertionError,
-    pytest.xfail.Exception,
-    pytest.skip.Exception,
-)
-
-
 def _cancel(session: Session, flags: int) -> int:
     return session.finish(session.start("C_SessionCancel", flags), without_result=True).rv
 
@@ -850,21 +842,15 @@ class TestTwoSessions:
         pending = sum(call.pending for call in calls)
         order = (1, 0) if later_first else (0, 1)
         judges = wait_in_turn([(sessions[each], calls[each]) for each in order])
-        problems: list[BaseException] = []
-        for each, judge in zip(order, judges, strict=True):
-            work, call, other = works[each], calls[each], works[1 - each].right
-            try:
-                judge()
-                if call.rv == CKR_OK and call.value() == other:
-                    why = "it belongs to the data of another session"
-                    _wrong(work.mechanism, work.function, work.what, why)
-                work.deliver(kit.rs, sessions[each], call)
-            except _WORST_FIRST as exc:
-                problems.append(exc)  # the other result is judged as well
-        for kind in _WORST_FIRST:
-            for problem in problems:
-                if isinstance(problem, kind):
-                    raise problem
+        with Attempts() as results:
+            for each, judge in zip(order, judges, strict=True):
+                work, call, other = works[each], calls[each], works[1 - each].right
+                with results.one():
+                    judge()
+                    if call.rv == CKR_OK and call.value() == other:
+                        why = "it belongs to the data of another session"
+                        _wrong(work.mechanism, work.function, work.what, why)
+                    work.deliver(kit.rs, sessions[each], call)
         return pending
 
 

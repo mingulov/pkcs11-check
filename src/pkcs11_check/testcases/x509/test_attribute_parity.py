@@ -124,7 +124,10 @@ def test_limbo_attribute_parity(
             # Unexpected read errors are not import refusals.
             row["status"] = "readback-error"
             row["rv"] = exc.rv
-            raise
+            if not mismatches:
+                raise
+            incomplete.append(f"TC {tc['id']}: {exc}")  # the mismatch that was seen is worse
+            break
         finally:
             destroy_quietly(rs.raw, rs.sh, h)
 

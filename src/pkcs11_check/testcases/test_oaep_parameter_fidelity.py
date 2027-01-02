@@ -54,6 +54,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_OPERATION_NOT_VALIDATED,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._genuine_data import xfail_poor_code
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._optional_values import oaep_choice, optional_choice
@@ -330,24 +331,26 @@ class TestOaepParameterFidelity:
                 operation="C_Decrypt",
                 mechanism="CKM_RSA_PKCS_OAEP",
             )
-            for name, source in (("another label", b"other"), ("no label", None)):
-                classify_refusal(
-                    decrypt(source)[0],
-                    (CKR_ENCRYPTED_DATA_INVALID,),
-                    label=f"OAEP decryption with {name}",
-                    kind="crypto",
-                    operation="C_Decrypt",
-                    mechanism="CKM_RSA_PKCS_OAEP",
-                )
-            for name, data in (("one byte less", sealed[:-1]), ("one byte more", sealed + b"\0")):
-                classify_refusal(
-                    decrypt(_LABEL, data)[0],
-                    (CKR_ENCRYPTED_DATA_LEN_RANGE, CKR_ENCRYPTED_DATA_INVALID),
-                    label=f"OAEP decryption of {name} than the modulus",
-                    kind="crypto",
-                    operation="C_Decrypt",
-                    mechanism="CKM_RSA_PKCS_OAEP",
-                )
+            wrong: tuple[tuple[str, bytes | None, bytes], ...] = (
+                ("with another label", b"other", sealed),
+                ("with no label", None, sealed),
+                ("of one byte less than the modulus", _LABEL, sealed[:-1]),
+                ("of one byte more than the modulus", _LABEL, sealed + b"\0"),
+            )
+            with Attempts() as attempts:
+                for what, source, data in wrong:
+                    codes: tuple[int, ...] = (CKR_ENCRYPTED_DATA_INVALID,)
+                    if data != sealed:
+                        codes = (CKR_ENCRYPTED_DATA_LEN_RANGE, *codes)
+                    with attempts.one():
+                        classify_refusal(
+                            decrypt(source, data)[0],
+                            codes,
+                            label=f"OAEP decryption {what}",
+                            kind="crypto",
+                            operation="C_Decrypt",
+                            mechanism="CKM_RSA_PKCS_OAEP",
+                        )
         finally:
             for handle in handles:
                 destroy_quietly(rs.raw, rs.sh, handle)
