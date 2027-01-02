@@ -169,6 +169,19 @@ def test_a_missing_function_is_like_a_skip(name: str) -> None:
         _try(None, AttributeError("C_SignFinal not available in this module"), what="")
 
 
+def test_a_missing_function_in_a_cleanup_does_not_hide_a_failure() -> None:
+    gone = AttributeError("C_SignFinal not available in this module")
+    with pytest.raises(AttributeError) as caught, Attempts("keys") as attempts:
+        with attempts.one("one"):
+            try:
+                pytest.fail("a wrong answer")
+            finally:
+                raise gone
+        with attempts.one("two"):
+            pytest.xfail("a deviation")
+    assert caught.value is gone and isinstance(gone.__context__, pytest.fail.Exception)
+
+
 def test_nothing_is_tried_after_the_time_limit() -> None:
     made = []
     limit = pytest.fail.Exception(pytest_timeout.PYTEST_FAILURE_MESSAGE % 2.0)

@@ -261,6 +261,32 @@ def test_a_common_table_of_handles_is_found_in_every_use(
     assert record.severity == ("CRITICAL" if private or is_key else "HIGH")
 
 
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize(
+    ("rv", "expected"),
+    [(ck.CKR_OK, "failed"), (ck.CKR_ACTION_PROHIBITED, "xfailed"), (0x1FF, "failed")],
+)
+def test_an_object_that_the_other_token_sees_and_does_not_destroy(
+    rv: int, expected: str, private: bool
+) -> None:
+    """It is the object of the tested token, so it is no object of the second one."""
+
+    class Keeps(TwoTokenModule):
+        def C_DestroyObject(self, sh: int, handle: int) -> int:  # noqa: N802
+            owner = self.objects.get(int(handle))
+            if owner is not None and owner.slot != self.sessions[sh].slot:
+                return int(rv)
+            return super().C_DestroyObject(sh, handle)
+
+    (case,) = (
+        case
+        for case in CASES
+        if case[:2] == (tests.TestHandles, "test_destroy") and dict(case[2])["private"] is private
+    )
+    outcome, text = _run(Keeps("one table of handles"), case)
+    assert outcome == expected and "C_DestroyObject" in text, (outcome, text)
+
+
 @pytest.mark.parametrize("shown", [None, b"\x9c\xff\x02\xe1"], ids=["refused", "no text"])
 @pytest.mark.parametrize("can_change", [True, False])
 def test_a_key_that_hides_its_label_is_used_only_if_it_is_the_one_of_the_tested_token(

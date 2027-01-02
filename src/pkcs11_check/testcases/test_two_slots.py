@@ -841,13 +841,13 @@ class TestHandles:
         try:
             if self._only_its_own(two, handle, label):
                 return  # it would be lost
-            rv, gone = second.ask("C_DestroyObject", second.sh, handle), False
+            rv, stolen = second.ask("C_DestroyObject", second.sh, handle), None
             with Attempts() as answers:
                 with answers.one(), preparing("search for its object"):
-                    gone = tested.find(label) == []
-                if gone:
-                    tested.ended.add(handle)
-                stolen = "destroyed its object" if gone else None
+                    if tested.find(label) == []:
+                        stolen = "destroyed its object"
+                        tested.ended.add(handle)
+                tested.destroy(handle)  # what the second token has after this is its own
                 self._judge_object(two, handle, "C_DestroyObject", rv, stolen, private)
         finally:
             tested.destroy(handle)

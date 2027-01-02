@@ -16,7 +16,7 @@ import pytest
 
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.verdict_code import is_missing_function
+from pkcs11_check.raw.verdict_code import hides_a_finding, is_missing_function
 from pkcs11_check.testcases._unjudged_refusal import is_clean_refusal
 
 #: How an attempt can end. An interrupt is no answer of the module.
@@ -32,8 +32,12 @@ def _ends_all(exc: BaseException) -> bool:
 
 
 def _is_skip(end: BaseException) -> bool:
-    """The plugin makes a skip of a function that the module does not have."""
-    return isinstance(end, pytest.skip.Exception) or is_missing_function(end)
+    """The plugin makes a skip of a function that the module does not have.
+
+    Not if a cleanup missed it while a worse end was on its way.
+    """
+    missing = is_missing_function(end) and not hides_a_finding(end)
+    return missing or isinstance(end, pytest.skip.Exception)
 
 
 def _cut_history(end: BaseException, outer: BaseException | None) -> None:
