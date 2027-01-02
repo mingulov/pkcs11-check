@@ -59,6 +59,7 @@ from pkcs11_check.cli._selection import (
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.cli._worker_targets import (
     LOGIN_REFUSALS,
+    PRIOR_RESULTS,
     PreparedTarget,
     Recheck,
     WorkerSet,
@@ -4212,11 +4213,10 @@ def _run_planned_shard(
                     raw_map.setdefault(file_key, []).append(display)
                 raw_pairs = tuple(sorted((k, tuple(sorted(v))) for k, v in raw_map.items()))
             if resume:
-                # Escalation may have expanded the saved unit list; resume
-                # must reuse it verbatim or the saved fingerprint can
-                # never match (tier-2 I2-Important). Units outside the
-                # assigned universe fall through to the computed list and
-                # the runner's fingerprint refusal preserves started.
+                # Escalation may have expanded the saved unit list; resume must reuse it verbatim or
+                # the saved fingerprint can never match (tier-2 I2-Important). Units outside the
+                # assigned universe fall through to the computed list and the runner's fingerprint
+                # refusal preserves started.
                 _prior_units_state = load_run_state(state_file)
                 if _prior_units_state is not None and _prior_units_state.units:
                     _assigned_units = _cases_by_unit(root, assigned_set, forms_by_portable)
@@ -4314,7 +4314,8 @@ def _run_planned_shard(
                                 _worker_recheck(
                                     module_resolved, plan.requested_interface, 120, census_counters
                                 ),
-                            )
+                            ),
+                            "prior_seconds": worker_set.prior_seconds,
                         }
                         if worker_set is not None and several_workers
                         else {}
@@ -5803,6 +5804,7 @@ def test_command(
             rich_help_panel="Advanced",
         ),
     ] = 1,
+    prior_results: Annotated[Path | None, PRIOR_RESULTS] = None,
     destructive: bool = typer.Option(
         False, "--destructive", help="Enable destructive tests", rich_help_panel="Advanced"
     ),
@@ -8119,6 +8121,7 @@ def test_command(
                             census_counters,
                         ),
                     )
+                    runner_kwargs["prior_seconds"] = worker_set.prior_seconds
                 # Isolated path (fw#73): unit children read the flag value from
                 # here (run_isolated_pytest_units copies os.environ); seeded late
                 # so preflight/collection subprocesses do not inherit it. Restored
@@ -8126,15 +8129,12 @@ def test_command(
                 # The run id was seeded once before preflight and rides the same
                 # bridge, so resume rounds stay attributable.
                 os.environ[ISOLATION_ENV] = isolation
-                # 039: the runner commit signal is explicit (two
-                # channels, IX1 shape): the runner fires
-                # on_summary_saved once the canonical summary is
-                # durable, and raises PublicationError (from the
-                # fault) after rolling a failed publication back.
-                # Commit == "callback fired" on fresh and resume runs
-                # alike -- the (mtime, ino) inference and the fresh
-                # exists-check are removed (both false-committed on
-                # mutating-but-failed publications).
+                # 039: the runner commit signal is explicit (two channels, IX1 shape): the
+                # runner fires on_summary_saved once the canonical summary is durable, and
+                # raises PublicationError (from the fault) after rolling a failed publication
+                # back. Commit == "callback fired" on fresh and resume runs alike -- the
+                # (mtime, ino) inference and the fresh exists-check are removed (both
+                # false-committed on mutating-but-failed publications).
                 try:
                     exit_code = run_isolated_pytest_units(
                         selection_plan.units,

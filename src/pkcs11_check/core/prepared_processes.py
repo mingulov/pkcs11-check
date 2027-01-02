@@ -23,9 +23,12 @@ _SERVERS: contextvars.ContextVar[fork_server.ForkServers | None] = contextvars.C
 
 
 @contextmanager
-def of_a_run() -> Iterator[None]:
-    """Meanwhile test processes begin with their modules imported, where that is possible."""
-    servers = fork_server.ForkServers(_IN_EACH_TEST_PROCESS)
+def of_a_run(units: int = 0) -> Iterator[None]:
+    """Meanwhile test processes begin with their modules imported, where that is possible.
+
+    Each of the ``units`` of the run needs a process of its own.
+    """
+    servers = fork_server.ForkServers(_IN_EACH_TEST_PROCESS, units)
     before = _SERVERS.set(servers)
     try:
         yield

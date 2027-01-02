@@ -257,6 +257,7 @@ def ci_command(
         destructive=destructive,
         skip_slow=skip_slow,
         known_failures=known_failures,
+        older_reports=tuple(one for one in (baseline, since) if one is not None),
     )
 
     def request(phases: tuple[Phase, ...], has_pin: bool) -> CiRequest:

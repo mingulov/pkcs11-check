@@ -163,6 +163,31 @@ def test_the_tests_get_the_options_that_were_given(processes: _Processes) -> Non
     assert os.listdir("out") == ["results.json"]
 
 
+@pytest.mark.parametrize(
+    ("older", "workers", "wanted"),
+    [
+        (["main", "release"], 2, "main/results.json"),
+        (["empty", "release"], 2, "release/results.json"),
+        (["release/results.json"], 2, "release/results.json"),
+        (["empty"], 2, None),
+        ([], 2, None),
+        (["main"], 1, None),
+    ],
+)
+def test_several_workers_know_the_times_of_an_older_report(
+    processes: _Processes, older: list[str], workers: int, wanted: str | None
+) -> None:
+    for name in ("main", "release", "empty"):
+        Path(name).mkdir()
+        if name != "empty":
+            Path(name, "results.json").touch()
+    reports = tuple(map(Path, older))
+    _run(processes, worker_config=Path("workers.toml"), workers=workers, older_reports=reports)
+    ((arguments, _),) = processes.calls
+    named = [name for name in arguments if name.startswith("--prior-results")]
+    assert named == ([f"--prior-results={Path(wanted)}"] if wanted else [])
+
+
 def test_settings_of_the_user_count_for_what_was_not_given(processes: _Processes) -> None:
     _run(processes, destructive=True, skip_slow=True, time_factor=3.0, profile="full")
     (test, tests), (profile, profiles) = processes.calls

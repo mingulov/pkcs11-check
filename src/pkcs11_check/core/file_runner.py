@@ -536,15 +536,17 @@ from pkcs11_check.core.collection_errors import (
 from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
 from pkcs11_check.core.deviations import deviation_end_lines
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
+from pkcs11_check.core.file_order import longest_first
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
 from pkcs11_check.core.provider_workers import (
-    WORKER_ENV,
     RunWorker,
     WorkerLane,
     WorkerPool,
     WorkerStoppedError,
+    order_by_unit,
+    worker_environment,
 )
 from pkcs11_check.core.recovery import (
     Liveness,
@@ -3824,26 +3826,6 @@ def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | Non
     return True
 
 
-def _worker_environment(env: Mapping[str, str], worker: RunWorker) -> dict[str, str]:
-    merged: dict[str, str | None] = {**env, **worker.env, WORKER_ENV: worker.id}
-    return {name: value for name, value in merged.items() if value is not None}
-
-
-def _order_by_unit(state: FileRunState) -> None:
-    """Put what several workers recorded into the order of the units."""
-    position: dict[str, int] = {}
-    for index, unit in enumerate(state.units):
-        # Tests given up at the crash limit are not units: they follow their file.
-        position[_unit_file_key(unit)] = index
-    position.update({unit: index for index, unit in enumerate(state.units)})
-
-    def place(target: str) -> int:
-        return position.get(target, position.get(_unit_file_key(target), len(state.units)))
-
-    state.results.sort(key=lambda result: place(result.target))
-    state.process_observations.sort(key=lambda seen: place(str(seen.get("target"))))
-
-
 def _run_isolated_pytest_units_impl(
     units: list[str],
     pytest_args: list[str],
@@ -3872,13 +3854,15 @@ def _run_isolated_pytest_units_impl(
     on_state_accepted: Callable[[], None] | None = None,
     target_binding: str | None = None,
     workers: Sequence[RunWorker] = (),
+    prior_seconds: Mapping[str, float] | None = None,
     choice: Mapping[str, Any] | None = None,
 ) -> int:
     """Run pytest units in fresh subprocesses and persist progress.
 
-    ``workers`` are independent targets that share the units (see
-    ``core.provider_workers``). ``pytest_args`` and the environment then describe the
-    first of them. Without workers the units run one after another, as always.
+    ``workers`` are independent targets that share the units (see ``core.provider_workers``).
+    ``pytest_args`` and the environment then describe the first of them. Free workers take the
+    files that were long in an earlier run first: ``prior_seconds``, see ``core.file_order``.
+    Without workers the units run one after another, as always.
 
     ``choice`` is what chose the units; the state file keeps it for ``--resume``.
 
@@ -3893,9 +3877,8 @@ def _run_isolated_pytest_units_impl(
     ``on_state_accepted`` is called when the saved state fits this run and before any
     report is written; an exception from it ends the run like a state that does not fit.
 
-    ``quiet_unit_display`` (U6) withholds internal per-unit chatter lines
-    (e.g. the reportlog plugin's tmp-path notice) from live display;
-    captures stay complete.
+    ``quiet_unit_display`` (U6) withholds internal per-unit chatter lines (e.g. the reportlog
+    plugin's tmp-path notice) from live display; captures stay complete.
 
     ``recovery_config`` (default None / mode "off") enables crashing-daemon recovery: the run
     detects a dead daemon between units, pauses for it to return, supersedes the false-failure
@@ -5947,10 +5930,11 @@ def _run_isolated_pytest_units_impl(
     stopped: int | None = None
     try:
         if workers:
-            pool = WorkerPool(workers, console, kill_tree=_kill_process_tree)
+            order = longest_first(map(_unit_file_key, units), prior_seconds or {}, file_test_counts)
+            pool = WorkerPool(workers, console, kill_tree=_kill_process_tree, order=order)
             pool.run(
                 lambda lane: drive_units(
-                    _worker_environment(env, lane.worker),
+                    worker_environment(env, lane.worker),
                     list(lane.worker.pytest_args),
                     lane.console,
                     {**outer_tee_kwargs, "lane": lane},
@@ -5972,7 +5956,7 @@ def _run_isolated_pytest_units_impl(
         )
     finally:
         if pool is not None:
-            _order_by_unit(state)
+            order_by_unit(state)
             save_run_state(state_file, state)
         left = without_result()
         if profile_unstarted:
@@ -6032,7 +6016,7 @@ def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
         ) as folder:
             logs = _LOG_FOLDER_CTX.set(folder)
             try:
-                with prepared_processes.of_a_run():
+                with prepared_processes.of_a_run(len(args[0] if args else kwargs["units"])):
                     return _run_isolated_pytest_units_impl(*args, **kwargs)
             finally:
                 _LOG_FOLDER_CTX.reset(logs)
