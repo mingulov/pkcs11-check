@@ -14,6 +14,7 @@ COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
         "loads the module to list the files of the process; calls no PKCS#11 function",
     ),
     ("raw/_platform.py", "close_library"): (1, "the C library's dlclose; no PKCS#11 function"),
+    ("raw/_platform.py", "_threads_on_macos"): (1, "the system's proc_pidinfo; no PKCS#11 module"),
     ("raw/api.py", "RawPKCS11._load_from_lib"): (
         1,
         "loader: C_GetInterface/C_GetFunctionList recorded as pairs at the call site",
