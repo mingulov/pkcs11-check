@@ -592,9 +592,10 @@ def test_full_width_detector_is_load_bearing() -> None:
 
 
 @pytest.mark.parametrize(("method", "peer_attr"), _MALFORMED_LEGS)
-def test_malformed_leg_canonical_refusal_passes(method: str, peer_attr: str) -> None:
+@pytest.mark.parametrize("rv", [_PARAM_INVALID, _OTHER_CLEAN])
+def test_malformed_leg_right_refusal_passes(method: str, peer_attr: str, rv: int) -> None:
     fake = _PeerEncodingRaw()
-    fake.derive_rv = _PARAM_INVALID
+    fake.derive_rv = rv
     _run_leg(method, _rs(fake))
     assert C.get_records() == []
     assert len(fake.derive_calls) == 1
@@ -604,7 +605,7 @@ def test_malformed_leg_canonical_refusal_passes(method: str, peer_attr: str) -> 
 
 
 @pytest.mark.parametrize(("method", "_peer_attr"), _MALFORMED_LEGS)
-@pytest.mark.parametrize("rv", [_OTHER_CLEAN, _CLEAN_REFUSAL, _VENDOR_REFUSAL])
+@pytest.mark.parametrize("rv", [_CLEAN_REFUSAL, _VENDOR_REFUSAL])
 def test_malformed_leg_other_clean_refusal_xfails(method: str, _peer_attr: str, rv: int) -> None:
     fake = _PeerEncodingRaw()
     fake.derive_rv = rv

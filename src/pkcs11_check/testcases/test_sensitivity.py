@@ -16,7 +16,7 @@ from typing import Any, NoReturn, cast
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from pkcs11_check import classification
+from pkcs11_check import classification, compliance
 from pkcs11_check.raw.ec import encode_named_curve_parameters, named_curve, same_curve
 from pkcs11_check.raw.metadata_std import ATTR_NAMES, MECHANISM_NAMES
 from pkcs11_check.raw.pack import (
@@ -4443,53 +4443,25 @@ def _fail_undefined_find_rv(label: str, outcome: _FindOutcome) -> None:
             classification.raise_for_record(record)
 
 
-def _record_sealed_match(*, outcome: _FindOutcome, handle: int, label: str) -> Any | None:
-    """Journal a proved sealed-handle match without raising (R3F4, R4-F4).
-
-    The delivering pages prove the match even when a later stage
-    fails. Called ONLY post-calibration (by the screen, after the
-    controls pass): journaling earlier would let the report hook
-    promote a later control skip to this xfail. Membership before
-    calibration stays an in-memory observation on the outcome.
-    """
-    if handle not in outcome.handles:
-        return None
-    return classification.record_as(
-        "honest_deviation",
-        kind="metadata",
-        label=label,
-        operation="C_FindObjects",
-        inherit_mechanism=False,
-        detail={"matches": len(outcome.handles), "member": True},
-        summary=(
-            f"{label}: sealed component matched search "
-            f"({len(outcome.handles)} hits, sealed handle present); "
-            "the standard does not forbid it, but a caller can "
-            "confirm a guess of the value this way"
-        ),
-    )
-
-
 def _screen_sealed_find(*, outcome: _FindOutcome, handle: int, label: str) -> None:
     """Direct sealed-find evidence (R2A3, R3F4, R4-F4).
 
-    Runs post-calibration (controls already passed): a proved
-    sealed-handle match is recorded oracle surface (v3.2 §5.7.7
-    implies byte-exact match with no sensitivity carve-out), never a
-    conformance defect; the delivering pages prove it even when a
-    later stage fails. Any undefined stage RV fails the metadata
-    contract. A refused Init returns for the negative judge (the
-    template refusal is sanctioned where it was evaluated, never
-    collapsed into an incomplete skip), as does a vendor-defined Find
-    or Final RV (the negative judge owns the vendor verdict). An
-    incomplete search without the sealed handle leaves membership
-    unproved. Anything else returns for the control-dependent
-    negative verdict.
+    Runs post-calibration (controls already passed): a proved sealed-handle match gets a note
+    and is no deviation (v3.2 §5.7.7 implies byte-exact match with no sensitivity carve-out).
+    Any undefined stage RV fails the metadata contract. A refused Init returns for the negative
+    judge (the template refusal is sanctioned where it was evaluated, never collapsed into an
+    incomplete skip), as does a vendor-defined Find or Final RV (the negative judge owns the
+    vendor verdict). An incomplete search leaves the rest unproved. Anything else returns for
+    the control-dependent negative verdict.
     """
     _fail_undefined_find_rv(label, outcome)
-    match_record = _record_sealed_match(outcome=outcome, handle=handle, label=label)
-    if match_record is not None:
-        classification.raise_for_record(match_record)
+    if handle in outcome.handles:
+        compliance.note(
+            f"{label}: a search for the value finds the key that does not show it, so a caller "
+            "can confirm a guess",
+            compliance.ComplianceLevel.NOT_RECOMMENDED,
+            "PKCS#11 v3.2, section 5.7.7: no exception for a sensitive value",
+        )
     if outcome.init_rv != int(CKR_OK):
         return
     if not outcome.complete:

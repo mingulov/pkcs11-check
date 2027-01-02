@@ -7,6 +7,7 @@ come from NIST ACVP (KAS-ECC-CDH-Component), and the signatures too (ECDSA-SigVe
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from typing import Any
 
@@ -47,6 +48,10 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VERIFY,
+    CKD_BLAKE2B_160_KDF,
+    CKD_BLAKE2B_256_KDF,
+    CKD_BLAKE2B_384_KDF,
+    CKD_BLAKE2B_512_KDF,
     CKD_NULL,
     CKD_SHA1_KDF,
     CKD_SHA1_KDF_SP800,
@@ -78,7 +83,6 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDSA_SHA224,
     CKM_PUB_KEY_FROM_PRIV_KEY,
     CKO_PUBLIC_KEY,
-    CKR_CURVE_NOT_SUPPORTED,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_OK,
     CKR_PUBLIC_KEY_INVALID,
@@ -142,12 +146,9 @@ _CURVES: dict[str, ec.EllipticCurve] = {
 }
 
 #: The object identifiers 1.3.132.0.1 and 1.3.132.0.15.
-_SMALL_COFACTOR_CURVES = {
-    "K-163": bytes.fromhex("06052b81040001"),
-    "B-163": bytes.fromhex("06052b8104000f"),
-}
+_SMALL_COFACTOR_CURVES = {"K-163": "sect163k1", "B-163": "sect163r2"}
 
-_Kdf = Callable[[hashes.HashAlgorithm, int, bytes, bytes], bytes]
+_Kdf = Callable[[Any, int, bytes, bytes], bytes]
 
 
 def _x963(hash_alg: hashes.HashAlgorithm, size: int, info: bytes, secret: bytes) -> bytes:
@@ -160,7 +161,27 @@ def _sp800_56a(hash_alg: hashes.HashAlgorithm, size: int, info: bytes, secret: b
     return ConcatKDFHash(hash_alg, size, info).derive(secret)
 
 
-KDFS: tuple[tuple[int, _Kdf, hashes.HashAlgorithm], ...] = (
+def _blake2b(bits: int) -> _Kdf:
+    """The same function of SP 800-56A with BLAKE2b, which `cryptography` has for 512 bits only."""
+
+    def derive(_hash: Any, size: int, info: bytes, secret: bytes) -> bytes:
+        blocks = range(1, size * 8 // bits + 2)
+        parts = (number.to_bytes(4, "big") + secret + info for number in blocks)
+        made = (hashlib.blake2b(part, digest_size=bits // 8).digest() for part in parts)
+        return b"".join(made)[:size]
+
+    return derive
+
+
+#: PKCS#11 v3.2, CK_ECDH1_DERIVE_PARAMS: these are not among the functions with shared data, and
+#: "Otherwise, pSharedData must be NULL".
+WITHOUT_SHARED_DATA = {
+    CKD_BLAKE2B_160_KDF: _blake2b(160),
+    CKD_BLAKE2B_256_KDF: _blake2b(256),
+    CKD_BLAKE2B_384_KDF: _blake2b(384),
+    CKD_BLAKE2B_512_KDF: _blake2b(512),
+}
+KDFS: tuple[tuple[int, _Kdf, hashes.HashAlgorithm | None], ...] = (
     (CKD_SHA1_KDF, _x963, hashes.SHA1()),  # nosec B303
     (CKD_SHA224_KDF, _x963, hashes.SHA224()),
     (CKD_SHA256_KDF, _x963, hashes.SHA256()),
@@ -179,6 +200,7 @@ KDFS: tuple[tuple[int, _Kdf, hashes.HashAlgorithm], ...] = (
     (CKD_SHA3_256_KDF_SP800, _sp800_56a, hashes.SHA3_256()),
     (CKD_SHA3_384_KDF_SP800, _sp800_56a, hashes.SHA3_384()),
     (CKD_SHA3_512_KDF_SP800, _sp800_56a, hashes.SHA3_512()),
+    *((kdf, function, None) for kdf, function in WITHOUT_SHARED_DATA.items()),
 )
 
 ECDSA_OF = {
@@ -287,26 +309,21 @@ def test_cofactor_ecdh_on_a_prime_curve(
 def test_cofactor_ecdh_on_a_curve_with_the_cofactor_2(
     p11_module_session: Any, p11_config: Any, row: dict[str, Any]
 ) -> None:
-    """Binary curves, which few modules have. No module can announce its curves."""
+    """Binary curves, which few modules have."""
     rs = p11_module_session
     if not rs.has_mechanism("ECDH1_COFACTOR_DERIVE"):
         pytest.skip("CKM_ECDH1_COFACTOR_DERIVE not supported")
-    try:
-        _check_ecdh(
-            rs,
-            p11_config,
-            CKM_ECDH1_COFACTOR_DERIVE,
-            parameters=_SMALL_COFACTOR_CURVES[row["curve"]],
-            private=value_of(row, "privateIut"),
-            peer=b"\4" + value_of(row, "publicServerX") + value_of(row, "publicServerY"),
-            expected=value_of(row, "z"),
-            source="ACVP KAS-ECC-CDH-Component",
-            vector_id=row["id"],
-        )
-    except CkrAssertionError as exc:
-        if exc.rv != CKR_CURVE_NOT_SUPPORTED or exc.accepted_before:
-            raise
-        pytest.skip(f"the token does not have the curve {row['curve']}: CKR_CURVE_NOT_SUPPORTED")
+    _check_ecdh(
+        rs,
+        p11_config,
+        CKM_ECDH1_COFACTOR_DERIVE,
+        parameters=encode_named_curve_parameters(_SMALL_COFACTOR_CURVES[row["curve"]]),
+        private=value_of(row, "privateIut"),
+        peer=b"\4" + value_of(row, "publicServerX") + value_of(row, "publicServerY"),
+        expected=value_of(row, "z"),
+        source="ACVP KAS-ECC-CDH-Component",
+        vector_id=row["id"],
+    )
 
 
 @pytest.mark.parametrize(
@@ -318,17 +335,19 @@ def test_ecdh_with_a_key_derivation_function(
     p11_interface_version: str,
     kdf: int,
     function: _Kdf,
-    hash_alg: hashes.HashAlgorithm,
+    hash_alg: hashes.HashAlgorithm | None,
 ) -> None:
     """The key is longer than each of the hashes, so the counter of the function counts.
 
-    v2.40 allows shared data only with SHA-1. Later versions allow it with each function.
+    v2.40 allows shared data only with SHA-1. Later versions allow it with each function but
+    those with BLAKE2b.
     """
     rs = p11_module_session
     if not rs.has_mechanism("ECDH1_DERIVE"):
         pytest.skip("CKM_ECDH1_DERIVE not supported")
     own, peer, secret = RFC5903["secp256r1"]
     takes_data = p11_interface_version != "2.40" or kdf == CKD_SHA1_KDF
+    takes_data = takes_data and kdf not in WITHOUT_SHARED_DATA
     info = b"shared information" if takes_data else None
     _check_ecdh(
         rs,
@@ -338,7 +357,7 @@ def test_ecdh_with_a_key_derivation_function(
         private=bytes.fromhex(own),
         peer=public_point("secp256r1", peer),
         expected=function(hash_alg, 72, info or b"", bytes.fromhex(secret)),
-        source=f"{RFC} and the key derivation of `cryptography`",
+        source=f"{RFC} and the key derivation in software",
         vector_id=str(kdf),
         kdf=kdf,
         info=info,

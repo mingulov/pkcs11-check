@@ -31,11 +31,11 @@ def _group(**over: Any) -> dict[str, Any]:
 
 def test_xfail_leftover_reason_is_rendered_not_just_counted() -> None:
     # An xfail whose reason is not in the known _XFAIL_REASONS list must still get its own line,
-    # so the total of the "deviations (xfail)" heading always equals the sum of the reason lines.
+    # so the total of the "deviations" heading always equals the sum of the reason lines.
     xf = _group(reason="some_future_reason", outcome="xfail", severity="LOW", kind=None, count=7)
     out = render_provider("m", [xf], summary={"passed": 1, "total": 8})
     lines = out.splitlines()
-    head = next(ln for ln in lines if "deviations (xfail)" in ln)
+    head = next(ln for ln in lines if "deviations (" in ln)
     assert "(7 records)" in head
     assert any("some_future_reason" in ln and "[7]" in ln for ln in lines)
 
@@ -63,7 +63,7 @@ def test_critical_before_deviations_and_xfail_collapsed() -> None:
 
     # CRITICAL section appears before deviations
     crit_idx = next(i for i, ln in enumerate(lines) if "CRITICAL" in ln)
-    dev_idx = next(i for i, ln in enumerate(lines) if "deviations" in ln)
+    dev_idx = next(i for i, ln in enumerate(lines) if ln.startswith("## deviations"))
     assert crit_idx < dev_idx
 
     # exact values present
@@ -145,7 +145,7 @@ def test_unclassified_is_scored_and_detail_rendered_with_backlog_count() -> None
     assert "## HIGH - fail (37 records)" in out
     assert "### other · unclassified" in out
     assert "raw pytest.fail" in out
-    assert "37 failures and expected failures without a reason code" in out
+    assert "37 failures and deviations without a reason code" in out
 
 
 def test_incomplete_banner_from_summary_names_unit() -> None:

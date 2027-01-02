@@ -236,7 +236,7 @@ jobs:
         run: |
           MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
           dpkg -l libnss3 | tail -n 1
-          cat .github/nss-smoke/nss-3.120-deselected.txt >> /tmp/nss-smoke-disabled.txt
+          cat .github/nss-smoke/nss-3.120-deselected.txt .github/nss-smoke/seed-deselected.txt >> /tmp/nss-smoke-disabled.txt
           smoke="$(mktemp -d)/results.json"
           P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
             --module "$MOD" \
@@ -624,7 +624,8 @@ jobs:
             --pin 1234 \
             --timeout 120 \
             --isolation auto \
-            --output json --output-file "$results" || status=$?
+            --output json --output-file "$results" \
+            --expected-failures .github/haskoki/expected-failures.toml || status=$?
           uv run python scripts/check_gate_results.py "$results" \
             --exit-code "$status" --min-total 7900 --min-passed 3700
       - name: BouncyHSM on four slots of one server
@@ -727,7 +728,8 @@ jobs:
           P11TEST_DISABLED_TESTS_FILE: nss-deselected.txt
         run: |
           # The selection, limits and deselected tests of smoke-nss-arm64.
-          Get-Content .github/nss-smoke/arm64-deselected.txt, .github/nss-smoke/eddsa-deselected.txt |
+          # This NSS has SEED too, as the one of Ubuntu.
+          Get-Content .github/nss-smoke/arm64-deselected.txt, .github/nss-smoke/eddsa-deselected.txt, .github/nss-smoke/seed-deselected.txt |
             Set-Content -Path nss-deselected.txt -Encoding ascii
           uv run pkcs11-check test --module "$env:P11_MODULE" --slot 1 `
             --timeout 60 --isolation auto --marker "not security" `

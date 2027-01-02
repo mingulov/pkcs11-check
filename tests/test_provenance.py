@@ -81,18 +81,17 @@ def test_read_build_provenance_loads_dict(tmp_path: Path) -> None:
     assert P.read_build_provenance(good) == {"provider": {"name": "softhsm2"}}
 
 
-def test_test_data_provenance_squatting_file_reads_absent(tmp_path: Path) -> None:
-    """A#9: `present` is dir-only -- a squatting file reads False (Task 4)."""
+def test_a_file_or_an_empty_folder_is_no_test_data(tmp_path: Path) -> None:
     (tmp_path / "wycheproof").write_text("squatter", encoding="utf-8")
-    manifest = {
-        "wycheproof": {"repo": "C2SP/wycheproof", "commit": "ee7b4f", "archive_sha256": "abc"},
-    }
-    (got,) = P.test_data_provenance(manifest, tmp_path)
-    assert got["present"] is False
+    (tmp_path / "cctv").mkdir()  # Empty, as after a cache that was not restored.
+    source = {"repo": "a/b", "commit": "ee7b4f", "archive_sha256": "abc"}
+    got = P.test_data_provenance({"wycheproof": source, "cctv": source}, tmp_path)
+    assert [one["present"] for one in got] == [False, False]
 
 
 def test_test_data_provenance_records_manifest_and_presence(tmp_path: Path) -> None:
-    (tmp_path / "wycheproof").mkdir()  # present
+    (tmp_path / "wycheproof").mkdir()
+    (tmp_path / "wycheproof" / "a.json").touch()  # present
     manifest = {
         "wycheproof": {"repo": "C2SP/wycheproof", "commit": "ee7b4f", "archive_sha256": "abc"},
         "acvp": {"repo": "usnistgov/ACVP-Server", "commit": "1234", "archive_sha256": "def"},

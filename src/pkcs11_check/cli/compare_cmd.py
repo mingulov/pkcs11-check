@@ -91,10 +91,7 @@ def compare_results_command(
     from pkcs11_check.core.compare_results import (
         SHOWN_CASES,
         check_contract,
-        compare_results,
-        files_with_only_skips,
-        follow_moved_files,
-        project_results,
+        compare_loaded,
         project_side_info,
         read_results,
         render_json,
@@ -133,15 +130,7 @@ def compare_results_command(
     except ValueError as exc:
         refuse(exc)
     try:
-        base_map, base_summary = project_results(base_data)
-        curr_map, curr_summary = project_results(curr_data)
-        comparison, base_map, curr_map = follow_moved_files(
-            compare_results(
-                base_map, base_summary, curr_map, curr_summary, files_with_only_skips(base_data)
-            ),
-            (baseline, base_data, base_map, base_summary),
-            (current, curr_data, curr_map, curr_summary),
-        )
+        comparison, base_map, curr_map = compare_loaded((baseline, base_data), (current, curr_data))
         base_side, curr_side = project_side_info(base_data), project_side_info(curr_data)
         gaps = evidence_gaps(comparison, base_side, curr_side) if require_complete else ()
         if output == "json":

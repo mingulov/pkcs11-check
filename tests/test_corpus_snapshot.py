@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import zipfile
 from datetime import datetime
@@ -97,24 +98,31 @@ def request(root: Path, *args: str, code: int = 0) -> dict[str, Any]:
     assert blobs(root) == before
     obj: dict[str, Any] = json.loads(result.output)
     assert obj["schema"] == 1 and str(root) not in result.output
-    assert obj["status"] == (
-        {0: "verified", 1: "miss", 2: "invalid"}[code]
-        if args != ("--snapshot-key",) or code
-        else "lookup"
-    )
+    assert obj["status"] == {0: "verified", 1: "miss", 2: "invalid"}[code]
     return obj
+
+
+def key_of(root: Path, *names: str) -> str:
+    """The key as a shell gets it: the only line of the output."""
+    before = blobs(root)
+    with patch.object(fetch_cmd, "_download_with_progress", side_effect=AssertionError("no fetch")):
+        result = PIPED.invoke(
+            app, ["fetch-data", *names, "--data-dir", str(root), "--snapshot-key"]
+        )
+    assert result.exit_code == 0 and blobs(root) == before, result.output
+    assert re.fullmatch(r"pkcs11-check-data-v1-[a-f0-9]{64}\n", result.stdout)
+    return result.stdout.strip()
 
 
 def test_cold_missing_lookup_and_verified_fanout(tmp_path: Path, sources: Pins) -> None:
     root = tmp_path / "fresh"
-    key = request(root, "--snapshot-key")
-    assert key["cache_key"].startswith("pkcs11-check-data-v1-") and key["source_count"] == 1
+    key = key_of(root)
     request(root, "--verify-snapshot", code=1)
     assert not root.exists()
     prepare(root)
     large = request(root, "--verify-snapshot")
     assert large["trust"] == "local-consistency"
-    assert large["cache_key"] == key["cache_key"]
+    assert large["cache_key"] == key and large["source_count"] == 1
     assert large["payload_files"] == len(PAYLOAD)
     assert large["payload_bytes"] == sum(map(len, PAYLOAD.values()))
     exact = corpus_receipt_v1(root).sha256
@@ -153,10 +161,10 @@ def test_lookup_key_tracks_all_pins_and_extraction(
 ) -> None:
     root = tmp_path / "data"
     prepare(root)
-    key = request(root, "--snapshot-key")
+    key = key_of(root)
     sources["stub"]["include"] = ["NOTICE", "public/"]
     sources["stub"]["description"] = "cosmetic"
-    assert request(root, "--snapshot-key") == key
+    assert key_of(root) == key
     request(root, "--verify-snapshot")
     if change in ("missing_source", "extra_source"):
         sources["second"] = dict(sources["stub"])
@@ -170,7 +178,7 @@ def test_lookup_key_tracks_all_pins_and_extraction(
             "include": ["public/"],
             "archive_sha256": "0" * 64,
         }[change]
-    assert request(root, "--snapshot-key")["cache_key"] != key["cache_key"]
+    assert key_of(root) != key
     request(root, "--verify-snapshot", code=1)
 
 
@@ -261,13 +269,13 @@ def test_no_share_on_unverified_or_incomplete_restore(
 @pytest.mark.parametrize(
     "args",
     [
-        ("--snapshot-key", "--force"),
         ("--snapshot-key", "--verify-snapshot"),
         ("--expect-receipt", "0" * 64),
         ("--expect-receipt", "abc", "--verify-snapshot"),
         ("--verify-snapshot", "--checksums"),
         ("--status", "--verify-snapshot"),
-        ("stub", "--snapshot-key"),
+        ("nonsense", "--verify-snapshot"),
+        ("", "--verify-snapshot"),
     ],
 )
 def test_bad_flags_are_read_only(tmp_path: Path, sources: Pins, args: tuple[str, ...]) -> None:
@@ -350,15 +358,16 @@ def test_unpinned_inputs_never_gain_a_digest_stamp(tmp_path: Path, sources: Pins
     sources["stub"]["archive_sha256"] = "PLACEHOLDER"
     prepare(root)
     assert "payload_sha256_v1" not in json.loads((root / "versions.json").read_bytes())["stub"]
-    request(root, "--snapshot-key", code=2)
+    refused = PIPED.invoke(app, ["fetch-data", "--snapshot-key"])
+    assert refused.exit_code == 2 and refused.stdout == "", "the output is a key or nothing"
     request(root, "--verify-snapshot", code=2)
 
 
 def test_product_lookup_without_network_or_prior_data(tmp_path: Path) -> None:
     root = tmp_path / "fresh"
     with patch.object(fetch_cmd, "urlopen", side_effect=AssertionError("read-only")):
-        result = request(root, "--snapshot-key")
-    assert result["source_count"] == len(fetch_cmd._load_manifest()) > 0
+        keys = {key_of(root, *names) for names in ([], ["all"], ["cctv wycheproof"], ["cctv"])}
+    assert len(keys) == 3
     assert not root.exists()
 
 
@@ -484,6 +493,26 @@ def test_two_sources_including_unfiltered_tree(tmp_path: Path, sources: Pins) ->
     assert versions["side"]["payload_sha256_v1"] == stamp(other)
     (root / "side/unselected/note.txt").unlink()
     request(root, "--verify-snapshot", code=1)
+
+
+def test_a_choice_of_sources_has_a_snapshot_of_its_own(tmp_path: Path, sources: Pins) -> None:
+    sources |= {"side": dict(sources["stub"]), "other": dict(sources["stub"])}
+    root = tmp_path / "data"
+    for name in ("stub", "side"):
+        assert CLI.invoke(app, ["fetch-data", name, "--data-dir", str(root)]).exit_code == 0
+    for names in ("stub side", "side, stub", "side,stub side"):
+        assert request(root, names, "--verify-snapshot")["source_count"] == 2
+        assert key_of(root, names) == key_of(root, "stub side")
+    assert key_of(root, "stub") != key_of(root, "stub side") != key_of(root)
+    for names in ("stub", "all", "stub other"):
+        request(root, names, "--verify-snapshot", code=1)
+
+
+@pytest.mark.parametrize("args", [["--force"], ["nonsense"], ["--output", "json"]])
+def test_a_key_that_cannot_be_made_leaves_the_output_empty(sources: Pins, args: list[str]) -> None:
+    result = PIPED.invoke(app, ["fetch-data", "--snapshot-key", *args])
+    assert (result.exit_code, result.stdout) == (2, "")
+    assert "--snapshot-key" in result.stderr
 
 
 def test_archive_mismatch_prevents_stamping(tmp_path: Path, sources: Pins) -> None:

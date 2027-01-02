@@ -48,6 +48,7 @@ from pkcs11_check.classification import (
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.pack import PackedMechanism, mech_bytes, mech_gcm, mech_simple
 from pkcs11_check.raw.recipes import (
+    RSAUsage,
     _cancel_operation,
     cut_short,
     decrypt_single,
@@ -58,6 +59,7 @@ from pkcs11_check.raw.recipes import (
     import_secret_key,
     output_bytes,
     output_of,
+    sign_recover_single,
     sign_single,
     to_ubyte_buf,
     verify_single,
@@ -128,6 +130,7 @@ from pkcs11_check.testcases.conftest import (
     gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
     reject_or_classify,
+    skip_if_not_implemented,
     skip_unless_create_object_supported,
     skip_unless_mechanism_flag,
     xfail_if_known_ckr,
@@ -456,13 +459,14 @@ _DIGEST_MECHS: tuple[tuple[str, int], ...] = (
 _ABANDONED = bytes(range(16))  # one whole AES block, so that a cipher can keep it
 
 
-def _fail_not_cancelled(label: str, function: str, mechanism: str, effect: str) -> NoReturn:
+def _fail_not_cancelled(label: str, function: str, mechanism: str | None, effect: str) -> NoReturn:
     fail_as(
         "self_contradiction",
         kind="lifecycle",
         label=label,
         operation=function,
-        mechanism=f"CKM_{mechanism}",
+        mechanism=None if mechanism is None else f"CKM_{mechanism}",
+        inherit_mechanism=mechanism is not None,
         summary=f"{label} returned CKR_OK, but {effect}",
     )
 
@@ -701,6 +705,130 @@ def test_session_cancel_leaves_nothing_of_the_operation(
 ) -> None:
     """C_SessionCancel terminates the operation that its flag names."""
     _assert_cancel_leaves_nothing(p11_raw_session, operation, "session-cancel")
+
+
+def _cancelled(rv: int, label: str, function: str, mechanism: str | None, end: Any) -> bool:
+    """Whether the call ``function`` says that it cancelled the operation, or else a verdict.
+
+    ``end`` ends the operation that goes on then. CKR_OPERATION_CANCEL_FAILED is allowed.
+    """
+    if rv == CKR_OK:
+        return True
+    end()
+    if rv == CKR_FUNCTION_NOT_SUPPORTED:
+        pytest.skip(f"{function} returns CKR_FUNCTION_NOT_SUPPORTED")
+    classify_negative_rv(
+        rv,
+        (CKR_OPERATION_CANCEL_FAILED,),
+        label=label,
+        operation=function,
+        mechanism=mechanism,
+    )
+    return False
+
+
+@pytest.mark.needs_function("C_SessionCancel")
+def test_session_cancel_ends_a_search(p11_raw_session: Any) -> None:
+    """CKF_FIND_OBJECTS "can be passed in as a parameter to C_SessionCancel to cancel an active
+    object search operation" (v3.2, table 10). Then there is none, and the next one can start."""
+    rs = p11_raw_session
+    raw, sh, function = rs.raw, rs.sh, "C_SessionCancel"
+    label = "C_SessionCancel(CKF_FIND_OBJECTS) for an active search"
+
+    def search() -> int:
+        found, count = ctypes.c_ulong(0), ctypes.c_ulong(0)
+        return int(raw.C_FindObjects(sh, ctypes.byref(found), 1, ctypes.byref(count)))
+
+    expect_rv(raw.C_FindObjectsInit(sh, None, 0), CKR_OK, operation="C_FindObjectsInit")
+    expect_rv(search(), CKR_OK, operation="C_FindObjects")
+    rv = int(raw.C_SessionCancel(sh, int(CKF_FIND_OBJECTS)))
+    if not _cancelled(rv, label, function, None, lambda: raw.C_FindObjectsFinal(sh)):
+        return
+    after = search()
+    if after == CKR_OK:
+        raw.C_FindObjectsFinal(sh)
+        _fail_not_cancelled(label, function, None, "C_FindObjects still worked")
+    again = int(raw.C_FindObjectsInit(sh, None, 0))
+    if again == CKR_OK:
+        again = search()
+    raw.C_FindObjectsFinal(sh)
+    if again != CKR_OK:
+        what = f"the next search, which worked before, got {ckr_name(again)}"
+        _fail_not_cancelled(label, function, None, what)
+    classify_negative_rv(
+        after,
+        (CKR_OPERATION_NOT_INITIALIZED,),
+        label=f"{label}: C_FindObjects after it",
+        operation="C_FindObjects",
+    )
+
+
+@pytest.mark.key_is_a_means
+@pytest.mark.parametrize("route", ["null-mechanism", "session-cancel"])
+@pytest.mark.parametrize("function", ["C_SignRecover", "C_VerifyRecover"])
+def test_cancel_of_a_recover_operation(
+    p11_raw_session: Any, p11_interface_version: str, function: str, route: str
+) -> None:
+    """Both ways that v3.2 names end the operation, and the next one gives the right result."""
+    rs, mechanism = p11_raw_session, "CKM_RSA_PKCS"
+    signs, init = function == "C_SignRecover", f"{function}Init"
+    flag = CKF_SIGN_RECOVER if signs else CKF_VERIFY_RECOVER
+    by_init = route == "null-mechanism"
+    if by_init and p11_interface_version == "2.40":
+        pytest.skip("cancelling with a NULL mechanism needs an interface of v3.0 or later")
+    if not by_init and not hasattr(rs.raw, "C_SessionCancel"):
+        pytest.skip("C_SessionCancel is not in the function list of the module")
+    for needed in {CKF_SIGN_RECOVER, flag}:
+        skip_unless_mechanism_flag(rs, "RSA_PKCS", int(needed))
+    public, private = gen_rsa_keypair_or_xfail(rs, 2048, KeyUse.RECOVER, usage=RSAUsage.RECOVER)
+    mech, key = mech_simple(CKM_RSA_PKCS), private if signs else public
+
+    def start() -> int:
+        return int(getattr(rs.raw, init)(rs.sh, mech.byref(), key))
+
+    def finish(data: bytes) -> tuple[int, bytes]:
+        out, size = (ctypes.c_ubyte * 1024)(), ctypes.c_ulong(1024)
+        given = to_ubyte_buf(data)
+        rv = int(getattr(rs.raw, function)(rs.sh, given, len(data), out, ctypes.byref(size)))
+        return rv, output_of(function, rv, out, size.value)
+
+    try:
+        with skip_if_not_implemented(rs, "C_SignRecover", CKM_RSA_PKCS, int(CKF_SIGN_RECOVER)):
+            signature = sign_recover_single(rs.raw, rs.sh, private, CKM_RSA_PKCS, _NEXT)
+        given, expected = (_NEXT, signature) if signs else (signature, _NEXT)
+        judge_valid_start(rs, start(), init, CKM_RSA_PKCS)
+        rv, before = finish(given)
+        judge_valid_request(rv, f"{function} with CKM_RSA_PKCS", function)
+        if before != expected:
+            pytest.skip(f"{function} gives a wrong result without a cancel too")
+        judge_valid_start(rs, start(), init, CKM_RSA_PKCS)
+        called = init if by_init else "C_SessionCancel"
+        label = f"RSA_PKCS: {called}{'(NULL)' if by_init else ''} for an active {function}"
+        rv = int(
+            getattr(rs.raw, init)(rs.sh, None, key)
+            if by_init
+            else rs.raw.C_SessionCancel(rs.sh, int(flag))
+        )
+        if not _cancelled(rv, label, called, mechanism, lambda: finish(given)):
+            return
+        after, _ = finish(given)
+        if after == CKR_OK:
+            _fail_not_cancelled(label, called, "RSA_PKCS", f"{function} still worked")
+        again = start()
+        result = finish(given) if again == CKR_OK else (again, b"")
+        if result != (CKR_OK, expected):
+            what = f"the next {function}, which worked before, got {ckr_name(result[0])}"
+            _fail_not_cancelled(label, called, "RSA_PKCS", what)
+        classify_negative_rv(
+            after,
+            (CKR_OPERATION_NOT_INITIALIZED,),
+            label=f"{label}: {function} after it",
+            operation=function,
+            mechanism=mechanism,
+        )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, public)
+        destroy_quietly(rs.raw, rs.sh, private)
 
 
 def _skip_if_a_stub(rs: Any, rv: int, function: str, flag: int) -> None:

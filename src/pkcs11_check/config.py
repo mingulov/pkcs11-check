@@ -17,11 +17,11 @@ from pydantic_settings import (
     TomlConfigSettingsSource,
 )
 
+from pkcs11_check.core._settings_text import settings_text
+from pkcs11_check.core.configuration_error import ConfigurationError as ConfigurationError
 from pkcs11_check.core.second_token import canonical_selector
 from pkcs11_check.core.time_factor import MOST as MOST_TIME_FACTOR
-
-TOML_FILENAME = "pkcs11_check.toml"
-
+from pkcs11_check.core.toml_settings import TOML_FILENAME as TOML_FILENAME
 
 NOT_PIN_TEXT = "the PIN is not UTF-8 text, which PKCS#11 requires"
 
@@ -33,10 +33,6 @@ def is_pin_text(pin: str) -> bool:
     except UnicodeError:
         return False
     return True
-
-
-class ConfigurationError(ValueError):
-    """A mistake in the settings, in one line that never repeats a value: it may be a PIN."""
 
 
 #: Settings that name a file. An empty value is "not set", as CI files often have it.
@@ -64,12 +60,8 @@ class _TomlFile(TomlConfigSettingsSource):
         except OSError as exc:
             reason = exc.strerror or type(exc).__name__
             raise ConfigurationError(f"{TOML_FILENAME} cannot be read: {reason}") from None
-        if data.startswith(b"\xef\xbb\xbf"):
-            raise ConfigurationError(
-                f"{TOML_FILENAME} starts with a byte order mark; save it as UTF-8 without one"
-            )
         try:
-            return tomllib.loads(data.decode("utf-8"))
+            return tomllib.loads(settings_text(data))
         except UnicodeDecodeError:
             raise ConfigurationError(f"{TOML_FILENAME} is not a UTF-8 text file") from None
         except RecursionError:

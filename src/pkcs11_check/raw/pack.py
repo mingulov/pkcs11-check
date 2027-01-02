@@ -24,6 +24,7 @@ from .types_std import (
     CKA_ID,
     CKA_LABEL,
     CKM,
+    CKM_CONCATENATE_BASE_AND_KEY,
 )
 
 # Thread-safe mechanism detail log for stacked coverage tracking
@@ -128,20 +129,29 @@ class PackedAttribute:
     length_arg: LengthArg
 
 
-def _numbers(params: Any, storage: Any) -> tuple[object, ...]:
-    """The numbers in a mechanism parameter, such as a salt or MAC length; no data or IV."""
-    if isinstance(params, ctypes.Structure):
-        found: list[object] = []
-        for field in params._fields_:
-            value = getattr(params, field[0])
-            if isinstance(value, ctypes.Structure):
-                found.append(_numbers(value, None))
-            elif isinstance(value, int) and field[1] is not ctypes.c_void_p:  # no address
-                found.append(value)
-        return tuple(found)
-    if isinstance(storage, ctypes.Array) and ctypes.sizeof(storage) == ctypes.sizeof(CK_ULONG):
-        return (bytes(storage),)
-    return ()
+def _numbers(part: Any, *, name_objects: bool = True) -> tuple[object, ...]:
+    """The numbers in a structure or an array of them, such as a salt or MAC length.
+
+    No data, IV or address. With ``name_objects=False`` the handle of an object only says
+    whether there is one.
+    """
+    if isinstance(part, ctypes.Array) and issubclass(part._type_, ctypes.Structure):
+        return tuple(_numbers(each, name_objects=name_objects) for each in part)
+    if not isinstance(part, ctypes.Structure):
+        return ()
+    found: list[object] = []
+    for name, kind, *_bits in part._fields_:
+        value = getattr(part, name)
+        if isinstance(value, ctypes.Structure):
+            found.append(_numbers(value, name_objects=name_objects))
+        elif isinstance(value, int) and kind is not ctypes.c_void_p:  # no address
+            is_handle = kind is CK_OBJECT_HANDLE and _HANDLE_FIELD.match(name)
+            found.append(bool(value) if is_handle and not name_objects else value)
+    return tuple(found)
+
+
+class _Number(ctypes.c_char * ctypes.sizeof(CK_ULONG)):  # type: ignore[misc]
+    """A parameter that is one number, see `mech_ulong`. An IV of this size is none."""
 
 
 def has_data(mechanism: Any) -> bool:
@@ -151,14 +161,17 @@ def has_data(mechanism: Any) -> bool:
     """
     storage = getattr(mechanism, "_storage", None)
     if isinstance(storage, ctypes.Array):
-        return ctypes.sizeof(storage) != ctypes.sizeof(CK_ULONG)
+        return not isinstance(storage, _Number)
     return _has_array(storage) or any(
         isinstance(part, ctypes.Array) for part in getattr(mechanism, "_owned", ())
     )
 
 
-#: The fields of mechanism parameters with the handle of an object: hKey, but not hash.
-_HANDLE_FIELD = re.compile("h[A-Z]|certificateHandle$|publicKey$")
+#: The fields of mechanism parameters with the handle of an object: hKey, but not hash. The last
+#: group is the one of X3DH and of the double ratchet.
+_HANDLE_FIELD = re.compile("h[A-Z]|certificateHandle$|publicKey$|p?([Pp]eer|[Oo]wn|[Ii]nitiator)_")
+#: The mechanisms whose whole parameter is the handle of an object.
+_ONLY_A_HANDLE = frozenset({int(CKM_CONCATENATE_BASE_AND_KEY)})
 
 
 def may_name_an_object(mechanism: Any) -> bool:
@@ -170,7 +183,10 @@ def may_name_an_object(mechanism: Any) -> bool:
         return False
     if not hasattr(mechanism, "_owned"):
         return True  # it was not packed here
-    parts = (getattr(mechanism, "_storage", None), *mechanism._owned)
+    storage = getattr(mechanism, "_storage", None)
+    if mechanism.mechanism in _ONLY_A_HANDLE and isinstance(storage, ctypes.Array):
+        return any(bytes(storage))
+    parts = (storage, *mechanism._owned)
     return any(
         kind is CK_OBJECT_HANDLE and _HANDLE_FIELD.match(name) and getattr(part, name)
         for part in parts
@@ -218,7 +234,7 @@ class PackedMechanism:
         # diff-safe; only the param ids, never key material). See rv-trace-design.
         if sub_mechanisms:
             self.ck._rv_trace_sub = dict(sub_mechanisms)
-        self.ck._numbers = _numbers(params, storage)
+        self.ck._numbers = self._all_numbers()
         # For `has_data`, which looks when a call is made: buffers may still be added.
         self.ck._storage = storage
 
@@ -229,13 +245,30 @@ class PackedMechanism:
         """
         data = hashlib.sha256()
         for part in (self.storage, *self._keepalive):
-            if isinstance(part, ctypes.Array):
+            if isinstance(part, ctypes.Array) and not issubclass(part._type_, ctypes.Structure):
                 data.update(len(part).to_bytes(8, "big") + bytes(part))
         return (self.ck.ulParameterLen, self.ck._numbers, data.hexdigest())
 
+    def choices(self) -> tuple[object, ...]:
+        """What the parameter chooses, such as a hash or a KDF, in every structure of it.
+
+        To be read before a call: the module may write into the parameter.
+        """
+        return (self.ck.ulParameterLen, *self._all_numbers(name_objects=False))
+
+    def _all_numbers(self, *, name_objects: bool = True) -> tuple[object, ...]:
+        """The numbers of the parameter and of the structures that it points to."""
+        storage = self.storage
+        if isinstance(storage, _Number):
+            is_handle = self.ck.mechanism in _ONLY_A_HANDLE
+            return (any(bytes(storage)) if is_handle and not name_objects else bytes(storage),)
+        parts = [self.params, *(each for each in self._keepalive if each is not self.params)]
+        described = (_numbers(each, name_objects=name_objects) for each in parts)
+        return tuple(each for each in described if each)
+
     def byref(self) -> Any:
         """The argument for a call. A test may have changed a number since the last one."""
-        self.ck._numbers = _numbers(self.params, self.storage)
+        self.ck._numbers = self._all_numbers()
         if self.sub_mechanisms:
             with _mechanism_detail_lock:
                 _mechanism_detail_log.append((int(self.ck.mechanism), dict(self.sub_mechanisms)))
@@ -506,7 +539,8 @@ def attr_auto(attr_type: int, value: Any) -> PackedAttribute:
     - 'ulong': CK_ULONG (accepts int)
     - 'str': RFC2279 UTF-8 (accepts str or bytes)
     - 'bytes': raw byte array (accepts bytes, bytearray)
-    - 'date': CK_DATE 8-byte YYYYMMDD (accepts datetime.date or str 'YYYYMMDD')
+    - 'date': CK_DATE 8-byte YYYYMMDD (accepts datetime.date or str 'YYYYMMDD'; bytes are sent
+      as they are, also if they are no date)
     - 'ulong_array': CK_ULONG[] (accepts list[int] or tuple[int, ...])
     - 'template': CK_ATTRIBUTE[] -- not supported for auto-packing, use pack.template() directly
 
@@ -542,11 +576,11 @@ def attr_auto(attr_type: int, value: Any) -> PackedAttribute:
             if len(value) != 8 or not value.isdigit():
                 raise ValueError(f"attr_auto: 'date' string must be 'YYYYMMDD', got {value!r}")
             date_bytes = value.encode("ascii")
-        elif isinstance(value, bytes) and len(value) == 8:
+        elif isinstance(value, bytes):
             date_bytes = value
         else:
             raise TypeError(
-                f"attr_auto: 'date' type expects datetime.date, 'YYYYMMDD' str, or 8 bytes, "
+                f"attr_auto: 'date' type expects datetime.date, 'YYYYMMDD' str, or bytes, "
                 f"got {type(value).__name__} for attr {attr_type:#x}"
             )
         return attr_bytes(attr_type, date_bytes)
@@ -604,10 +638,15 @@ def mech_bytes(
     *,
     length: LengthArg | None = None,
 ) -> PackedMechanism:
-    data = bytes(value)
-    storage = _exact_byte_storage(data)
-    pointer_arg = PointerArg.to_storage(storage, origin="mech_bytes", native_length=len(data))
-    length_arg = length if length is not None else LengthArg.native(len(data))
+    return _mech_storage(mechanism_type, _exact_byte_storage(bytes(value)), length)
+
+
+def _mech_storage(
+    mechanism_type: CKM | int, storage: Any, length: LengthArg | None = None
+) -> PackedMechanism:
+    size = ctypes.sizeof(storage)
+    pointer_arg = PointerArg.to_storage(storage, origin="mech_bytes", native_length=size)
+    length_arg = length if length is not None else LengthArg.native(size)
     return PackedMechanism(
         CK_MECHANISM(mechanism_type, pointer_arg.pointer, length_arg.value),
         storage=storage,
@@ -627,23 +666,13 @@ def ck_ulong_bytes(value: int) -> bytes:
     return bytes(CK_ULONG(value))
 
 
-def mech_scalar(mechanism_type: CKM | int, ctype: type[Any], value: int) -> PackedMechanism:
-    """Pack a mechanism whose ``pParameter`` is a single scalar C value.
-
-    The parameter width and byte order are taken from ``ctype`` (e.g. ``CK_ULONG``,
-    ``CK_FLAGS``), so the packed ``ulParameterLen`` is always ``sizeof(ctype)`` for the
-    current ABI -- never a hardcoded literal.
-    """
-    return mech_bytes(mechanism_type, bytes(ctype(value)))
-
-
 def mech_ulong(mechanism_type: CKM | int, value: int) -> PackedMechanism:
     """Pack a mechanism whose ``pParameter`` is a single ``CK_ULONG``.
 
     Covers the ``*_MAC_GENERAL`` family (the CK_ULONG is the requested MAC length),
     ``CK_EXTRACT_PARAMS`` (a bit index), the XEdDSA hash type, etc.
     """
-    return mech_scalar(mechanism_type, CK_ULONG, value)
+    return _mech_storage(mechanism_type, _Number.from_buffer_copy(ck_ulong_bytes(value)))
 
 
 def _pack_bytes(
@@ -766,7 +795,6 @@ __all__ = [
     "attr_ulong",
     "ck_ulong_bytes",
     "mech_bytes",
-    "mech_scalar",
     "mech_simple",
     "mech_ulong",
     "template",

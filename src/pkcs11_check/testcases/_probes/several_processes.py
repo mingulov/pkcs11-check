@@ -312,7 +312,7 @@ class Group:
         self.values([answer])
         return new
 
-    def _look_from_outside(self, kept: list[Promise], gone: list[str]) -> list[str]:
+    def look_from_outside(self, kept: list[Promise], gone: list[str]) -> list[str]:
         new = self.newcomer()
         self.all([new], "login")
         self.all([new], "use", self.kind, self.renames)
@@ -331,7 +331,7 @@ class Group:
         Only a second look, some time later, tells a change that is lost from a late one.
         """
         begun = time.monotonic()
-        states = self._look_from_outside(kept, gone + doubtful)
+        states = self.look_from_outside(kept, gone + doubtful)
         self.stop_if_never_late(states, len(kept), _NEW)
         if broken := [each for each in states[: len(kept) + len(gone)] if each]:
             needed = _LATE_SECONDS + _SPARE * (time.monotonic() - begun)
@@ -343,7 +343,7 @@ class Group:
                 raise StopError
             self.leave(self.members[-1:])
             time.sleep(_LATE_SECONDS)
-            states = self._look_from_outside(kept, gone + doubtful)
+            states = self.look_from_outside(kept, gone + doubtful)
             self.stop_if_never_late(states, len(kept), _NEW)
             if not any(states[: len(kept) + len(gone)]):
                 self.found["late_for"] = _LATE_SECONDS
@@ -657,8 +657,12 @@ def _pin_changes(group: Group, _rounds: int, _seconds: float) -> None:
     kept = group.all([one], "make")
     if not _log_in_beside(group, one, other):
         return
-    group.all([other], "compare", kept, [])
+    (states,) = group.all([other], "compare", kept, [])
+    shared = not any(states) or not any(group.look_from_outside(kept, []))
     group.all([one], "remove")
+    if not shared:  # the token may live in the memory of each process, with its PIN
+        group.found["own_token"] = True
+        return
     if not group.all([one], "can_spend_a_try")[0]:  # a module may refuse the new PIN later
         group.found["few_tries"] = True
         return

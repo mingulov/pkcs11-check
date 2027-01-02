@@ -23,3 +23,8 @@ The fixture is test infrastructure: it is not shipped provider content,
 not a reference implementation, and must never become a runtime
 dependency of the installed package. It compiles against the vendored
 public-domain headers in `third_party/pkcs11-headers/3.2/`.
+
+`otp_fixture.c` is a second one, used by `tests/test_otp_counter_processes.py`: one HOTP key
+with its own counter, in the file `OTP_FIXTURE_FILE`, for several processes.
+`OTP_FIXTURE_FAULT` is `unlocked` (two processes read the same counter) or `cached` (each
+process has its own one). The rules above apply to it too.

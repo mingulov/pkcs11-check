@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import fail_as
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.classification import classify, fail_as
+from pkcs11_check.raw.rv import ckr_name, refusal_name
 from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
@@ -78,4 +78,66 @@ def fail_if_output_is_wrong(facts: Mapping[str, Any], *, label: str, mechanism: 
             mechanism=mechanism,
             actual=CKR_BUFFER_TOO_SMALL,
             summary=f"{label}: {function} answered CKR_BUFFER_TOO_SMALL, {why}",
+        )
+
+
+def control_works(facts: Mapping[str, Any], family: str, where: Mapping[str, Any]) -> bool:
+    """False without a result. Another end if the right key was imported and does not work."""
+    label = where["label"]
+    fail_if_output_is_wrong(facts, label=label, mechanism=where["mechanism"])
+    if "control_use_rv" in facts:
+        # The key itself was accepted, so this is no answer of the function that made it.
+        default = "C_DecapsulateKey" if family == "ML-KEM" else "C_Verify"
+        function = facts.get("control_use_function") or default
+        classify(
+            "not_operational",
+            summary=(
+                f"{label}: the import of a consistent key worked, but {function} with it returned "
+                f"{refusal_name(facts['control_use_rv'])}"
+            ),
+            actual=facts["control_use_rv"],
+            **{**where, "operation": function},
+        )
+    if "control_use" not in facts:
+        classify("probe_incomplete", summary=f"{label}: no control result", **where)
+        return False
+    if facts["control_use"] != "A":
+        classify(
+            "wrong_result",
+            kind="crypto",
+            summary=f"{label}: the imported consistent key behaves as {facts['control_use']}",
+            **where,
+        )
+    return True
+
+
+def behaviour_of(facts: Mapping[str, Any]) -> str | None:
+    """Which key the accepted object behaves as, in words, or None without a result."""
+    unusable = f"unusable ({ckr_name(facts['use_rv'])})" if "use_rv" in facts else None
+    return facts.get("use") or unusable
+
+
+def fail_if_parts_disagree(facts: Mapping[str, Any], where: Mapping[str, Any]) -> None:
+    """A read-back seed must derive the key of this object, and a read-back value must be it."""
+    label, seed, value, use = where["label"], *(facts.get(n) for n in ("seed", "value", "use"))
+    other_keys = {name for name in (value, use) if name in ("A", "B") and name != seed}
+    wrong_seed = seed not in (None, "empty") and (seed not in ("A", "B") or bool(other_keys))
+    wrong_value = value in ("A", "B") and use in ("A", "B") and value != use
+    if wrong_seed or wrong_value:
+        classify(
+            "self_contradiction",
+            kind="metadata",
+            summary=(
+                f"{label}: accepted; CKA_SEED reads back as {seed} "
+                f"({facts.get('seed_bytes')} bytes), CKA_VALUE as {value}, "
+                f"the key behaves as {behaviour_of(facts) or 'not known'}"
+            ),
+            **where,
+        )
+    if value == "other":
+        classify(
+            "self_contradiction",
+            kind="metadata",
+            summary=f"{label}: accepted; CKA_VALUE reads back altered",
+            **where,
         )

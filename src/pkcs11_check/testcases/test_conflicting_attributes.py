@@ -648,4 +648,5 @@ class TestAttributeWithTwoValues:
         rs = p11_module_session
         if attribute == CKA_TOKEN:
             skip_if_token_write_protected(rs.raw, rs.slot_id)
+        classification.set_params({"attribute": _NAMES[int(attribute)]})
         _Conflict(rs, makers, function, attribute, get_pin_bytes(p11_config)).judge()

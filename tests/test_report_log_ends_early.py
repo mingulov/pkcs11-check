@@ -51,14 +51,14 @@ def test_failures_that_the_log_does_not_have_are_named(
     code, files = _export(tmp_path, "test_a")
 
     assert code == 0
-    what = "no record of 2 failed test(s) and 1 expected failure(s) of results.json"
+    what = "no record of 2 failed test(s) and 1 deviation(s) of results.json"
     assert what in files["demo.md"]
     assert (
         f"provider 'demo': the report log is incomplete: it has {what}" in capsys.readouterr().err
     )
     assert "no failures" not in files["demo.fail.md"]
     assert "- test_x.py::test_b\n- test_x.py::test_d\n" in files["demo.fail.md"]
-    assert "no expected failures" not in files["demo.xfail.md"]
+    assert "no deviations" not in files["demo.xfail.md"]
     assert "- test_x.py::test_c\n" in files["demo.xfail.md"]
 
 
@@ -73,9 +73,9 @@ def test_only_the_missing_one_is_named(tmp_path: Path) -> None:
 def test_results_without_names_still_have_their_number(tmp_path: Path) -> None:
     _code, files = _export(tmp_path, "test_a", named=False)
 
-    assert "no record of 2 failed test(s) and 1 expected failure(s)" in files["demo.md"]
+    assert "no record of 2 failed test(s) and 1 deviation(s)" in files["demo.md"]
     assert "no failures" not in files["demo.fail.md"]
-    assert "no expected failures" not in files["demo.xfail.md"]
+    assert "no deviations" not in files["demo.xfail.md"]
 
 
 @pytest.mark.parametrize("named", [True, False])

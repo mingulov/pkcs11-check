@@ -95,7 +95,9 @@ def _run_test(monkeypatch: pytest.MonkeyPatch, name: str, rv: int, verified: boo
         "verify_single": lambda *_a: verified,
     }.items():
         monkeypatch.setattr(tmc, attr, value)
-    rs = SimpleNamespace(raw=_Raw(rv), sh=1, has_mechanism=lambda _n: True)
+    rs = SimpleNamespace(
+        raw=_Raw(rv), sh=1, has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True
+    )
     getattr(tmc.TestMessageSignVerify(), name)(rs)
 
 

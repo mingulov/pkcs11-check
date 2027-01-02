@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import json
 from collections.abc import Callable, Generator
 from types import SimpleNamespace
 from typing import Any, cast
@@ -46,9 +45,8 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
-from pkcs11_check.testcases import test_x942_dh
+from pkcs11_check.testcases import _x942_kdf, test_x942_dh
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
-from pkcs11_check.testcases.data import ACVP_DIR
 
 
 @pytest.fixture(autouse=True)
@@ -965,7 +963,7 @@ def test_x942_concatenate_kdf_other_info_uses_typed_params(
 
     def _encrypt(_raw: Any, _sh: int, _key: int, _mechanism: int, plaintext: bytes) -> bytes:
         encrypted.append(plaintext)
-        key = test_x942_dh._sha1_concatenation(_shared_secret(), test_x942_dh._OTHER_INFO, 16)
+        key = _x942_kdf.concatenation(_shared_secret(), test_x942_dh._OTHER_INFO, 16)
         cipher = Cipher(algorithms.AES(key), modes.ECB())  # nosec B305
         return cipher.encryptor().update(plaintext)
 
@@ -992,34 +990,16 @@ def _shared_secret() -> bytes:
     return secret
 
 
-def test_the_expected_value_of_the_derivation_is_the_one_of_nist() -> None:
-    """Every SHA-1 concatenation case of NIST ACVP, with and without other data."""
-    folder = ACVP_DIR / "kdf-components-ansix9.42-1.0"
-    if not (folder / "prompt.json").is_file():
-        pytest.skip("the ACVP data is not here")
-    asked, answers = (
-        json.loads((folder / name).read_text(encoding="utf-8"))["testGroups"]
-        for name in ("prompt.json", "expectedResults.json")
-    )
-    keys = {(g["tgId"], t["tcId"]): t["derivedKey"] for g in answers for t in g["tests"]}
-    seen = set()
-    for group in asked:
-        if (group["kdfType"], group["hashAlg"]) != ("concatenation", "SHA-1"):
-            continue
-        for case in group["tests"]:
-            other = bytes.fromhex(case.get("otherInfo") or "")
-            made = test_x942_dh._sha1_concatenation(
-                bytes.fromhex(case["zz"]), other, case["keyLen"] // 8
-            )
-            assert made == bytes.fromhex(keys[group["tgId"], case["tcId"]])
-            seen.add(bool(other))
-    assert seen == {True, False}
+def _right_key(kdf: int, secret: bytes) -> bytes:
+    if kdf == CKD_SHA1_KDF_ASN1:
+        return _x942_kdf.asn1(secret, 16)
+    return _x942_kdf.concatenation(secret, test_x942_dh._OTHER_INFO, 16)
 
 
-@pytest.mark.parametrize("kdf", ["concatenate", "asn1"])
+@pytest.mark.parametrize("kdf", [CKD_SHA1_KDF_CONCATENATE, CKD_SHA1_KDF_ASN1])
 @pytest.mark.parametrize("piece", ["front", "end", "derived", "right"])
 def test_a_key_derivation_function_that_is_left_out(
-    monkeypatch: pytest.MonkeyPatch, kdf: str, piece: str
+    monkeypatch: pytest.MonkeyPatch, kdf: int, piece: str
 ) -> None:
     """The key encrypts and decrypts all the same, and it is the bare shared secret."""
     secret = _shared_secret()
@@ -1027,7 +1007,7 @@ def test_a_key_derivation_function_that_is_left_out(
         "front": secret[:16],
         "end": secret[-16:],
         "derived": bytes(16),
-        "right": test_x942_dh._sha1_concatenation(secret, test_x942_dh._OTHER_INFO, 16),
+        "right": _right_key(kdf, secret),
     }[piece]
     cipher = Cipher(algorithms.AES(key), modes.ECB())  # nosec B305
 
@@ -1041,9 +1021,10 @@ def test_a_key_derivation_function_that_is_left_out(
     )
     monkeypatch.setattr(test_x942_dh, "destroy_quietly", lambda *_args: None)
 
-    test = getattr(test_x942_dh.TestX942DHDerive(), f"test_x942_dh_derive_{kdf}_other_info")
+    name = "asn1" if kdf == CKD_SHA1_KDF_ASN1 else "concatenate"
+    test = getattr(test_x942_dh.TestX942DHDerive(), f"test_x942_dh_derive_{name}_other_info")
     rs = _session_with_mechanisms("X9_42_DH_DERIVE")
-    if piece == "right" or (piece, kdf) == ("derived", "asn1"):
+    if piece == "right":
         test(rs)
         return
     if piece == "derived":
@@ -1074,14 +1055,15 @@ def test_x942_asn1_kdf_other_info_uses_typed_params(
         assert isinstance(mech_param.params, CK_X9_42_DH1_DERIVE_PARAMS)
         params = mech_param.params
         assert params.kdf == CKD_SHA1_KDF_ASN1
-        assert params.ulOtherInfoLen == len(b"\x04\x03der")
-        assert params.pOtherInfo is not None
+        sent = ctypes.string_at(params.pOtherInfo, params.ulOtherInfoLen)
+        assert sent == _x942_kdf.asn1_other_info(16)
         derive_calls.append({"value_len": attrs[CKA_VALUE_LEN]})
         return 78
 
     def _encrypt(_raw: Any, _sh: int, _key: int, _mechanism: int, plaintext: bytes) -> bytes:
         encrypted.append(plaintext)
-        return b"ciphertext"
+        key = _right_key(CKD_SHA1_KDF_ASN1, _shared_secret())
+        return test_x942_dh._aes_ecb(key, plaintext)
 
     rs = _session_with_mechanisms("X9_42_DH_DERIVE")
     monkeypatch.setattr(test_x942_dh, "_import_x942_private_key", lambda *_args: 55)
@@ -1639,8 +1621,9 @@ def test_x942_extended_asn1_kdf_other_info_uses_typed_params(
 ) -> None:
     def _check_asn1(params: _X942ExtendedParams) -> None:
         assert params.kdf == CKD_SHA1_KDF_ASN1
-        assert params.ulOtherInfoLen == len(b"\x04\x03der")
-        assert params.pOtherInfo is not None
+        right = _x942_kdf.asn1_other_info(32)
+        assert params.ulOtherInfoLen == len(right)
+        assert ctypes.string_at(params.pOtherInfo, len(right)) == right
 
     _run_extended_pair_flow(
         monkeypatch,

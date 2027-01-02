@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from pkcs11_check.core import child_progress
+from pkcs11_check.core import child_progress, module_unload
 from pkcs11_check.core.call_counters import (
     CounterPersistenceError,
     counted_bucket,
@@ -31,7 +31,6 @@ from pkcs11_check.core.crash_codes import (
 )
 from pkcs11_check.core.loader import P11Module
 from pkcs11_check.core.time_factor import stretched
-from pkcs11_check.raw.api import unload_all
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import CKR_OK
 
@@ -141,8 +140,7 @@ def unload(tell: Callable[[ClosingStep], None]) -> None:
     for stream in (sys.stdout, sys.stderr):
         with contextlib.suppress(OSError, ValueError):
             stream.flush()
-    tell("unload")
-    tell("unloaded" if unload_all() else "exit")
+    module_unload.unload(tell)
 
 
 class End(NamedTuple):

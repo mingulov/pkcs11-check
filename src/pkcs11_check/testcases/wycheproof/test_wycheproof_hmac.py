@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, NoReturn
+from typing import Any
 
 import pytest
 
@@ -62,26 +62,17 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA_1_HMAC,
     CKM_SHA_1_HMAC_GENERAL,
     CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_DATA_LEN_RANGE,
-    CKR_DEVICE_ERROR,
-    CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
-    CKR_KEY_FUNCTION_NOT_PERMITTED,
-    CKR_KEY_HANDLE_INVALID,
     CKR_KEY_SIZE_RANGE,
-    CKR_KEY_TYPE_INCONSISTENT,
-    CKR_MECHANISM_INVALID,
-    CKR_SIGNATURE_INVALID,
-    CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
+)
+from pkcs11_check.testcases._signature_policy import (
+    judge_refused_genuine,
+    signature_rejected_or_xfail,
 )
 from pkcs11_check.testcases._typed_key import typed_key_fault
 from pkcs11_check.testcases.conftest import (
     is_known_error,
-    reject_or_classify,
-    xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.wycheproof._hmac_routing import (
     hmac_tag_size_bytes,
@@ -102,19 +93,6 @@ _HMAC_KEY_IMPORT_UNSUPPORTED_CKRS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_TEMPLATE_INCOMPLETE,
-)
-
-_HMAC_RUNTIME_REJECT_CKRS = (
-    CKR_DATA_LEN_RANGE,
-    CKR_DEVICE_ERROR,
-    CKR_FUNCTION_FAILED,
-    CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_GENERAL_ERROR,
-    CKR_KEY_FUNCTION_NOT_PERMITTED,
-    CKR_KEY_HANDLE_INVALID,
-    CKR_KEY_SIZE_RANGE,
-    CKR_KEY_TYPE_INCONSISTENT,
-    CKR_MECHANISM_INVALID,
 )
 
 # Map mechanisms to their name for availability checking
@@ -251,16 +229,6 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
 _ALL_HMAC_VECTORS = _load_hmac_vectors()
 
 
-def _xfail_if_hmac_runtime_reject(exc: AssertionError, label: str) -> NoReturn:
-    """Classify advertised HMAC operation rejects as non-clean findings."""
-    xfail_if_known_ckr(
-        exc,
-        _HMAC_RUNTIME_REJECT_CKRS,
-        f"{label}: advertised HMAC operation is not operational",
-    )
-    raise exc
-
-
 @pytest.mark.parametrize("vec_id,vec", _ALL_HMAC_VECTORS, ids=[v[0] for v in _ALL_HMAC_VECTORS])
 def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
     """HMAC tag verification from Wycheproof vectors.
@@ -383,15 +351,15 @@ def test_hmac_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, An
             )
     except AssertionError as exc:
         if result == "valid":
-            _xfail_if_hmac_runtime_reject(exc, vec_id)
+            judge_refused_genuine(
+                exc,
+                f"HMAC:{vec_id}",
+                source=vec.get("_source"),
+                vector_id=vec.get("_vector_id"),
+            )
         if not isinstance(exc, CkrAssertionError):
             raise
-        reject_or_classify(
-            exc,
-            (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE),
-            label=f"HMAC:{vec_id}",
-            kind="crypto",
-        )
+        signature_rejected_or_xfail(exc, f"HMAC:{vec_id}")
         raise_strongest(faults)
         return
     finally:

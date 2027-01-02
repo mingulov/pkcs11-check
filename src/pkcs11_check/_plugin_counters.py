@@ -24,6 +24,8 @@ from __future__ import annotations
 import json
 import os
 import warnings
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any
 
 import pytest
@@ -72,15 +74,44 @@ _CONSUMED_MARK_KEY: pytest.StashKey[frozenset[tuple[str, int]]] = pytest.StashKe
 # replace the outcome with None (fatal for the firstresult makereport hook).
 
 
+def _counts(item: pytest.Item) -> bool:
+    return item.config.getoption("p11_module", default=None) is not None and _is_testcase_item(item)
+
+
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_setup(item: pytest.Item) -> Any:
+    if not _counts(item):
+        return (yield)
+    with setup_of(item):
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_call(item: pytest.Item) -> Any:
+    if not _counts(item):
+        return (yield)
+    with call_of(item):
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> Any:
+    if not _counts(item):
+        return (yield)
+    with teardown_of(item):
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
+    report = yield
+    complete_report(item, call, report)
+    return report
+
+
+@contextmanager
+def setup_of(item: pytest.Item) -> Iterator[None]:
     """Snapshot the counter baseline and attribute setup-phase calls."""
-    if item.config.getoption("p11_module", default=None) is None:
-        result = yield
-        return result
-    if not _is_testcase_item(item):
-        result = yield
-        return result
     item.stash[_BASELINE_KEY] = take_snapshot()
     item.stash[_RECEIPTS_MARK_KEY] = frozenset(
         (receipt["worker_uuid"], receipt["probe_seq"]) for receipt in current_receipts()
@@ -89,89 +120,73 @@ def pytest_runtest_setup(item: pytest.Item) -> Any:
         (proof["worker_uuid"], proof["probe_seq"]) for proof in current_consumed()
     )
     with _phase("setup_teardown"):
-        result = yield
-        return result
+        yield
 
 
-@pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_runtest_call(item: pytest.Item) -> Any:
+def call_of(item: pytest.Item) -> AbstractContextManager[None]:
     """Attribute test-body calls to the ``test`` bucket."""
-    if item.config.getoption("p11_module", default=None) is None:
-        result = yield
-        return result
-    if not _is_testcase_item(item):
-        result = yield
-        return result
-    with _phase("test"):
-        result = yield
-        return result
+    return _phase("test")
 
 
-@pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> Any:
+@contextmanager
+def teardown_of(item: pytest.Item) -> Iterator[None]:
     """Attribute teardown-phase calls, then stash the per-test window entry.
 
     The diff runs in a finally so a skipped/failed setup or a raising teardown
     still yields an entry (setup-only when the call phase never ran).
     """
-    if item.config.getoption("p11_module", default=None) is None:
-        result = yield
-        return result
-    if not _is_testcase_item(item):
-        result = yield
-        return result
     try:
         with _phase("setup_teardown"):
-            result = yield
-            return result
+            yield
     finally:
-        baseline = item.stash.get(_BASELINE_KEY, None)
-        if baseline is not None:
-            entry: dict[str, Any] = {"pid": os.getpid(), "worker_uuid": get_worker_uuid()}
-            # Isolation stamp (rc2 Task 5): crash-fallback rows inherit
-            # this; entries without it (bare pytest) read as "unknown".
-            entry["isolation"] = os.environ.get(ISOLATION_ENV, "unknown")
-            run_id = os.environ.get(RUN_ID_ENV)
-            if run_id is not None:
-                reject_reserved_run_id(run_id)
-                entry["run_id"] = run_id
-            mark = item.stash.get(_RECEIPTS_MARK_KEY, frozenset())
-            window_receipts = sorted(
-                {(receipt["worker_uuid"], receipt["probe_seq"]) for receipt in current_receipts()}
-                - set(mark)
-            )
-            if window_receipts:
-                entry["receipts"] = [
-                    {"worker_uuid": uuid, "probe_seq": seq} for uuid, seq in window_receipts
-                ]
-            consumed_mark = item.stash.get(_CONSUMED_MARK_KEY, frozenset())
-            window_consumed = sorted(
-                {(proof["worker_uuid"], proof["probe_seq"]) for proof in current_consumed()}
-                - set(consumed_mark)
-            )
-            if window_consumed:
-                # Anti-double-fold proofs for fallback absorptions in
-                # this window (codex RC4-R3): collection claims them
-                # before orphan adoption, so an entry that survives a
-                # failed journal publish still suppresses the retained
-                # orphan. Never read by the extractor: no rows earned.
-                entry["consumed_probes"] = [
-                    {"worker_uuid": uuid, "probe_seq": seq} for uuid, seq in window_consumed
-                ]
-            entry.update(diff_snapshots(baseline, take_snapshot()))
-            item.stash[_ENTRY_KEY] = entry
-            _publish_window_best_effort(item.nodeid, entry)
-            note_misplaced(entry)
+        _close_window(item)
 
 
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
+def _close_window(item: pytest.Item) -> None:
+    baseline = item.stash.get(_BASELINE_KEY, None)
+    if baseline is not None:
+        entry: dict[str, Any] = {"pid": os.getpid(), "worker_uuid": get_worker_uuid()}
+        # Isolation stamp (rc2 Task 5): crash-fallback rows inherit
+        # this; entries without it (bare pytest) read as "unknown".
+        entry["isolation"] = os.environ.get(ISOLATION_ENV, "unknown")
+        run_id = os.environ.get(RUN_ID_ENV)
+        if run_id is not None:
+            reject_reserved_run_id(run_id)
+            entry["run_id"] = run_id
+        mark = item.stash.get(_RECEIPTS_MARK_KEY, frozenset())
+        window_receipts = sorted(
+            {(receipt["worker_uuid"], receipt["probe_seq"]) for receipt in current_receipts()}
+            - set(mark)
+        )
+        if window_receipts:
+            entry["receipts"] = [
+                {"worker_uuid": uuid, "probe_seq": seq} for uuid, seq in window_receipts
+            ]
+        consumed_mark = item.stash.get(_CONSUMED_MARK_KEY, frozenset())
+        window_consumed = sorted(
+            {(proof["worker_uuid"], proof["probe_seq"]) for proof in current_consumed()}
+            - set(consumed_mark)
+        )
+        if window_consumed:
+            # Anti-double-fold proofs for fallback absorptions in
+            # this window (codex RC4-R3): collection claims them
+            # before orphan adoption, so an entry that survives a
+            # failed journal publish still suppresses the retained
+            # orphan. Never read by the extractor: no rows earned.
+            entry["consumed_probes"] = [
+                {"worker_uuid": uuid, "probe_seq": seq} for uuid, seq in window_consumed
+            ]
+        entry.update(diff_snapshots(baseline, take_snapshot()))
+        item.stash[_ENTRY_KEY] = entry
+        _publish_window_best_effort(item.nodeid, entry)
+        note_misplaced(entry)
+
+
+def complete_report(item: pytest.Item, call: pytest.CallInfo[Any], report: Any) -> None:
     """Attach the stashed per-test entry to the report before serialization."""
-    report = yield
-    if item.config.getoption("p11_module", default=None) is not None and _is_testcase_item(item):
+    if _counts(item):
         attach_call_counters(item, report)
     _abort_on_persistence_fault(call)
-    return report
 
 
 def _abort_on_persistence_fault(call: pytest.CallInfo[Any]) -> None:

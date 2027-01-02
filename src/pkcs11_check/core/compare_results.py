@@ -22,6 +22,7 @@ Ported verbatim from scripts/compare-results.py with these targeted hardening ch
 
 from __future__ import annotations
 
+import functools
 import json
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping
@@ -42,6 +43,7 @@ from pkcs11_check.core._compare_cases import (
 )
 from pkcs11_check.core._report_records import _static_skip_from_markers
 from pkcs11_check.core._run_units import UNIT_STATUS_PRIORITY
+from pkcs11_check.core.deviations import outcome_word
 from pkcs11_check.core.moved_tests import MovedTests, shipped_moved_tests
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.report_log import (
@@ -81,6 +83,7 @@ def status_class(status: str) -> StatusClass:
     return "unknown"
 
 
+@functools.lru_cache(maxsize=1024)  # A log has the same test several times in a row.
 def normalize_target(target: str) -> str:
     """Key a unit target testcases-root-relative for cross-checkout comparison.
 
@@ -130,7 +133,7 @@ def read_results(path: Path) -> Mapping[str, Any]:
         raise ValueError(f"invalid results JSON: {path}: nested too deeply") from exc
     except (OSError, UnicodeDecodeError) as exc:
         raise ValueError(f"cannot read {path}: {exc}") from exc
-    if (problem := _shape_problem(data)) is not None:
+    if (problem := shape_problem(data)) is not None:
         raise ValueError(f"{path} is not a results.json of pkcs11-check test: {problem}")
     assert isinstance(data, dict)
     return data
@@ -158,7 +161,7 @@ def check_contract(sides: Iterable[tuple[Path, Mapping[str, Any]]]) -> None:
         )
 
 
-def _shape_problem(data: object) -> str | None:
+def shape_problem(data: object) -> str | None:
     """What a loaded file lacks to be compared, or None."""
     if not isinstance(data, dict):
         return "it is not a JSON object"
@@ -887,8 +890,58 @@ def follow_moved_files(
     return comparison, base_view, curr_view
 
 
+def compare_loaded(
+    baseline: tuple[Path, Mapping[str, Any]], current: tuple[Path, Mapping[str, Any]]
+) -> tuple[ResultsComparison, dict[str, str], dict[str, str]]:
+    """Everything that got worse or better between two results files, and their targets.
+
+    The report log beside each path has the names of the tests that passed.
+    """
+    (base_path, base), (curr_path, curr) = baseline, current
+    base_map, base_summary = project_results(base)
+    curr_map, curr_summary = project_results(curr)
+    return follow_moved_files(
+        compare_results(
+            base_map, base_summary, curr_map, curr_summary, files_with_only_skips(base)
+        ),
+        (base_path, base, base_map, base_summary),
+        (curr_path, curr, curr_map, curr_summary),
+    )
+
+
 #: Longer lists of tests are cut in the text without ``--verbose``.
 SHOWN_CASES = 50
+
+
+def _not_passed_yet(cases: CaseChanges, file: str) -> int:
+    """How many tests of ``file`` failed before and are xfailed or skipped now."""
+    changes = (one for one in cases.no_longer_failing if one.name.partition("::")[0] == file)
+    return sum(one.number for one in changes if one.before != "xfailed" and one.after != "passed")
+
+
+def _tell_what_fails_no_more(
+    cmp: ResultsComparison,
+    p: Callable[[str], None],
+    list_cases: Callable[[tuple[CaseChange, ...]], None],
+) -> None:
+    if cmp.new_passes:
+        p(f"\nNEW PASSES ({len(cmp.new_passes)}):")
+        for t in cmp.new_passes:
+            base_s, curr_s = cmp.transitions.get(t, ("?", "?"))
+            if rest := _not_passed_yet(cmp.cases, t):
+                p(f"  {t}: no failed test now, but {rest} of them did not pass")
+            else:
+                p(f"  FIXED: {t}: {base_s} -> {curr_s}")
+
+    changed = cmp.cases.no_longer_failing
+    for now, title in (
+        ("xfailed", "FAILED BEFORE, A DEVIATION NOW"),
+        ("skipped", "A FAILURE OR DEVIATION BEFORE, NOT TESTED NOW"),
+        ("passed", "NO LONGER A FAILURE OR DEVIATION"),
+    ):
+        if these := tuple(change for change in changed if change.after == now):
+            p(f"\n{title} ({total(these)}):")
+            list_cases(these)
 
 
 def render_text(
@@ -941,7 +994,7 @@ def render_text(
         p(f"  In probes:   {change} crashed or hung child processes of failed tests")
     p(f"  Skipped:     {base_skip} -> {curr_skip} ({curr_skip - base_skip:+d})")
     base_xfail, curr_xfail = cmp.summary["xfailed"]
-    p(f"  Xfailed:     {base_xfail} -> {curr_xfail} ({curr_xfail - base_xfail:+d})")
+    p(f"  Deviations:  {base_xfail} -> {curr_xfail} ({curr_xfail - base_xfail:+d})")
     base_xpass, curr_xpass = cmp.summary["xpassed"]
     if base_xpass or curr_xpass:
         p(f"  Xpassed:     {base_xpass} -> {curr_xpass} ({curr_xpass - base_xpass:+d})")
@@ -1006,10 +1059,9 @@ def render_text(
                     f"; {change.perhaps_twice} of them can be a test that counted twice "
                     "because it crashed"
                 )
-            if change.after:
-                p(f"  {label}{name}: {change.before} -> {change.after}")
-            else:
-                p(f"  {label}{name}" + (f" ({change.before} before)" if change.before else ""))
+            before, after = outcome_word(change.before), outcome_word(change.after)
+            told = f": {before} -> {after}" if after else f" ({before} before)" if before else ""
+            p(f"  {label}{name}{told}")
         if left := total(changes) - total(shown):
             p(f"  ... and {left} more; --verbose shows all")
 
@@ -1027,7 +1079,7 @@ def render_text(
             p(f"  {t}: {cmp.transitions[t][0]} -> absent")
 
     if unclear := cmp.cases.earlier_result_unknown:
-        p(f"\nXFAILED OR SKIPPED NOW, EARLIER RESULT NOT KNOWN ({total(unclear)}):")
+        p(f"\nA DEVIATION OR SKIPPED NOW, EARLIER RESULT NOT KNOWN ({total(unclear)}):")
         list_cases(unclear)
 
     if fail_increase:
@@ -1045,18 +1097,10 @@ def render_text(
             f"({curr_child - base_child:+d})"
         )
 
-    if cmp.new_passes:
-        p(f"\nNEW PASSES ({len(cmp.new_passes)}):")
-        for t in cmp.new_passes:
-            base_s, curr_s = cmp.transitions.get(t, ("?", "?"))
-            p(f"  FIXED: {t}: {base_s} -> {curr_s}")
-
-    if better := cmp.cases.no_longer_failing:
-        p(f"\nNO LONGER FAILING OR XFAILED ({total(better)}):")
-        list_cases(better)
+    _tell_what_fails_no_more(cmp, p, list_cases)
 
     if first := cmp.cases.newly_xfailed:
-        p(f"\nXFAILED NOW, SKIPPED OR ABSENT BEFORE ({total(first)}):")
+        p(f"\nA DEVIATION NOW, SKIPPED OR ABSENT BEFORE ({total(first)}):")
         list_cases(first)
 
     if cmp.new_skips:

@@ -10,14 +10,14 @@ import warnings
 from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
 
-from pkcs11_check.config import P11TestConfig
-from pkcs11_check.config_layers import load_config
+from pkcs11_check._running import Running
 from pkcs11_check.core import changed_pins, device_gone
 from pkcs11_check.core.call_counters import counted_bucket
+from pkcs11_check.core.checked_settings import load_settings
 from pkcs11_check.core.loader import (
     SUPPORTED_INTERFACES,
     P11Module,
@@ -26,6 +26,9 @@ from pkcs11_check.core.loader import (
 from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw import without_login
 from pkcs11_check.raw.api import RawPKCS11
+
+if TYPE_CHECKING:
+    from pkcs11_check.config import P11TestConfig
 
 _RV_TRACE_TRUTHY = frozenset({"1", "true", "yes", "on"})
 MODULE_SESSION_CALL_FAILED_ATTR = "_pkcs11_module_session_call_failed"
@@ -154,7 +157,7 @@ def resolve_cli_settings(module_path: Path | str, getoption: Callable[..., Any])
     ext_cmd = getoption("p11_external_provision_cmd", default=None)
     if ext_cmd is not None:
         kwargs["external_provision_cmd"] = ext_cmd
-    cfg = load_config(**kwargs)
+    cfg = load_settings(**kwargs)
     # The interface validates once, here, for both paths (#88R33-5):
     # collection and runtime must agree before either loads the
     # module. Empty normalizes to auto (explicitly unset); anything
@@ -1309,9 +1312,7 @@ def _p11_module_session_holder(
 
 @pytest.fixture
 def p11_module_session(
-    _p11_module_session_holder: _ModuleSessionHolder,
-    p11_config: P11TestConfig,
-    request: pytest.FixtureRequest,
+    _p11_module_session_holder: _ModuleSessionHolder, p11_config: P11TestConfig
 ) -> Generator[RawSession]:
     """Module-scoped PKCS#11 session with per-test counter reset.
 
@@ -1335,8 +1336,9 @@ def p11_module_session(
     PIN derivation or RPC-backed transports. For a 28,915-test file that adds
     up to tens of minutes of pure login overhead.
     """
-    holder = _p11_module_session_holder
-    fast_reuse = request.node.get_closest_marker("module_session_fast") is not None
+    holder, test = _p11_module_session_holder, Running.test
+    assert test is not None
+    fast_reuse = test.get_closest_marker("module_session_fast") is not None
     sh, slot_id, bootstrap_log = holder.get_session(skip_health_check=fast_reuse)
     health_metrics = holder.consume_health_metrics_delta()
     raw = holder.raw
@@ -1363,5 +1365,5 @@ def p11_module_session(
         yield session
     finally:
         _end_own_rv_trace(raw, p11_config)
-        if fast_reuse and getattr(request.node, MODULE_SESSION_CALL_FAILED_ATTR, False):
+        if fast_reuse and getattr(test, MODULE_SESSION_CALL_FAILED_ATTR, False):
             holder.require_health_check()

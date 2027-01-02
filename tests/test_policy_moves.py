@@ -217,7 +217,7 @@ def test_command_reports_the_shipped_move(tmp_path: Path, monkeypatch: pytest.Mo
     )
 
     assert result.exit_code == 0, result.output
-    assert f"change: expected failures (gaps.toml): {old_id}" in result.stdout
+    assert f"change: reviewed list (gaps.toml): {old_id}" in result.stdout
     assert f"current: {new_id}" in result.stdout
     assert "change: isolation promotion (" in result.stdout
     assert f"handled: disabled entry ({disabled}): {old_id}" in result.stdout

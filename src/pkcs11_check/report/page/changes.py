@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from pkcs11_check.core.deviations import outcome_word
 from pkcs11_check.report.page.causes import causes
 from pkcs11_check.report.page.facts import BUILD_MARK, Mechanism, Module, flag_text, size_text
 from pkcs11_check.report.page.measured import OPERATIONS
@@ -16,7 +17,9 @@ from pkcs11_check.report.page.text import count, joined, names, plain, said, sho
 _RANK = {"wrong": 0, "refused": 1, "partly": 2, "right": 3}
 #: A test is worse when it moves down here. "error" is a failure around a test.
 _ORDER = {"crashed": 0, "timeout": 0, "failed": 1, "error": 1, "xfailed": 2, "passed": 3}
-_RAN = frozenset({"passed", "xfailed", *BAD})
+#: A passed test that is skipped now is one of the worse ones.
+_NOT_PASSED = frozenset({"xfailed", *BAD})
+_RAN = frozenset({"passed", *_NOT_PASSED})
 
 
 @dataclass
@@ -52,15 +55,17 @@ def _test_changes(now: Run, before: Run) -> tuple[list[Change], list[Change]]:
     pairs: dict[tuple[str, str], list[Case]] = {}
     for name, case in now.cases.items():
         was = _outcome(before.cases.get(name))
-        if was != case.outcome and {was, case.outcome} & {"xfailed", *BAD}:
+        lost = (was, case.outcome) == ("passed", "skipped")
+        if lost or (was != case.outcome and {was, case.outcome} & _NOT_PASSED):
             pairs.setdefault((was, case.outcome), []).append(case)
     worse: list[Change] = []
     better: list[Change] = []
     for (was, is_now), cases in pairs.items():
-        if is_now not in _ORDER:
+        if is_now not in _ORDER and was != "passed":
             continue
-        # A test that did not run before says only something new when it fails.
-        way = _ORDER[is_now] - _ORDER.get(was, 3 if is_now in BAD else _ORDER[is_now])
+        # A test that did not run before says only something new when it does not pass.
+        rank = _ORDER.get(is_now, 2)
+        way = rank - _ORDER.get(was, 3 if is_now in _NOT_PASSED else rank)
         if not way:
             continue
         # What was wrong stands in the run where it was wrong.
@@ -169,7 +174,7 @@ def _is_same_library(one: str, other: str) -> bool:
     return not rest[:1].isdigit() and rest[:1] != "."
 
 
-def _around(now: Run, before: Run, new: Module, old: Module) -> list[str]:
+def around_of(now: Run, before: Run, new: Module, old: Module) -> list[str]:
     """What else differs, so that a change of the set-up does not look like one of the module."""
 
     def chosen(run: Run) -> dict[str, Any]:
@@ -187,6 +192,11 @@ def _around(now: Run, before: Run, new: Module, old: Module) -> list[str]:
         for what, is_now, was in pairs
         if is_now != was and is_now and was and not _is_same_library(is_now, was)
     ]
+    found += [
+        f"test data {plain(name)} {plain(old.data[name] or 'missing')} → {plain(had or 'missing')}"
+        for name, had in new.data.items()
+        if name in old.data and old.data[name] != had
+    ]
     ours, theirs = chosen(now), chosen(before)
     # An older version does not record every setting.
     if any(ours[key] != theirs[key] for key in ours.keys() & theirs.keys()):
@@ -203,6 +213,11 @@ def _without_known(lines: list[Change], tests: list[Change]) -> list[Change]:
         if rest:
             out.append(Change(line.what, line.old, line.new, rest))
     return out
+
+
+def gone_of(new: Module, old: Module) -> list[str]:
+    """The mechanisms that the older module offered and the new one does not."""
+    return [name for name in old.mechanisms if name not in new.mechanisms] if new.mechanisms else []
 
 
 def changes_of(now: Run, before: Run, new: Module, old: Module) -> Changes:
@@ -225,12 +240,12 @@ def changes_of(now: Run, before: Run, new: Module, old: Module) -> Changes:
         new=[name for name in new.mechanisms if name not in old.mechanisms]
         if old.mechanisms
         else [],
-        gone=[name for name in old.mechanisms if name not in new.mechanisms]
-        if new.mechanisms
-        else [],
-        around=_around(now, before, new, old),
+        gone=gone_of(new, old),
+        around=around_of(now, before, new, old),
         newly_tested=_number(both, "skipped", _RAN),
-        no_longer_tested=_number(((was, case) for case, was in both if was), "skipped", _RAN),
+        no_longer_tested=_number(
+            ((was, case) for case, was in both if was), "skipped", _NOT_PASSED
+        ),
     )
 
 
@@ -246,5 +261,6 @@ def change_text(line: Change) -> str:
     if len(ones) > 6:
         who = f"{len(ones)} mechanisms ({names(ones, 4)})"
     tests = count(len(line.tests), "test") if line.tests else ""
-    way = f"{line.old} → {line.new}" if line.old else line.new
+    new = outcome_word(line.new)
+    way = f"{outcome_word(line.old)} → {new}" if line.old else new
     return joined(who, line.what, way, tests)

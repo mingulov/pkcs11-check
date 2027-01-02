@@ -64,6 +64,34 @@ def test_the_fields_of_the_test_stay_as_they_are() -> None:
     assert (_only().operation, _only().mechanism) == (None, None)
 
 
+def test_a_refusal_without_a_name_is_that_of_the_only_function_with_this_code() -> None:
+    rv.note_call_of_test("C_GenerateKey", KEY, CKR_OK)
+    rv.note_call_of_test("C_UnwrapKey", AES, CKR_OK, in_probe=True)
+    rv.note_call_of_test("C_UnwrapKey", AES, CKR_GENERAL_ERROR, in_probe=True)
+    with pytest.raises(pytest.xfail.Exception):
+        classification.classify("nonspec_reject", label="x", actual=CKR_GENERAL_ERROR)
+    assert _only().operation is None
+    call = _only().call
+    assert call is not None
+    assert (call["function"], call["answer"]) == ("C_UnwrapKey", "CKR_GENERAL_ERROR")
+    assert call["mechanism"] == "CKM_AES_CBC"
+
+
+def test_two_functions_with_this_code_give_no_name() -> None:
+    rv.note_call_of_test("C_SignInit", ECDSA, CKR_GENERAL_ERROR)
+    rv.note_call_of_test("C_Sign", ECDSA, CKR_GENERAL_ERROR)
+    with pytest.raises(pytest.xfail.Exception):
+        classification.classify("nonspec_reject", label="x", actual=CKR_GENERAL_ERROR)
+    assert "function" not in (_only().call or {})
+
+
+def test_an_accepted_request_without_a_name_gives_no_function() -> None:
+    rv.note_call_of_test("C_UnwrapKey", AES, CKR_OK)
+    with pytest.raises(pytest.fail.Exception):
+        classification.classify("accepted_invalid", label="x", actual=CKR_OK)
+    assert "function" not in (_only().call or {})
+
+
 def test_a_finding_about_another_answer_does_not_take_the_refusal() -> None:
     with pytest.raises(pytest.fail.Exception):
         try:

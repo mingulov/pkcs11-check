@@ -40,6 +40,7 @@ from pkcs11_check.testcases._probes import (
 from pkcs11_check.testcases._probes import subprocess_safety as subprocess_safety_probe
 from pkcs11_check.testcases._probes.runner import run_probe
 from tests._durability_fakes import patch_durability
+from tests._library_loads import COUNTED_LOAD_SITES
 
 
 @pytest.fixture(autouse=True)
@@ -1024,37 +1025,6 @@ def test_raw_get_function_list_raise_counts_entry_only() -> None:
 # (workload marker, grandchild fold-in) instead of this guard.
 
 
-_COUNTED_LOAD_SITES: dict[tuple[str, str], tuple[int, str]] = {
-    # (relpath, enclosing scope) -> (expected CDLL-call count, justification)
-    ("cli/_supervise.py", "_end_with_parent"): (1, "the C library's prctl; no PKCS#11 module"),
-    ("core/interface_comparison.py", "Exports.__init__"): (
-        1,
-        "`info --compare-interfaces`: Exports._call records every exported function as a pair",
-    ),
-    ("raw/_platform.py", "close_library"): (1, "the C library's dlclose; no PKCS#11 function"),
-    ("raw/api.py", "RawPKCS11._load_from_lib"): (
-        1,
-        "loader: C_GetInterface/C_GetFunctionList recorded as pairs at the call site",
-    ),
-    ("raw/forbidden_pages.py", "_libc"): (
-        1,
-        "the C library's mincore and munlock; no PKCS#11 module",
-    ),
-    ("testcases/_probes/honeypot.py", "_repeat_memory"): (
-        1,
-        "the C library's mmap; no PKCS#11 module",
-    ),
-    ("testcases/_probes/large_output_buffer.py", "_pages_in_memory"): (
-        1,
-        "the C library's mincore; no PKCS#11 module",
-    ),
-    ("testcases/_probes/raw_session.py", "_load_cdll"): (
-        1,
-        "the caller wraps: probe_main_raw applies _CountingCDLL",
-    ),
-}
-
-
 def _cdll_loads_in_source(source: str) -> list[tuple[str, int]]:
     """Return (enclosing scope, lineno) for every ``ctypes.CDLL(...)`` call."""
     import ast
@@ -1132,17 +1102,17 @@ def test_all_cdll_load_sites_allowlisted() -> None:
     problems: list[str] = []
     for key in sorted(found):
         lines = ",".join(str(n) for n in locations[key])
-        if key not in _COUNTED_LOAD_SITES:
+        if key not in COUNTED_LOAD_SITES:
             problems.append(
                 f"unlisted C-call load site {key[0]}:{key[1]} (line {lines}): "
                 "justify its counting or wrap it, then allowlist it"
             )
-        elif found[key] != _COUNTED_LOAD_SITES[key][0]:
+        elif found[key] != COUNTED_LOAD_SITES[key][0]:
             problems.append(
                 f"load-count drift at {key[0]}:{key[1]} (lines {lines}): "
-                f"found {found[key]}, allowlisted {_COUNTED_LOAD_SITES[key][0]}"
+                f"found {found[key]}, allowlisted {COUNTED_LOAD_SITES[key][0]}"
             )
-    for key in sorted(_COUNTED_LOAD_SITES):
+    for key in sorted(COUNTED_LOAD_SITES):
         if key not in found:
             problems.append(f"stale allowlist entry {key[0]}:{key[1]} (remove it)")
     assert not problems, (

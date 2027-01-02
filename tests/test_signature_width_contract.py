@@ -464,16 +464,14 @@ def test_w1_overlong_control_undefined_rv_is_fail() -> None:
 
 
 def test_w1_short_negative_is_the_start_of_a_genuine_signature() -> None:
-    raw = _W1Raw(verify_rvs=[_ckr(CKR_SIGNATURE_LEN_RANGE)])
+    raw = _W1Raw(verify_rvs=[_ckr(CKR_SIGNATURE_LEN_RANGE)] * 2)
     outcome = _outcome(
         ckr_mod.TestVerifyErrors().test_ecdsa_signature_wrong_length,
         _w1_session(raw),
         False,
     )
     assert outcome == "pass"
-    assert len(raw.verify_calls) == 1
-    _data, sig = raw.verify_calls[0]
-    assert sig == _w1_full_sig()[:32]
+    assert [sig for _data, sig in raw.verify_calls] == [_w1_full_sig()[:63], _w1_full_sig()[:32]]
 
 
 def test_w1_shorter_encoding_both_verify_is_pass() -> None:

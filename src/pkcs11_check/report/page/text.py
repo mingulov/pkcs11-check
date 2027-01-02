@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 
 from pkcs11_check.report.sanitize import sanitize_line
 
@@ -39,7 +41,7 @@ _FOLDERS = (
 _QUOTED = re.compile(r"[ -&(-_a-{}~]{1,250}")
 
 
-def _line(text: object, longest: int = _LONGEST) -> str:
+def one_line(text: object, longest: int = _LONGEST) -> str:
     """One line without control characters, which could change the look of what follows."""
     line = " ".join(str(text).split())
     line = "".join(one if one.isprintable() else "\N{REPLACEMENT CHARACTER}" for one in line)
@@ -48,19 +50,29 @@ def _line(text: object, longest: int = _LONGEST) -> str:
 
 def plain(text: object) -> str:
     """Text in a paragraph or in a table cell."""
-    return re.sub(r"([\\`*_\[\]<>|#~&@])", r"\\\1", _line(text))
+    return re.sub(r"([\\`*_\[\]<>|#~&@])", r"\\\1", one_line(text))
 
 
-def said(text: object) -> str:
-    """The words of a finding, without folders and without long values."""
+def unmarked(text: str) -> str:
+    """The words of a piece of Markdown that :func:`plain` and :func:`code` made."""
+    return re.sub(r"\\(.)", r"\1", text.replace("`", ""))
+
+
+def without_folders(text: object) -> str:
+    """The words of a finding as one line, without folders and without long values."""
     line = sanitize_line(str(text))[: 4 * _LONGEST]
     for folders, instead in _FOLDERS:
         line = folders.sub(instead, line)
-    return plain(line)
+    return line
+
+
+def said(text: object) -> str:
+    """The same words for a page."""
+    return plain(without_folders(text))
 
 
 def code(text: object) -> str:
-    line = _line(text).replace("`", "'").replace("|", "/")
+    line = one_line(text).replace("`", "'").replace("|", "/")
     return f"`{line}`" if line else ""
 
 
@@ -74,7 +86,7 @@ def joined(*parts: object) -> str:
 
 
 def count(number: int, one: str, many: str = "") -> str:
-    return f"{number} {one if number == 1 else many or one + 's'}"
+    return f"{number:,} {one if number == 1 else many or one + 's'}"
 
 
 def names(ones: Iterable[str], most: int = _MANY) -> str:
@@ -89,11 +101,33 @@ def table(head: Sequence[str], rows: Iterable[Sequence[str]]) -> list[str]:
     return out + [f"| {' | '.join(row)} |" for row in rows]
 
 
+def slim_table(head: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
+    """The same without the columns that have no word in them: these only make it wide."""
+    used = [at for at in range(len(head)) if at == 0 or any(row[at] for row in rows)]
+    return table([head[at] for at in used], ([row[at] for at in used] for row in rows))
+
+
 def folded(title: str, lines: Sequence[str]) -> list[str]:
     """A part that opens with a click. ``title`` is HTML, and it never has text of a module."""
     return (
         ["", f"<details><summary>{title}</summary>", "", *lines, "", "</details>"] if lines else []
     )
+
+
+@dataclass(frozen=True)
+class Section:
+    """A part of a page with its title. A closed one opens with a click."""
+
+    title: str
+    lines: Sequence[str]
+    closed: bool = False
+
+    def text(self, *, closed: bool = False) -> list[str]:
+        if not self.title or not self.lines:
+            return ["", *self.lines] if self.lines else []
+        if closed or self.closed:
+            return folded(html.escape(one_line(self.title)), self.lines)
+        return ["", f"### {plain(self.title)}", "", *self.lines]
 
 
 def memory(value: int) -> str:

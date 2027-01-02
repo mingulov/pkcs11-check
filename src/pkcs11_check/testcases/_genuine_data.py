@@ -14,7 +14,7 @@ from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from pkcs11_check.classification import fail_as, record_as, xfail_as
+from pkcs11_check.classification import fail_as, record_as, record_wrong_step, xfail_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, is_undefined_ckr, refusal_name
@@ -30,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_INVALID,
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
+from pkcs11_check.testcases._mechanism_requirements import FLAG_OF_FUNCTION, flag_is_set
 
 #: The functions that open or check data, and so can call it invalid.
 _DECRYPT = frozenset(
@@ -56,16 +57,29 @@ _OR_NO_SUCH_KEY = frozenset({CKR_WRAPPED_KEY_INVALID, CKR_DATA_INVALID})
 _OWN_FAULT = frozenset({CKR_DEVICE_ERROR, CKR_DEVICE_REMOVED, CKR_GENERAL_ERROR})
 
 
-def record_replaced(refused: CkrAssertionError, wanted: str, used: str) -> None:
+def _is_offered(rs: Any, function: str | None, mechanism: int | None) -> bool:
+    """Whether the token has the flag for ``function``, or had already started with the mechanism.
+
+    Then the refusal is no missing feature.
+    """
+    flag = FLAG_OF_FUNCTION.get(function or "")
+    return mechanism is not None and (flag is None or flag_is_set(rs, mechanism, flag) is True)
+
+
+def record_replaced(rs: Any, refused: CkrAssertionError, wanted: str, used: str) -> None:
     """A test goes on with ``used``, because the module refused to make ``wanted``.
 
-    A note says that the test is weaker. An error of the module itself, or a code that is not
-    defined, goes on record too: no other test may see it.
+    The refusal is a deviation if the token offers this step, and so is an error of the module
+    itself or a code that is not defined. Otherwise a note says that the test is weaker.
     """
     function = refused.called or refused.operation
     text = f"{function or 'the module'} refused {wanted} with {ckr_name(refused.rv)}"
-    if refused.rv in _OWN_FAULT or is_undefined_ckr(refused.rv):
-        record_as(
+    if (
+        refused.rv in _OWN_FAULT
+        or is_undefined_ckr(refused.rv)
+        or _is_offered(rs, function, refused.mechanism)
+    ):
+        record_wrong_step(
             "not_operational",
             label=wanted,
             operation=function,

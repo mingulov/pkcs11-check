@@ -1,0 +1,212 @@
+{
+ "tool": "pkcs11-check",
+ "kind": "test-run",
+ "contract_version": "1",
+ "summary": {
+  "passed": 4,
+  "failed": 0,
+  "skipped": 2,
+  "xfailed": 0,
+  "xpassed": 0,
+  "error": 6,
+  "crashed": 0,
+  "timeout": 0,
+  "crash_limited": 0,
+  "total": 12,
+  "child_crash": 0,
+  "child_timeout": 0,
+  "incomplete": true
+ },
+ "units": [
+  {
+   "target": "src/pkcs11_check/testcases/test_slot.py",
+   "status": "failed",
+   "returncode": 1,
+   "duration_s": 2.36,
+   "counts": {
+    "error": 6
+   },
+   "tests": [
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_session_is_open",
+     "outcome": "error",
+     "when": "setup",
+     "longrepr": "pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again\n    result = yield\n             ^^^^^\n    yield from _raw_session_lifetime(p11_module, p11_config, public_only=False)\n    raw, sh, slot_id, logged_in = _open_beside_the_file_session(\n    return open_it()\n           ^^^^^^^^^\n    return _open_or_reinit(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    return func(*args, **kwds)\n           ^^^^^^^^^^^^^^^^^^^\n    opened = _open_or_wait(\n    return open_session()\n           ^^^^^^^^^^^^^^\n    return _open_raw_session(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    slot_id = resolve_slot_id(slot_positions(raw), p11_config.slot)\n                              ^^^^^^^^^^^^^^^^^^^\n    return get_slot_ids(raw, token_present=token_present)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    _confirm_bound_target(raw, found_slots, token_present)\n    check_bound_target(raw, positions, binding)\n    raise changed\nE   pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again"
+    },
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_generate_random",
+     "outcome": "error",
+     "when": "setup",
+     "longrepr": "pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again\n    result = yield\n             ^^^^^\n    yield from _raw_session_lifetime(p11_module, p11_config, public_only=False)\n    raw, sh, slot_id, logged_in = _open_beside_the_file_session(\n    return open_it()\n           ^^^^^^^^^\n    return _open_or_reinit(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    return func(*args, **kwds)\n           ^^^^^^^^^^^^^^^^^^^\n    opened = _open_or_wait(\n    return open_session()\n           ^^^^^^^^^^^^^^\n    return _open_raw_session(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    slot_id = resolve_slot_id(slot_positions(raw), p11_config.slot)\n                              ^^^^^^^^^^^^^^^^^^^\n    return get_slot_ids(raw, token_present=token_present)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    _confirm_bound_target(raw, found_slots, token_present)\n    check_bound_target(raw, positions, binding)\n    raise changed\nE   pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again"
+    },
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestSessionManagement::test_generate_random_different_each_time",
+     "outcome": "error",
+     "when": "setup",
+     "longrepr": "pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again\n    result = yield\n             ^^^^^\n    yield from _raw_session_lifetime(p11_module, p11_config, public_only=False)\n    raw, sh, slot_id, logged_in = _open_beside_the_file_session(\n    return open_it()\n           ^^^^^^^^^\n    return _open_or_reinit(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    return func(*args, **kwds)\n           ^^^^^^^^^^^^^^^^^^^\n    opened = _open_or_wait(\n    return open_session()\n           ^^^^^^^^^^^^^^\n    return _open_raw_session(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    slot_id = resolve_slot_id(slot_positions(raw), p11_config.slot)\n                              ^^^^^^^^^^^^^^^^^^^\n    return get_slot_ids(raw, token_present=token_present)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    _confirm_bound_target(raw, found_slots, token_present)\n    check_bound_target(raw, positions, binding)\n    raise changed\nE   pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again"
+    },
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_slot_has_mechanisms",
+     "outcome": "error",
+     "when": "setup",
+     "longrepr": "pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again\n    result = yield\n             ^^^^^\n    yield from _raw_session_lifetime(p11_module, p11_config, public_only=False)\n    raw, sh, slot_id, logged_in = _open_beside_the_file_session(\n    return open_it()\n           ^^^^^^^^^\n    return _open_or_reinit(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    return func(*args, **kwds)\n           ^^^^^^^^^^^^^^^^^^^\n    opened = _open_or_wait(\n    return open_session()\n           ^^^^^^^^^^^^^^\n    return _open_raw_session(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    slot_id = resolve_slot_id(slot_positions(raw), p11_config.slot)\n                              ^^^^^^^^^^^^^^^^^^^\n    return get_slot_ids(raw, token_present=token_present)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    _confirm_bound_target(raw, found_slots, token_present)\n    check_bound_target(raw, positions, binding)\n    raise changed\nE   pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again"
+    },
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_aes_mechanism_available",
+     "outcome": "error",
+     "when": "setup",
+     "longrepr": "pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again\n    result = yield\n             ^^^^^\n    yield from _raw_session_lifetime(p11_module, p11_config, public_only=False)\n    raw, sh, slot_id, logged_in = _open_beside_the_file_session(\n    return open_it()\n           ^^^^^^^^^\n    return _open_or_reinit(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    return func(*args, **kwds)\n           ^^^^^^^^^^^^^^^^^^^\n    opened = _open_or_wait(\n    return open_session()\n           ^^^^^^^^^^^^^^\n    return _open_raw_session(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    slot_id = resolve_slot_id(slot_positions(raw), p11_config.slot)\n                              ^^^^^^^^^^^^^^^^^^^\n    return get_slot_ids(raw, token_present=token_present)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    _confirm_bound_target(raw, found_slots, token_present)\n    check_bound_target(raw, positions, binding)\n    raise changed\nE   pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again"
+    },
+    {
+     "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_rsa_mechanism_available",
+     "outcome": "error",
+     "when": "setup",
+     "longrepr": "pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again\n    result = yield\n             ^^^^^\n    yield from _raw_session_lifetime(p11_module, p11_config, public_only=False)\n    raw, sh, slot_id, logged_in = _open_beside_the_file_session(\n    return open_it()\n           ^^^^^^^^^\n    return _open_or_reinit(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    return func(*args, **kwds)\n           ^^^^^^^^^^^^^^^^^^^\n    opened = _open_or_wait(\n    return open_session()\n           ^^^^^^^^^^^^^^\n    return _open_raw_session(p11_module, p11_config)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    slot_id = resolve_slot_id(slot_positions(raw), p11_config.slot)\n                              ^^^^^^^^^^^^^^^^^^^\n    return get_slot_ids(raw, token_present=token_present)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    _confirm_bound_target(raw, found_slots, token_present)\n    check_bound_target(raw, positions, binding)\n    raise changed\nE   pkcs11_check._plugin_report_attach.TargetNotConfirmedOutcomeError: The token selected by --uri changed, moved or can no longer be confirmed; select it again"
+    }
+   ]
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_vendor_extensions.py",
+   "status": "passed",
+   "returncode": 0,
+   "duration_s": 2.062,
+   "counts": {
+    "passed": 4,
+    "skipped": 2
+   },
+   "compliance_notes": [
+    {
+     "description": "Inventory: standard=113; vendor=0",
+     "level": "extended",
+     "reference": "pkcs11-check:inventory/vendor-count-v2",
+     "test_id": "TestVendorMechanisms.test_report_all_mechanisms",
+     "nodeid": "src/pkcs11_check/testcases/test_vendor_extensions.py::TestVendorMechanisms::test_report_all_mechanisms"
+    },
+    {
+     "description": "Inventory: AES_KEY_GEN, AES_ECB or AES_CBC matches=3",
+     "level": "extended",
+     "reference": "pkcs11-check:inventory/aes-subset-v2",
+     "test_id": "TestVendorMechanisms.test_aes_mechanism_present",
+     "nodeid": "src/pkcs11_check/testcases/test_vendor_extensions.py::TestVendorMechanisms::test_aes_mechanism_present"
+    }
+   ],
+   "skip_reasons": {
+    "No vendor mechanisms advertised": 2
+   },
+   "_logical_skip_reasons": {
+    "src/pkcs11_check/testcases/test_vendor_extensions.py::TestVendorMechanismEnumeration::test_vendor_mechanisms_have_valid_info": "No vendor mechanisms advertised",
+    "src/pkcs11_check/testcases/test_vendor_extensions.py::TestVendorMechanismEnumeration::test_vendor_mechanism_flags_report": "No vendor mechanisms advertised"
+   }
+  }
+ ],
+ "workers": {
+  "count": 2,
+  "targets": [
+   {
+    "id": "w1",
+    "slot_index": 0,
+    "selected_by": "slot",
+    "units": [
+     "src/pkcs11_check/testcases/test_vendor_extensions.py"
+    ]
+   },
+   {
+    "id": "w2",
+    "slot_index": 0,
+    "selected_by": "slot",
+    "units": [
+     "src/pkcs11_check/testcases/test_slot.py"
+    ],
+    "lost": {
+     "reason": "another token is in its place",
+     "unconfirmed_units": [
+      "src/pkcs11_check/testcases/test_interface.py",
+      "src/pkcs11_check/testcases/test_interface_negotiation.py",
+      "src/pkcs11_check/testcases/test_slot.py"
+     ]
+    }
+   }
+  ]
+ },
+ "lost_targets": [
+  {
+   "id": "w2",
+   "reason": "another token is in its place",
+   "unconfirmed_units": [
+    "src/pkcs11_check/testcases/test_slot.py"
+   ]
+  }
+ ],
+ "run_ids": [
+  "20270101T130032114549Z-p175111-3e69014f"
+ ],
+ "provenance": {
+  "framework": {
+   "version": "v0.5.1-1-g155718bd2"
+  },
+  "platform": {
+   "system": "Linux",
+   "machine": "x86_64",
+   "os": {
+    "id": "ubuntu",
+    "version_id": "26.04"
+   }
+  },
+  "module": {
+   "file": {
+    "basename": "libsofthsm2.so",
+    "size_bytes": 12656568,
+    "sha256": "86f9b4f408b90c6f426e4503d3eaa51af0e0d73bcefa39cb54d00de464b2fbac"
+   },
+   "manufacturer_id": "SoftHSM",
+   "library_description": "Implementation of PKCS11",
+   "library_version": "2.7",
+   "crypto_libraries": [
+    {
+     "file": "libcrypto.so.3",
+     "name": "OpenSSL",
+     "version": "3.5.5"
+    }
+   ],
+   "mechanism_info": {
+    "CKM_AES_CBC": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 393984
+    },
+    "CKM_ECDSA": {
+     "min_key_size": 112,
+     "max_key_size": 521,
+     "flags": 26224640
+    },
+    "CKM_ECDSA_SHA256": {
+     "min_key_size": 112,
+     "max_key_size": 521,
+     "flags": 26224640
+    },
+    "CKM_SHA256": {
+     "min_key_size": 0,
+     "max_key_size": 0,
+     "flags": 1024
+    }
+   }
+  },
+  "environment": {
+   "interface": "3.2",
+   "slots": 2,
+   "mechanisms": 113
+  }
+ },
+ "run": {
+  "started_at": "2027-01-01T13:00:32Z",
+  "finished_at": "2027-01-01T13:00:49Z",
+  "wall_seconds": 17.742,
+  "selection": {
+   "marker": "smoke",
+   "workers": [
+    "w1",
+    "w2"
+   ]
+  }
+ }
+}

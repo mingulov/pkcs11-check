@@ -49,6 +49,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._known_answers import check_key_value, without_an_answer
+from pkcs11_check.testcases._optional_values import pbkdf2_choice
 from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify
 
 pytestmark = [pytest.mark.kat, pytest.mark.key_is_a_means]
@@ -242,7 +243,7 @@ def test_pbkdf2(p11_module_session: Any, prf: int, hash_alg: hashes.HashAlgorith
     """The key is longer than each of the hashes, so it needs a second block."""
     rs = p11_module_session
     size = 72
-    with without_an_answer(f"CKM_PKCS5_PBKD2 with {prf}"):
+    with without_an_answer(f"CKM_PKCS5_PBKD2 with {prf}", choice=pbkdf2_choice(prf)):
         handle = _pbkdf2_key(rs, prf, ITERATIONS, size)
     try:
         check_key_value(

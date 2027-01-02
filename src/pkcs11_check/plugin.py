@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import faulthandler
 import functools
+import gc
 import os
 import signal
 import sys
@@ -31,6 +32,10 @@ from pkcs11_check._plugin_finalize import (
     unload_at_exit as unload_at_exit,
 )
 from pkcs11_check._plugin_keywords import restore_keyword, select_by_keyword
+from pkcs11_check._plugin_loop import _output_in_portions
+from pkcs11_check._plugin_loop import (
+    pytest_runtestloop_of_our_tests as pytest_runtestloop_of_our_tests,
+)
 from pkcs11_check._plugin_report_attach import (
     _RV_TRACE_RAW_SOURCES as _RV_TRACE_RAW_SOURCES,
 )
@@ -265,6 +270,7 @@ from pkcs11_check._plugin_state import (
 from pkcs11_check._plugin_state import (
     _UNLOAD_WANTED as _UNLOAD_WANTED,
 )
+from pkcs11_check._plugin_state import UNIT_CHILD_ENV, Running
 from pkcs11_check._plugin_state import (
     _has_dynamic_markers as _has_dynamic_markers,
 )
@@ -279,7 +285,6 @@ from pkcs11_check._vector_effect import (
     pytest_runtest_makereport_vectors as pytest_runtest_makereport_vectors,
 )
 from pkcs11_check.core import changed_pins, child_progress, device_gone
-from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
 from pkcs11_check.core._secrets import (
     Secret,
     hide_pins,
@@ -287,19 +292,7 @@ from pkcs11_check.core._secrets import (
     secret_values,
 )
 from pkcs11_check.core.bounded_output import shorten
-from pkcs11_check.core.disabled_baseline import format_unresolved_moves
-from pkcs11_check.core.moved_tests import MovedTestsError
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
-from pkcs11_check.core.test_selection import (
-    DisabledMatcher,
-    _resolve_candidate_file,
-    compute_collection_sha256,
-    get_testcases_root,
-    load_case_selection,
-    parse_disabled_nodeids,
-    portable_nodeid,
-    prepare_selection_matcher,
-)
 from pkcs11_check.core.time_factor import stretched
 
 # Re-export fixtures so pytest discovers them
@@ -316,15 +309,12 @@ from pkcs11_check.fixtures import (  # noqa: F401
     p11_session,
 )
 from pkcs11_check.markers import MARKER_DEFINITIONS
+from pkcs11_check.raw import types_std
 from pkcs11_check.raw.types_std import (
     CKF_DERIVE,
     CKF_DIGEST,
     CKF_GENERATE,
     CKF_GENERATE_KEY_PAIR,
-    CKF_MESSAGE_DECRYPT,
-    CKF_MESSAGE_ENCRYPT,
-    CKF_MESSAGE_SIGN,
-    CKF_MESSAGE_VERIFY,
 )
 from pkcs11_check.testcases.mechanism_selection import (
     AEAD_ROUNDTRIP,
@@ -351,10 +341,13 @@ _LEGACY_FLAG_BY_FIXTURE: dict[str, int] = {
     "mech_digest_entry": int(CKF_DIGEST),
     "mech_keygen_entry": int(CKF_GENERATE) | int(CKF_GENERATE_KEY_PAIR),
     "mech_derive_entry": int(CKF_DERIVE),
-    "mech_message_encrypt_entry": int(CKF_MESSAGE_ENCRYPT),
-    "mech_message_decrypt_entry": int(CKF_MESSAGE_DECRYPT),
-    "mech_message_sign_entry": int(CKF_MESSAGE_SIGN),
-    "mech_message_verify_entry": int(CKF_MESSAGE_VERIFY),
+    **{
+        f"mech_{use.lower()}_entry": int(getattr(types_std, f"CKF_{use}"))
+        for use in (
+            *("MESSAGE_ENCRYPT", "MESSAGE_DECRYPT", "MESSAGE_SIGN", "MESSAGE_VERIFY"),
+            *("SIGN_RECOVER", "VERIFY_RECOVER"),
+        )
+    },
     "mech_any_entry": 0,
 }
 
@@ -370,7 +363,6 @@ _LEGACY_FLAG_BY_FIXTURE: dict[str, int] = {
 # pytest_timeout_set_timer is a firstresult=True hookspec and pytest-timeout implements
 # it `trylast`, so this implementation wins while pytest-timeout keeps doing settings
 # resolution, marker precedence, cancellation and pdb suppression.
-UNIT_CHILD_ENV = "PKCS11_CHECK_UNIT_CHILD"
 
 # Kept local rather than imported from core.file_runner: importing the runner from the
 # pytest plugin would make every child pull in the orchestration layer it is run BY.
@@ -479,12 +471,104 @@ def _open_second_timer_output() -> None:
         _second_timer_output = os.fdopen(copy, "w", encoding="utf-8")
 
 
+class _Limit:
+    """The time limit of one test, until it is cancelled."""
+
+    def __init__(self, watchdog: _Watchdog, item: Any, seconds: float) -> None:
+        self._watchdog = watchdog
+        self.item = item
+        self.ends = time.monotonic() + seconds
+
+    def cancel(self) -> None:
+        self._watchdog.forget(self)
+
+
+class _Watchdog:
+    """One thread for the time limits of all tests, where each test had one of its own.
+
+    To start and to end a thread for every test costs more than many of the tests. This one
+    sleeps until the limit of the test that ran when it looked last, and then looks again.
+    """
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition(threading.Lock())
+        self._limit: _Limit | None = None
+        self._looks_at = float("inf")
+        self._pid: int | None = None
+
+    @property
+    def is_watching(self) -> bool:
+        return self._limit is not None
+
+    def watch(self, item: Any, seconds: float) -> _Limit:
+        limit = _Limit(self, item, seconds)
+        with self._changed:
+            self._limit = limit
+            if self._pid != os.getpid():  # no thread lives on in a forked process
+                self._pid, self._looks_at = os.getpid(), limit.ends
+                name = "pkcs11-check-timeout"
+                threading.Thread(target=self._run, name=name, daemon=True).start()
+            elif limit.ends < self._looks_at:
+                self._changed.notify()
+        return limit
+
+    def forget(self, limit: _Limit) -> None:
+        with self._changed:
+            if self._limit is limit:
+                self._limit = None
+
+    def _run(self) -> None:
+        while True:
+            with self._changed:
+                limit, now = self._limit, time.monotonic()
+                if limit is None or now < limit.ends:
+                    # Nobody wakes it for a later limit: it looks again when this one is over.
+                    self._looks_at = float("inf") if limit is None else limit.ends
+                    self._changed.wait(None if limit is None else limit.ends - now)
+                    continue
+                self._limit = None
+            _on_timeout_expired(limit.item)
+
+
+_watchdog = _Watchdog()
+
+
+#: The second timer is set this much later than it has to be, so that one setting serves all
+#: tests that start in the meantime: to set it ends a native thread and starts another one.
+_SECOND_TIMER_SLACK = 5.0
+#: When it ends the process, in the time of `time.monotonic`. None if it is not set.
+_second_timer_ends: float | None = None
+
+
 def _start_second_timer(seconds: float) -> None:
+    global _second_timer_ends
     if _second_timer_output is None:
         return
-    seconds += stretched(_SECOND_TIMER_DELAY)
-    child_progress.note_timeout_exit(seconds)
-    faulthandler.dump_traceback_later(seconds, exit=True, file=_second_timer_output)
+    now, slack = time.monotonic(), _SECOND_TIMER_SLACK
+    first = now + seconds + stretched(_SECOND_TIMER_DELAY)
+    if _second_timer_ends is None or not first <= _second_timer_ends <= first + slack:
+        _second_timer_ends = first + slack
+        left = _second_timer_ends - now
+        faulthandler.dump_traceback_later(left, exit=True, file=_second_timer_output)
+    child_progress.note_timeout_exit(_second_timer_ends - now)
+
+
+def _stop_second_timer() -> None:
+    global _second_timer_ends
+    if _second_timer_ends is not None:
+        faulthandler.cancel_dump_traceback_later()
+        _second_timer_ends = None
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtestloop(session: pytest.Session) -> Any:
+    if not os.environ.get(UNIT_CHILD_ENV):
+        return (yield)
+    with _output_in_portions(session.config):
+        try:
+            return (yield)
+        finally:
+            _stop_second_timer()
 
 
 def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
@@ -499,11 +583,7 @@ def pytest_timeout_set_timer(item: Any, settings: Any) -> bool | None:
         if settings.method == "thread" and settings.timeout > 0:
             child_progress.note_timeout_exit(settings.timeout)
         return None
-    timer = threading.Timer(settings.timeout, _on_timeout_expired, (item,))
-    timer.name = f"pkcs11-check-timeout:{item.nodeid}"
-    timer.daemon = True
-    item._pkcs11_check_timeout_timer = timer
-    timer.start()
+    item._pkcs11_check_timeout_timer = _watchdog.watch(item, settings.timeout)
     _start_second_timer(settings.timeout)
     if item.get_closest_marker("timeout") is not None:
         child_progress.note_own_limit(settings.timeout)
@@ -516,8 +596,6 @@ def pytest_timeout_cancel_timer(item: Any) -> bool | None:
     if timer is None:
         return None
     timer.cancel()
-    if _second_timer_output is not None:
-        faulthandler.cancel_dump_traceback_later()
     with _timeout_disarm_lock:
         item._pkcs11_check_timeout_disarmed = True
         try:
@@ -766,13 +844,13 @@ def _use_settings(config: pytest.Config) -> None:
     The buffers of the calls of this run stand next to pages that nobody may touch, and the
     module leaves the memory at the end.
     """
-    from pkcs11_check.config import ConfigurationError
-    from pkcs11_check.config_layers import load_selection_config
+    from pkcs11_check.core.checked_settings import load_settings
+    from pkcs11_check.core.configuration_error import ConfigurationError
     from pkcs11_check.core.time_factor import use_time_factor
     from pkcs11_check.raw import red_zones
 
     try:
-        settings = load_selection_config()
+        settings = load_settings("no module")
     except ConfigurationError:
         return  # the fixture with the settings says what is wrong
     config.add_cleanup(use_time_factor(settings.time_factor))
@@ -822,7 +900,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
     if config.getoption("p11_module", default=None):
         from pkcs11_check.core._durability_io import durability_dir
-        from pkcs11_check.core.provider_workers import WORKER_ENV
+        from pkcs11_check.core.worker_env import WORKER_ENV
         from pkcs11_check.raw.rv import share_requests
         from pkcs11_check.raw.shared_objects import share_objects
 
@@ -954,30 +1032,6 @@ def baseline_deselected_count() -> int | None:
     return _BASELINE_DESELECTED_COUNT
 
 
-def _disabled_item_matcher(
-    config: pytest.Config, disabled_nodeids: set[str], items: list[pytest.Item]
-) -> tuple[DisabledMatcher, list[tuple[pytest.Item, tuple[str, str], str, str]]]:
-    """The shared disabled decision over this collection, with each item's identity."""
-    keys: list[tuple[pytest.Item, tuple[str, str], str, str]] = []
-    for item in items:
-        item_path = getattr(item, "path", None)
-        file_key = str(Path(item_path).resolve()) if item_path is not None else ""
-        raw = normalize_nodeid(item.nodeid)
-        canonical = normalize_nodeid(_absolute_nodeid(file_key, item.nodeid)) if file_key else raw
-        keys.append((item, (raw, canonical), file_key, raw.partition("::")[2]))
-    try:
-        matcher = prepare_selection_matcher(disabled_nodeids, [forms for _i, forms, _f, _t in keys])
-    except MovedTestsError as exc:
-        raise pytest.UsageError(str(exc)) from exc
-    for line in format_unresolved_moves(matcher.unresolved_moves):
-        reporter = config.pluginmanager.get_plugin("terminalreporter")
-        if reporter is not None:
-            reporter.write_line(f"Warning: {line}")
-        else:
-            sys.stderr.write(f"Warning: {line}\n")
-    return matcher, keys
-
-
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Apply collection-safe static skips and file-based deselection."""
     if items and config.getoption("p11_profile_disposable_receipt", default=None) is not None:
@@ -1003,131 +1057,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         )
         items[:] = [each for each in items if item_nodeid(each) not in unplanned]
 
-    selection_manifest = os.environ.get("PKCS11_CHECK_SELECTION_MANIFEST")
-    deselect_file = os.environ.get("PKCS11_CHECK_DESELECT_FILE")
-    deselect_nodeids: set[str] = set()
-    if deselect_file:
-        # H-7 fail-closed: a named-but-unreadable deselect file must abort
-        # collection, not silently run the full suite with exclusions forgotten.
-        try:
-            deselect_nodeids = set(
-                parse_disabled_nodeids(Path(deselect_file).read_text(encoding="utf-8"))
-            )
-        except (FileNotFoundError, OSError) as exc:
-            raise pytest.UsageError(
-                f"PKCS11_CHECK_DESELECT_FILE unreadable: {deselect_file}: {exc}"
-            ) from exc
+    if {"PKCS11_CHECK_SELECTION_MANIFEST", "PKCS11_CHECK_DESELECT_FILE"} & os.environ.keys():
+        from pkcs11_check._plugin_lists import select_by_lists
 
-    if selection_manifest:
-        if deselect_nodeids:
-            # Add the new spelling of each entry whose file moved.
-            deselect_nodeids = set(
-                _disabled_item_matcher(config, deselect_nodeids, items)[0].disabled
-            )
-        try:
-            selection = load_case_selection(
-                selection_manifest,
-                disabled_nodeids=deselect_nodeids if deselect_nodeids else None,
-            )
-        except (ValueError, FileNotFoundError) as exc:
-            raise pytest.UsageError(f"invalid selection manifest: {exc}") from exc
-
-        portable_map: list[tuple[pytest.Item, str]] = []
-        for item in items:
-            raw_id = item_nodeid(item)
-            try:
-                p_id = portable_nodeid(selection.source, raw_id)
-            except ValueError as exc:
-                raise pytest.UsageError(
-                    f"collected item {raw_id!r} does not match manifest source "
-                    f"{selection.source!r}: {exc}"
-                ) from exc
-            portable_map.append((item, p_id))
-
-        disabled_set: set[str] = set()
-        if deselect_nodeids:
-            try:
-                root = get_testcases_root().resolve()
-                expected_file = (root / selection.source).resolve()
-            except (OSError, ValueError):
-                root = None
-                expected_file = None
-
-            for d in deselect_nodeids:
-                d_norm = normalize_nodeid(d)
-                d_head, d_sep, d_tail = d_norm.partition("::")
-                if expected_file is not None and root is not None and d_sep and d_tail:
-                    resolved = _resolve_candidate_file(d_head, expected_file, root)
-                    if resolved == expected_file:
-                        disabled_set.add(f"{selection.source}::{d_tail}")
-                    else:
-                        disabled_set.add(d_norm)
-                else:
-                    disabled_set.add(d_norm)
-
-        effective_items: list[tuple[pytest.Item, str]] = []
-        disabled_items: list[pytest.Item] = []
-        for item, p_id in portable_map:
-            norm_raw = normalize_nodeid(item_nodeid(item))
-            norm_nodeid = normalize_nodeid(getattr(item, "nodeid", norm_raw))
-            if p_id in disabled_set or norm_raw in disabled_set or norm_nodeid in disabled_set:
-                disabled_items.append(item)
-            else:
-                effective_items.append((item, p_id))
-
-        effective_portable = [p_id for _, p_id in effective_items]
-        if len(effective_portable) != selection.source_collection_count:
-            raise pytest.UsageError(
-                f"source_collection_count mismatch for {selection.source}: "
-                f"expected {selection.source_collection_count}, collected {len(effective_portable)}"
-            )
-
-        effective_sha = compute_collection_sha256(effective_portable)
-        if effective_sha != selection.source_collection_sha256:
-            raise pytest.UsageError(
-                f"source_collection_sha256 mismatch for {selection.source}: "
-                f"expected {selection.source_collection_sha256}, got {effective_sha}"
-            )
-
-        assigned_set = set(selection.nodeids)
-        missing = assigned_set - set(effective_portable)
-        if missing:
-            raise pytest.UsageError(f"selected nodeids missing from collection: {sorted(missing)}")
-
-        selected_items: list[pytest.Item] = []
-        deselected_items: list[pytest.Item] = list(disabled_items)
-        for item, p_id in effective_items:
-            if p_id in assigned_set:
-                selected_items.append(item)
-            else:
-                deselected_items.append(item)
-
-        if deselected_items:
-            config.hook.pytest_deselected(items=deselected_items)
-        items[:] = selected_items
-        # Baseline removals only (S44): the manifest's own projection is not
-        # a baseline removal. Recorded only on a completed observation.
-        _record_baseline_deselected(len(disabled_items))
-    elif deselect_nodeids:
-        # One shared freeze (S44/#128): exact-first + testcases/-tail +
-        # physical-alias over the whole collection, identical to the
-        # isolated planners, so a source-layout baseline also excludes
-        # its installed-layout twin in non-isolated runs. The banner
-        # reports actual removals, never input size.
-        matcher, keys = _disabled_item_matcher(config, deselect_nodeids, items)
-        remaining: list[pytest.Item] = []
-        deselected: list[pytest.Item] = []
-        for item, forms, file_key, tail in keys:
-            if tail and matcher.matches(forms, file_key=file_key, tail=tail):
-                deselected.append(item)
-            else:
-                remaining.append(item)
-        if deselected:
-            config.hook.pytest_deselected(items=deselected)
-            items[:] = remaining
-        # The hook's own baseline removals only (S44): global pytest
-        # deselections (-k, markers, other plugins) never count here.
-        _record_baseline_deselected(len(deselected))
+        if (disabled := select_by_lists(config, items)) is not None:
+            _record_baseline_deselected(disabled)
 
     module_path = config.getoption("p11_module", default=None)
 
@@ -1187,6 +1121,8 @@ def _named_by_the_runner() -> frozenset[str]:
     named = os.environ.get("PKCS11_CHECK_DESELECT_FILE")
     if not named:
         return frozenset()
+    from pkcs11_check.core.test_selection import parse_disabled_nodeids
+
     return frozenset(parse_disabled_nodeids(Path(named).read_text(encoding="utf-8")))
 
 
@@ -1245,7 +1181,6 @@ def _enforce_shard_allowlist(items: Any) -> None:
         except (OSError, ValueError, RecursionError) as exc:
             raise pytest.UsageError(f"invalid final split scope: {exc}") from exc
         return
-    from pkcs11_check.core.nodeids import normalize_nodeid
 
     try:
         lines = Path(scope_path).read_text(encoding="utf-8").splitlines()
@@ -1285,6 +1220,11 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     """Prepare a capability manifest after collection, never during module import."""
     _enforce_shard_allowlist(getattr(session, "items", ()))
     config = session.config
+    if os.environ.get(UNIT_CHILD_ENV):
+        # The tests of a large file are a million objects that live until the end. Without this
+        # Python looks at all of them again and again.
+        gc.collect()
+        gc.freeze()
     if config.getoption("collectonly", default=False):
         return
     if not any(_is_testcase_item(item) and _has_dynamic_markers(item) for item in session.items):
@@ -1323,6 +1263,7 @@ def _place_in_file(item: pytest.Item) -> list[int] | None:
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_protocol(item: pytest.Item) -> None:
+    Running.test = item
     item.config.stash[_PLACE_OF_TEST] = _place_in_file(item)
 
 
@@ -1333,6 +1274,8 @@ def pytest_runtest_logstart(nodeid: str, location: Any) -> None:
 
     set_active_item(nodeid)
     child_progress.note_test(nodeid)
+    if not _watchdog.is_watching:  # a test without a limit, after one that had one
+        _stop_second_timer()
 
 
 def pytest_runtest_logfinish(nodeid: str, location: Any) -> None:
@@ -1367,7 +1310,7 @@ _SECRETS = pytest.StashKey[set[Secret]]()
 
 def _secrets_of(config: pytest.Config) -> set[Secret]:
     """The PINs and keys of the user, from each place that a run takes them from."""
-    from pkcs11_check.config_layers import read_toml_settings
+    from pkcs11_check.core.toml_settings import read_toml_settings
 
     if (known := config.stash.get(_SECRETS, None)) is None:
         options = {
@@ -1416,7 +1359,11 @@ class _HidePinsInWarnings:
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
     with _expected_failure_traceback_without_parsing(item, call):
         outcome = yield
-    report = outcome.get_result()
+    complete_report(item, call, outcome.get_result())
+
+
+def complete_report(item: pytest.Item, call: pytest.CallInfo[Any], report: Any) -> None:
+    """Judge the phase of a test and attach what was recorded in it."""
     secrets = _secrets_of(item.config)
     report.sections = [(name, hide_pins(text, secrets)) for name, text in report.sections]
     # The pytest11 entry point also sees unrelated projects. Never

@@ -195,21 +195,13 @@ def _lock_init_record(rv: int) -> Classification | None:
     )
 
 
-def _ignored_callback_record(callback: str, operation: str) -> Classification:
+def _note_ignored_callback(callback: str, operation: str) -> None:
     """The callback reported a failure to ``operation``, which then returned CKR_OK."""
-    outcome, severity = derive_verdict("honest_deviation", "lifecycle")
-    return Classification(
-        reason="honest_deviation",
-        outcome=outcome,
-        severity=severity,
-        kind="lifecycle",
-        label=f"{callback} callback returning CKR_GENERAL_ERROR",
-        operation=operation,
-        actual_ckr=ckr_name(CKR_OK),
-        summary=(
-            f"{operation} returned CKR_OK although its {callback} callback returned "
-            "CKR_GENERAL_ERROR. A module that ignores mutex errors risks data races."
-        ),
+    compliance.note(
+        f"{operation} returned CKR_OK although its {callback} callback returned "
+        "CKR_GENERAL_ERROR: without this lock two threads can spoil the data",
+        compliance.ComplianceLevel.NOT_RECOMMENDED,
+        "PKCS#11 v3.2, section 3.7: no rule for a callback that fails",
     )
 
 
@@ -353,11 +345,7 @@ def _assert_normal_probe(
         succeeded = operations if final_rv == CKR_OK else operations[:-1]
         ignored_by = [name for name in reversed(succeeded) if calls and calls[name]]
         if ignored_by:
-            ignored = _ignored_callback_record(failing_callback, ignored_by[0])
-            if provider_record is None:
-                provider_record = ignored
-            else:
-                record(ignored)
+            _note_ignored_callback(failing_callback, ignored_by[0])
     if provider_record is not None:
         record(provider_record)
     for error in protocol_errors:

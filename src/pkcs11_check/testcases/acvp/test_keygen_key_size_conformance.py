@@ -6,7 +6,7 @@ does.  This is deliberately NOT gated by require_keygen_key_size -- the whole
 point is to probe out-of-range behavior.
 
 Classification (classify_over_max_keygen):
-- CKR_KEY_SIZE_RANGE             -> PASS  (correct, spec-preferred enforcement)
+- CKR_KEY_SIZE_RANGE, or a code that the standard has for this -> PASS, see `_RIGHT_REFUSALS`
 - other CkrAssertionError        -> xfail "nonspec_reject" (metadata)
 - success (no exception)         -> xfail "honest_deviation" (metadata) -- module
                                    accepts above its advertised range; caller
@@ -26,13 +26,16 @@ import pytest
 from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import destroy_quietly, get_mechanism_info
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_VERIFY,
     CKM_EC_KEY_PAIR_GEN,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CURVE_NOT_SUPPORTED,
     CKR_KEY_SIZE_RANGE,
+    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._key_pairs import gen_ec_keypair, gen_rsa_keypair
 from pkcs11_check.testcases._well_formed import require_ec_pair, require_rsa_pair
@@ -56,10 +59,20 @@ _RSA_OVER_RANGE_STEP = 1024
 _RSA_MAX_SAFE_CEILING = 8192
 
 
+#: C_GenerateKeyPair does not list CKR_KEY_SIZE_RANGE (PKCS#11 v3.2, 5.18.2), but it says what is
+#: wrong. 4.1.1 has the other two codes for RSA: a value that is not valid, and a template that
+#: "violates some token specific requirement". 6.3 has the one for a curve.
+_RIGHT_REFUSALS = {
+    "RSA": (CKR_KEY_SIZE_RANGE, CKR_ATTRIBUTE_VALUE_INVALID, CKR_TEMPLATE_INCONSISTENT),
+    "EC": (CKR_KEY_SIZE_RANGE, CKR_CURVE_NOT_SUPPORTED),
+}
+
+
 def classify_over_max_keygen(
     exc: CkrAssertionError | None,
     *,
     label: str,
+    right: tuple[int, ...] = _RIGHT_REFUSALS["RSA"],
 ) -> None:
     """Classify the outcome of an over-max keygen attempt.
 
@@ -75,8 +88,8 @@ def classify_over_max_keygen(
     --------
     - ``exc is None`` (success)
         -> ``xfail_as("honest_deviation", kind="metadata", ...)``
-    - ``exc.rv == CKR_KEY_SIZE_RANGE``
-        -> returns ``None`` (PASS -- correct spec-preferred enforcement)
+    - ``exc.rv`` is one of ``right``
+        -> returns ``None`` (PASS)
     - ``exc.rv`` is any other value
         -> ``xfail_as("nonspec_reject", kind="metadata", ...)``
     """
@@ -91,15 +104,15 @@ def classify_over_max_keygen(
                 "re-run skipped over-range vectors"
             ),
         )
-    if exc.rv == int(CKR_KEY_SIZE_RANGE):
-        # Correct enforcement; PASS (just return).
+    if exc.rv in right:
         return
     xfail_as(
         "nonspec_reject",
         kind="metadata",
         label=label,
         summary=(
-            f"{label}: enforced over-max with non-spec CKR (expected CKR_KEY_SIZE_RANGE): {exc}"
+            f"{label}: enforced over-max with non-spec CKR "
+            f"(expected {' or '.join(ckr_name(int(rv)) for rv in right)}): {exc}"
         ),
     )
 
@@ -108,7 +121,7 @@ class TestKeygenKeySizeConformance:
     """Advertised key-size range truthfulness conformance tests."""
 
     def test_rsa_keygen_enforces_advertised_max(self, p11_module_session: Any) -> None:
-        """Over-max RSA keygen must be rejected with CKR_KEY_SIZE_RANGE (capped at 8192)."""
+        """Over-max RSA keygen must be rejected with a code that fits (capped at 8192)."""
         rs = p11_module_session
 
         if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
@@ -152,7 +165,7 @@ class TestKeygenKeySizeConformance:
         classify_over_max_keygen(caught, label=label)
 
     def test_ec_keygen_enforces_advertised_max(self, p11_module_session: Any) -> None:
-        """Over-max EC keygen must be rejected with CKR_KEY_SIZE_RANGE (standard curves only)."""
+        """Over-max EC keygen must be rejected with a code that fits (standard curves only)."""
         rs = p11_module_session
 
         if not rs.has_mechanism("EC_KEY_PAIR_GEN"):
@@ -199,4 +212,4 @@ class TestKeygenKeySizeConformance:
         allowed = [name for bits, name in _NIST_P_CURVES if info["min_key_size"] <= bits <= adv_max]
         if caught is not None and caught.rv != CKR_KEY_SIZE_RANGE and allowed:
             require_ec_pair(rs, caught.rv, allowed[-1])
-        classify_over_max_keygen(caught, label=label)
+        classify_over_max_keygen(caught, label=label, right=_RIGHT_REFUSALS["EC"])

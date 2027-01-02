@@ -471,8 +471,9 @@ CK_RV traces ride in `user_properties` when `--rv-trace` is on. A fresh non-resu
 known path before execution; resumed runs preserve saved per-unit shards and merge them.
 `pkcs11_cleanup` in `user_properties` lists the clean-ups of that phase that the module refused:
 `{"v": 1, "refused": [{"operation": "C_DestroyObject", "rv": 27, "name": "CKR_ACTION_PROHIBITED",
-"known": true, "count": 1}]}`. It is optional and never changes an outcome. It is present only if a
-clean-up was refused. Absent means that none was recorded; after the death of a process that is
+"known": true, "count": 1}]}`. It is optional, and present only if a clean-up was refused. Since
+0.5.2 a wrong refusal (the one that gives a `REFUSED CLEAN-UP` line) also makes a passed test a
+deviation, `xfailed` in the files. It never hides a failure. Absent means that none was recorded; after the death of a process that is
 unknown, and a probe process does not pass its records on. `rv` and `name` are null if the call
 gave no return code. `known` says that the test program made the object and nothing had ended it
 since. `asked_for: true` is there if the test itself had asked for an object that cannot be

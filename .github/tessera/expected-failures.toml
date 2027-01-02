@@ -133,6 +133,7 @@ kind = "lifecycle"
 operation = "C_VerifyInit"
 mechanism = "CKM_ECDSA"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+params = { curve = "secp256r1" }
 
 [[case]]
 nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp256r1-truncated]'
@@ -142,6 +143,7 @@ kind = "lifecycle"
 operation = "C_VerifyInit"
 mechanism = "CKM_ECDSA"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+params = { curve = "secp256r1" }
 
 [[case]]
 nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp256r1-bad_der_length]'
@@ -151,6 +153,7 @@ kind = "lifecycle"
 operation = "C_VerifyInit"
 mechanism = "CKM_ECDSA"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+params = { curve = "secp256r1" }
 
 [[case]]
 nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp256r1-infinity]'
@@ -160,6 +163,7 @@ kind = "lifecycle"
 operation = "C_VerifyInit"
 mechanism = "CKM_ECDSA"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+params = { curve = "secp256r1" }
 
 [[case]]
 nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp521r1-off_curve]'
@@ -169,6 +173,7 @@ kind = "lifecycle"
 operation = "C_VerifyInit"
 mechanism = "CKM_ECDSA"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+params = { curve = "secp521r1" }
 
 [[case]]
 nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp521r1-truncated]'
@@ -178,6 +183,7 @@ kind = "lifecycle"
 operation = "C_VerifyInit"
 mechanism = "CKM_ECDSA"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+params = { curve = "secp521r1" }
 
 [[case]]
 nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp521r1-bad_der_length]'
@@ -187,6 +193,7 @@ kind = "lifecycle"
 operation = "C_VerifyInit"
 mechanism = "CKM_ECDSA"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+params = { curve = "secp521r1" }
 
 [[case]]
 nodeid = 'testcases/security/test_curve_oid_confusion.py::TestMalformedECPoint::test_malformed_ec_point_import[secp521r1-infinity]'
@@ -196,6 +203,7 @@ kind = "lifecycle"
 operation = "C_VerifyInit"
 mechanism = "CKM_ECDSA"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+params = { curve = "secp521r1" }
 
 [[case]]
 nodeid = 'testcases/test_cctv_rfc6979.py::test_rfc6979_ecdsa_verify'
@@ -256,3 +264,12 @@ reason = "self_contradiction"
 kind = "lifecycle"
 operation = "C_VerifyInit"
 actual_ckr = "CKR_KEY_HANDLE_INVALID"
+
+[[case]]
+nodeid = 'testcases/test_attribute_fuzz.py::TestAttributeOfAnotherClass::test_create_object[data-object-with-CKA_SIGN]'
+note = "C_CreateObject takes CKA_SIGN for a data object, which has no such attribute, and the object keeps it"
+reason = "accepted_invalid"
+kind = "metadata"
+operation = "C_CreateObject"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_TEMPLATE_INCONSISTENT"]

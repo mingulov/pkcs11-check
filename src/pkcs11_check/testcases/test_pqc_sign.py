@@ -385,7 +385,7 @@ def _check_the_variant(rs: Any, keys: tuple[int, int], mechanism: int, hedge: in
                 sign_single(rs.raw, rs.sh, priv, mechanism, _PLAINTEXT, mech_param=mech_param)
             )
     except CkrAssertionError as exc:
-        if not made and is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID,)):
+        if not made and is_known_error(exc, (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)):
             pytest.skip(f"the token refuses {name}, as it may: {ckr_name(exc.rv)}")
         if not made:  # it may, but this code does not say so
             xfail_if_known_ckr(exc, _VARIANT_REFUSED_RVS, f"{ckm_name(mechanism)} with {name}")

@@ -1,0 +1,124 @@
+{
+ "tool": "pkcs11-check",
+ "kind": "test-run",
+ "contract_version": "1",
+ "summary": {
+  "passed": 6,
+  "failed": 0,
+  "skipped": 4,
+  "xfailed": 0,
+  "xpassed": 0,
+  "error": 0,
+  "crashed": 0,
+  "timeout": 0,
+  "crash_limited": 0,
+  "total": 10,
+  "child_crash": 0,
+  "child_timeout": 0,
+  "incomplete": false
+ },
+ "units": [
+  {
+   "target": "src/pkcs11_check/testcases/test_ec_import_coherence.py",
+   "status": "passed",
+   "returncode": 0,
+   "duration_s": 0.0,
+   "counts": {
+    "skipped": 4
+   },
+   "skip_reasons": {
+    "ECDSA not supported by module": 4
+   },
+   "file_skip": true
+  },
+  {
+   "target": "src/pkcs11_check/testcases/test_slot.py",
+   "status": "passed",
+   "returncode": 0,
+   "duration_s": 1.831,
+   "counts": {
+    "passed": 6
+   },
+   "compliance_notes": [
+    {
+     "description": "Inventory: names containing AES=13",
+     "level": "extended",
+     "reference": "pkcs11-check:inventory/aes-name-v2",
+     "test_id": "TestMechanismDiscovery.test_aes_mechanism_available",
+     "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_aes_mechanism_available"
+    },
+    {
+     "description": "Inventory: names containing RSA=25",
+     "level": "extended",
+     "reference": "pkcs11-check:inventory/rsa-name-v2",
+     "test_id": "TestMechanismDiscovery.test_rsa_mechanism_available",
+     "nodeid": "src/pkcs11_check/testcases/test_slot.py::TestMechanismDiscovery::test_rsa_mechanism_available"
+    }
+   ]
+  }
+ ],
+ "run_ids": [
+  "20270101T130338165149Z-p364667-ee8ece17"
+ ],
+ "provenance": {
+  "framework": {
+   "version": "v0.5.1-1-g155718bd2"
+  },
+  "platform": {
+   "system": "Linux",
+   "machine": "x86_64",
+   "os": {
+    "id": "ubuntu",
+    "version_id": "26.04"
+   }
+  },
+  "module": {
+   "file": {
+    "basename": "libsofthsm2.so",
+    "size_bytes": 12656568,
+    "sha256": "86f9b4f408b90c6f426e4503d3eaa51af0e0d73bcefa39cb54d00de464b2fbac"
+   },
+   "manufacturer_id": "SoftHSM",
+   "library_description": "Implementation of PKCS11",
+   "library_version": "2.7",
+   "crypto_libraries": [
+    {
+     "file": "libcrypto.so.3",
+     "name": "OpenSSL",
+     "version": "3.5.5"
+    }
+   ],
+   "mechanism_info": {
+    "CKM_AES_CBC": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 393984
+    },
+    "CKM_ECDSA_SHA256": {
+     "min_key_size": 112,
+     "max_key_size": 521,
+     "flags": 26224640
+    },
+    "CKM_SHA256": {
+     "min_key_size": 0,
+     "max_key_size": 0,
+     "flags": 1024
+    }
+   }
+  },
+  "environment": {
+   "interface": "3.2",
+   "slots": 2,
+   "mechanisms": 112
+  }
+ },
+ "run": {
+  "started_at": "2027-01-01T13:03:38Z",
+  "finished_at": "2027-01-01T13:04:40Z",
+  "wall_seconds": 62.185,
+  "selection": {
+   "keyword": "test_ec_import_coherence or test_slot",
+   "slot_index": 0
+  }
+ }
+}

@@ -86,6 +86,7 @@ from pkcs11_check.testcases._wrap_keys import (
     skip_if_only_for_private_keys,
     value_or_cipher,
 )
+from pkcs11_check.testcases._wrap_structures import record_older_structure
 from pkcs11_check.testcases._wrong_refusal import refuses_the_request
 from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
@@ -247,7 +248,12 @@ def _new_iv(size: int) -> bytes:
 
 
 def _with_aes[Made](
-    case: _AesCase, iv: bytes, size: int, function: str, use: Callable[[PackedMechanism], Made]
+    rs: Any,
+    case: _AesCase,
+    iv: bytes,
+    size: int,
+    function: str,
+    use: Callable[[PackedMechanism], Made],
 ) -> Made:
     """``use`` with the parameter of ``case``, or with an older one after a refusal of that."""
     tries: list[tuple[str, PackedMechanism, bool]] = [("", case.packed(iv, size), False)]
@@ -271,10 +277,8 @@ def _with_aes[Made](
                 continue
             break
         if text:
-            note(
-                f"{function} with {case.name} {text}, as in older versions of the standard",
-                ComplianceLevel.STANDARD,
-            )
+            assert first is not None
+            record_older_structure(rs, first, function, f"CKM_{case.name}", text)
         return made
     assert first is not None
     raise first from None
@@ -308,6 +312,7 @@ class TestAes:
         host = case.host(_known_wrapping_value(keys.wrapping_value), iv)
         try:
             blob = _with_aes(
+                rs,
                 case,
                 iv,
                 size,
@@ -342,6 +347,7 @@ class TestAes:
         length = len(value) if _zeros_behind(host, len(value)) else None
         try:
             key = _with_aes(
+                rs,
                 case,
                 iv,
                 len(value),

@@ -22,6 +22,7 @@ from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CKA_CLASS,
     CKA_PARAMETER_SET,
+    CKA_SEED,
     CKA_VALUE,
     CKO_PUBLIC_KEY,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -48,8 +49,9 @@ _OWNER = 0x0A
 
 
 def _keys(family: str) -> dict[str, tuple[int, dict[str, str]]]:
+    seed = {} if family == "SLH-DSA" else {"seed": "0a" * 32}
     return {
-        f"{family}-{ps}": (ps, {"value": "0a" * size, "public": "0a" * _PUBLIC_LENGTHS[ps]})
+        f"{family}-{ps}": (ps, {"value": "0a" * size, "public": "0a" * _PUBLIC_LENGTHS[ps]} | seed)
         for ps, size in _LENGTHS.items()
     }
 
@@ -83,7 +85,8 @@ class _Module:
         public = int.from_bytes(attrs[int(CKA_CLASS)], "little") == CKO_PUBLIC_KEY
         ps = int.from_bytes(attrs[int(CKA_PARAMETER_SET)], "little")
         value = attrs[int(CKA_VALUE)]
-        if self.behaviour == "private needs a seed" and not public:
+        seeded = public or int(CKA_SEED) in attrs
+        if self.behaviour == "private needs a seed" and not seeded:
             return int(CKR_TEMPLATE_INCOMPLETE)
         if self.behaviour == "private value called bad" and not public:
             return int(CKR_ATTRIBUTE_VALUE_INVALID)
@@ -94,10 +97,13 @@ class _Module:
                 return int(CKR_PARAMETER_SET_NOT_SUPPORTED)
             if self.behaviour == "refuses the right key":
                 return int(CKR_DEVICE_ERROR)
-            return self._new(handle, ps=ps, value=value, public=public, good=True)
+            good = seeded or self.behaviour != "takes a value and works only with a seed"
+            return self._new(handle, ps=ps, value=value, public=public, good=good)
         self.wrong.append((ps, len(value)))
         refusals = {
             "": CKR_ATTRIBUTE_VALUE_INVALID,
+            "private needs a seed": CKR_ATTRIBUTE_VALUE_INVALID,
+            "takes a value and works only with a seed": CKR_ATTRIBUTE_VALUE_INVALID,
             "refuses oddly": CKR_KEY_SIZE_RANGE,
             "set unsupported": CKR_PARAMETER_SET_NOT_SUPPORTED,
         }
@@ -464,13 +470,16 @@ def test_an_unsupported_set_is_skipped(
 
 
 @pytest.mark.parametrize("family", ["ML-KEM", "ML-DSA"])
+@pytest.mark.parametrize(
+    "behaviour", ["private needs a seed", "takes a value and works only with a seed"]
+)
 @_CLASSES
-def test_a_token_that_needs_the_seed_too_is_not_blamed(
-    monkeypatch: pytest.MonkeyPatch, family: str, object_class: str
+@_PROBES
+def test_a_token_that_needs_the_seed_too_gets_it(
+    monkeypatch: pytest.MonkeyPatch, family: str, behaviour: str, object_class: str, probe: str
 ) -> None:
-    message = _skip_of(monkeypatch, family, object_class, "private needs a seed")
-    assert f"{family}-1" in message and "CKA_VALUE alone" in message
-    assert "CKR_TEMPLATE_INCOMPLETE" in message
+    module = _run(monkeypatch, family, object_class, probe, behaviour)
+    assert classification.get_records() == [] and len(module.wrong) == 1
 
 
 @pytest.mark.parametrize(

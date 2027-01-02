@@ -36,7 +36,7 @@ from pkcs11_check.raw.recipes import (
     verify_single,
     wrap_key,
 )
-from pkcs11_check.raw.rv import NO_REASON_RVS, CkrAssertionError
+from pkcs11_check.raw.rv import NO_REASON_RVS, CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECAPSULATE,
@@ -66,7 +66,9 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKM_AES_CBC,
+    CKM_AES_CCM,
     CKM_AES_ECB,
+    CKM_AES_GCM,
     CKM_AES_KEY_WRAP,
     CKM_AES_KEY_WRAP_KWP,
     CKM_ECDH1_DERIVE,
@@ -77,17 +79,23 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKO_SECRET_KEY,
     CKP_ML_KEM_768,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_SIGNATURE_INVALID,
     CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
+from pkcs11_check.testcases import _authenticated_wrap as authenticated
+from pkcs11_check.testcases import _verify_signature_operation as verify_signature
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_export import nist_curve
+from pkcs11_check.testcases._error_tuples import not_permitted_rvs
+from pkcs11_check.testcases._generated_iv import CCM, GCM
 from pkcs11_check.testcases._kept_keys import KeptKeys
 from pkcs11_check.testcases._key_pairs import (
     KeyUse,
@@ -102,6 +110,9 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_nist_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
+    has_function,
+    skip_unless_mechanism_flag,
+    skip_without_function,
 )
 
 pytestmark = [pytest.mark.full]
@@ -109,8 +120,17 @@ pytestmark = [pytest.mark.full]
 _FITTING_RVS = {
     "C_WrapKey": (CKR_WRAPPING_KEY_TYPE_INCONSISTENT, CKR_KEY_FUNCTION_NOT_PERMITTED),
     "C_UnwrapKey": (CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT, CKR_KEY_FUNCTION_NOT_PERMITTED),
+    authenticated.WRAP: (CKR_WRAPPING_KEY_TYPE_INCONSISTENT, CKR_KEY_FUNCTION_NOT_PERMITTED),
+    authenticated.UNWRAP: (CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT, CKR_KEY_FUNCTION_NOT_PERMITTED),
 }
 _USUAL_RVS = (CKR_KEY_TYPE_INCONSISTENT, CKR_KEY_FUNCTION_NOT_PERMITTED)
+#: The functions of v3.2, which a module may not have. Other tests tell it if it has to.
+_NEWER = {
+    "C_VerifySignature": verify_signature.START,
+    authenticated.WRAP: authenticated.WRAP,
+    authenticated.UNWRAP: authenticated.UNWRAP,
+}
+_AEAD = {int(case.mechanism): case for case in (GCM, CCM)}
 _WORDS = {
     "aes": "an AES key",
     "rsa": "an RSA pair",
@@ -118,6 +138,7 @@ _WORDS = {
     "ed25519": "an Ed25519 pair",
     "ml-dsa": "an ML-DSA pair",
     "slh-dsa": "an SLH-DSA pair",
+    "dsa": "a DSA pair",
     "ml-kem": "an ML-KEM pair",
 }
 #: The kind of key of each family of signatures.
@@ -128,8 +149,9 @@ _SIGNS_WITH = {
     "EDDSA": "ed25519",
     "ML_DSA": "ml-dsa",
     "SLH_DSA": "slh-dsa",
+    "DSA": "dsa",
 }
-_FAMILY_OF_PAIR = {"ed25519": "EDDSA", "ml-dsa": "ML_DSA", "slh-dsa": "SLH_DSA"}
+_FAMILY_OF_PAIR = {"ed25519": "EDDSA", "ml-dsa": "ML_DSA", "slh-dsa": "SLH_DSA", "dsa": "DSA"}
 _SECRET = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
 
 
@@ -170,6 +192,7 @@ def _table() -> Iterator[tuple[Use, tuple[str, ...]]]:
         for function, flag, half, other_half in (
             ("C_Sign", CKF_SIGN, "private", "public"),
             ("C_Verify", CKF_VERIFY, "public", "private"),
+            ("C_VerifySignature", CKF_VERIFY, "public", "private"),
         ):
             wrong = tuple(f"{each}-{half}" for each in others if each != own)
             if own is None:  # an AES key for an HMAC is a case of the registry
@@ -189,6 +212,8 @@ def _table() -> Iterator[tuple[Use, tuple[str, ...]]]:
         own_mechanisms = wraps if need is KeyUse.WRAP else aes
         pairs = ("rsa-public", "rsa-private", "ec-public", "ec-private")
         yield Use(function, "aes", own_mechanisms, int(flag), need), pairs
+    for function, flag in authenticated.FLAGS.items():
+        yield Use(function, "aes", _ints(CKM_AES_GCM, CKM_AES_CCM), int(flag), KeyUse.WRAP), pairs
     ecdh, kem = _ints(CKM_ECDH1_DERIVE), _ints(CKM_ML_KEM)
     derives = Use("C_DeriveKey", "ec-private", ecdh, int(CKF_DERIVE), KeyUse.DERIVE)
     yield derives, ("ec-public", "rsa-private", "aes")
@@ -223,6 +248,8 @@ def mechanism_of(rs: Any, use: Use) -> int:
     for mechanism in use.mechanisms:
         if rs.has_mechanism_flag(mechanism, use.flag):
             return mechanism
+    if use.function in authenticated.FLAGS and rs.has_mechanism("AES_GCM"):
+        return int(CKM_AES_GCM)  # some tokens wrap with it and do not set the flag
     names = ", ".join(ckm_name(each) for each in use.mechanisms)
     pytest.skip(f"the token lists none of these mechanisms for {use.function}: {names}")
 
@@ -324,7 +351,7 @@ class Keys(KeptKeys):
         maker = self.handle(_other_half(use.right), use)
 
         def make() -> tuple[bytes]:
-            if use.function == "C_Verify":
+            if use.function in ("C_Verify", "C_VerifySignature"):
                 size = self.signature_size(use, mechanism)
                 return (
                     sign_single(
@@ -350,6 +377,15 @@ class Keys(KeptKeys):
         made: tuple[bytes] = self._once(f"what {use.name} needs", make)
         return made[0]
 
+    def sealed(self, use: Use, mechanism: int) -> authenticated.Sealed:
+        """What C_WrapKeyAuthenticated makes with the right key, for the function that opens it."""
+        key, target = self.handle(use.right, use), self.target()
+        made: tuple[authenticated.Sealed] = self._once(
+            f"what {use.name} needs with {mechanism:#x}",
+            lambda: (authenticated.wrap_with_any_iv(self.rs, _AEAD[mechanism], key, target),),
+        )
+        return made[0]
+
     def mechanism_for(self, use: Use) -> int:
         """The mechanism to use, if the operation works with its own kind of key."""
         if self.stopped_by is not None:
@@ -361,6 +397,10 @@ class Keys(KeptKeys):
             try:
                 send(self, use, mechanism, key)
             except CkrAssertionError as exc:
+                if use.function in _NEWER and exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+                    pytest.skip(f"{exc.operation} is not supported by this module")
+                if use.function in authenticated.FLAGS and exc.rv == CKR_MECHANISM_INVALID:
+                    skip_unless_mechanism_flag(self.rs, mechanism, use.flag)
                 if exc.rv == CKR_OPERATION_NOT_INITIALIZED or exc.operation != use.function:
                     raise  # it contradicts the start, or was not started
                 asked = f"{use.function} {ckm_name(mechanism)}"
@@ -393,6 +433,8 @@ def send(keys: Keys, use: Use, mechanism: int, key: int) -> None:
     """The whole operation with ``key``. The first code that is not CKR_OK is raised."""
     raw, sh, packed = keys.rs.raw, keys.rs.sh, _packed(mechanism)
     made = 0
+    if use.function in _NEWER and not has_function(keys.rs, _NEWER[use.function]):
+        skip_without_function(keys.rs, _NEWER[use.function])
     if use.function == "C_Sign":
         size = keys.signature_size(use, mechanism)
         sign_single(raw, sh, key, mechanism, MESSAGES[0], mech_param=packed, output_size_hint=size)
@@ -400,6 +442,12 @@ def send(keys: Keys, use: Use, mechanism: int, key: int) -> None:
         encrypt_single(raw, sh, key, mechanism, bytes(16), mech_param=packed)
     elif use.function == "C_WrapKey":
         wrap_key(raw, sh, key, keys.target(), mechanism, mech_param=packed)
+    elif use.function == authenticated.WRAP:
+        authenticated.wrap_with_any_iv(keys.rs, _AEAD[mechanism], key, keys.target())
+    elif use.function == authenticated.UNWRAP:
+        made = authenticated.unwrap(
+            keys.rs, _AEAD[mechanism], key, keys.sealed(use, mechanism), b"", {}
+        )
     elif use.function == "C_DeriveKey":
         curve = nist_curve(keys.handle(use.right, use)).host
         point = ec.generate_private_key(curve).public_key()
@@ -417,6 +465,11 @@ def send(keys: Keys, use: Use, mechanism: int, key: int) -> None:
         if use.function == "C_Verify":
             if not verify_single(raw, sh, key, mechanism, MESSAGES[0], given, mech_param=packed):
                 raise CkrAssertionError("C_Verify", int(CKR_SIGNATURE_INVALID), "C_Verify")
+        elif use.function == "C_VerifySignature":
+            rv = verify_signature.start(raw, sh, packed, key, given)
+            expect_rv(rv, CKR_OK, operation=verify_signature.START)
+            rv = verify_signature.verify(raw, sh, MESSAGES[0])
+            expect_rv(rv, CKR_OK, operation="C_VerifySignature")
         elif use.function == "C_Decrypt":
             decrypt_single(raw, sh, key, mechanism, given, mech_param=packed)
         elif use.function == "C_UnwrapKey":
@@ -457,11 +510,14 @@ def test_misused_key(keys: Keys, name: str) -> None:
     label = f"{ckm_name(mechanism)}: {use.function} with {_in_words(wrong)}"
     if rv in NO_REASON_RVS:
         keys.has_to_work_still(use, mechanism, label)
+    other_half = _family(wrong) == _family(use.right)
+    # The other half of a pair has the right type, and not the permission.
+    fitting = not_permitted_rvs(use.function) if other_half else ()
     classify_refusal(
         rv,
-        _FITTING_RVS.get(use.function, _USUAL_RVS),
+        (*_FITTING_RVS.get(use.function, _USUAL_RVS), *fitting),
         label=label,
-        kind="policy" if _family(wrong) == _family(use.right) else "crypto",
+        kind="policy" if other_half else "crypto",
         operation=function,
         mechanism=ckm_name(mechanism),
     )

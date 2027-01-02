@@ -10,11 +10,14 @@ from typing import Any
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM
 
+from pkcs11_check.classification import Classification, raise_strongest, record_as
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import mech_ccm, mech_gcm, mech_gcm_generated_iv
 from pkcs11_check.raw.recipes import (
+    decrypt_multipart,
     decrypt_single,
     destroy_quietly,
+    encrypt_multipart,
     encrypt_single,
     input_random_bytes,
 )
@@ -23,10 +26,16 @@ from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_TOKEN,
+    CKF_DECRYPT,
     CKF_ENCRYPT,
     CKK_AES,
     CKM_AES_CCM,
     CKM_AES_GCM,
+    CKR_ARGUMENTS_BAD,
+    CKR_DATA_INVALID,
+    CKR_DATA_LEN_RANGE,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
 from pkcs11_check.testcases._error_tuples import MECH_PARAM_UNSUPPORTED_ERRORS
@@ -41,6 +50,7 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
+    negative_rv_record,
     reject_or_classify,
     skip_if_mech_param_unsupported,
     skip_unless_mechanism_flag,
@@ -575,3 +585,105 @@ def test_long_associated_data(p11_raw_session: Any, name: str, length: int) -> N
         )
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
+
+
+_CCM_NONCE, _CCM_AAD = bytes(range(12)), b"associated data"
+_CCM_TEXT = bytes(range(32))
+
+
+def _ccm(rs: Any, key: int, data: bytes, told: int, *, encrypt: bool, parts: bool) -> bytes:
+    """Encrypt or decrypt ``data`` as a CCM message whose ulDataLen is ``told``."""
+    param = mech_ccm(CKM_AES_CCM, _CCM_NONCE, data_len=told, aad=_CCM_AAD, mac_len=16)
+    given = (rs.raw, rs.sh, key, CKM_AES_CCM)
+    if parts:
+        run = encrypt_multipart if encrypt else decrypt_multipart
+        return run(*given, [data[:16], data[16:]], mech_param=param)
+    if encrypt:
+        return encrypt_single(*given, data, mech_param=param, output_overhead=16)
+    return decrypt_single(*given, data, mech_param=param)
+
+
+def _judge_ccm_length(
+    answer: bytes | CkrAssertionError, right: bytes, what: str, function: str
+) -> Classification | None:
+    """Record what is wrong with the answer to data that is not as long as ulDataLen says."""
+    label = f"CKM_AES_CCM: {function} with {what}"
+    if isinstance(answer, CkrAssertionError):
+        return negative_rv_record(
+            answer.rv,
+            (
+                CKR_DATA_LEN_RANGE,
+                CKR_DATA_INVALID,
+                CKR_ARGUMENTS_BAD,
+                CKR_MECHANISM_PARAM_INVALID,
+                *(AEAD_CHANGED_DATA_RVS if "Decrypt" in function else ()),
+            ),
+            label=label,
+            kind="crypto",
+            operation=answer.operation or function,
+            mechanism="CKM_AES_CCM",
+        )
+    ignored = answer == right
+    return record_as(
+        "honest_deviation" if ignored else "wrong_result",
+        kind="crypto",
+        label=label,
+        operation=function,
+        mechanism="CKM_AES_CCM",
+        expected=CKR_DATA_LEN_RANGE,
+        actual=CKR_OK,
+        spec_ref="PKCS#11 v3.2 section 6.13.4",
+        summary=f"{label} answered CKR_OK"
+        + (
+            ". The result is right for the data, so the module ignores ulDataLen"
+            if ignored
+            else f", with {len(answer)} bytes that are not the result for the data"
+        ),
+    )
+
+
+@pytest.mark.parametrize("parts", [False, True], ids=["whole", "in-parts"])
+@pytest.mark.parametrize("encrypt", [True, False], ids=["encrypt", "decrypt"])
+def test_ccm_data_of_another_length(p11_raw_session: Any, encrypt: bool, parts: bool) -> None:
+    """CCM gets the length of the data before the data: "The total length of data processed must
+    be ulDataLen", and with the MAC for a decryption. One byte more or less is refused.
+    """
+    rs = p11_raw_session
+    skip_unless_mechanism_flag(rs, "AES_CCM", CKF_ENCRYPT if encrypt else CKF_DECRYPT)
+    key, value = secret_key_with_known_value(
+        rs,
+        lambda: _import_aes(rs, bytes(range(32))),
+        key_type=CKK_AES,
+        value=bytes(range(32)),
+        attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+    )
+    function = ("C_Encrypt" if encrypt else "C_Decrypt") + ("Final" if parts else "")
+    sealed = AESCCM(value).encrypt(_CCM_NONCE, _CCM_TEXT, _CCM_AAD)
+    data, right = (_CCM_TEXT, sealed) if encrypt else (sealed, _CCM_TEXT)
+    size = len(_CCM_TEXT)
+    records = []
+    try:
+        try:
+            output = _ccm(rs, key, data, size, encrypt=encrypt, parts=parts)
+        except CkrAssertionError as exc:
+            if parts and exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+                pytest.skip("the module does not take the data of CKM_AES_CCM in parts")
+            judge_valid_request(exc.rv, f"CKM_AES_CCM with {size} bytes", exc.operation or function)
+            raise
+        assert_correct(
+            actual=output,
+            expected=right,
+            label=f"CKM_AES_CCM: {function} with data of the right length",
+            operation=function,
+            mechanism="CKM_AES_CCM",
+        )
+        for told, what in ((size + 1, "one byte less"), (size - 1, "one byte more")):
+            answer: bytes | CkrAssertionError
+            try:
+                answer = _ccm(rs, key, data, told, encrypt=encrypt, parts=parts)
+            except CkrAssertionError as exc:
+                answer = exc
+            records.append(_judge_ccm_length(answer, right, f"{what} than ulDataLen", function))
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
+    raise_strongest([record for record in records if record is not None])

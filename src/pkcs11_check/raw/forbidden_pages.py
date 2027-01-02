@@ -24,6 +24,10 @@ What is not seen:
 - A read in the rest of the buffer's own page: in front of a buffer at the end, behind one at the
   start. A write there is found when the region is given back, if it is not of zeros.
 - Which call did it, if threads make calls at the same time.
+- A read by the module at the time when another process reads all the memory of this one, through
+  ``/proc/PID/mem``. Debuggers do that, and a process on the runners of GitHub: it reads each
+  mapping from the first page to the last. So there is one page more at each end, next to no
+  buffer, and if both were read then it was not the module (`Pool._read_by_others`).
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ import ctypes
 import mmap
 import os
 import sys
+import time
 from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from functools import cache
@@ -41,6 +46,13 @@ from weakref import ref
 
 PAGE = mmap.PAGESIZE
 _PAGEMAP = "/proc/self/pagemap"
+
+#: Another process needs about a millisecond for the pages of a pool, if it is not interrupted.
+_OTHERS_TAKE_SECONDS = 1.0
+
+
+#: Another process has read the memory of this one.
+_has_reader = False
 
 
 class Region(NamedTuple):
@@ -80,13 +92,14 @@ class Pool:
         # In front, the buffer, behind, and one between two regions: so a page that was touched
         # behind one and a page in front of the next are not in a row.
         self._span = inner + 3
-        pages = slots * self._span
+        # And one more at the start. At the end there is already one that is next to no buffer.
+        pages = 1 + slots * self._span
         self._memory: Any = _new_memory(pages * PAGE)
         self._base = ctypes.addressof(ctypes.c_char.from_buffer(self._memory))
         self._touched = (ctypes.c_ubyte * pages)()
         self._mincore = _mincore()
         self._regions = [
-            Region(None, self._base + (slot * self._span + 1) * PAGE, self.room, slot)
+            Region(None, self._base + self._first(slot) * PAGE, self.room, slot)
             for slot in range(slots)
         ]
         self._open: set[int] = set()
@@ -94,8 +107,13 @@ class Pool:
         # One byte for each page, as mincore has it.
         self._all = self._watched = int.from_bytes(b"\1" * pages, "little")
         own = int.from_bytes(b"\1" * inner, "little")
-        self._own = [own << 8 * (slot * self._span + 1) for slot in range(slots)]
+        self._own = [own << 8 * self._first(slot) for slot in range(slots)]
+        self._edges = 1, 1 << 8 * (pages - 1)
         self._zeros = bytes(self.room)
+        #: Another process read all of it, and it may be in the middle of its next round.
+        self._others_go_on = False
+        #: Until then one end of the memory is enough to know the other process.
+        self._trusted_until = 0.0
 
     def place(
         self, data: bytes, tag: object = None, side: Literal["end", "start"] = "end"
@@ -114,7 +132,7 @@ class Pool:
         else:
             return None
         self._next = (slot + 1) % self._slots
-        start = (slot * self._span + 1) * PAGE
+        start = self._first(slot) * PAGE
         if side == "end" or not size:
             start += self.room - size
         self._memory[start : start + size] = data
@@ -130,22 +148,79 @@ class Pool:
         start = region.address - self._base
         return bytes(self._memory[start : start + region.size])
 
+    def _first(self, slot: int) -> int:
+        """The first page of its buffer. The page in front of it is under watch."""
+        return 2 + slot * self._span
+
     def take_hits(self) -> list[Hit]:
         """What has been touched since the last look. One system call, for all regions.
 
         OSError if the system does not tell it.
         """
+        if not self._look():
+            return []
+        pages = self._forget_reads() if self._read_by_others() else self._pages()
+        return [self._hit(first, last) for first, last in _runs(pages)]
+
+    def _forget_reads(self) -> list[int]:
+        """Forget the pages that were only read, and return the others.
+
+        The other process may be in its next round already, and what it reads meanwhile can stay
+        in the middle, with both ends forgotten. So this goes on until nothing is left.
+        """
+        until = time.monotonic() + _OTHERS_TAKE_SECONDS
+        while True:
+            pages = self._pages()
+            read = [page for page in pages if not self._is_written(page)]
+            for first, last in _runs(read):
+                self._forget(first, last)
+            if not read or time.monotonic() > until:
+                return [page for page in pages if page not in read]
+
+    def _pages(self) -> list[int]:
+        """The numbers of the pages that `_look` has found."""
+        found = self._look().to_bytes(len(self._touched), "little")
+        return [page for page, one in enumerate(found) if one]
+
+    def _is_written(self, page: int) -> bool:
+        return not self._zeros.startswith(self._memory[page * PAGE : (page + 1) * PAGE])
+
+    def _look(self) -> int:
+        """Which pages are in use now and should not be, with one byte for each page."""
         if self._mincore(self._base, len(self._memory), self._touched):
             raise OSError(ctypes.get_errno(), "mincore")
-        found = int.from_bytes(self._touched, "little") & self._watched
-        if not found:
-            return []
-        pages = [
-            page for page, one in enumerate(found.to_bytes(len(self._touched), "little")) if one
-        ]
-        hits = [self._hit(first, last) for first, last in _runs(pages)]
-        # Nobody reads all of it: the module has locked the whole process in memory (mlockall).
-        return [] if found == self._watched else hits
+        return int.from_bytes(self._touched, "little") & self._watched
+
+    def _read_by_others(self) -> bool:
+        """Whether another process reads all the pages, or has locked them (``mlockall``).
+
+        It goes from one end to the other. So if one end was touched, this waits for the other one.
+        If that was so before, the beginning of its next round can be forgotten already. Then this
+        waits in any case, and the end of that round is enough. But not for long: a module that
+        reads far behind its data comes to an end of the memory as well.
+        """
+        until = time.monotonic() + _OTHERS_TAKE_SECONDS
+        while True:
+            # A new look: the last one may have passed the end just before it was touched.
+            found = self._look()
+            touched = [bool(found & edge) for edge in self._edges]
+            now = time.monotonic()
+            if all(touched):
+                self._trusted_until = now + _OTHERS_TAKE_SECONDS
+            if any(touched) and now < self._trusted_until:
+                self._others_go_on = True
+                self._note_reader(touched)
+                return True
+            if not (self._others_go_on or any(touched)) or time.monotonic() > until:
+                self._others_go_on = False
+                return False
+            time.sleep(0.0001)
+
+    def _note_reader(self, touched: list[bool]) -> None:
+        """Not if the memory is only locked: its pages then belong to this process alone."""
+        global _has_reader
+        page = 0 if touched[0] else len(self._touched) - 1
+        _has_reader = _has_reader or not _is_own(self._base // PAGE + page)
 
     def give_back(self, regions: Iterable[Region]) -> list[Hit]:
         """End of a call: take the hits, then forget the content and watch these regions too."""
@@ -155,8 +230,9 @@ class Pool:
             self._check_open(region)
             hits += self._written_beside(region)
         hits += self.take_hits()
+        last_page = len(self._touched) - 1  # it is an end, see `_read_by_others`
         for first, last in _runs(sorted(region.slot for region in regions)):
-            self._forget(first * self._span, (last + 1) * self._span - 1)
+            self._forget(1 + first * self._span, min((last + 1) * self._span, last_page - 1))
         for region in regions:
             self._open.remove(region.slot)
             self._watched ^= self._own[region.slot]
@@ -168,9 +244,11 @@ class Pool:
         For a call that an exception has ended. It can come between any two steps, for example
         from the time limit of a test, so a region may have data and not be open.
         """
+        self._read_by_others()  # one that is in the middle would go on behind our back
         self._forget(0, len(self._touched) - 1)
         self._open.clear()
         self._watched = self._all
+        self._forget_reads()
 
     def _check_open(self, region: Region) -> None:
         if region.slot not in self._open or self._regions[region.slot] is not region:
@@ -178,7 +256,7 @@ class Pool:
 
     def _written_beside(self, region: Region) -> Iterator[Hit]:
         """What is in the rest of its own pages now. There were only zeros."""
-        first = (region.slot * self._span + 1) * PAGE
+        first = self._first(region.slot) * PAGE
         start = region.address - self._base
         front = self._memory[first:start]
         behind = self._memory[start + region.size : first + self.room]
@@ -191,8 +269,8 @@ class Pool:
 
     def _hit(self, first: int, last: int) -> Hit:
         """Pages in a row are one access. It belongs to the buffer of this call next to them."""
-        slot, page = divmod(first, self._span)
-        end_slot, end_page = divmod(last, self._span)
+        slot, page = divmod(max(first - 1, 0), self._span)
+        end_slot, end_page = divmod(max(last - 1, 0), self._span)
         where: Literal["behind", "in front of", "after the call"] = "after the call"
         if page >= self._span - 2 and slot in self._open:
             where = "behind"
@@ -320,6 +398,13 @@ def put_back(lent: Lent) -> None:
     lent.pools.is_unknown = False
     del _lent[lent.pools]
     _idle.append(lent.pools)
+
+
+def take_reader() -> bool:
+    """Whether another process has read the memory of this one since the last question."""
+    global _has_reader
+    had, _has_reader = _has_reader, False
+    return had
 
 
 def take_late_hits() -> list[Hit]:

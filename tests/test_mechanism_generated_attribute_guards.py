@@ -13,6 +13,12 @@ from pkcs11_check.classification import clear, get_records
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
+    CKM_ACTI_KEY_GEN,
+    CKM_AES_KEY_GEN,
+    CKM_HOTP_KEY_GEN,
+    CKM_SECURID_KEY_GEN,
+    CKO_OTP_KEY,
+    CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_GENERAL_ERROR,
@@ -20,6 +26,7 @@ from pkcs11_check.raw.types_std import (
     CKR_VENDOR_DEFINED,
 )
 from pkcs11_check.testcases import test_mech_attribute, test_mech_keygen
+from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY
 
 
 def _rs() -> Any:
@@ -146,3 +153,28 @@ def test_keygen_local_refusal_is_visible_xfail(monkeypatch: pytest.MonkeyPatch) 
     record = get_records()[-1]
     assert record.reason == "not_operational"
     assert record.actual_ckr == ckr_name(int(CKR_ATTRIBUTE_TYPE_INVALID))
+
+
+@pytest.mark.parametrize(
+    ("mechanism", "right"),
+    [
+        (CKM_AES_KEY_GEN, CKO_SECRET_KEY),
+        (CKM_HOTP_KEY_GEN, CKO_OTP_KEY),
+        (CKM_SECURID_KEY_GEN, CKO_OTP_KEY),
+        (CKM_ACTI_KEY_GEN, CKO_OTP_KEY),
+    ],
+)
+@pytest.mark.parametrize("shown", [CKO_SECRET_KEY, CKO_OTP_KEY])
+def test_the_class_of_a_generated_key_is_the_one_of_its_type(
+    monkeypatch: pytest.MonkeyPatch, mechanism: int, right: int, shown: int
+) -> None:
+    monkeypatch.setattr(test_mech_attribute, "gen_symmetric_key", lambda *_a: 7)
+    monkeypatch.setattr(test_mech_attribute, "destroy_quietly", lambda *_a: None)
+    monkeypatch.setattr(test_mech_attribute, "_read_attr_safe", lambda *_a: int(shown))
+    entry: Any = SimpleNamespace(mech_name="A_KEY_GEN", config=MECHANISM_REGISTRY[mechanism])
+    run = test_mech_attribute.TestKeyAttributes().test_class_attribute
+    if shown == right:
+        run(_rs(), entry)
+    else:
+        with pytest.raises(Failed):
+            run(_rs(), entry)

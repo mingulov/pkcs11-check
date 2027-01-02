@@ -184,6 +184,9 @@ from pkcs11_check.core._run_units import (
     CrashStatus as CrashStatus,
 )
 from pkcs11_check.core._run_units import (
+    FileKeys as FileKeys,
+)
+from pkcs11_check.core._run_units import (
     FileRunResult as FileRunResult,
 )
 from pkcs11_check.core._run_units import (
@@ -590,10 +593,8 @@ def discover_pytest_units(
             collected_out.extend(collected_items)
         if skips_out is not None:
             skips_out.extend(collection_skips)
-        return [
-            _absolute_nodeid(normalize_policy_file_key(item.file_path), item.nodeid)
-            for item in collected_items
-        ]
+        keys = FileKeys()
+        return [_absolute_nodeid(keys[item.file_path], item.nodeid) for item in collected_items]
 
     units: list[str] = []
     for target in requested:
@@ -641,9 +642,9 @@ def file_forces_file_isolation(marker_names: set[str] | list[str] | tuple[str, .
 
 def _markers_by_file(items: list[CollectedPytestItem]) -> dict[str, set[str]]:
     markers_by_file: dict[str, set[str]] = {}
+    keys = FileKeys()
     for item in items:
-        file_key = normalize_policy_file_key(item.file_path)
-        markers_by_file.setdefault(file_key, set()).update(item.markers)
+        markers_by_file.setdefault(keys[item.file_path], set()).update(item.markers)
     return markers_by_file
 
 
@@ -652,10 +653,9 @@ def validate_subprocess_per_test_expansion(
     collected_items: Sequence[CollectedPytestItem],
 ) -> None:
     """Refuse file-level units for files marked ``subprocess_per_test``."""
+    keys = FileKeys()
     marked_files = {
-        normalize_policy_file_key(item.file_path)
-        for item in collected_items
-        if "subprocess_per_test" in item.markers
+        keys[item.file_path] for item in collected_items if "subprocess_per_test" in item.markers
     }
     if not marked_files:
         return
@@ -719,8 +719,9 @@ def discover_auto_isolation_units(
     nodeids_by_file_key: dict[str, list[str]] = {}
     if collected_items:
         collected_files = set()
+        keys = FileKeys()
         for item in collected_items:
-            fk = normalize_policy_file_key(item.file_path)
+            fk = keys[item.file_path]
             collected_files.add(fk)
             nodeids_by_file_key.setdefault(fk, []).append(item.nodeid)
 
@@ -776,7 +777,7 @@ def files_with_tests(
     units: Iterable[str], items: Iterable[CollectedPytestItem], skips: Iterable[CollectedSkip]
 ) -> list[str]:
     """The units whose file has a collected test, or was skipped as a whole."""
-    files = {normalize_policy_file_key(item.file_path) for item in items}
+    files = {normalize_policy_file_key(path) for path in {item.file_path for item in items}}
     skipped = {Path(skip.nodeid).name for skip in skips}
     return [
         unit

@@ -1,0 +1,126 @@
+{
+ "tool": "pkcs11-check",
+ "kind": "test-run",
+ "contract_version": "1",
+ "summary": {
+  "passed": 8,
+  "failed": 0,
+  "skipped": 0,
+  "xfailed": 0,
+  "xpassed": 0,
+  "error": 0,
+  "crashed": 0,
+  "timeout": 0,
+  "crash_limited": 0,
+  "total": 8,
+  "child_crash": 0,
+  "child_timeout": 0,
+  "incomplete": true
+ },
+ "units": [
+  {
+   "target": "src/pkcs11_check/testcases/test_session_info.py",
+   "status": "passed",
+   "returncode": 0,
+   "duration_s": 0.89,
+   "counts": {
+    "passed": 5
+   }
+  },
+  {
+   "target": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py",
+   "status": "passed",
+   "returncode": 2,
+   "duration_s": 0.0,
+   "incomplete": true,
+   "completion_verified": false,
+   "counts": {
+    "passed": 3
+   },
+   "compliance_notes": [
+    {
+     "description": "module honored a 4 GiB+ digest input length (no 64->32 truncation) for sha1",
+     "level": "extended",
+     "reference": "PKCS#11 C_Digest length semantics",
+     "test_id": "TestDigestInputLengthTruncation.test_digest_input_length_truncation",
+     "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-1]"
+    },
+    {
+     "description": "module honored a 4 GiB+ digest input length (no 64->32 truncation) for sha224",
+     "level": "extended",
+     "reference": "PKCS#11 C_Digest length semantics",
+     "test_id": "TestDigestInputLengthTruncation.test_digest_input_length_truncation",
+     "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-224]"
+    },
+    {
+     "description": "module honored a 4 GiB+ digest input length (no 64->32 truncation) for sha256",
+     "level": "extended",
+     "reference": "PKCS#11 C_Digest length semantics",
+     "test_id": "TestDigestInputLengthTruncation.test_digest_input_length_truncation",
+     "nodeid": "src/pkcs11_check/testcases/security/test_digest_length_truncation.py::TestDigestInputLengthTruncation::test_digest_input_length_truncation[SHA-256]"
+    }
+   ]
+  }
+ ],
+ "unfinished_units": 3,
+ "run_ids": [
+  "20270101T132157026582Z-p810818-918fb4b2"
+ ],
+ "provenance": {
+  "framework": {
+   "version": "v0.5.1-4-g8fcf90130"
+  },
+  "platform": {
+   "system": "Linux",
+   "machine": "x86_64",
+   "os": {
+    "id": "ubuntu",
+    "version_id": "26.04"
+   }
+  },
+  "module": {
+   "file": {
+    "basename": "libsofthsm2.so",
+    "size_bytes": 12656568,
+    "sha256": "86f9b4f408b90c6f426e4503d3eaa51af0e0d73bcefa39cb54d00de464b2fbac"
+   },
+   "manufacturer_id": "SoftHSM",
+   "library_description": "Implementation of PKCS11",
+   "library_version": "2.7",
+   "crypto_libraries": [
+    {
+     "file": "libcrypto.so.3",
+     "name": "OpenSSL",
+     "version": "3.5.5"
+    }
+   ],
+   "mechanism_info": {
+    "CKM_AES_CBC": {
+     "min_key_size": 16,
+     "max_key_size": 32,
+     "flags": 393984
+    },
+    "CKM_ECDSA": {
+     "min_key_size": 112,
+     "max_key_size": 521,
+     "flags": 26224640
+    },
+    "CKM_ECDSA_SHA256": {
+     "min_key_size": 112,
+     "max_key_size": 521,
+     "flags": 26224640
+    },
+    "CKM_SHA256": {
+     "min_key_size": 0,
+     "max_key_size": 0,
+     "flags": 1024
+    }
+   }
+  },
+  "environment": {
+   "interface": "3.2",
+   "slots": 2,
+   "mechanisms": 113
+  }
+ }
+}

@@ -20,8 +20,9 @@ isolated subprocess via the ``_probes/dual_function.py`` probe module, launched 
 from __future__ import annotations
 
 import ctypes
+import hashlib
 from ctypes import byref
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 import pytest
 
@@ -48,7 +49,9 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VERIFY,
     CKK_GENERIC_SECRET,
+    CKM_SHA256,
     CKM_SHA256_HMAC,
+    CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
@@ -57,6 +60,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
+from pkcs11_check.testcases._named_length import judge_named_length
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._raw_subprocess import parse_output as _parse_output
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
@@ -64,6 +68,8 @@ from pkcs11_check.testcases._subprocess_result import assert_subprocess_complete
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     assert_no_module_fault,
+    classify_negative_rv,
+    fail_for_a_vendor_code,
     gen_aes_key_or_xfail,
     import_secret_key_negotiated,
     skip_without_dual_operations,
@@ -637,3 +643,174 @@ def test_decrypt_verify_update_gives_the_text_and_verifies_it(
 
 def _halves(data: bytes) -> tuple[bytes, bytes]:
     return data[: len(data) // 2], data[len(data) // 2 :]
+
+
+class _Pair(NamedTuple):
+    """The two operations of a dual function, by the names of their functions."""
+
+    #: Digest, Sign or Verify: what gets the text beside the cipher.
+    beside: str
+    #: Encrypt or Decrypt.
+    cipher: str
+
+
+_PAIRS = {
+    "C_DigestEncryptUpdate": _Pair("Digest", "Encrypt"),
+    "C_DecryptDigestUpdate": _Pair("Digest", "Decrypt"),
+    "C_SignEncryptUpdate": _Pair("Sign", "Encrypt"),
+    "C_DecryptVerifyUpdate": _Pair("Verify", "Decrypt"),
+}
+#: A call without output -> what it is, in words.
+_WITHOUT_OUTPUT = {
+    "length-query": "a length query",
+    "small-buffer": "a buffer that is too small",
+}
+
+
+def _ask_without_output(rs: Any, function: str, asked: str, part: bytes, needed: int) -> int:
+    """Send ``part`` in a call that gives no output, and return the size that it names.
+
+    ``needed`` is the size of the output that the same call gives with enough room.
+    """
+    query, guard = asked == "length-query", b"\xa5" * 64
+    out = to_ubyte_buf(guard)
+    size = ctypes.c_ulong(0 if query else needed - 1)
+    given = to_ubyte_buf(part)
+    label = f"{function} with {_WITHOUT_OUTPUT[asked]}"
+    rv = int(
+        getattr(rs.raw, function)(rs.sh, given, len(part), None if query else out, byref(size))
+    )
+    if query and rv != CKR_OK:
+        _refused(rs, function, function, rv)
+    if not query:
+        if rv == CKR_OK or bytes(out[needed - 1 :]) != guard[needed - 1 :]:
+            fail_as(
+                "wrong_result",
+                kind="crypto",
+                label=label,
+                operation=function,
+                expected=CKR_BUFFER_TOO_SMALL,
+                actual=rv,
+                summary=f"{label} ({needed - 1} bytes for {needed}) returned {ckr_name(rv)}, so "
+                "the caller loses a part, or it wrote beyond the end of the buffer",
+            )
+        fail_for_a_vendor_code(rv, int(CKR_BUFFER_TOO_SMALL), label=label, operation=function)
+        classify_negative_rv(rv, (CKR_BUFFER_TOO_SMALL,), label=label, operation=function)
+    return size.value
+
+
+class _Run(NamedTuple):
+    """What one use of a dual function gave."""
+
+    output: bytes
+    #: The digest or the MAC. For a verification the MAC, if it was accepted.
+    result: bytes
+    #: The size of the output of each part.
+    sizes: tuple[int, ...]
+    #: The size that each call without output named, and the size that the output has.
+    named: list[tuple[int, int]]
+
+
+def _dual_run(
+    rs: Any,
+    function: str,
+    keys: tuple[BlockCipher, int, int],
+    given: bytes,
+    mac: bytes,
+    asked: str = "",
+    sizes: tuple[int, ...] = (0, 0),
+) -> _Run:
+    """Process ``given`` in two parts. ``mac`` is the one to verify.
+
+    With ``asked``, a call without output comes before each part whose output has a size.
+    """
+    (cipher, key, mac_key), pair = keys, _PAIRS[function]
+    update, final = f"C_{pair.beside}Update", f"C_{pair.beside}Final"
+    if pair.beside == "Digest":
+        rv = int(rs.raw.C_DigestInit(rs.sh, mech_simple(CKM_SHA256).byref()))
+    else:
+        init = getattr(rs.raw, f"C_{pair.beside}Init")
+        rv = int(init(rs.sh, mech_simple(CKM_SHA256_HMAC).byref(), mac_key))
+    if rv != CKR_OK:
+        _not_operational(function, f"C_{pair.beside}Init", rv)
+    called = f"C_{pair.cipher}Init"
+    rv = int(getattr(rs.raw, called)(rs.sh, cipher.packed().byref(), key))
+    if rv != CKR_OK:
+        _refused(rs, function, called, rv)
+    output: list[bytes] = []
+    named: list[tuple[int, int]] = []
+    for part, needed in zip(_halves(given), sizes, strict=True):
+        if asked and needed:
+            named.append((_ask_without_output(rs, function, asked, part, needed), needed))
+        output.append(_output(rs, function, function, part))
+    rest = _output(rs, function, f"C_{pair.cipher}Final")
+    if rest and pair.cipher == "Decrypt":  # nobody has digested or verified it (5.17.2, 5.17.4)
+        rv = int(getattr(rs.raw, update)(rs.sh, to_ubyte_buf(rest), len(rest)))
+        if rv != CKR_OK:
+            _refused(rs, function, update, rv)
+    sizes_now = tuple(len(each) for each in output)
+    whole = b"".join(output) + rest
+    if pair.beside != "Verify":
+        return _Run(whole, _output(rs, function, final), sizes_now, named)
+    rv = int(rs.raw.C_VerifyFinal(rs.sh, to_ubyte_buf(mac), len(mac)))
+    if rv not in (CKR_OK, CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE):
+        _refused(rs, function, final, rv)
+    return _Run(whole, mac if rv == CKR_OK else b"", sizes_now, named)
+
+
+@pytest.mark.parametrize("asked", list(_WITHOUT_OUTPUT))
+@pytest.mark.parametrize(
+    "function", [pytest.param(each, marks=pytest.mark.needs_function(each)) for each in _PAIRS]
+)
+def test_a_call_without_output_passes_nothing_on(
+    p11_raw_session: Any, dual_keys: tuple[BlockCipher, int, int], function: str, asked: str
+) -> None:
+    """PKCS#11 v3.2, 5.17.1 to 5.17.4: if a call gives no output, "because pEncryptedPart has the
+    value NULL_PTR, or because pulEncryptedPartLen is too small", then "no plaintext is passed to
+    the active" digest, signature or verification. The same call comes again with enough room, so
+    the result has to be the one of the data given once.
+    """
+    rs, pair = p11_raw_session, _PAIRS[function]
+    cipher, key, mac_key = dual_keys
+    if pair.beside == "Digest":
+        _skip_missing_mechanisms(rs, ("SHA256",))
+        right = hashlib.sha256(_TEXT).digest()
+    else:
+        right = sign_single(rs.raw, rs.sh, mac_key, CKM_SHA256_HMAC, _TEXT)
+    sealed = cipher.encrypt(rs, key, _TEXT)
+    given, expected = (_TEXT, sealed) if pair.cipher == "Encrypt" else (sealed, _TEXT)
+    control = _dual_run(rs, function, dual_keys, given, right)
+    if (control.output, control.result) != (expected, right):
+        pytest.skip(f"{function} gives a wrong result without such a call too")
+    if not any(control.sizes):
+        pytest.skip(f"{function} gives no output before the end, so no buffer is too small")
+    run = _dual_run(rs, function, dual_keys, given, right, asked, control.sizes)
+    after = f"{function}, after {_WITHOUT_OUTPUT[asked]} for each part"
+    assert_correct(
+        actual=run.output,
+        expected=expected,
+        label=f"{after}: output of the cipher",
+        operation=function,
+        mechanism=ckm_name(cipher.mechanism),
+    )
+    if run.result != right:
+        what = {"Digest": "the digest", "Sign": "the MAC", "Verify": "the verified text"}
+        fail_as(
+            "wrong_result",
+            kind="crypto",
+            label=f"{after}: {what[pair.beside]}",
+            operation=function,
+            mechanism="CKM_SHA256" if pair.beside == "Digest" else "CKM_SHA256_HMAC",
+            expected=right,
+            actual=run.result,
+            summary=f"{after}: {what[pair.beside]} is not the one of the data given once. A call "
+            "without output must not pass data on",
+        )
+    for size, needed in run.named:
+        judge_named_length(
+            size,
+            needed,
+            after=f"for {_WITHOUT_OUTPUT[asked]}",
+            operation=function,
+            mechanism=ckm_name(cipher.mechanism),
+        )

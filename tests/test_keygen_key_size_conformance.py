@@ -20,10 +20,13 @@ from _pytest.outcomes import XFailed
 from pkcs11_check.classification import clear, get_records
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CURVE_NOT_SUPPORTED,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_SIZE_RANGE,
     CKR_MECHANISM_INVALID,
+    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases.acvp import test_keygen_key_size_conformance as key_size
 from pkcs11_check.testcases.acvp.test_keygen_key_size_conformance import (
@@ -54,6 +57,46 @@ def test_key_size_range_is_pass() -> None:
     result = classify_over_max_keygen(_ckr(int(CKR_KEY_SIZE_RANGE)), label=_LABEL)
     assert result is None
     assert get_records() == []
+
+
+@pytest.mark.parametrize(
+    ("key_type", "rv", "right"),
+    [
+        ("RSA", CKR_ATTRIBUTE_VALUE_INVALID, True),
+        ("RSA", CKR_TEMPLATE_INCONSISTENT, True),
+        ("RSA", CKR_CURVE_NOT_SUPPORTED, False),
+        ("EC", CKR_CURVE_NOT_SUPPORTED, True),
+        ("EC", CKR_ATTRIBUTE_VALUE_INVALID, False),
+        ("EC", CKR_KEY_SIZE_RANGE, True),
+    ],
+)
+def test_the_codes_of_the_standard_for_a_size_or_curve_that_is_not_supported(
+    monkeypatch: pytest.MonkeyPatch, key_type: str, rv: int, right: bool
+) -> None:
+    clear()
+
+    def refuse(*_args: object, **_more: object) -> None:
+        raise _ckr(int(rv))
+
+    monkeypatch.setattr(
+        key_size, "get_mechanism_info", lambda *_a, **_k: {"min_key_size": 256, "max_key_size": 256}
+    )
+    for name in ("gen_rsa_keypair", "gen_ec_keypair"):
+        monkeypatch.setattr(key_size, name, refuse)
+    for name in ("require_rsa_pair", "require_ec_pair", "destroy_quietly"):
+        monkeypatch.setattr(key_size, name, lambda *_a: None)
+    rs = SimpleNamespace(has_mechanism=lambda _name: True, raw=object(), sh=1, slot_id=0)
+    tests = key_size.TestKeygenKeySizeConformance()
+    run = {
+        "RSA": tests.test_rsa_keygen_enforces_advertised_max,
+        "EC": tests.test_ec_keygen_enforces_advertised_max,
+    }[key_type]
+    if right:
+        run(rs)
+        assert get_records() == []
+    else:
+        with pytest.raises(XFailed):
+            run(rs)
 
 
 # (c) CKR_FUNCTION_NOT_SUPPORTED -> xfail "nonspec_reject"

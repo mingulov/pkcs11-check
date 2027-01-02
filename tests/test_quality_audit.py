@@ -799,7 +799,6 @@ def test_build_quality_audit_understands_crashed_and_timeout_outcomes() -> None:
     [
         "RSA_PKCS: mechanism params are not required",
         "AES_CBC: registered mechanism -- tested elsewhere",
-        "AES_CBC needs a mechanism parameter, so the message call was not tried",
         "PBE: the key follows from the mechanism parameter, it is not random",
         "SHAKE_128: XOF mechanism requires C_DigestXof* (v3.1), not tested here",
         "Curve P-192 not in test map",
@@ -842,7 +841,10 @@ def test_a_missing_mechanism_stays_a_missing_capability(reason: str) -> None:
         ("the token lists no AES_KEY_GEN, AES_ECB or AES_CBC", "missing_capability"),
         ("the token is write-protected, says its token info", "missing_capability"),
         ("AES_CBC: wraps and unwraps, see test_mech_wrap.py", "framework_constraint"),
-        ("DSA_SHA1: dsa requires external domain parameters", "framework_constraint"),
+        (
+            "KEA_KEY_PAIR_GEN: requires external domain parameters (GOSTR/KEA)",
+            "framework_constraint",
+        ),
         (
             "ML_DSA_KEY_PAIR_GEN: no generator of secret keys in the registry",
             "framework_constraint",

@@ -31,21 +31,21 @@ report.jsonl + results.json
   first-member metadata. Group counts are classification
   occurrences, not unique cases: case status comes from the logical
   reducer over raw phase records, so the two totals legitimately differ
-  (a marker xfail has no classification; a teardown deviation classifies
+  (a deviation from a pytest marker has no classification; a teardown deviation classifies
   after a passing call).
 - **render** (`render.py`) - emits the compact provider markdown: a line with the numbers of
   tests as in `results.json`, a line with the numbers of records (a test can have several; every
   other number in the report counts records), crash and fail
   sections with the different texts of each group, ordered by severity (`🔴 CRITICAL` → `🟠 HIGH` → `🟡 MEDIUM` → `⚪ LOW`) grouped within
-  each by finding `kind` keyword (crypto/policy/lifecycle/metadata), a `🟡 deviations · xfail`
-  section (for each xfail reason the 15 most frequent functions, mechanisms and return codes with
+  each by finding `kind` keyword (crypto/policy/lifecycle/metadata), a `🟡 deviations`
+  section (for each reason of a deviation the 15 most frequent functions, mechanisms and return codes with
   one test each; all of them are in `<provider>.xfail.md`), and `⚪`
   one-liners for sanctioned-refusal compliance and the number of records without a reason code;
   the details of those records are in the fail sections.
 - **correlate** (`correlate.py`) - `enrich()` annotates each group in place with a triage
   `category` / `routing` (provider fails map to `PROVIDER_BUG`/`PROVIDER_REPORT`; a failure
   without a reason code maps to `CLASSIFICATION_MIGRATION`/`MANUAL_REVIEW` and an incomplete probe
-  to `UNRESOLVED_ATTRIBUTION`/`EVIDENCE_RERUN`, both still count as failures; xfails map to reason-specific deviation routes; passes map to
+  to `UNRESOLVED_ATTRIBUTION`/`EVIDENCE_RERUN`, both still count as failures; deviations map to routes for their reason; passes map to
   `OBSERVATION`/`NO_ACTION`; harness errors map to
   `HARNESS_OR_UNMIGRATED`/`HARNESS_FIX`; a known-issue match maps to `KNOWN_ISSUE`)
   and flags the soft-token padding-oracle caveat. `correlate()` finds *universal themes* - the same
@@ -104,7 +104,7 @@ Crash findings are not emitted in-test (the process is dead); they are built run
 
 - `<provider>.md` - compact, severity-first markdown (the report).
 - `<provider>.fail.md` - every different text of the failures and crashes, with a count and tests.
-- `<provider>.xfail.md` - every expected failure by reason, function, mechanism and return code,
+- `<provider>.xfail.md` - every deviation by reason, function, mechanism and return code,
   with a count and one test.
 - `<provider>.jsonl` - one enriched group per line (machine-readable backing data).
 - `_index.md` - counts of tests per provider (of records without `--results-json`) + top universal themes + links (multi-provider only).

@@ -17,7 +17,6 @@ one size cannot be told apart by length.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import pytest
@@ -38,6 +37,7 @@ from pkcs11_check.testcases._pqc_import_policy import (
     fail_if_output_is_wrong,
     skip_if_import_refused,
 )
+from pkcs11_check.testcases._probes.pqc_import import facts_in
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.acvp._mldsa_helpers import load_mldsa_keygen_vectors
@@ -59,12 +59,13 @@ _PROBES = ("short", "long", "other-set")
 
 
 def _load_keys() -> dict[str, tuple[int, dict[str, str]]]:
-    """Return ``parameter set -> (CKP value, {value, public})``, one ACVP key pair each."""
+    """Return ``parameter set -> (CKP value, {value, public, seed})``, one ACVP key pair each."""
     keys: dict[str, tuple[int, dict[str, str]]] = {}
     for loader in (load_mlkem_keygen_vectors, load_mldsa_keygen_vectors):
         for _, vec in loader():
             private, public = (vec["dk"], vec["ek"]) if "dk" in vec else (vec["sk"], vec["pk"])
-            pair = {"value": private.hex(), "public": public.hex()}
+            seed = vec["d"] + vec["z"] if "dk" in vec else vec["seed"]
+            pair = {"value": private.hex(), "public": public.hex(), "seed": seed.hex()}
             keys.setdefault(vec["param_set"], (vec["parameter_set"], pair))
     for vec in load_acvp_vectors("SLH-DSA-keyGen-FIPS205"):
         name = vec["group"].get("parameterSet", "")
@@ -86,14 +87,6 @@ def _other_set(param_set: str) -> str:
     """Return the next loaded set of the same family (the last one gets the first)."""
     family = [name for name in _KEYS if _family(name) == _family(param_set)]
     return family[(family.index(param_set) + 1) % len(family)]
-
-
-def _facts(stdout: str) -> dict[str, Any]:
-    facts: dict[str, Any] = {}
-    for line in stdout.splitlines():
-        if line.startswith("FACT:"):
-            facts.update(json.loads(line.removeprefix("FACT:")))
-    return facts
 
 
 @pytest.mark.parametrize("probe", _PROBES)
@@ -142,7 +135,7 @@ def test_pqc_bad_value_import(
         context=label,
         observation=result.observation,
     )
-    _judge(_facts(result.stdout), label, param_set, object_class, labelled, probe)
+    _judge(facts_in(result.stdout), label, param_set, object_class, labelled, probe)
 
 
 def _judge(
@@ -163,13 +156,10 @@ def _judge(
     fail_if_output_is_wrong(facts, label=label, mechanism=mechanism)
     failed_rv = facts.get("control_failed_rv")
     if failed_rv is not None:
-        if "control_rv" not in facts:
-            # The private key is imported first. SLH-DSA has no CKA_SEED to require.
-            value_only = "private_rv" not in facts and family != "SLH-DSA"
-            skip_if_import_refused(
-                failed_rv, parameter_set=param_set, only="CKA_VALUE" if value_only else None
-            )
-        if "control_rv" in facts:
+        imported = facts.get("control_rv") is not None
+        if not imported:
+            skip_if_import_refused(failed_rv, parameter_set=param_set)
+        else:
             fail_if_code_calls_invalid(
                 failed_rv,
                 "C_DecapsulateKey" if family == "ML-KEM" else "C_Verify",
@@ -177,7 +167,7 @@ def _judge(
                 holds_valid_key=True,
                 mechanism=mechanism,
             )
-        step = "used" if "control_rv" in facts else "imported"
+        step = "used" if imported else "imported"
         classify(
             "not_operational",
             summary=f"{label}: the right key pair cannot be {step}",

@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -539,31 +540,20 @@ def _record_rv(
                 ),
                 detail=detail,
             )
-        if stage == "decrypt" and item_mechanism == "CKM_RSA_PKCS":
-            # RSA PKCS#1 v1.5 implicit rejection: the Bleichenbacher/Marvin-attack
-            # countermeasure implemented by OpenSSL >= 3.2 and NSS by design. On a
-            # padding failure the implementation returns CKR_OK with a deterministic
-            # pseudo-random plaintext instead of an error CKR, precisely so the
-            # caller cannot use the return code as a padding oracle. This probe tells
-            # about the plaintext only whether it is that of a truncated ciphertext, so
-            # it cannot prove genuine forgery acceptance versus the countermeasure --
-            # the observation is real and worth keeping, but it must not be branded
-            # a CRITICAL crypto break for behavior that is a conformant defense.
-            return C.record_as(
-                "honest_deviation",
-                label=label,
-                operation=operation,
-                mechanism=item_mechanism,
-                expected=expected_rvs,
-                actual=rv,
-                summary=(
-                    f"{label}: returned CKR_OK for malformed RSA PKCS#1 v1.5 "
-                    "ciphertext; consistent with an implicit-rejection countermeasure "
-                    "(OpenSSL >= 3.2 / NSS), not distinguishable from genuine "
-                    "acceptance without the returned plaintext"
-                ),
-                detail={**detail, "implicit_rejection_suspected": True},
+        # The ciphertext has the length of the modulus (v3.2, table 39). Implicit rejection hides
+        # a wrong padding, and a wrong length is no secret.
+        wrong_length = payload["case"].endswith((":truncated", ":extended"))
+        if stage == "decrypt" and item_mechanism == "CKM_RSA_PKCS" and not wrong_length:
+            # Implicit rejection, as in OpenSSL 3.2 and NSS: bad padding gives CKR_OK and bytes
+            # that depend on the ciphertext, so the code tells an attacker nothing. The standard
+            # has no sentence about it. test_padding_oracle.py looks at these bytes.
+            note(
+                f"{label}: CKR_OK for a ciphertext with bad PKCS #1 v1.5 padding, as with "
+                "implicit rejection",
+                ComplianceLevel.EXTENDED,
+                "draft-irtf-cfrg-rsa-guidance; PKCS#11 v3.2, section 6.1.6, does not name it",
             )
+            return None
         return C.record_as(
             "accepted_invalid",
             kind="crypto",

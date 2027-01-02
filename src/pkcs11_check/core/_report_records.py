@@ -19,6 +19,7 @@ from typing import Any
 
 from pkcs11_check import refused_cleanups
 from pkcs11_check.core._file_replace import replace_when_free, write_whole_text
+from pkcs11_check.core._report_lines import has_classifications, key_of, line_of, lines_of_unit
 from pkcs11_check.core._run_units import (
     _DETAIL_COUNT_KEYS as _DETAIL_COUNT_KEYS,
 )
@@ -112,13 +113,14 @@ from pkcs11_check.core.report_log import (
     iter_classification_occurrences as _iter_classification_occurrences,
 )
 from pkcs11_check.core.report_log import (
-    iter_report_log_records as _iter_report_log_records,
-)
-from pkcs11_check.core.report_log import (
+    iter_report_log_lines,
     logical_test_vote,
     marker_attempt_scope,
     outcome_is_higher,
     records_of_types,
+)
+from pkcs11_check.core.report_log import (
+    iter_report_log_records as _iter_report_log_records,
 )
 from pkcs11_check.core.report_log import (
     map_report_record_outcome as _map_record_outcome,
@@ -241,11 +243,13 @@ def _build_report_owner_aliases(
         canonical = normalize_nodeid(_absolute_nodeid(file_identity, normalized))
         candidates_by_canonical_nodeid.setdefault(canonical, target)
 
+    resolved: dict[str, str] = {}  # the tests of a file all have the same path
     for item in collected_items:
         raw_nodeid = normalize_nodeid(item.nodeid.strip())
         if not raw_nodeid:
             continue
-        file_identity = _resolved_report_file(item.file_path, base)
+        if (file_identity := resolved.get(item.file_path, "")) == "":
+            file_identity = resolved[item.file_path] = _resolved_report_file(item.file_path, base)
         register_file_alias(raw_nodeid, file_identity)
         register_file_alias(item.file_path, file_identity)
         register_file_alias(file_identity, file_identity)
@@ -705,7 +709,7 @@ def _write_unit_report_record_cache_from_jsonl_paths(
     # attempt stay verbatim (the designed republish shape).
     _renumbered_attempts: set[int] = set()
 
-    def _fresh_marker_line(*, supplement_source: bool) -> tuple[str, int]:
+    def _fresh_marker_line(*, supplement_source: bool) -> tuple[bytes, int]:
         # Every framed marker consumes its attempt slot, supplement
         # markers included (tier-1 delta): sharing a (target, attempt)
         # pair with a genuine launch would collide in consumers that
@@ -717,19 +721,19 @@ def _write_unit_report_record_cache_from_jsonl_paths(
         attempt = next_attempt
         record = _isolated_unit_report(unit, attempt, supplement=supplement_source)
         next_attempt += 1
-        return json.dumps(record) + "\n", attempt
+        return line_of(record), attempt
 
     try:
-        with tmp_path.open("w", encoding="utf-8") as out_fh:
+        with tmp_path.open("wb") as out_fh:
             for jsonl_path in jsonl_paths:
                 _is_supplement_source = jsonl_path.resolve() == _supplements_resolved
                 source_started = False
                 _source_records = 0
-                _pending_marker: str | None = None
+                _pending_marker: bytes | None = None
                 _pending_attempt: int | None = None
                 _pending_supplement = False
 
-                for record in _iter_report_log_records(jsonl_path):
+                for raw_line, record in iter_report_log_lines(jsonl_path):
                     _source_records += 1
                     report_type = record.get("$report_type")
                     if report_type == _ISOLATED_UNIT_REPORT_TYPE:
@@ -767,7 +771,7 @@ def _write_unit_report_record_cache_from_jsonl_paths(
                             else:
                                 _emitted_attempts.setdefault(raw_attempt, _record_supplement)
                                 next_attempt = max(next_attempt, raw_attempt + 1)
-                        out_fh.write(json.dumps(record) + "\n")
+                        out_fh.write(line_of(record))
                         wrote = True
                         continue
                     if _pending_marker is not None:
@@ -794,7 +798,7 @@ def _write_unit_report_record_cache_from_jsonl_paths(
                         # rather than after it. The marker is held pending so a
                         # source already carrying its own marker (prior cache)
                         # never gains a duplicate (R13 F1).
-                        out_fh.write(json.dumps(record) + "\n")
+                        out_fh.write(line_of(record))
                         _pending_marker, _pending_attempt = _fresh_marker_line(
                             supplement_source=_is_supplement_source
                         )
@@ -807,7 +811,7 @@ def _write_unit_report_record_cache_from_jsonl_paths(
                         _emitted_attempts[_att] = _is_supplement_source
                         out_fh.write(_line)
                         source_started = True
-                    out_fh.write(json.dumps(record) + "\n")
+                    out_fh.write(line_of(record, raw_line))
                     wrote = True
                 if _pending_marker is not None:
                     out_fh.write(_pending_marker)
@@ -1201,8 +1205,9 @@ def _write_report_jsonl_from_record_sources(
 
                 # Legacy state has no global sequence; recover source process history first.
                 for unit in _ordered_report_record_units(units, inline_records_by_unit):
-                    for record in _iter_unit_report_record_source(
-                        state_file, unit, inline_records_by_unit
+                    for _, record in lines_of_unit(
+                        _report_record_cache_path(state_file, unit),
+                        inline_records_by_unit.get(unit, ()),
                     ):
                         if record.get("$report_type") == "SessionStart":
                             # Tier-2 R2: source-history dedup is session-scoped.
@@ -1317,9 +1322,8 @@ def _write_report_jsonl_from_record_sources(
             framing_seen: set[tuple[str, int | None]] = set()
             for unit in _ordered_report_record_units(units, inline_records_by_unit):
                 source_started = False
-                for record in _iter_unit_report_record_source(
-                    state_file, unit, inline_records_by_unit
-                ):
+                shard = _report_record_cache_path(state_file, unit)
+                for raw, record in lines_of_unit(shard, inline_records_by_unit.get(unit, ())):
                     if record.get("$report_type") == "SessionStart":
                         # Tier-2 #7: framing dedup is session-scoped; each
                         # session segment keeps its own framing markers.
@@ -1339,18 +1343,14 @@ def _write_report_jsonl_from_record_sources(
                         if provenance_seen or provenance_record is not None:
                             continue
                         provenance_seen = True
-                    if (
-                        collection_keys
-                        and json.dumps(record, sort_keys=True, separators=(",", ":"))
-                        in collection_keys
-                    ):
+                    if collection_keys and key_of(record, raw) in collection_keys:
                         continue
                     if not source_started:
                         if record.get("$report_type") != _ISOLATED_UNIT_REPORT_TYPE:
                             out_fh.write(json.dumps(_isolated_unit_report(unit, 0)) + "\n")
                             wrote = True
                         source_started = True
-                    out_fh.write(json.dumps(record) + "\n")
+                    out_fh.write(line_of(record, raw).decode())
                     wrote = True
             if collection_records:
                 out_fh.write(json.dumps(_isolated_unit_report("<collection>", 0)) + "\n")
@@ -1564,7 +1564,7 @@ def extract_quality_report_evidence_from_jsonl(
         # that could succeed before the real open fails. Open errors also
         # trigger on_invalid once; an empty but readable source is valid.
         raw_records = _iter_report_log_records(
-            path, on_invalid=_on_invalid, on_open_error=_on_open_error
+            path, on_invalid=_on_invalid, on_open_error=_on_open_error, needs=has_classifications
         )
         for occurrence in _iter_classification_occurrences(
             raw_records,

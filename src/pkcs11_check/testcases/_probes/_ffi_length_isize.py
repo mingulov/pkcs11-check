@@ -2,7 +2,7 @@
 
 Moved verbatim from ffi_length.py (god-module split, 2026-07-17); dispatched via
 ffi_length._DISPATCH.  Mappable lengths are honestly backed
-(``_demand_readable_or_hostile``); un-mappable magnitudes print
+(``readable_or_hostile``); un-mappable magnitudes print
 ``HOSTILE_CALLER:`` before the provider call (TARGET_RV/SETUP_XFAIL lines kept).
 """
 
@@ -23,15 +23,15 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes._emit import emit_setup_xfail, note_large_request
 from pkcs11_check.testcases._probes._ffi_length_base import (
-    HOSTILE_CALLER_PREFIX,
-    _demand_readable_or_hostile,
     _import_hmac_key,
     _import_hmac_key_notop,
     _setup_reject_or_raise,
 )
 from pkcs11_check.testcases._probes.honeypot import (
+    HOSTILE_CALLER_PREFIX,
     SETUP_XFAIL_PREFIX,
     HoneypotUnavailable,
+    readable_or_hostile,
 )
 from pkcs11_check.testcases._probes.session import ProbeContext
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
@@ -48,7 +48,7 @@ def _run_encrypt_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     data_len = int(extra["data_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len)
+        region, _keepalive = readable_or_hostile(data_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -87,7 +87,7 @@ def _run_decrypt_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     data_len = int(extra["data_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len)
+        region, _keepalive = readable_or_hostile(data_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -126,7 +126,7 @@ def _run_sign_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     data_len = int(extra["data_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len)
+        region, _keepalive = readable_or_hostile(data_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -164,7 +164,7 @@ def _run_verify_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     data_len = int(extra["data_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len)
+        region, _keepalive = readable_or_hostile(data_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -201,7 +201,7 @@ def _run_digest_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     data_len = int(extra["data_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len)
+        region, _keepalive = readable_or_hostile(data_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -236,7 +236,7 @@ def _run_update_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     data_len = int(extra["data_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len)
+        region, _keepalive = readable_or_hostile(data_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -347,7 +347,7 @@ def _run_seed_random_isize(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     data_len = int(extra["data_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(data_len)
+        region, _keepalive = readable_or_hostile(data_len)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -384,7 +384,7 @@ def _run_sign_isize_output(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     out_len_val = int(extra["out_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(out_len_val)
+        region, _keepalive = readable_or_hostile(out_len_val)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -429,7 +429,7 @@ def _run_digest_isize_output(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     out_len_val = int(extra["out_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(out_len_val)
+        region, _keepalive = readable_or_hostile(out_len_val)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return
@@ -465,7 +465,7 @@ def _run_verify_isize_sig_len(ctx: ProbeContext, extra: dict[str, Any]) -> None:
     sig_len_val = int(extra["sig_len"])
 
     try:
-        region, _keepalive = _demand_readable_or_hostile(sig_len_val)
+        region, _keepalive = readable_or_hostile(sig_len_val)
     except HoneypotUnavailable as exc:
         print(f"{SETUP_XFAIL_PREFIX}{exc}")
         return

@@ -8,11 +8,13 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import compliance
 from pkcs11_check.classification import get_records
 from pkcs11_check.raw.types_std import CK_C_INITIALIZE_ARGS, CKR_CANT_LOCK, CKR_FUNCTION_FAILED
 from pkcs11_check.testcases import test_mutex_callback_safety as mutex
 from pkcs11_check.testcases._probes import mutex_callback_safety as probe
 from pkcs11_check.testcases._probes.runner import ProbeResult
+from tests._note_assert import notes_of
 from tests._skip_assert import assert_skips
 
 
@@ -76,7 +78,7 @@ def test_mutex_cleanup_preserves_provider_rv_evidence(monkeypatch: pytest.Monkey
     mutex.TestMutexCallbackErrorHandling().test_create_mutex_callback_returning_general_error(
         SimpleNamespace(module="x", slot=0, pin=None)
     )
-    assert [item.reason for item in get_records()] == ["honest_deviation", "harness_error"]
+    assert [item.reason for item in get_records()] == ["harness_error"]
 
 
 def test_mutex_provider_rv_survives_outer_signal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -91,7 +93,7 @@ def test_mutex_provider_rv_survives_outer_signal(monkeypatch: pytest.MonkeyPatch
         mutex.TestMutexCallbackErrorHandling().test_create_mutex_callback_returning_general_error(
             SimpleNamespace(module="x", slot=0, pin=None)
         )
-    assert [item.reason for item in get_records()] == ["honest_deviation", "crash"]
+    assert [item.reason for item in get_records()] == ["crash"]
 
 
 def test_mutex_duplicate_rv_is_one_harness_record(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -292,28 +294,6 @@ def test_mutex_call_only_protocol_is_recorded_before_signal(
     assert [item.reason for item in get_records()] == ["harness_error", "crash"]
 
 
-def test_mutex_lock_ok_call_ok_records_ignored_callback(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        mutex,
-        "run_probe",
-        lambda *_a, **_k: ProbeResult(
-            returncode=0,
-            stdout=(
-                "INIT_RV=0x00000000\nCALL_RV=0x00000000\n"
-                "CALLED=C_Initialize:0\nCALLED=C_GetInfo:1\n"
-            ),
-            stderr="",
-        ),
-    )
-    with pytest.raises(pytest.xfail.Exception):
-        mutex.TestMutexCallbackErrorHandling().test_lock_mutex_callback_returning_general_error_during_call(
-            SimpleNamespace(module="x", slot=0, pin=None)
-        )
-    records = get_records()
-    assert [item.reason for item in records] == ["honest_deviation"]
-    assert records[0].kind == "lifecycle"
-
-
 def test_mutex_lock_defined_nonzero_call_result_is_clean(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -503,15 +483,19 @@ def _run_check(monkeypatch: pytest.MonkeyPatch, check: str, stdout: str) -> None
             "INIT_RV=0x00000000\nCALL_RV=0x00000000\nCALLED=C_Initialize:3\nCALLED=C_GetInfo:0\n",
             "C_Initialize",
         ),
+        (
+            _LOCK,
+            "INIT_RV=0x00000000\nCALL_RV=0x00000000\nCALLED=C_Initialize:0\nCALLED=C_GetInfo:1\n",
+            "C_GetInfo",
+        ),
     ],
 )
 def test_ignored_callback_failure_names_the_call_that_ignored_it(
     monkeypatch: pytest.MonkeyPatch, check: str, stdout: str, operation: str
 ) -> None:
-    with pytest.raises(pytest.xfail.Exception):
-        _run_check(monkeypatch, check, stdout)
-    (record,) = get_records()
-    assert (record.reason, record.operation) == ("honest_deviation", operation)
+    """The standard has no rule for it, so it is a note."""
+    (text,) = notes_of(_run_check, monkeypatch, check, stdout)
+    assert text.startswith(f"{operation} returned CKR_OK although")
 
 
 @pytest.mark.parametrize(
@@ -606,24 +590,16 @@ def test_probe_counts_real_callback_calls(capsys: pytest.CaptureFixture[str], ca
     assert f"CALLED=C_GetInfo:{calls}\n" in out
 
 
-@pytest.mark.parametrize(
-    ("call_rv", "outcome", "reasons"),
-    [
-        (int(CKR_FUNCTION_FAILED), pytest.xfail.Exception, ["honest_deviation"]),
-        (0x7FFFFFFF, pytest.fail.Exception, ["honest_deviation", "self_contradiction"]),
-    ],
-)
-def test_a_later_error_does_not_hide_an_ignored_callback(
-    monkeypatch: pytest.MonkeyPatch, call_rv: int, outcome: Any, reasons: list[str]
-) -> None:
-    stdout = (
-        f"INIT_RV=0x00000000\nCALL_RV=0x{call_rv:08x}\nCALLED=C_Initialize:1\nCALLED=C_GetInfo:1\n"
-    )
-    with pytest.raises(outcome):
-        _run_check(monkeypatch, _LOCK, stdout)
-    records = get_records()
-    assert [r.reason for r in records] == reasons
-    assert records[0].operation == "C_Initialize"
+def test_a_later_error_does_not_hide_an_ignored_callback(monkeypatch: pytest.MonkeyPatch) -> None:
+    called = "CALLED=C_Initialize:1\nCALLED=C_GetInfo:1\n"
+    refused = f"INIT_RV=0x00000000\nCALL_RV=0x{int(CKR_FUNCTION_FAILED):08x}\n{called}"
+    (text,) = notes_of(_run_check, monkeypatch, _LOCK, refused)
+    assert text.startswith("C_Initialize returned CKR_OK although")
+    compliance.clear_notes()
+    with pytest.raises(pytest.fail.Exception):
+        _run_check(monkeypatch, _LOCK, f"INIT_RV=0x00000000\nCALL_RV=0x7fffffff\n{called}")
+    assert [each.reason for each in get_records()] == ["self_contradiction"]
+    assert len(compliance.get_notes()) == 1
 
 
 def test_probe_gives_every_mutex_its_own_handle() -> None:

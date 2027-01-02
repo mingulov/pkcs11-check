@@ -242,7 +242,6 @@ def classify_skip_reason(reason: str | None) -> SkipReasonCategory:
     text = _normalize_reason_text(reason)
     if not text:
         return "unknown"
-
     lower = text.lower()
 
     # The unmapped-name gate reason mentions "--p11-vendor-mechanism",
@@ -306,7 +305,8 @@ def classify_skip_reason(reason: str | None) -> SkipReasonCategory:
             "cannot create test params generically",
             "rsa_aes hybrid wrap needs",
             "signing smoke operations executed",
-            # What the user did not give.
+            # What the computer does not have, or the user did not give.
+            "this computer has no memory for the test",
             "no user pin is configured",
             "no so pin configured",
         )

@@ -16,7 +16,7 @@ Also callable as ``python -m pkcs11_check.report``.
 
 For each provider this writes ``<out>/<provider>.md`` (render),
 ``<out>/<provider>.fail.md`` (every different failure and crash),
-``<out>/<provider>.xfail.md`` (all expected failures) and
+``<out>/<provider>.xfail.md`` (all deviations) and
 ``<out>/<provider>.jsonl`` (one enriched group per line). With more than one
 provider it also writes ``<out>/_index.md`` (counts table + top themes + links)
 and ``<out>/_universal.md`` (cross-provider correlation).
@@ -728,7 +728,7 @@ def _write_index(
         "",
         "# conformance index",
         "",
-        "| provider | failed | xfailed | crashed | failed without a reason code |",
+        "| provider | failed | deviations | crashed | failed without a reason code |",
         "|---|---|---|---|---|",
     ]
     for provider in sorted(provider_groups):
@@ -805,6 +805,10 @@ def _main(argv: list[str] | None) -> int:
         from pkcs11_check.report.checks import main as checks
 
         return checks(argv[1:])
+    if argv and argv[0] == "compare":
+        from pkcs11_check.report.ci_command import main as compare
+
+        return compare(argv[1:])
     if argv and argv[0] == "page":
         from pkcs11_check.report.page.command import main as page
 
@@ -814,7 +818,8 @@ def _main(argv: list[str] | None) -> int:
         epilog=(
             "For the Provider Behavior Profile: pkcs11-check-report profile --help. "
             "For what the tests checked: pkcs11-check-report checks --help. "
-            "For one page about a run: pkcs11-check-report page --help."
+            "For one page about a run: pkcs11-check-report page --help. "
+            "To evaluate saved CI reports: pkcs11-check-report compare --help."
         ),
     )
     parser.add_argument(

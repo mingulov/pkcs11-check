@@ -44,7 +44,7 @@ def _own_object(rs: Any) -> int:
     try:
         return create_object(rs.raw, rs.sh, attrs)
     except CkrAssertionError as exc:
-        record_replaced(exc, "a data object of this test", "any object that it found")
+        record_replaced(rs, exc, "a data object of this test", "any object that it found")
         return 0
 
 

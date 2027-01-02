@@ -215,7 +215,7 @@ class TestDecryptDataErrors:
             try:
                 genuine = encrypt_single(rs.raw, rs.sh, _pub, CKM_RSA_PKCS, b"genuine")
             except CkrAssertionError as refused:  # C_Encrypt has its own tests
-                record_replaced(refused, "a genuine ciphertext to cut short", "zeros")
+                record_replaced(rs, refused, "a genuine ciphertext to cut short", "zeros")
                 genuine = b""
             if len(genuine) != rsa_len(priv):
                 genuine = bytes(rsa_len(priv))
@@ -252,7 +252,9 @@ class TestDecryptDataErrors:
                     rs.raw, rs.sh, key, CKM_AES_CBC_PAD, bytes(16), mech_param=mech
                 )
             except CkrAssertionError as refused:  # C_Encrypt has its own tests
-                record_replaced(refused, "a ciphertext with a padding of zero", "a random block")
+                record_replaced(
+                    rs, refused, "a ciphertext with a padding of zero", "a random block"
+                )
             else:
                 if len(sealed) == 32:
                     iv = sealed[:15] + bytes([sealed[15] ^ 16])

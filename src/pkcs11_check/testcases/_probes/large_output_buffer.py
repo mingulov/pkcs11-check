@@ -1,7 +1,7 @@
-"""Probe: a small result into an output buffer that is declared with 64 MiB.
+"""Probe: a small result into an output buffer of 64 MiB, or of more than 32 bits can count.
 
 The child of ``security/test_large_output_buffer.py``. Each call is made with a small buffer
-first and then with untouched memory of 64 MiB, declared with its real size.
+first and then with untouched memory of ``params["size"]`` bytes, declared with its real size.
 
 ``params["which"]`` is ``"digest"``, ``"sign_rsa"``, ``"sign_ec"``, ``"encrypt"`` or
 ``"attribute"``. Output protocol, for the parent, which gives the verdict:
@@ -11,8 +11,9 @@ first and then with untouched memory of 64 MiB, declared with its real size.
   SAME:0|1          -- whether both results are the same (always 1 for a randomized one)
   RESULT:<hex>      -- the result with the small buffer, if this computer can check it
   EC_POINT:<hex>, SIGNATURE:<hex> -- the public key, and each signature that it must verify
-  BEHIND:<n>        -- how many bytes behind the result are not zero any more
+  BEHIND:<n>        -- how many bytes in the first 64 MiB behind the result are not zero any more
   PAGES:<n>/<all>   -- how many pages of the buffer are in memory now, if the host tells it
+                       and the buffer is not larger than 64 MiB
   SECONDS:<small>/<large> -- the shortest of up to three calls with each buffer
 """
 
@@ -48,6 +49,11 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._block_cipher import probe_block_cipher
 from pkcs11_check.testcases._probes._emit import emit_setup_refused
 from pkcs11_check.testcases._probes.ckr_raw_buffer import labelled_object
+from pkcs11_check.testcases._probes.honeypot import (
+    SETUP_XFAIL_PREFIX,
+    HoneypotUnavailable,
+    output_region,
+)
 from pkcs11_check.testcases._probes.operation_state_uaf import _read_public
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
@@ -171,8 +177,10 @@ def _pages_in_memory(address: int, size: int) -> int | None:
     return sum(page & 1 for page in seen)
 
 
-def _untouched() -> mmap.mmap:
-    memory = mmap.mmap(-1, LARGE)
+def _untouched(size: int) -> mmap.mmap:
+    if size > LARGE:
+        return output_region(size, own_start=True).mapping
+    memory = mmap.mmap(-1, size)
     # With huge pages one written byte would bring 2 MiB into memory.
     small_pages = getattr(mmap, "MADV_NOHUGEPAGE", None)
     if small_pages is not None:
@@ -186,12 +194,12 @@ def _untouched() -> mmap.mmap:
 def _not_zero_behind(memory: mmap.mmap, start: int) -> int:
     changed = 0
     for place in range(start, LARGE, _CHUNK):
-        piece = memory[place : place + _CHUNK]
+        piece = memory[place : min(place + _CHUNK, LARGE)]
         changed += len(piece) - piece.count(0)
     return changed
 
 
-def measure(which: str, ctx: ProbeContext) -> None:
+def measure(which: str, ctx: ProbeContext, size: int = LARGE) -> None:
     """Make the calls and print what they did."""
     try:
         function, call, handles, same_each_time = _KINDS[which](ctx)
@@ -214,12 +222,12 @@ def measure(which: str, ctx: ProbeContext) -> None:
             print(f"RESULT:{result.hex()}")
 
         for number in range(_ROUNDS):
-            memory = _untouched()
-            view = (ctypes.c_ubyte * LARGE).from_buffer(memory)
+            memory = _untouched(size)
+            view = (ctypes.c_ubyte * size).from_buffer(memory)
             # `ctypes.cast` keeps the view alive in a cycle, so the memory lives as long.
             kept.append(memory)
             begun = time.perf_counter()
-            rv, length = call(view, LARGE)
+            rv, length = call(view, size)
             large_seconds.append(time.perf_counter() - begun)
             same = not same_each_time or memory[: len(result)] == result
             if rv == CKR_OK and not same_each_time:
@@ -230,9 +238,9 @@ def measure(which: str, ctx: ProbeContext) -> None:
             if rv != CKR_OK:
                 return
             print(f"LENGTH:{small_length}/{length}")
-            pages = _pages_in_memory(ctypes.addressof(view), LARGE)
+            pages = _pages_in_memory(ctypes.addressof(view), size) if size <= LARGE else None
             if pages is not None:
-                print(f"PAGES:{pages}/{LARGE // mmap.PAGESIZE}")
+                print(f"PAGES:{pages}/{size // mmap.PAGESIZE}")
             print(f"SAME:{int(same)}")
             print(f"BEHIND:{_not_zero_behind(memory, min(length, LARGE))}", flush=True)
             if number or large_seconds[0] > _SLOW_CALL_SECONDS:
@@ -240,13 +248,15 @@ def measure(which: str, ctx: ProbeContext) -> None:
         print(f"SECONDS:{min(small_seconds):.6f}/{min(large_seconds):.6f}")
     except _RefusedError:
         return
+    except HoneypotUnavailable as error:
+        print(f"{SETUP_XFAIL_PREFIX}{error}")
     finally:
         for handle in handles:
             destroy_quietly(ctx.raw, ctx.sh, handle)
 
 
 def _run(ctx: ProbeContext, extra: dict[str, Any]) -> None:
-    measure(str(extra["which"]), ctx)
+    measure(str(extra["which"]), ctx, int(extra["size"]))
 
 
 if __name__ == "__main__":

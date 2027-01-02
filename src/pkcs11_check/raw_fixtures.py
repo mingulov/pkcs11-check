@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from ctypes import byref
+from typing import TYPE_CHECKING
 
 import pytest
 
-from pkcs11_check.config import ConfigurationError, P11TestConfig
+from pkcs11_check.core.configuration_error import ConfigurationError
 from pkcs11_check.fixtures import (
     _teardown_session,
     discovery_epoch_for,
@@ -28,6 +29,9 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKU_USER,
 )
+
+if TYPE_CHECKING:
+    from pkcs11_check.config import P11TestConfig
 
 
 def _merged_config(request: pytest.FixtureRequest) -> P11TestConfig:

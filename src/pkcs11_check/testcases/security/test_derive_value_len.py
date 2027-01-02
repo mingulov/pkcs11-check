@@ -2,9 +2,10 @@
 
 PKCS#11 v3.2 gives every derivation here a bounded output: a hash derivation and a
 concatenation return an error when the requested key needs more bytes than they can give
-(sections 6.20.5 and 6.43), ECDH only truncates the shared secret (6.3.17), and HKDF stops at
-255 hash lengths (RFC 5869 section 2.3). So a huge length must be refused, and by all but HKDF
-also one that is just longer than their longest result.
+(sections 6.20.5 and 6.43), ECDH only truncates the shared secret (6.3.17), HKDF stops at 255
+hash lengths (RFC 5869 section 2.3), and an SP 800-108 derivation when its counter is full
+(6.42.3 to 6.42.5). So a huge length must be refused, and by all but the last two also one that
+is just longer than their longest result.
 
 A refusal with a code that fits passes, another standard code is a deviation (xfail) and
 an undefined code fails. ``CKR_OK`` means the module made a key of some other length
@@ -32,6 +33,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._probes.derive_value_len import CONTROL_LEN
 from pkcs11_check.testcases._probes.runner import run_probe
+from pkcs11_check.testcases._sp800_108_keys import KDFS, SEGMENT
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from pkcs11_check.testcases.security.conftest import (
@@ -60,6 +62,14 @@ _CASES = [
     )
     if (mechanism, length) != ("HKDF_DERIVE", _TOO_LONG)
 ]
+#: Two keys of this length in one call: in a CK_ULONG, the sum of their bits is 0.
+_WRAPS_AROUND = (int(_CK_ULONG_MAX) + 1) // 4
+#: The most that SP 800-108 gives with SHA-256 and a counter of 32 bits (6.42.3 to 6.42.5).
+_MOST_OF_KDF = (2**32 - 1) * SEGMENT
+_CASES += [
+    pytest.param(mechanism, _WRAPS_AROUND, id=f"{mechanism}-two_keys_whose_sum_wraps")
+    for mechanism in KDFS
+]
 # The codes security/test_secret_key_value_len.py takes for an oversized length.
 _REFUSALS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -85,15 +95,19 @@ def test_derive_with_huge_value_len(
     for name in needed:
         if not rs.has_mechanism(name):
             pytest.skip(f"CKM_{name} not supported")
+    if mechanism in KDFS and value_len <= _MOST_OF_KDF:
+        pytest.skip("with a CK_ULONG of 4 bytes, SP 800-108 allows a key of this length")
 
     result = run_probe(
         "derive_value_len",
         {"module_path": str(p11_config.module), "which": mechanism, "value_len": value_len},
         pin=pin_from_config(p11_config),
         coverage="session",
+        watch_memory=mechanism in KDFS,
         interface=getattr(p11_config, "interface", "auto"),
     )
-    context = f"C_DeriveKey({mechanism}, CKA_VALUE_LEN={value_len:#x})"
+    each = " for each of two keys" if mechanism in KDFS else ""
+    context = f"C_DeriveKey({mechanism}, CKA_VALUE_LEN={value_len:#x}{each})"
     if handle_child_provider_finding(
         result.returncode,
         result.stdout,

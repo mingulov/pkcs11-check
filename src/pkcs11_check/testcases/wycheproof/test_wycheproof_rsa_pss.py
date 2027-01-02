@@ -71,6 +71,7 @@ from pkcs11_check.testcases._operability import (
     not_operational_reason,
     xfail_vacuous_reject,
 )
+from pkcs11_check.testcases._optional_values import optional_choice, pss_choice
 from pkcs11_check.testcases._rsa_pss_operability import (
     pss_combo_operability,
     pss_raw_operability,
@@ -362,9 +363,10 @@ def _run_pss_verify_leg(
 
     verified: bool | None = None
     try:
-        verified = verify_single(
-            rs.raw, rs.sh, pub_key, mechanism, verify_input, sig, mech_param=pss_param
-        )
+        with optional_choice(pss_choice(rs, mechanism, vec["_hash_mech"], vec["_mgf"], s_len)):
+            verified = verify_single(
+                rs.raw, rs.sh, pub_key, mechanism, verify_input, sig, mech_param=pss_param
+            )
     except AssertionError as exc:
         if result == "valid":
             _xfail_if_rsa_pss_runtime_reject(exc, vec_id)

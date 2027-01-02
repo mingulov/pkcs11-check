@@ -40,7 +40,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import Prehashed, decode_ds
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check import compliance
-from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.classification import fail_as, set_params, xfail_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -321,6 +321,7 @@ class TestMalformedECPoint:
             pytest.skip("CKM_ECDSA not supported")
         curve, order = _POINT_CURVES[curve_name]
         label = f"{curve_name} public key import with a {kind} CKA_EC_POINT"
+        set_params({"curve": curve_name})
 
         private = ec.generate_private_key(curve)
         point = private.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)

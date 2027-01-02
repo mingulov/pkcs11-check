@@ -99,7 +99,7 @@ Fuzz: Hypothesis property tests, attribute template fuzzer
 
 See [test-universe.md](test-universe.md) for the current collected product-test
 counts by group and the AES-CTS single-provider maximum.
-See [interpreting-results.md](interpreting-results.md) for guidance on why xfail and fail counts can be large.
+See [interpreting-results.md](interpreting-results.md) for guidance on why the numbers of deviations and failures can be large. The files and pytest call a deviation `xfailed`.
 
 ## Key design decisions
 
@@ -262,7 +262,7 @@ get there.
 | | The module does not offer it | It offers it, then refuses |
 |---|---|---|
 | Subject | skip, naming the feature | the test's own verdict |
-| Means | use another route and note it; skip only if there is none | expected failure, `not_operational` |
+| Means | use another route and note it; skip only if there is none | deviation, `not_operational` |
 
 Helpers for a means:
 
@@ -284,7 +284,7 @@ directly and does not use these.
 
 A test with much data in one call sends it with `large_request` or `random_data`
 (`testcases/_size_limit.py`). The standard names no length that every module must take, so a
-refusal for the length is an expected failure if the same request with little data works. A test
+refusal for the length is a deviation if the same request with little data works. A test
 with hundreds of calls counts its rounds with `timed_rounds` (`testcases/_timed_rounds.py`), so
 that a slow token does not run into the time limit.
 
@@ -292,14 +292,13 @@ A refusal of a bad request shows something only if the module takes the same req
 without the defect. After such a refusal, call `require_import`, `require_generator` or
 `require_mechanism` (`testcases/_well_formed.py`). They use what the module has already
 accepted, and otherwise make one control request per process. If that is refused too, the
-test ends as a skip (feature not offered) or an expected failure, not as a pass.
+test ends as a skip (feature not offered) or a deviation, not as a pass.
 
 If a test still ends at a clean refusal that it did not judge, one rule does
 (`testcases/_unjudged_refusal.py`): a skip if the module answers
 `CKR_MECHANISM_INVALID` for a mechanism that the token does not list or that has no flag for
 this use (see below), or `CKR_FUNCTION_NOT_SUPPORTED` for a function such as `C_CreateObject`,
-otherwise an
-expected failure with the function, the mechanism and the code. It never
+otherwise a deviation with the function, the mechanism and the code. It never
 excuses a device error, an undefined code, a wrong result, or a refusal of something
 that the module accepted earlier in the run. A code that calls valid data invalid is a
 wrong result (`testcases/_genuine_data.py`). Do not add codes to that rule to
@@ -309,7 +308,7 @@ A token may have a mechanism for some functions only, such as `CKM_RSA_PKCS` for
 not for encryption. `C_GetMechanismInfo` says so with a flag for each use (`FLAG_OF_FUNCTION`,
 `testcases/_mechanism_requirements.py`). Call the function first: what a module does without the
 flag is judged by its result. If it answers `CKR_MECHANISM_INVALID` and the flag is not set, the
-test is a skip that names the flag. This also holds if the test itself gives an expected failure
+test is a skip that names the flag. This also holds if the test itself gives a deviation
 for that code, also for a call in a probe process, so a test needs no code for it. If the test made
 several calls that were refused in this way, the flag must be missing for each of them. The refusal
 stays what it was if a flag is set or cannot be read, if the module accepted the mechanism for this
@@ -345,7 +344,7 @@ run, but only for calls that differ in any of these or that are not known, the t
 failure (`not_operational`): the module offers the function, but not for this request. The text
 names a test in which it worked. If the function never worked, the test is a skip that names the
 call. The same goes for every skip with the words "C_... is not supported by the module", and for
-a test that reads the code itself and calls it an expected failure, also if it sent a bad request
+a test that reads the code itself and calls it a deviation, also if it sent a bad request
 and expected another refusal: a module without the function did not look at the request.
 No request is sent to a working module to find out more. A call in a probe process is known only
 if the probe or its test says what it was. Of its successes only the names of the functions are
@@ -353,7 +352,7 @@ noted.
 
 The end of the run compares the call with all files and tests, also with later ones: a function
 that is not there cannot appear. That changes only the test in which the refusal came, and not
-the later ones that remember it (`missing_call`): these are expected failures. A single process
+the later ones that remember it (`missing_call`): these are deviations. A single process
 knows only what came before, so without that comparison, for example if pytest runs the files
 directly, a function that works only later counts as missing. `merge-shards` compares in the same
 way, and names both shards.
@@ -370,12 +369,12 @@ its note if nobody can compare it.
 for a test that sends something doubtful, such as an invalid template: that test cannot tell a
 missing function from an answer to its request. A test with a valid import does not use it.
 An empty template is no request that any test had accepted, so a skip by the trial never becomes
-a failure, only an expected failure if the function works elsewhere.
+a failure, only a deviation if the function works elsewhere.
 
 If tests were skipped because a function is missing, the end of the run, the report and the
 JUnit file name the function once, with the number of these tests (`core/missing_functions.py`).
 They say that the module does not support it only if the run counted the calls and none
-succeeded. Tests that became expected failures are not counted. A run with isolation and without a
+succeeded. Tests that became deviations are not counted. A run with isolation and without a
 JSON report does not have these counts, and says only how often the module answered
 `CKR_FUNCTION_NOT_SUPPORTED`.
 
@@ -383,12 +382,12 @@ Four answers say nothing about the reason: `CKR_FUNCTION_FAILED`, `CKR_GENERAL_E
 `CKR_DEVICE_ERROR` and every vendor-defined code (`gives_no_reason` in `raw/rv.py`). After the
 module accepted the same request in this run, also in another file, each of the four is a
 failure. The data in a mechanism parameter, such as an IV, are not compared, so a vendor-defined
-code for such a request stays an expected failure: it may mean an IV that was used before.
+code for such a request stays a deviation: it may mean an IV that was used before.
 An import may be refused because an equal object, or one with the same label or ID, is still
 there. For an object that is always the same, only `CKR_DEVICE_ERROR` and `CKR_GENERAL_ERROR`
 count (`is_device_or_general_error` in `testcases/_well_formed.py`).
 Before the module accepted the request, a standard code of these is a failure too if no test
-judges it, because it may be a fault of the module. A vendor-defined code is an expected failure
+judges it, because it may be a fault of the module. A vendor-defined code is a deviation
 then, which names the code (`is_refusal`), if the function makes a key, starts an operation or
 imports an object. From a function that only goes on, such as `C_Encrypt`, `C_Sign` or `C_Digest`,
 it is a failure. A test with its own list of codes decides by itself.
@@ -400,7 +399,7 @@ for each function and start the most data that worked. A standard code of the fo
 than that is a failure if the test calls it `not_operational`, also if its own list has the code.
 What is compared: the function, the mechanism, the kind of key and the numbers of the parameter as
 for the start, and all data of the operation so far. More data may be beyond a limit of the module,
-and no data at all is a case of its own. A vendor-defined code stays an expected failure, because
+and no data at all is a case of its own. A vendor-defined code stays a deviation, because
 the data are not compared: it may mean that a key was used too often, or that somebody has to touch
 the token. Nothing is compared for a request that has to be refused or for data that are wrong on
 purpose: a vector for which `set_mechanism` does not say `expect_success`, a changed signature
@@ -419,9 +418,9 @@ decides it (ECDSA, EdDSA). Only if that works is it a failure, whose text names 
 
 A vendor-defined code is a refusal whose meaning the framework does not know. The test takes
 the same other route as after a standard refusal, such as a generated key after a refused
-import, or ends as an expected failure that names the code. It is no reason for a skip, and the
+import, or ends as a deviation that names the code. It is no reason for a skip, and the
 appendix of the report counts these codes for each function. Where the standard asks for one
-certain code, a vendor-defined one is an expected failure as well: it neither excuses a wrong
+certain code, a vendor-defined one is a deviation as well: it neither excuses a wrong
 result nor proves one. Call
 `classify_rv_validity_or_none` (`testcases/_copy_mutability.py`) before such an assertion, and
 wrap the check of a wrong signature or MAC in `vendor_code_xfails` (`testcases/_signature_policy.py`).
@@ -429,7 +428,7 @@ This does not hold for `CKR_BUFFER_TOO_SMALL`, `CKR_NO_EVENT` and `CKR_USER_ALRE
 they are no refusals but answers of a protocol, and a client needs exactly that code to go on.
 Call `fail_for_a_vendor_code` (`testcases/conftest.py`) before the test judges the other codes.
 
-`classify_refusal` (`testcases/conftest.py`) records a vendor-defined code as an expected failure
+`classify_refusal` (`testcases/conftest.py`) records a vendor-defined code as a deviation
 and lets the test go on, because the code does not show that the module saw the wrong key, the
 missing permission or the bad padding. `CKR_FUNCTION_FAILED` still counts as a refusal of a bad
 request there, although it gives no reason either: it is a standard code that every function may
@@ -449,7 +448,7 @@ skip and where the module has to refuse.
 Never skip for every code that is not `CKR_OK`. `judge_valid_start` (`testcases/_well_formed.py`)
 judges the refused start of a valid operation, and `skip_refused` (`testcases/conftest.py`) skips
 only for a standard refusal of the request. A refused call that only checks whether an attack has
-worked does not show that it failed: compute the check in software, or end as an expected failure
+worked does not show that it failed: compute the check in software, or end as a deviation
 "not verified".
 
 `xfail_if_known_ckr` and the other helpers for a valid request also fail for a code that calls
@@ -515,7 +514,7 @@ KAT output equality is checked with `assert_correct(*, actual, expected, label, 
 (`testcases/conftest.py`): equal values pass; a mismatch emits a `wrong_result`/`crypto` record and
 fails. The existing `classify_*` / `assert_ckr` helpers now route through this same machinery.
 
-An undefined return code is never an expected failure. A record with an xfail reason whose
+An undefined return code is never a deviation. A record with an xfail reason whose
 `actual` is one becomes `self_contradiction` / `metadata`, a failure, whichever helper emits
 it. Without `actual` the code of the refusal being handled counts.
 
@@ -575,7 +574,7 @@ never fabricated).
 
 Rolls the records up into per-provider reports: `<provider>.md` (compact, severity-first, grouped by
 `kind`), `<provider>.fail.md` (every different text of a failure or crash), `<provider>.xfail.md`
-(all expected failures) and `<provider>.jsonl` (one enriched group per line); `unclassified` runtime-gate records are
+(all deviations) and `<provider>.jsonl` (one enriched group per line); `unclassified` runtime-gate records are
 fail-closed provider evidence rendered in the relevant severity section and retained as a separately
 labeled count; with more than one
 provider it also writes `_index.md` (counts table + top themes) and `_universal.md` (cross-provider

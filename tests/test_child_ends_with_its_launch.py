@@ -6,6 +6,8 @@ Without that a probe waited for a child that had no reason to end, and the other
 from __future__ import annotations
 
 import ast
+import io
+import os
 import subprocess
 import sys
 import time
@@ -16,6 +18,7 @@ from typing import Any
 import pytest
 
 import pkcs11_check
+from pkcs11_check.cli import _ci_process
 from pkcs11_check.core import doctor_probe, file_runner, operator_command
 from pkcs11_check.testcases import _throwaway_token
 from pkcs11_check.testcases._probes import runner
@@ -28,13 +31,14 @@ _CHILD_SECONDS = 600
 def children(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[subprocess.Popen[Any]]]:
     """Every process started now only sleeps; it is here, and does not outlive the test.
 
-    Not so ``taskkill``, with which the runner ends the processes of a unit on Windows.
+    Not so the programs with which others find or end a process and those below it: ``taskkill``
+    on Windows, and ``ps`` where there is no ``/proc``.
     """
     started: list[subprocess.Popen[Any]] = []
 
     class Sleeper(subprocess.Popen):  # type: ignore[type-arg]
         def __init__(self, command: Any, **options: Any) -> None:
-            if command[0] == "taskkill":
+            if command[0] in ("taskkill", "ps"):
                 super().__init__(command, **options)
                 return
             code = f"import time; time.sleep({_CHILD_SECONDS})"
@@ -87,7 +91,14 @@ def _command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: Callable[...
     operator_command.run_operator_command(["stop"], seconds=5)
 
 
-@pytest.mark.parametrize("launch", [_probe, _login, _mint, _unit, _command])
+def _phase(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: Callable[..., Any]) -> None:
+    processes = _ci_process.Processes(io.BytesIO(), set())
+    processes.stopped_by = "SIGTERM"
+    monkeypatch.setattr(processes, "_hand_on", fail)
+    processes.run(["test"], os.environ)
+
+
+@pytest.mark.parametrize("launch", [_probe, _login, _mint, _unit, _command, _phase])
 @pytest.mark.parametrize("error", [OSError("no answer"), KeyboardInterrupt()], ids=["error", "^C"])
 def test_the_child_ends_when_the_wait_for_it_is_broken_off(
     tmp_path: Path,
@@ -108,16 +119,25 @@ def test_the_child_ends_when_the_wait_for_it_is_broken_off(
     assert time.monotonic() - begun < _CHILD_SECONDS / 2
 
 
+_STARTS = {
+    "subprocess.Popen",
+    "fork_server.start",
+    "fork_server.start_helper",
+    "prepared_processes.start",
+}
 #: Functions that start a process and leave its end to others, with who ends it.
 _ENDED_ELSEWHERE = {
     "cli/_supervise.py:supervise": "the run itself: _wait passes signals and Ctrl-C on to it",
+    "core/fork_server.py:start": "any command: its caller has it, as from subprocess.Popen",
+    "core/fork_server.py:start_server": "the prepared process: it ends when the one that asks does",
+    "core/prepared_processes.py:start": "a test process: its caller has it in the same way",
     "testcases/_probes/several_processes.py:__init__": "a worker: its group calls kill()",
 }
 
 
 def _starts_a_process(function: ast.AST) -> bool:
     return any(
-        isinstance(node, ast.Call) and ast.unparse(node.func) == "subprocess.Popen"
+        isinstance(node, ast.Call) and ast.unparse(node.func) in _STARTS
         for node in ast.walk(function)
     )
 

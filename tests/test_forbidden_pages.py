@@ -472,8 +472,7 @@ def test_a_module_may_lock_all_memory(libc: Any) -> None:
     """mlockall() touches every page of the process."""
     pool = Pool(slots=2)
     region = _place(pool, b"data", "data")
-    first = region.address + 4 - 2 * PAGE
-    assert libc.mlock(first, 8 * PAGE) == 0
+    assert libc.mlock(pool._base, len(pool._memory)) == 0
     assert pool.take_hits() == []
     assert pool.content(region) == b"data"
     libc.memset(region.address + 4, 1, 1)

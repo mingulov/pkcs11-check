@@ -34,8 +34,6 @@ import pytest
 
 from pkcs11_check.classification import fail_as
 from pkcs11_check.compliance import ComplianceLevel, note
-from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode, is_external_kill
-from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     _CK_ULONG_MAX,
     CKA_SIGN,
@@ -65,14 +63,11 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
-from pkcs11_check.testcases._probes.arithmetic_overflow import HOSTILE_CALLER_PREFIX
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._subprocess_preamble import (
-    SUBPROCESS_TIMEOUT_MARKER,
     pin_from_config,
 )
 from pkcs11_check.testcases._subprocess_result import (
-    assert_subprocess_completed,
     took_the_memory,
     was_using_new_memory,
 )
@@ -83,6 +78,10 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
 )
 from pkcs11_check.testcases.security._boundary_values import requires_64bit_ck_ulong
+from pkcs11_check.testcases.security._hostile_caller import (
+    is_hostile_caller,
+    observe_hostile_caller_robustness,
+)
 from pkcs11_check.testcases.security.conftest import (
     assert_subprocess_no_crash,
     judge_bad_argument,
@@ -101,97 +100,6 @@ _ULONG_32BIT_MAX = 0xFFFFFFFF
 _ULONG_64BIT_SIGN = 0x8000000000000000
 _SIZEOF_ATTR_OVERFLOW = _ULONG_MAX // 24 + 1
 _ULONG_33BIT = 0x100000000
-
-# CPython traceback header (same line `runner._PYTHON_TRACEBACK` matches): a
-# hostile-path child exit carrying one is a probe bug, not provider behavior.
-_TRACEBACK_LINE = "Traceback (most recent call last)"
-
-
-def _is_hostile_caller(stdout: str) -> bool:
-    """Whether the child executed the provider call with an unbacked huge length."""
-    return any(line.startswith(HOSTILE_CALLER_PREFIX) for line in stdout.splitlines())
-
-
-def _observe_hostile_caller_robustness(
-    rc: int,
-    stdout: str,
-    stderr: str,
-    *,
-    context: str,
-    test_id: str,
-) -> None:
-    """Record a non-normative hostile-caller robustness observation; never fail.
-
-    The child passed an explicitly unbacked (``honest=0``) huge length that no
-    demand-zero mapping can back. Whatever the provider did -- crash, hang,
-    reject, or accept -- the caller owns the fault, so the outcome is an
-    ``EXTENDED`` compliance note, never a conformance or security finding.
-    The loud paths are a Python-traceback child exit, which is a probe bug, and a
-    child that something else killed, because its observation is missing.
-    """
-    if is_external_kill(rc):
-        # Something else ended the child, so nothing was observed: no note, a missing result.
-        assert_subprocess_completed(rc, stdout, stderr, context=context)
-    if is_crash_returncode(rc):
-        note(
-            f"hostile-caller robustness observation (non-normative): {context} "
-            "with an explicitly unbacked huge length terminated the child "
-            f"({crash_detail_name(rc)}); out-of-contract caller input -- the caller "
-            "owns the fault, not the provider; not a conformance or security finding",
-            ComplianceLevel.EXTENDED,
-            reference="P11C-0198-010",
-            test_id=test_id,
-        )
-        return
-    if SUBPROCESS_TIMEOUT_MARKER in stderr:
-        note(
-            f"hostile-caller robustness observation (non-normative): {context} "
-            "with an explicitly unbacked huge length timed out without returning; "
-            "out-of-contract caller input -- the caller owns the fault, not the "
-            "provider; not a conformance or security finding",
-            ComplianceLevel.EXTENDED,
-            reference="P11C-0198-010",
-            test_id=test_id,
-        )
-        return
-    if rc == 0:
-        rv: int | None = None
-        for line in stdout.splitlines():
-            if line.startswith("rv="):
-                try:
-                    rv = int(line.removeprefix("rv="), 0)
-                except ValueError:
-                    rv = None
-                break
-        outcome = f"returned {ckr_name(rv)}" if rv is not None else "completed"
-        note(
-            f"hostile-caller robustness observation (non-normative): {context} "
-            f"with an explicitly unbacked huge length {outcome}; out-of-contract "
-            "caller input -- the caller owns the fault, not the provider; not a "
-            "conformance or security finding",
-            ComplianceLevel.EXTENDED,
-            reference="P11C-0198-010",
-            test_id=test_id,
-        )
-        return
-    if _TRACEBACK_LINE in stderr:
-        # Our probe code raised after printing the marker: a probe bug, loud
-        # (AssertionError, like protocol-marker parse failures).
-        raise AssertionError(
-            f"{context}: hostile-path probe bug -- child exited {rc} with a "
-            f"Python traceback after printing the {HOSTILE_CALLER_PREFIX} marker; "
-            f"not provider behavior:\n{stderr[-1500:]}"
-        )
-    note(
-        f"hostile-caller robustness observation (non-normative): {context} "
-        f"with an explicitly unbacked huge length ended with exit code {rc} and "
-        "no Python traceback; out-of-contract caller input -- the caller owns "
-        "the fault, not the provider; not a conformance or security finding",
-        ComplianceLevel.EXTENDED,
-        reference="P11C-0198-010",
-        test_id=test_id,
-    )
-
 
 # `NO_ROOM_RVS`: no memory is an honest answer to a size like that.
 # The length is a valid one, but the output buffer has 256 bytes.
@@ -320,8 +228,8 @@ class TestDataLengthOverflow:
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{func}(ulDataLen={data_len:#x})"
-        if _is_hostile_caller(result.stdout):
-            _observe_hostile_caller_robustness(
+        if is_hostile_caller(result.stdout):
+            observe_hostile_caller_robustness(
                 result.returncode,
                 result.stdout,
                 result.stderr,
@@ -339,9 +247,11 @@ class TestDataLengthOverflow:
 # ---------------------------------------------------------------------------
 
 # Reject codes a conformant module may return when ulEncryptedPartLen is
-# out of range for the streaming decryption phase.
+# out of range for the streaming decryption phase. Our output buffer has 32 bytes, which is
+# too small for what this part gives (v3.2, section 5.2).
 _DATA_REJECT_CKRS = (
     CKR_ARGUMENTS_BAD,
+    CKR_BUFFER_TOO_SMALL,
     CKR_DATA_LEN_RANGE,
     CKR_ENCRYPTED_DATA_LEN_RANGE,
 )
@@ -462,8 +372,8 @@ class TestMechanismParamLengthOverflow:
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"C_EncryptInit({mech_name}, ulParameterLen={_ULONG_MAX:#x})"
-        if _is_hostile_caller(result.stdout):
-            _observe_hostile_caller_robustness(
+        if is_hostile_caller(result.stdout):
+            observe_hostile_caller_robustness(
                 result.returncode,
                 result.stdout,
                 result.stderr,
@@ -643,8 +553,8 @@ class TestTemplateCountOverflow:
             watch_memory=True,
         )
         context = f"{op}(template_count={count:#x})"
-        if _is_hostile_caller(result.stdout):
-            _observe_hostile_caller_robustness(
+        if is_hostile_caller(result.stdout):
+            observe_hostile_caller_robustness(
                 result.returncode,
                 result.stdout,
                 result.stderr,
@@ -705,8 +615,8 @@ class TestTemplateCountOverflowValidHandles:
             watch_memory=True,
         )
         context = f"{op}(valid object, template_count={count:#x})"
-        if _is_hostile_caller(result.stdout):
-            _observe_hostile_caller_robustness(
+        if is_hostile_caller(result.stdout):
+            observe_hostile_caller_robustness(
                 result.returncode,
                 result.stdout,
                 result.stderr,
@@ -778,8 +688,8 @@ class TestDeriveTemplateCountOverflowValidBase:
             watch_memory=True,
         )
         context = f"C_DeriveKey(valid base, template_count={count:#x})"
-        if _is_hostile_caller(result.stdout):
-            _observe_hostile_caller_robustness(
+        if is_hostile_caller(result.stdout):
+            observe_hostile_caller_robustness(
                 result.returncode,
                 result.stdout,
                 result.stderr,
@@ -842,8 +752,8 @@ class TestKemTemplateCountOverflow:
             watch_memory=True,
         )
         context = f"{op}(ML-KEM output template_count={count:#x})"
-        if _is_hostile_caller(result.stdout):
-            _observe_hostile_caller_robustness(
+        if is_hostile_caller(result.stdout):
+            observe_hostile_caller_robustness(
                 result.returncode,
                 result.stdout,
                 result.stderr,
@@ -962,8 +872,8 @@ class TestAttributeValueLenOverflow:
             interface=getattr(p11_config, "interface", "auto"),
         )
         context = f"{op}(ulValueLen={_ULONG_MAX:#x})"
-        if _is_hostile_caller(result.stdout):
-            _observe_hostile_caller_robustness(
+        if is_hostile_caller(result.stdout):
+            observe_hostile_caller_robustness(
                 result.returncode,
                 result.stdout,
                 result.stderr,
@@ -1031,8 +941,8 @@ class TestGenerateKeyPairCountOverflow:
             watch_memory=True,
         )
         context = f"C_GenerateKeyPair(pub_count={pub_count:#x}, priv_count={priv_count:#x})"
-        if _is_hostile_caller(result.stdout):
-            _observe_hostile_caller_robustness(
+        if is_hostile_caller(result.stdout):
+            observe_hostile_caller_robustness(
                 result.returncode,
                 result.stdout,
                 result.stderr,

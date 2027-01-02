@@ -22,6 +22,7 @@ from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.collection import CollectedPytestItem
 from pkcs11_check.core.moved_tests import MovedTests, clean_path, shipped_moved_tests
+from pkcs11_check.core.nodeids import get_testcases_root as get_testcases_root
 from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
@@ -927,13 +928,6 @@ class CaseSelection:
 
 _HEX_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _DRIVE_LETTER_RE = re.compile(r"^[a-zA-Z]:")
-
-
-def get_testcases_root() -> Path:
-    """Return the resolved path to the packaged testcases root directory."""
-    import pkcs11_check.testcases
-
-    return Path(pkcs11_check.testcases.__file__).resolve().parent
 
 
 def compute_collection_sha256(nodeids: Iterable[str]) -> str:

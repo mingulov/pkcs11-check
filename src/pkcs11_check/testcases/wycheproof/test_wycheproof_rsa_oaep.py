@@ -62,6 +62,7 @@ from pkcs11_check.testcases._operability import (
     xfail_if_start_refused,
     xfail_vacuous_reject,
 )
+from pkcs11_check.testcases._optional_values import oaep_choice, optional_choice
 from pkcs11_check.testcases._provisioning import provision_rsa_private_key
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -488,14 +489,10 @@ def test_rsa_oaep(
 
     plaintext = None
     try:
-        plaintext = decrypt_single(
-            rs.raw,
-            rs.sh,
-            priv_key,
-            CKM_RSA_PKCS_OAEP,
-            ct,
-            mech_param=oaep_param,
-        )
+        with optional_choice(oaep_choice(hash_mech, mgf)):
+            plaintext = decrypt_single(
+                rs.raw, rs.sh, priv_key, CKM_RSA_PKCS_OAEP, ct, mech_param=oaep_param
+            )
     except AssertionError as exc:
         # The control is one valid decryption with the same key and hashes.
         control = partial(

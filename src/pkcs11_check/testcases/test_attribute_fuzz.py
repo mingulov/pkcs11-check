@@ -11,12 +11,23 @@ References: Tookan paper, Mozilla common PKCS#11 problems, rep11.md Iteration 3.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from ctypes import byref
+from functools import partial
 from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import (
+    Classification,
+    classify,
+    fail_as,
+    raise_strongest,
+    record_as,
+    set_params,
+)
+from pkcs11_check.compliance import ComplianceLevel, note
+from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.pack import (
     PackedAttribute,
     attr_bool,
@@ -30,15 +41,20 @@ from pkcs11_check.raw.recipes import (
     gen_aes_key,
     gen_rsa_keypair,
     read_attributes,
+    set_attributes,
 )
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, refusal_name
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CKA_CLASS,
+    CKA_END_DATE,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_LABEL,
+    CKA_MODULUS,
     CKA_SENSITIVE,
+    CKA_SIGN,
+    CKA_START_DATE,
     CKA_TOKEN,
     CKA_VALUE,
     CKK_AES,
@@ -46,6 +62,7 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKO_DATA,
     CKO_SECRET_KEY,
+    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_DATA_LEN_RANGE,
     CKR_DEVICE_MEMORY,
@@ -61,10 +78,13 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._error_tuples import KEY_SIZE_ERRORS, TEMPLATE_ERRORS
+from pkcs11_check.testcases._new_object_calls import CALLS, Call, opened
 from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._well_formed import (
     AES_KEY,
     DATA_OBJECT,
+    aes_key,
     require_import,
     skip_if_not_offered,
 )
@@ -73,8 +93,11 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_aes_key_or_xfail,
     is_known_error,
+    negative_rv_record,
     reject_or_classify,
+    skip_refused,
     skip_unless_create_object_supported,
+    skip_unless_mechanism,
 )
 
 pytestmark = pytest.mark.security
@@ -313,6 +336,162 @@ class TestMalformedAttributes:
             _judge_refusal(rs, e, DATA_OBJECT, "data object with a key type", own=own)
 
 
+class TestAttributeOfAnotherClass:
+    """An attribute of the standard that an object of this class does not have.
+
+    PKCS#11 v3.2 section 4.1.1 item 5: "trying to create a secret key object with an attribute
+    which is appropriate for various types of public keys or private keys, but not for secret
+    keys" is an inconsistent template, and the attempt "should fail". That does not depend on the
+    token, as the next example there does. A module that leaves the attribute out is no better:
+    if it "cannot support the precise template supplied to it, it will fail" (5.7.1).
+    """
+
+    @pytest.mark.parametrize(
+        ("wanted", "attribute", "value"),
+        [
+            pytest.param(DATA_OBJECT, CKA_SIGN, True, id="data-object-with-CKA_SIGN"),
+            pytest.param(AES_KEY, CKA_MODULUS, bytes([193] * 256), id="AES-key-with-CKA_MODULUS"),
+        ],
+    )
+    def test_create_object(
+        self, p11_raw_session: Any, wanted: Mapping[Any, Any], attribute: int, value: Any
+    ) -> None:
+        rs = p11_raw_session
+        skip_unless_create_object_supported(rs)
+        is_data = wanted is DATA_OBJECT
+        good = DATA_OBJECT if is_data else aes_key(rs)
+        what, name = "data object" if is_data else "AES key", ATTR_NAMES[attribute]
+        bad = {**good, CKA_LABEL: (own := new_label()), attribute: value}
+        try:
+            handle = create_object(rs.raw, rs.sh, bad)
+        except CkrAssertionError as refusal:
+            _judge_refusal(rs, refusal, good, f"{what} with {name}", own=own)
+            return
+        shown = read_or_none(rs.raw, rs.sh, handle, attribute)
+        destroy_quietly(rs.raw, rs.sh, handle)
+        then = f"shows no {name}" if shown is None else f"has {name}"
+        fail_as(
+            "accepted_invalid",
+            kind="metadata",
+            label=f"C_CreateObject: {what} with {name}",
+            operation="C_CreateObject",
+            inherit_mechanism=False,
+            expected=CKR_TEMPLATE_INCONSISTENT,
+            actual=CKR_OK,
+            summary=f"C_CreateObject accepted a template with {name}, which is no attribute of "
+            f"this object ({what}). The new object {then}",
+        )
+
+
+#: No CK_DATE has another length.
+_NO_DATE_LENGTH = {"7 bytes": b"2026010", "9 bytes": b"202601011"}
+#: The month is "01" - "12" and the day "01" - "31", and "the fields hold numeric characters".
+_NO_DATE = {"month 13": b"20261301", "day 32": b"20260132", "letters": b"2026JA01"}
+#: Those of the certificate that goes with them, and right for a key too.
+_DATES = {CKA_START_DATE: b"20200101", CKA_END_DATE: b"20300101"}
+
+
+class TestBadDates:
+    """CKA_START_DATE and CKA_END_DATE of an object with a value that is no CK_DATE.
+
+    PKCS#11 v3.2 section 4.1.1 item 2: with an invalid value "the attempt should fail", and "the
+    valid values for Cryptoki attributes are described in the Cryptoki specification". The
+    description of CK_DATE has the length, the numbers of the months and days, and "numeric
+    characters". That goes for changes (4.1.2) and copies (4.1.3) too. Zeros and spaces are left
+    out, because they meant "no date" in old versions, and so is a day that only this month does
+    not have. All keys and certificates have the two attributes.
+    """
+
+    @pytest.mark.parametrize("function", ["C_SetAttributeValue", *CALLS])
+    def test_bad_date(self, p11_raw_session: Any, function: str) -> None:
+        rs = p11_raw_session
+        if function != "C_SetAttributeValue":
+            with opened(rs, function) as call:
+                self._judge_dates(rs, function, partial(_make_with_a_date, rs, call))
+            return
+        skip_unless_mechanism(rs, "AES_KEY_GEN")
+        key = gen_aes_key_or_xfail(rs, attrs={CKA_TOKEN: False}, purpose="a key with dates")
+        try:
+            self._judge_dates(rs, function, partial(_change_a_date, rs, key))
+        finally:
+            destroy_quietly(rs.raw, rs.sh, key)
+
+    def _judge_dates(
+        self, rs: Any, function: str, send: Callable[[int, bytes], tuple[int, bytes | None]]
+    ) -> None:
+        for attribute, date in _DATES.items():
+            rv, _ = send(attribute, date)
+            if rv != CKR_OK:
+                label = f"{_in_words(function)} with a valid {ATTR_NAMES[attribute]}"
+                reason = f"the module refuses {ATTR_NAMES[attribute]}, also with a valid date"
+                if function == "C_SetAttributeValue":
+                    note(
+                        f"{ATTR_NAMES[attribute]} cannot be changed: {refusal_name(rv)}. The table "
+                        "of the key attributes says that it may be modified. A token need not "
+                        "support that, so look whether it is meant",
+                        ComplianceLevel.STANDARD,
+                        reference="PKCS#11 v3.2, table 26 with footnote 8, and section 4.1.2",
+                    )
+                skip_refused(rv, reason, label=label, operation=function.split("-")[0])
+        bad = [(CKA_START_DATE, *each) for each in (_NO_DATE_LENGTH | _NO_DATE).items()]
+        bad.append((CKA_END_DATE, "7 bytes", _NO_DATE_LENGTH["7 bytes"]))
+        records = [_record_bad_date(function, *each, *send(each[0], each[2])) for each in bad]
+        raise_strongest([each for each in records if each is not None])
+
+
+def _in_words(call: str) -> str:
+    """The name of one of `CALLS`, which may have the kind of the object after the function."""
+    function, _, kind = call.partition("-")
+    return f"{function} ({kind})" if kind else function
+
+
+def _make_with_a_date(
+    rs: Any, call: Call, attribute: int, value: bytes
+) -> tuple[int, bytes | None]:
+    """The answer of ``call`` to a date, and the date that the new object shows."""
+    try:
+        made = call.make({attribute: value})
+    except CkrAssertionError as exc:
+        return int(exc.rv), None
+    try:
+        return int(CKR_OK), read_or_none(rs.raw, rs.sh, made[0], attribute)
+    finally:
+        for handle in made:
+            destroy_quietly(rs.raw, rs.sh, handle)
+
+
+def _change_a_date(rs: Any, key: int, attribute: int, value: bytes) -> tuple[int, bytes | None]:
+    """The same for C_SetAttributeValue on ``key``."""
+    try:
+        set_attributes(rs.raw, rs.sh, key, {attribute: value})
+    except CkrAssertionError as exc:
+        return int(exc.rv), None
+    return int(CKR_OK), read_or_none(rs.raw, rs.sh, key, attribute)
+
+
+def _record_bad_date(
+    function: str, attribute: int, what: str, value: bytes, rv: int, shown: bytes | None
+) -> Classification | None:
+    """The verdict on the answer to a date that is none. ``shown`` is what the object has then."""
+    label = f"{_in_words(function)} with {ATTR_NAMES[attribute]}: {what}"
+    operation = function.split("-")[0]
+    if rv != CKR_OK:
+        return negative_rv_record(
+            rv, TEMPLATE_ERRORS, label=label, kind="metadata", operation=operation
+        )
+    told = "no date" if not shown else "the same" if shown == value else f"{len(shown)} other bytes"
+    return record_as(
+        "accepted_invalid",
+        kind="metadata",
+        label=label,
+        operation=operation,
+        inherit_mechanism=False,
+        expected=CKR_ATTRIBUTE_VALUE_INVALID,
+        actual=rv,
+        summary=f"{label}: accepted, but this is no CK_DATE. The object shows {told}",
+    )
+
+
 class TestLargeAttributes:
     """Test with oversized attribute values."""
 
@@ -380,6 +559,7 @@ class TestDuplicateAttributes:
         rs = p11_raw_session
         skip_unless_create_object_supported(rs)
         label = "C_CreateObject with two values for CKA_SENSITIVE"
+        set_params({"attribute": "CKA_SENSITIVE"})
         base = (
             attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
             attr_ulong(CKA_KEY_TYPE, CKK_AES),

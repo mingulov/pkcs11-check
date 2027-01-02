@@ -29,6 +29,12 @@ def refused(function: str, answer: str, mechanism: str | None = None) -> dict[st
     return finding("fail", text, reason="unclassified", call=call)
 
 
+def helper_died(text: str, kind: str = "signal") -> tuple[str, dict[str, Any]]:
+    """A test that failed because a process that it had started crashed or did not answer."""
+    detail = {"termination": {"kind": kind}}
+    return "failed", finding("fail", text, reason="crash", detail=detail)
+
+
 def _record(name: str, outcome: str, given: Any) -> dict[str, Any]:
     record: dict[str, Any] = {
         "$report_type": "TestReport",
@@ -98,13 +104,18 @@ def run_folder(
     entries = [
         {"nodeid": f"{FILE}::{name}", "outcome": outcome, "longrepr": given}
         for name, (outcome, given) in tests.items()
-        if outcome in ("crashed", "timeout", "error")
+        if outcome not in ("passed", "skipped")
     ]
+    own: dict[str, Any] = {"target": FILE, "tests": entries}
+    if "summary" not in more:
+        own["counts"] = {key: total[key] for key in _KEYS if total[key]}
     results = {
         "tool": "pkcs11-check",
         "kind": "test-run",
-        "summary": {key: total[key] for key in _KEYS} | dict(more.pop("summary", {})),
-        "units": [{"target": FILE, "tests": entries}, *units],
+        "summary": {key: total[key] for key in _KEYS}
+        | {"total": total.total(), "incomplete": False}
+        | dict(more.pop("summary", {})),
+        "units": [own, *units],
         "provenance": {
             "framework": {"version": version},
             "platform": {"machine": "x86_64", "os": {"id": "fedora", "version_id": "44"}},
@@ -123,3 +134,15 @@ def run_folder(
     ]
     (folder / "report.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return folder
+
+
+def with_sessions(run: Path) -> None:
+    """Give each test its three parts, and the log a begin and an end, which a list needs."""
+    log = run / "report.jsonl"
+    rows: list[dict[str, Any]] = [{"$report_type": "SessionStart"}]
+    for row in map(json.loads, log.read_text(encoding="utf-8").splitlines()):
+        other = {**row, "outcome": "passed", "longrepr": None, "user_properties": []}
+        other.pop("wasxfail", None)
+        rows += [{**other, "when": "setup"}, row, {**other, "when": "teardown"}]
+    rows.append({"$report_type": "SessionFinish", "exitstatus": 1})
+    log.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")

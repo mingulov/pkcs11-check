@@ -18,44 +18,40 @@ from functools import partial
 from typing import Any, NamedTuple
 
 import pytest
+from asn1crypto.core import OctetString  # type: ignore[import-untyped]
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.classification import Classification, raise_strongest, record_as
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import attr_bytes, attr_ulong, mech_ecdh
+from pkcs11_check.raw.pack import attr_bytes
 from pkcs11_check.raw.recipes import (
+    RSAUsage,
     copy_object,
     create_object,
     decapsulate_key,
-    derive_key,
     destroy_quietly,
     encapsulate_key,
+    gen_ec_keypair,
     gen_keypair,
+    gen_rsa_keypair,
     gen_secret_key,
     unwrap_key,
-    wrap_key,
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
-    CKA_DECAPSULATE,
-    CKA_DERIVE,
     CKA_EC_PARAMS,
-    CKA_ENCAPSULATE,
+    CKA_EC_POINT,
+    CKA_ENCRYPT,
     CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_LABEL,
-    CKA_PARAMETER_SET,
+    CKA_MODULUS,
+    CKA_PRIVATE_EXPONENT,
     CKA_TOKEN,
-    CKA_UNWRAP,
     CKA_VALUE,
     CKA_VALUE_LEN,
-    CKA_WRAP,
-    CKD_NULL,
-    CKF_DERIVE,
-    CKF_UNWRAP,
-    CKF_WRAP,
     CKK_AES,
     CKK_GENERIC_SECRET,
     CKK_RSA,
@@ -64,29 +60,36 @@ from pkcs11_check.raw.types_std import (
     CKM_EC_KEY_PAIR_GEN,
     CKM_ECDH1_DERIVE,
     CKM_ML_KEM,
-    CKM_ML_KEM_KEY_PAIR_GEN,
     CKO_DATA,
     CKO_SECRET_KEY,
-    CKP_ML_KEM_768,
     CKR_OK,
 )
 from pkcs11_check.testcases._ec_export import nist_curve
-from pkcs11_check.testcases._key_pairs import KeyUse, discard_with
+from pkcs11_check.testcases._given_key_material import judge_given_material
+from pkcs11_check.testcases._new_object_calls import (
+    NEW_AES,
+    derive_aes,
+    ecdh_base,
+    kem_pair,
+    wrapped_key,
+)
 from pkcs11_check.testcases._own_objects import new_label
-from pkcs11_check.testcases._usable_sizes import ML_KEM, with_usable_size
+from pkcs11_check.testcases._side_question import read_or_none
+from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases._well_formed import (
     judge_valid_request,
     judge_valid_start,
     require_import,
 )
+from pkcs11_check.testcases._wrap_keys import is_this_key
 from pkcs11_check.testcases._wrong_refusal import fail_if_it_happened, made_with_label
 from pkcs11_check.testcases.conftest import (
     classify_refusal,
     gen_aes_key_or_xfail,
     gen_nist_keypair_or_xfail,
+    gen_rsa_keypair_or_xfail,
     skip_unless_create_object_supported,
     skip_unless_mechanism,
-    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.keymgmt
@@ -94,7 +97,6 @@ pytestmark = pytest.mark.keymgmt
 #: Asks for an object with this label, or for a pair of keys with these two.
 type _Request = Callable[..., int | tuple[int, ...]]
 
-_AES: dict[int, Any] = {CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_TOKEN: False}
 #: No AES key has this length.
 _NO_AES_LENGTH = 17
 #: A module may ignore the first one, and other tests judge what an accepted other one does.
@@ -184,7 +186,7 @@ def test_create_object(p11_raw_session: Any) -> None:
     skip_unless_create_object_supported(rs)
 
     def create(attrs: Mapping[int, Any], label: bytes) -> int:
-        return create_object(rs.raw, rs.sh, {**_AES, CKA_LABEL: label, **attrs})
+        return create_object(rs.raw, rs.sh, {**NEW_AES, CKA_LABEL: label, **attrs})
 
     rv = _must_leave_nothing(
         rs,
@@ -194,7 +196,7 @@ def test_create_object(p11_raw_session: Any) -> None:
             "AES key without CKA_VALUE": partial(create, {}),
         },
     )
-    good = {**_AES, CKA_VALUE: bytes(range(16))}
+    good = {**NEW_AES, CKA_VALUE: bytes(range(16))}
     require_import(rs, rv, good, "AES key", negotiated=True)
 
 
@@ -250,6 +252,82 @@ def _bad_keys(make: Callable[[Mapping[int, Any], bytes], int]) -> dict[str, _Req
     }
 
 
+#: The bytes of a modulus or an exponent, and a private EC key, that the module did not make.
+_NOT_GENERATED = 0xC1
+
+
+class _Material(NamedTuple):
+    """Key material for a new pair, as attribute and value, and how to ask for such a pair."""
+
+    public: tuple[int, bytes]
+    private: tuple[int, bytes]
+    generate: Callable[..., tuple[int, int]]
+
+
+def _rsa_material(rs: Any) -> _Material:
+    """For a pair of a size that the module has just generated."""
+    only = {CKA_TOKEN: False}
+    pair = gen_rsa_keypair_or_xfail(rs, usage=RSAUsage.SIGN, public_attrs=only, private_attrs=only)
+    size = rsa_len(pair[0])
+    for handle in pair:
+        destroy_quietly(rs.raw, rs.sh, handle)
+    number = bytes([_NOT_GENERATED]) * size
+    return _Material(
+        (CKA_MODULUS, number),
+        (CKA_PRIVATE_EXPONENT, number),
+        partial(gen_rsa_keypair, rs.raw, rs.sh, size * 8, usage=RSAUsage.SIGN),
+    )
+
+
+def _ec_material(rs: Any) -> _Material:
+    """For a pair on a curve on which the module has just generated one."""
+    only = {CKA_TOKEN: False}
+    pair = gen_nist_keypair_or_xfail(rs, only, only)
+    curve = nist_curve(pair[0]).host
+    for handle in pair:
+        destroy_quietly(rs.raw, rs.sh, handle)
+    point = ec.derive_private_key(_NOT_GENERATED, curve).public_key()
+    encoded = point.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    return _Material(
+        (CKA_EC_POINT, OctetString(encoded).dump()),
+        (CKA_VALUE, _NOT_GENERATED.to_bytes((curve.key_size + 7) // 8, "big")),
+        partial(gen_ec_keypair, rs.raw, rs.sh, encode_named_curve_parameters(curve.name)),
+    )
+
+
+@pytest.mark.parametrize("half", ["public", "private"])
+@pytest.mark.parametrize("kind", ["RSA", "EC"])
+def test_key_material_for_a_new_pair(p11_raw_session: Any, kind: str, half: str) -> None:
+    """A modulus, an EC point or a private value in the template of a pair: see the helper."""
+    rs = p11_raw_session
+    material = (_rsa_material if kind == "RSA" else _ec_material)(rs)
+    attribute, value = material.public if half == "public" else material.private
+
+    def generate(public: bytes, private: bytes) -> tuple[int, int]:
+        templates: dict[str, dict[int, Any]] = {
+            "public": {CKA_TOKEN: False, CKA_LABEL: public},
+            "private": {CKA_TOKEN: False, CKA_LABEL: private},
+        }
+        templates[half][attribute] = value
+        return material.generate(
+            public_attrs=templates["public"], private_attrs=templates["private"]
+        )
+
+    def has_it(key: int) -> bool | None:
+        shown = read_or_none(rs.raw, rs.sh, key, attribute)
+        return None if shown is None else shown == value
+
+    judge_given_material(
+        rs,
+        "C_GenerateKeyPair",
+        attribute,
+        generate,
+        has_it,
+        objects=2,
+        which=("public", "private").index(half),
+    )
+
+
 @pytest.mark.parametrize("bad_half", ["public", "private"])
 def test_generate_key_pair(p11_raw_session: Any, bad_half: str) -> None:
     """One template is good, and the other one is for a key of another kind.
@@ -296,40 +374,13 @@ def test_generate_key_pair(p11_raw_session: Any, bad_half: str) -> None:
     )
 
 
-class _Wrapped(NamedTuple):
-    wrapping: int
-    blob: bytes
-
-
-def _wrapped_key(rs: Any) -> _Wrapped:
-    """An AES key of 16 bytes under CKM_AES_KEY_WRAP, which detects a change of the blob."""
-    for flag in (CKF_WRAP, CKF_UNWRAP):
-        skip_unless_mechanism_flag(rs, "AES_KEY_WRAP", int(flag))
-    wrapping = gen_aes_key_or_xfail(
-        rs, attrs={CKA_TOKEN: False, CKA_WRAP: True, CKA_UNWRAP: True}, purpose="wrapping key"
-    )
-    target = 0
-    try:
-        target = gen_aes_key_or_xfail(
-            rs, attrs={CKA_TOKEN: False, CKA_EXTRACTABLE: True}, purpose="key to wrap"
-        )
-        return _Wrapped(wrapping, wrap_key(rs.raw, rs.sh, wrapping, target, CKM_AES_KEY_WRAP))
-    except CkrAssertionError as exc:
-        destroy_quietly(rs.raw, rs.sh, wrapping)
-        judge_valid_start(rs, exc.rv, "C_WrapKey", CKM_AES_KEY_WRAP)
-        raise
-    finally:
-        if target:
-            destroy_quietly(rs.raw, rs.sh, target)
-
-
 @pytest.mark.parametrize("defect", ["changed blob", "class of the new key"])
 def test_unwrap_key(p11_raw_session: Any, defect: str) -> None:
     rs = p11_raw_session
-    wrapping, blob = _wrapped_key(rs)
+    wrapping, blob = wrapped_key(rs)
 
     def unwrap(data: bytes, attrs: Mapping[int, Any], label: bytes) -> int:
-        asked = {**_AES, CKA_LABEL: label, **attrs}
+        asked = {**NEW_AES, CKA_LABEL: label, **attrs}
         return unwrap_key(rs.raw, rs.sh, wrapping, data, CKM_AES_KEY_WRAP, asked)
 
     request = partial(unwrap, blob, {CKA_CLASS: CKO_DATA})
@@ -343,25 +394,37 @@ def test_unwrap_key(p11_raw_session: Any, defect: str) -> None:
         destroy_quietly(rs.raw, rs.sh, wrapping)
 
 
+def test_unwrap_key_with_a_value(p11_raw_session: Any) -> None:
+    """Another value than the wrapped one in the template of the new key: see the helper."""
+    rs = p11_raw_session
+    wrapping, blob = wrapped_key(rs)
+    other = bytes(range(0x50, 0x60))
+
+    def unwrap(attrs: Mapping[int, Any], label: bytes) -> tuple[int]:
+        asked = {**NEW_AES, CKA_ENCRYPT: True, CKA_LABEL: label, **attrs}
+        return (unwrap_key(rs.raw, rs.sh, wrapping, blob, CKM_AES_KEY_WRAP, asked),)
+
+    try:
+        control = _send(rs, partial(unwrap, {}, new_label()))
+        judge_valid_start(rs, control, "C_UnwrapKey", CKM_AES_KEY_WRAP)
+        judge_given_material(
+            rs,
+            "C_UnwrapKey",
+            CKA_VALUE,
+            partial(unwrap, {CKA_VALUE: other}),
+            lambda key: is_this_key(rs, key, other),
+        )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, wrapping)
+
+
 @pytest.mark.parametrize("defect", ["public point cut short", "AES key of 17 bytes"])
 def test_derive_key(p11_raw_session: Any, defect: str) -> None:
     rs = p11_raw_session
-    skip_unless_mechanism_flag(rs, "ECDH1_DERIVE", int(CKF_DERIVE))
-    pair = gen_nist_keypair_or_xfail(
-        rs, {CKA_TOKEN: False}, {CKA_TOKEN: False, CKA_DERIVE: True}, needs=KeyUse.DERIVE
-    )
-    peer = ec.generate_private_key(nist_curve(pair[0]).host).public_key()
-    point = peer.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    pair, point = ecdh_base(rs)
 
     def derive(public: bytes, length: int, label: bytes) -> int:
-        return derive_key(
-            rs.raw,
-            rs.sh,
-            pair[1],
-            CKM_ECDH1_DERIVE,
-            {**_AES, CKA_VALUE_LEN: length, CKA_LABEL: label},
-            mech_param=mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=public),
-        )
+        return derive_aes(rs, pair[1], public, {CKA_VALUE_LEN: length, CKA_LABEL: label})
 
     request = partial(derive, point, _NO_AES_LENGTH)
     if defect == "public point cut short":
@@ -375,43 +438,15 @@ def test_derive_key(p11_raw_session: Any, defect: str) -> None:
             destroy_quietly(rs.raw, rs.sh, handle)
 
 
-def _kem_pair(rs: Any) -> tuple[int, int]:
-    skip_unless_mechanism(rs, "ML_KEM")
-    skip_unless_mechanism(rs, "ML_KEM_KEY_PAIR_GEN")
-
-    def generate(parameter_set: int) -> tuple[int, int]:
-        return gen_keypair(
-            rs.raw,
-            rs.sh,
-            CKM_ML_KEM_KEY_PAIR_GEN,
-            [attr_ulong(CKA_PARAMETER_SET, parameter_set)],
-            [],
-            {CKA_TOKEN: False, CKA_ENCAPSULATE: True},
-            {CKA_TOKEN: False, CKA_DECAPSULATE: True},
-        )
-
-    try:
-        return with_usable_size(
-            ML_KEM,
-            CKP_ML_KEM_768,
-            generate,
-            asked="KEM pair for a refused request",
-            discard=discard_with(rs.raw, rs.sh),
-        )[1]
-    except CkrAssertionError as exc:
-        judge_valid_start(rs, exc.rv, "C_GenerateKeyPair", CKM_ML_KEM_KEY_PAIR_GEN)
-        raise
-
-
 @pytest.mark.v32
 @pytest.mark.needs_function("C_EncapsulateKey")
 def test_encapsulate_key(p11_raw_session: Any) -> None:
     """The new key shall be an AES key of 17 bytes, or a data object."""
     rs = p11_raw_session
-    pair = _kem_pair(rs)
+    pair = kem_pair(rs)
 
     def encapsulate(attrs: Mapping[int, Any], label: bytes) -> int:
-        wanted = {**_AES, CKA_VALUE_LEN: 32, CKA_LABEL: label, **attrs}
+        wanted = {**NEW_AES, CKA_VALUE_LEN: 32, CKA_LABEL: label, **attrs}
         return encapsulate_key(rs.raw, rs.sh, pair[0], CKM_ML_KEM, wanted)[0]
 
     try:
@@ -428,17 +463,17 @@ def test_encapsulate_key(p11_raw_session: Any) -> None:
 @pytest.mark.parametrize("defect", ["ciphertext cut short", "kind of the new key"])
 def test_decapsulate_key(p11_raw_session: Any, defect: str) -> None:
     rs = p11_raw_session
-    pair = _kem_pair(rs)
+    pair = kem_pair(rs)
 
     def decapsulate(data: bytes, attrs: Mapping[int, Any], label: bytes) -> int:
-        wanted = {**_AES, CKA_VALUE_LEN: 32, CKA_LABEL: label, **attrs}
+        wanted = {**NEW_AES, CKA_VALUE_LEN: 32, CKA_LABEL: label, **attrs}
         return decapsulate_key(rs.raw, rs.sh, pair[1], CKM_ML_KEM, data, wanted)
 
     made = 0
     try:
         try:
             made, sent = encapsulate_key(
-                rs.raw, rs.sh, pair[0], CKM_ML_KEM, {**_AES, CKA_VALUE_LEN: 32}
+                rs.raw, rs.sh, pair[0], CKM_ML_KEM, {**NEW_AES, CKA_VALUE_LEN: 32}
             )
         except CkrAssertionError as exc:
             judge_valid_start(rs, exc.rv, "C_EncapsulateKey", CKM_ML_KEM)

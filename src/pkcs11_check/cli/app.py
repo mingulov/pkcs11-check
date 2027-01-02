@@ -29,6 +29,12 @@ class _Commands(LazyGroup):
             epilog=_TEST_EPILOG,
         ),
         LazyCommand(
+            "ci",
+            "pkcs11_check.cli.ci_cmd",
+            "ci_command",
+            "Check a module and write a report with one decision, for CI.",
+        ),
+        LazyCommand(
             "profile",
             "pkcs11_check.cli.profile_cmd",
             "profile_command",

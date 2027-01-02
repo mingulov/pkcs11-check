@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 
 from . import metadata_std
 from .extensions import lookup_symbol_name
-from .known_state import is_known_key, size_in_bits
+from .known_state import curve_of, is_known_key, size_in_bits
 from .types_std import (
     CKA_ID,
     CKA_LABEL,
@@ -111,6 +111,8 @@ class SizeAsked(NamedTuple):
     key_type: int | None
     #: None for an imported key of a known type if the template does not tell its size.
     bits: int | None
+    #: The name of the curve, if the key is on a known one.
+    curve: str | None = None
 
 
 class CkrAssertionError(AssertionError):
@@ -316,6 +318,10 @@ last_call = _LastCall()
 refused_mechanisms: set[tuple[str, int]] = set()
 #: The functions that answered CKR_FUNCTION_NOT_SUPPORTED in the current test, likewise.
 unsupported_functions: set[str] = set()
+#: The functions that answered CKR_GENERAL_ERROR in the current test, with the mechanism if it is
+#: known, likewise. The value tells whether a call of this process did, not only a probe.
+#: `_poor_codes` judges them if no result of the test does.
+general_errors: dict[tuple[str, int | None], bool] = {}
 #: The last mechanism and answer of each function that the current test called, and every
 #: mechanism that it used, in this order. A report says with them what a failure is about.
 #: A probe process does not tell which of its calls was the last, so all of them are there.
@@ -578,6 +584,14 @@ def _is_operation(asked: Asked) -> bool:
     )
 
 
+def _without_the_parameter(asked: Asked) -> Kind:
+    """What is compared if the code cannot mean the data of the parameter.
+
+    Its numbers count where they are known: with another hash it is another request.
+    """
+    return asked[:4] if asked.params and _is_operation(asked) else asked[:3]
+
+
 def _names_the_object(request: tuple[object, ...]) -> bool:
     """Whether a template in ``request`` gives a label or ID, of which some modules allow one."""
     templates = request[-1] if request and isinstance(request[-1], tuple) else ()
@@ -720,7 +734,7 @@ def _accepted_unless(asked: Asked, rv: int) -> tuple[bool, tuple[Kind, ...]]:
     kind: Kind | None = None
     if int(rv) in _ABOUT_THE_MECHANISM:
         kind = None if asked.forbidden else asked.function_kind
-    elif not _may_be_about_the_parameter(rv) and asked[:3] in ever_accepted:
+    elif not _may_be_about_the_parameter(rv) and _without_the_parameter(asked) in ever_accepted:
         return True, ()
     elif may_contradict(rv) and _is_operation(asked):
         kind = asked[:4]
@@ -807,9 +821,10 @@ def expect_rv(
         error.key_made_by = last_call.key_made_by
         if last_call.lost_a_key is seen:
             error.lost_a_key()
-        bits = size_in_bits(seen[0].keys[0]) if seen[0].keys else None
+        key = seen[0].keys[0] if seen[0].keys else None
+        bits = size_in_bits(key)
         if bits is not None and error.mechanism is not None:
-            error.key_size = SizeAsked(seen[0].function, error.mechanism, None, bits)
+            error.key_size = SizeAsked(*seen[0][:2], None, bits, curve_of(key))
         error.accepted_before, error.unless_before = _accepted_unless(seen[0], rv)
         if request is None and may_contradict(rv) and _is_operation(seen[0]):
             # The module may dislike an IV, for example because it was used before.

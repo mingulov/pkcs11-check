@@ -10,7 +10,8 @@ Key types covered:
 - RSA keypairs: CKA_MODULUS_BITS in public template
 - EC (Weierstrass / Edwards / Montgomery) keypairs: CKA_EC_PARAMS (P-256 default)
 - PQC keypairs (ML-KEM, ML-DSA, SLH-DSA): CKA_PARAMETER_SET
-- DSA / DH / X9.42 DH / KEA / GOSTR: need domain parameters -- skipped
+- DSA / DH / X9.42 DH keypairs: published domain parameters in the public template
+- KEA / GOSTR: need domain parameters -- skipped
 
 `TestGeneratedKeyBytes` reads the values of generated secret keys and looks for bytes that
 were not generated.

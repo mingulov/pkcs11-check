@@ -125,8 +125,8 @@ def test_data_without_padding_are_accepted(
     ("code", "fault", "wanted"),
     [
         (PADDING, "", "pass"),
-        # The length is right, so a code for the length is not quite the right one.
-        (int(ck.CKR_ENCRYPTED_DATA_LEN_RANGE), "", "xfail"),
+        # "It may be best to treat these return values equivalently" (v3.2, section 5.1.8).
+        (int(ck.CKR_ENCRYPTED_DATA_LEN_RANGE), "", "pass"),
         (int(ck.CKR_GENERAL_ERROR), "", "xfail"),
         (PADDING, ACCEPTS_LARGE, "fail"),
     ],

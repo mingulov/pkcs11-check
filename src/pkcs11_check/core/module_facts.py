@@ -114,7 +114,7 @@ def _value(name: str, raw: bytes) -> Any:
 
 
 def decoded(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """The facts for ``provenance.module``: ``slot``, ``token`` and ``crypto_libraries``.
+    """The facts for ``provenance.module``: slot, token, crypto and replaced libraries.
 
     ``None`` as a value means that the module says that it does not know. A part that was not
     read is absent. Another form of the payload raises ``ValueError``: it is ours.
@@ -143,6 +143,11 @@ def decoded(payload: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(libraries, list) or not all(_is_library(one) for one in libraries):
             raise ValueError("module-reported crypto_libraries have another form")
         out["crypto_libraries"] = libraries
+    replaced = payload.get("replaced_libraries")
+    if replaced is not None:
+        if not isinstance(replaced, list) or not all(_is_replaced(one) for one in replaced):
+            raise ValueError("replaced_libraries have another form")
+        out["replaced_libraries"] = replaced
     return out
 
 
@@ -150,6 +155,14 @@ def _is_library(one: object) -> bool:
     return (
         isinstance(one, dict)
         and {"name", "file"} <= set(one) <= {"name", "file", "version"}
+        and all(isinstance(value, str) for value in one.values())
+    )
+
+
+def _is_replaced(one: object) -> bool:
+    return (
+        isinstance(one, dict)
+        and set(one) == {"own", "used"}
         and all(isinstance(value, str) for value in one.values())
     )
 

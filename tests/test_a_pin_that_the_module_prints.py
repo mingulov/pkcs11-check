@@ -347,6 +347,65 @@ def test_a_wrap_key_that_is_no_hexadecimal_text_counts_as_it_is() -> None:
     assert hide_pins("not-a-key NOT-A-KEY", secrets) == "<redacted> <redacted>"
 
 
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "cp1251", "cp866"])
+@pytest.mark.parametrize("pin", ["1234", "geheim12", "\u043f\u0430\u0440\u043e\u043b\u044c"])
+def test_a_pin_from_windows_that_was_read_as_utf_8(pin: str, encoding: str) -> None:
+    """The output of a probe is in the message of a test, as text or quoted."""
+    secrets = secret_values({"P11TEST_PIN": pin})
+    printed = f"login {pin}".encode(encoding)
+    secret = pin.encode(encoding)
+    for shown, secret_as_shown in (
+        (printed.decode("utf-8", "replace"), secret.decode("utf-8", "replace")),
+        (repr(printed), repr(secret)[2:-1]),
+        (repr(printed.decode("latin-1")), repr(secret.decode("latin-1"))[1:-1]),
+    ):
+        assert secret_as_shown in shown
+        hidden = hide_pins(shown, secrets)
+        assert secret_as_shown not in hidden, shown
+        assert "<redacted>" in hidden
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_a_wide_number_with_the_digits_of_the_pin_stays(encoding: str) -> None:
+    secrets = secret_values({"P11TEST_PIN": "1234"})
+    for text in ("x 91234 y", "x 12345 y", "x a1234 y"):
+        data = text.encode(encoding)
+        hider = HideInParts(secrets)
+        assert hider.feed(data) + hider.finish() == data
+
+
+def _in_parts(data: bytes, secrets: Any, size: int) -> bytes:
+    hider = HideInParts(secrets)
+    parts = [hider.feed(data[at : at + size]) for at in range(0, len(data), size)]
+    return b"".join([*parts, hider.finish()])
+
+
+@pytest.mark.parametrize("size", [3, 100])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("key", ["00ffaa11bb22cc33", "00FFAA11BB22CC33", "00ffAA11bb22CC33"])
+def test_a_wrap_key_in_other_letters_and_encodings(key: str, encoding: str, size: int) -> None:
+    secrets = secret_values({"P11TEST_WRAP_KEY_VALUE": "00ffaa11BB22cc33"})
+    shown = _in_parts(f"key {key} end".encode(encoding), secrets, size)
+    assert key.encode(encoding) not in shown and b"<redacted>" in shown
+
+
+@pytest.mark.parametrize("size", [3, 100])
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("before", ["", "\ufeff", "\x1b[31m", "\x1b[0;1m", "\n", "pin=", "\u044f "])
+@pytest.mark.parametrize("pin", ["1234", "secret", "\u043f\u0430\u0440\u043e\u043b\u044c"])
+def test_what_can_be_before_a_wide_pin(pin: str, before: str, encoding: str, size: int) -> None:
+    secrets = secret_values({"P11TEST_PIN": pin})
+    shown = _in_parts(f"{before}{pin}".encode(encoding), secrets, size)
+    assert pin.encode(encoding) not in shown and b"<redacted>" in shown
+    quoted = repr(f"{before}{pin}".encode(encoding))
+    assert "<redacted>" in hide_pins(quoted, secrets), quoted
+
+
+def test_a_pin_that_is_the_same_in_both_orders_of_bytes() -> None:
+    pin = "\u0101" * 4
+    assert hide_pins(f"a\0b {pin} c", secret_values({"P11TEST_PIN": pin})) == "a\0b <redacted> c"
+
+
 @pytest.mark.parametrize("size", [1, 2, 3, 5, 7, 11, 64])
 def test_a_pin_in_two_parts_of_the_output(size: int) -> None:
     """The live output comes in parts that can end inside a PIN."""

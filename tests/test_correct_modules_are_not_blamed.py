@@ -60,7 +60,8 @@ def test_a_function_of_old_versions_of_tls_may_be_missing(monkeypatch: pytest.Mo
     monkeypatch.setattr(tls, "skip_unless_mechanism", lambda *_a: None)
     monkeypatch.setattr(tls, "destroy_quietly", lambda *_a: None)
     monkeypatch.setattr(tls, "sign_single", refuse("C_SignInit", ck.CKR_ARGUMENTS_BAD))
-    assert outcome(lambda: tls.test_finished_mac(SESSION, "TLS_MAC", "TLS-1.0", 1)) == "xfail"
+    assert outcome(lambda: tls.test_finished_mac(SESSION, "TLS_MAC", "TLS-1.0", 1)) == "skip"
+    assert outcome(lambda: tls.test_finished_mac(SESSION, "TLS_MAC", "SHA-256", 1)) == "xfail"
     monkeypatch.setattr(tls, "sign_single", lambda *_a, **_k: bytes(12))
     assert outcome(lambda: tls.test_finished_mac(SESSION, "TLS_MAC", "TLS-1.0", 1)) == "fail"
 

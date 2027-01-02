@@ -18,6 +18,7 @@ from pkcs11_check.raw.types_std import (
     CKF_RNG,
     CKM_AES_CBC,
     CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
@@ -250,7 +251,8 @@ def test_ec_key_without_curve(monkeypatch: pytest.MonkeyPatch) -> None:
         test = ec_missing.TestEcMissingParams()
         test.test_get_ec_params_on_curveless_private_key_does_not_crash(config, _rs(module))
 
-    refuses_all = _Module(create=CKR_TEMPLATE_INCONSISTENT)
+    # CKR_TEMPLATE_INCONSISTENT for the good key could mean that the token has no such curve.
+    refuses_all = _Module(create=CKR_ATTRIBUTE_TYPE_INVALID)
     with pytest.raises(XFAIL, match="shows nothing"):
         run(CKR_TEMPLATE_INCONSISTENT, refuses_all)
     with pytest.raises(FAIL):

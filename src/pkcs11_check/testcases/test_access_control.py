@@ -111,7 +111,7 @@ from pkcs11_check.testcases._further_session import (
 from pkcs11_check.testcases._genuine_data import fail_if_called_invalid
 from pkcs11_check.testcases._login_state import logged_out
 from pkcs11_check.testcases._object_labels import new_object_label
-from pkcs11_check.testcases._own_objects import new_label
+from pkcs11_check.testcases._own_objects import data_object_needed, new_label
 from pkcs11_check.testcases._search_match import judge_public_object_without_login
 from pkcs11_check.testcases._usable_sizes import ask_for_aes_key, gen_aes_key
 from pkcs11_check.testcases._wrong_refusal import (
@@ -242,17 +242,9 @@ class TestPrivateAttribute:
 
         # Create a non-private data object (logged in)
         skip_if_data_objects_unsupported(rs)
-        obj_h = create_object(
-            rs.raw,
-            rs.sh,
-            {
-                CKA_CLASS: CKO_DATA,
-                CKA_LABEL: label,
-                CKA_VALUE: b"public-data",
-                CKA_TOKEN: True,
-                CKA_PRIVATE: False,
-            },
-        )
+        data: dict[Any, Any] = {CKA_CLASS: CKO_DATA, CKA_LABEL: label, CKA_VALUE: b"public-data"}
+        with data_object_needed():
+            obj_h = create_object(rs.raw, rs.sh, {**data, CKA_TOKEN: True, CKA_PRIVATE: False})
 
         try:
             # Open R/O session WITHOUT login - non-private object should be visible

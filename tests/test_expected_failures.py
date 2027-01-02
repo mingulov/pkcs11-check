@@ -448,7 +448,7 @@ def test_a_test_that_fails_in_one_of_two_ways_is_expected_in_both(tmp_path: Path
     ],
 )
 def test_another_way_to_fail_is_checked_like_the_first(tmp_path: Path, text: str) -> None:
-    with pytest.raises(ValueError, match="expected failures: case 1"):
+    with pytest.raises(ValueError, match="reviewed list: case 1"):
         _policy(tmp_path, TEXT + text)
 
 
@@ -531,7 +531,7 @@ def test_a_crash_that_a_probe_saw_can_be_listed(tmp_path: Path) -> None:
     ],
 )
 def test_a_further_finding_is_checked_like_the_first(tmp_path: Path, text: str) -> None:
-    with pytest.raises(ValueError, match="expected failures: case 1"):
+    with pytest.raises(ValueError, match="reviewed list: case 1"):
         _policy(tmp_path, TEXT + text)
 
 
@@ -577,6 +577,31 @@ def test_an_open_session_that_no_crash_explains_stops_the_review(
     assert _review(tmp_path, without_the_runner, **counts)["status"] == "unverified"
 
 
+_SEARCH = """version = 1
+[[case]]
+nodeid = "testcases/test_call_order.py::test_second_search"
+note = "a second search starts although one is active"
+reason = "honest_deviation"
+kind = "lifecycle"
+operation = "C_FindObjectsInit"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_OPERATION_ACTIVE"]
+"""
+
+
+@pytest.mark.parametrize(("crashed", "status"), [(1, "reviewed"), (0, "unverified")])
+def test_a_real_crash_that_was_tried_again_does_not_stop_the_review(
+    tmp_path: Path, crashed: int, status: str
+) -> None:
+    """The runner notes the end of both processes, and the run counts one crashed test."""
+    saved = Path(__file__).parent / "fixtures" / "ci" / "crash"
+    summary = json.loads((saved / "results.json").read_text(encoding="utf-8"))["summary"]
+    summary |= {"crashed": crashed, "total": summary["total"] - 1 + crashed}
+    review = gaps.review_report(_policy(tmp_path, _SEARCH), saved / "report.jsonl", summary)
+    decision = "expected" if crashed else "unverified"
+    assert (review["status"], review["cases"][0]["decision"]) == (status, decision)
+
+
 def test_a_listed_test_whose_process_crashed_is_not_expected(tmp_path: Path) -> None:
     rows = _process("testcases/test_sum.py", _rows()[:3])
     result = _review(tmp_path, rows, xfailed=0, crashed=1, total=1)
@@ -614,3 +639,46 @@ def test_a_known_answer_and_a_short_value_are_compared_exactly() -> None:
         later = _value_case(b"\xa2" * size, b"\x07" * size, **where)
         entry = {key: first[key] for key in gaps._FIELDS if first.get(key)}
         assert gaps._matches(first, entry) and not gaps._matches(later, entry)
+
+
+def test_a_list_to_begin_with_has_each_failed_test_as_the_review_compares_it(
+    tmp_path: Path,
+) -> None:
+    """Also one with two findings. Without a classification there is nothing to compare."""
+    two = _rows("failed", RAW + "two", reason="self_contradiction")
+    first = two[2]["user_properties"][0][1][0]
+    second = {
+        **first,
+        "summary": 'said "no"\nto it',
+        "params": {"set a": "ä"},
+        "expected_ckr": ["CKR_OK"],
+    }
+    two[2]["user_properties"][0][1].append(second)
+    rows = [
+        *_rows("failed", reason="self_contradiction"),
+        *two,
+        *_rows("failed", RAW + "unclassified", reason="unclassified"),
+        *_rows("passed", RAW + "passed"),
+        *_rows("xfailed", RAW + "xfailed"),
+    ]
+    report, target = tmp_path / "report.jsonl", tmp_path / "list.toml"
+    report.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    assert gaps.write_starter(report, target) == (2, 1)
+    policy = gaps.load_policy(target)
+    summary = {"total": 5, "incomplete": False, "failed": 3, "passed": 1, "xfailed": 1}
+    review = gaps.review_report(policy, report, summary)
+    assert [case["decision"] for case in review["cases"]] == ["expected", "expected"]
+    assert {case["note"] for case in review["cases"]} == {"not reviewed yet"}
+    target.unlink()
+    assert gaps.write_starter(report, target, policy.cases) == (0, 1)
+    assert not target.exists()
+
+
+def test_a_list_to_begin_with_leaves_out_a_test_that_failed_outside_of_its_call(
+    tmp_path: Path,
+) -> None:
+    rows = _rows("failed", reason="self_contradiction")
+    rows[3]["outcome"] = "failed"
+    report = tmp_path / "report.jsonl"
+    report.write_text("".join(json.dumps(row) + "\n" for row in rows) + "{", encoding="utf-8")
+    assert gaps.write_starter(report, tmp_path / "list.toml") == (0, 1)

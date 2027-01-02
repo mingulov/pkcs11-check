@@ -17,8 +17,6 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
     CKR_HOST_MEMORY,
-    CKR_KEY_HANDLE_INVALID,
-    CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_PARAM_INVALID,
 )
@@ -38,7 +36,6 @@ from pkcs11_check.testcases.wycheproof import (
     test_wycheproof_dsa,
     test_wycheproof_ecdh,
     test_wycheproof_ecdsa,
-    test_wycheproof_hmac,
     test_wycheproof_rsa_decrypt,
     test_wycheproof_rsa_oaep,
     test_wycheproof_rsa_pss,
@@ -337,11 +334,12 @@ def test_acvp_mlkem_capability_skips_stay_narrow() -> None:
     assert offenders == []
 
 
-def test_acvp_mlkem_keygen_host_memory_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Advertised ML-KEM keygen returning CKR_HOST_MEMORY is visible xfail evidence."""
+@pytest.mark.parametrize("code", [CKR_HOST_MEMORY, CKR_GENERAL_ERROR, CKR_DEVICE_ERROR])
+def test_acvp_mlkem_keygen_error_is_xfail(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    """Advertised ML-KEM that gives an error and no result is visible xfail evidence."""
 
-    def _host_memory(*_args: object, **_kwargs: object) -> tuple[int, int]:
-        raise CkrAssertionError("Unexpected CK_RV", int(CKR_HOST_MEMORY))
+    def _error(*_args: object, **_kwargs: object) -> tuple[int, int]:
+        raise CkrAssertionError("Unexpected CK_RV", int(code))
 
     session = type(
         "Session",
@@ -356,7 +354,7 @@ def test_acvp_mlkem_keygen_host_memory_is_xfail(monkeypatch: pytest.MonkeyPatch)
         "param_set": "ML-KEM-512",
         "parameter_set": CKP_ML_KEM_512,
     }
-    monkeypatch.setattr(test_acvp_mlkem, "gen_keypair", _host_memory)
+    monkeypatch.setattr(test_acvp_mlkem, "gen_keypair", _error)
 
     with pytest.raises(pytest.xfail.Exception, match="ML-KEM.*not cleanly operational"):
         test_acvp_mlkem.TestMlKemKeyGen().test_mlkem_keygen(
@@ -655,25 +653,6 @@ def test_wycheproof_rsa_pkcs1_decrypt_valid_runtime_rejects_are_xfail() -> None:
         test_wycheproof_rsa_decrypt._xfail_if_rsa_pkcs1_decrypt_runtime_reject(
             exc,
             "rsa_pkcs1_2048_test.json:tc1-valid",
-        )
-
-
-@pytest.mark.parametrize(
-    "rv",
-    [
-        CKR_GENERAL_ERROR,
-        CKR_KEY_HANDLE_INVALID,
-        CKR_KEY_SIZE_RANGE,
-    ],
-)
-def test_wycheproof_hmac_valid_runtime_rejects_are_xfail(rv: int) -> None:
-    """Advertised Wycheproof HMAC operation rejects are findings."""
-    exc = CkrAssertionError("Unexpected CK_RV", int(rv))
-
-    with pytest.raises(pytest.xfail.Exception, match="advertised HMAC operation"):
-        test_wycheproof_hmac._xfail_if_hmac_runtime_reject(
-            exc,
-            "hmac_sha512_test.json:tc1-valid",
         )
 
 

@@ -1,12 +1,16 @@
-# Interpreting results - why xfail and skip counts are large
+# Interpreting results - why deviation and skip counts are large
 
-A run collects ~110k+ items per module. Most are **skipped** (mechanism not advertised) and most **xfail** is `not_operational`. A high xfail count is **not** a pile of crypto deviations.
+A **deviation** is a result that is not what the standard asks for, but is no proven failure. It is
+still a finding to look at, and no pass. The files and pytest call it `xfailed`, and the verdict in
+a record is `xfail`.
+
+A run collects ~110k+ items per module. Most are **skipped** (mechanism not advertised) and most **deviations** are `not_operational`. A high number of them is **not** a pile of crypto deviations.
 
 ## Why fail counts can also be large
 
-The same systemic amplification that inflates xfail also inflates `fail`: one provider trait can turn into thousands of failed vectors. A single capability gap - for example, a module that mishandles an out-of-range EC curve or key size across an entire vector file - multiplies into thousands of `fail` entries.
+The same systemic amplification that inflates the deviations also inflates `fail`: one provider trait can turn into thousands of failed vectors. A single capability gap - for example, a module that mishandles an out-of-range EC curve or key size across an entire vector file - multiplies into thousands of `fail` entries.
 
-Both xfail and fail are recorded findings - a difference from the checked expectation - not defects in pkcs11-check. This is current behavior and may change.
+Both deviations and failures are recorded findings - a difference from the checked expectation - not defects in pkcs11-check. This is current behavior and may change.
 
 ## Which X.509 fields came from the template?
 
@@ -94,7 +98,7 @@ in the report log (`user_properties`) say which part that was:
   the `CKA_ID` of their private key. A token that takes no new key pair may have a certificate and
   its private key already. The test then uses the first such pair among eight certificates. It
   knows the pair by the public key and not by `CKA_ID` or a label. A wrong `CKA_ID` there is an
-  expected failure, because whoever stored the objects chose it.
+  deviation, because whoever stored the objects chose it.
 
 ## Inventory smoke is information, not a profile verdict
 
@@ -144,7 +148,7 @@ The v0.2.0 preservation guarantee covers findings already serialized to authorit
 
 ### The per-node-id differential (how release validation is actually done)
 
-Aggregate PASS/FAIL/xfail counts cannot answer the only question that matters at release time: *did this release keep finding what the last one found?* Two releases can report near-identical totals while a hundred findings were silently traded for a hundred others. The evidence that answers it is a **per-(provider, node-id) differential** against a real baseline round.
+Total numbers of passes, failures and deviations cannot answer the only question that matters at release time: *did this release keep finding what the last one found?* Two releases can report near-identical totals while a hundred findings were silently traded for a hundred others. The evidence that answers it is a **per-(provider, node-id) differential** against a real baseline round.
 
 Index each round's `results/<provider>-shard-N/report.jsonl` into `(provider, node-id) -> {outcome, classification reasons}` (`core/report_log.iter_classification_occurrences` is the shared parser for the classification side), then diff two indexes and read three things:
 
@@ -162,35 +166,61 @@ A site was correctly identified as classifying `CKR_FUNCTION_NOT_SUPPORTED` as a
 
 **A `pass` asserts that the module did the right thing. If the module did not answer at all, the verdict is a `skip` carrying the reason -- never a `pass`, and never a widened expected-RV set.** The skip keeps the declining function named and visible in skip accounting; the expected-RV set stays reserved for return codes that genuinely answer the question the test asked.
 
+### Which codes are right for a wrong request
+
+A wrong request has to be refused, and the code has to say why. Often more than one code does: "If more than one error code applies to the result of a Cryptoki call, any of the applicable error codes may be returned" (v3.2, section 5.1.7). One rule decides that for all tests, `fits` in `testcases/_error_tuples.py`, with `names_the_handle` for the handles of keys:
+
+- `CKR_ARGUMENTS_BAD` is right for a missing or wrong parameter of a mechanism, for data of a wrong length, and for a key handle 0. The standard calls it "a rather generic error code which indicates that the arguments supplied to the Cryptoki function were in some way not appropriate" (5.1.6). It stays a deviation for a wrong signature or ciphertext, also for one of a wrong length: this answer has to say that the module looked at it.
+- The codes `..._INVALID` and `..._LEN_RANGE` for the same data, ciphertext or wrapped key are both right, as a client should "treat these return values equivalently" (5.1.8).
+- If the description of a mechanism names one code ("shall return", or the like), only that one is right.
+
+`CKR_GENERAL_ERROR`, `CKR_FUNCTION_FAILED` and `CKR_DEVICE_ERROR` stay deviations: they say nothing about the request.
+
 ## Counts and retained observations
 
 For ordinary pytest `TestReport` records, `counts` describes logical testcases, not report-log lines. One testcase contributes one conservative outcome across its setup, call, teardown, and retained retry records, in this priority order: `timeout`, `crashed`, `error`, `failed`, `xpassed`, `xfailed`, `passed`, `skipped`. A later pass therefore does not erase an earlier finding, and a cleanup error does not erase the original call-phase evidence. The `tests` list retains each nonpassing observation for inspection, so it can contain more entries than the sum of ordinary testcase counts. Raw `report.jsonl` records remain unchanged and authoritative.
 
 Collection, harness, process, finalization, recovery, and other file-level diagnostics are not ordinary testcase outcomes. Any counts they contribute remain separately additive. Grouped at-source classification reports are also occurrence reports: their `count` is the number of serialized classification occurrences, not a distinct-testcase count.
 
-`--output junit` remains unit-oriented: one isolated unit is one `<testcase>`. `--junit-file` has one for each test, a skipped one with its reason. A test that has a second record, such as a failed teardown after its xfail, is one `<testcase>` with the worst outcome and the other record in its `<system-out>`. A completed xfail is retained as public finding evidence in that testcase's `<system-out>` with its count and, when available, nodeid, outcome, and reason; it does not become a JUnit failure or change the existing exit/CI coloring policy. A genuinely all-skipped unit uses `<skipped type="skip">`; a mixed pass/skip unit is not marked wholly skipped.
+`--output junit` remains unit-oriented: one isolated unit is one `<testcase>`. `--junit-file` has one for each test, a skipped one with its reason. A test that has a second record, such as a failed teardown after its deviation, is one `<testcase>` with the worst outcome and the other record in its `<system-out>`. A deviation is retained as public finding evidence in that testcase's `<system-out>` with its count and, when available, nodeid, outcome, and reason; it does not become a JUnit failure or change the existing exit/CI coloring policy. A genuinely all-skipped unit uses `<skipped type="skip">`; a mixed pass/skip unit is not marked wholly skipped.
 
 `IsolatedUnitReport` records delimit retained source chunks and identify their scheduled owner. Their zero-based `attempt` is an ingestion-order marker; on a legacy seeded shard it is only a seed-local boundary, not a recovered historical attempt ID. Physical-file grouping uses collected owner aliases to reconcile equivalent nodeid spellings. Resume remains continuation-only, and daemon-recovery attempts superseded from the active aggregate remain archived in `attempt_history` and `recovery_events` rather than being folded back into the active testcase summary.
 
-## `not_operational` is mostly a capability gap, amplified by vector count
+## What a token does not offer is a skip
 
-The dominant `not_operational` pattern is an advertised **mechanism** (e.g. `CKM_ECDSA`, `CKM_ECDH`, `CKM_RSA_PKCS`) exercised with an **unsupported curve or key size** (brainpoolP224r1, Montgomery, RSA-1024). PKCS#11 has no per-curve capability flag, so the harness can only discover this by trying; a clean rejection of an unsupported curve whose size is in the announced range is conformant, but it is recorded as a deviation and multiplied by the entire wycheproof/ACVP vector file - so one capability gap becomes thousands of `not_operational` xfails (the same curve produced the identical ~12k count across unrelated modules).
+A test of something that the token does not offer is a skip, and its reason names what is missing. The call is always made: only a refusal is compared with what the token announces.
 
-A use that the flags of `C_GetMechanismInfo` do not offer is not in this bucket. If a token has `CKM_RSA_PKCS` without `CKF_SIGN` and refuses `C_SignInit` with `CKR_MECHANISM_INVALID`, the test is a skip that names the flag. The call is always made, so what a token does without the flag still counts.
+- A use without its flag. If a token has `CKM_RSA_PKCS` without `CKF_SIGN` and refuses `C_SignInit` with `CKR_MECHANISM_INVALID`, the skip names the flag.
+- A key size outside the range of `C_GetMechanismInfo`. If a token announces `CKM_SHA256_RSA_PKCS` for 2048 to 2048 bits and refuses a key of 3072 bits, the skip names the range. An import names no mechanism: then it is the one that the test names, or no mechanism for such keys may announce the size. A refused size within the range stays a deviation (`not_operational`).
+- An elliptic curve. The range counts the bits of its field, and a curve over a binary field needs `CKF_EC_F_2M`. No flag can announce a single curve, so a refused curve within the range is a skip too. The code for it has to be right: `test_code_for_a_refused_curve` asks for each curve once and wants `CKR_CURVE_NOT_SUPPORTED`. Another code is one deviation for each curve, and not one for each vector. It stays a deviation if the token makes keys on this curve, if it took the key and refuses to use it, or if it answers `CKR_GENERAL_ERROR` or `CKR_DEVICE_ERROR`.
 
-A key size outside the range of `C_GetMechanismInfo` is not in this bucket either. If a token announces `CKM_SHA256_RSA_PKCS` for 2048 to 2048 bits and refuses a key of 3072 bits, for example with `CKR_KEY_SIZE_RANGE`, the test is a skip that names the range. For an EC key the size is that of the curve. An import names no mechanism: then it is the one that the test names, or no mechanism for such keys may announce the size. A refused size within the range stays an expected failure.
+The same goes for two more things that a token does not offer:
 
-The same goes for three more things that a token does not offer:
+- A type of key. If a token lists no mechanism for DSA keys and cleanly refuses to import one, the test is a skip that names the type.
+- A value of a mechanism parameter. The standard says: "Which parameter values are supported by a given mechanism can vary from token to token" (v3.2, section 5.1.6). Examples are RSA-PSS with a mask function of another hash or an unusual salt, RSA-OAEP with a hash other than SHA-1 and SHA-256, a key derivation function other than `CKD_NULL`, another function or very many iterations for PBKDF2, and a nonce of ChaCha20 that has not the usual 96 bits. The skip names the value and the code, which has to be `CKR_MECHANISM_PARAM_INVALID` or `CKR_ARGUMENTS_BAD`. Any other code stays a deviation, and so does a refusal of a value that worked before in the run. A value that the token announces has to work: a token with `CKM_SHA256_RSA_PKCS_PSS` takes SHA-256 with MGF1-SHA256 and a salt of 32 bytes.
 
-- a type of key. If a token lists no mechanism for DSA keys and cleanly refuses to import one, the test is a skip that names the type.
-- a key derivation function of `CKM_ECDH1_DERIVE` other than `CKD_NULL`, if the token refuses it with `CKR_MECHANISM_PARAM_INVALID`. The standard says that the supported values of a parameter vary from token to token. Any other code stays an expected failure.
-- a nonce of ChaCha20 or ChaCha20-Poly1305 that has not the usual 96 bits, but the 64 bits of the original or the 192 bits of XChaCha20, if `C_EncryptInit` refuses it with `CKR_MECHANISM_PARAM_INVALID`.
+**Read the reasoned buckets, not the raw number of deviations:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 
-**Read the reasoned buckets, not the raw xfail total:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
+## What the standard leaves open gets a note
 
-## Nonce length of ChaCha20-Poly1305 in bytes
+Some answers are unwise, but no sentence of the standard forbids them. Such a test passes and leaves a compliance note: a GCM tag of 0 to 64 bits that was asked for (6.13.7: "any value between 0 and 128"), a parameter for a mechanism that has none, a mutex callback whose error is ignored, a search that finds a key by its sensitive value, a ChaCha20 stream behind the last value of its counter, and implicit rejection, where bad PKCS #1 v1.5 padding gives `CKR_OK` and bytes that depend on the ciphertext. A wrong result behind such an answer is a failure, and so is an RSA ciphertext of a wrong length that is taken: implicit rejection hides the padding, and the length is no secret.
 
-PKCS#11 v3.2 counts `ulNonceLen` of `CK_SALSA20_CHACHA20_POLY1305_PARAMS` in bits. Many modules count bytes and refuse 96. The tests ask with bits first. After a refusal they ask with bytes and stay with the unit that works, so the cipher itself is tested. The deviation is one expected failure of `test_length_of_the_nonce_counts_bits`, and each test that used bytes has a note. A module that takes the 96 as bytes and reads them all, although only 12 are there, fails in that test.
+## A right end result after a wrong step
+
+Some tests need several steps. If the module answers one of them against the standard, the test
+tries another way and still checks the end result. Such a test is a deviation (`xfailed` in the
+files), also when the end result is right: a program that follows the standard would stop at that
+step. The report names the step, and all tests with the same step are one cause. Examples:
+
+- The nonce of ChaCha20-Poly1305 in bytes. `ulNonceLen` is the "length of nonce in bits". Many
+  modules count bytes and refuse 96. The tests then send 12, and check the ciphertext as usual. A
+  module that takes 96 as bytes and reads them all fails in `test_length_of_the_nonce_counts_bits`.
+- A module that says it follows v3.2, but refuses `CK_GCM_WRAP_PARAMS` or `CK_CCM_WRAP_PARAMS` and
+  wants the older structure.
+- A refused clean-up: the module does not destroy an object that it made for the test.
+- A refused request for genuine data, such as a tag to cut short, that the token offers.
+
+If the standard allows the answer or leaves it open, the test passes and has a note.
 
 ## Draft of PKCS #11 3.3
 
@@ -208,7 +238,7 @@ For the keys of SSH the draft has no number yet, so [you name it](configuration.
 What these results mean:
 
 - A wrong result, a crash or an undefined code is a failure.
-- Any other difference from the draft is an expected failure (xfail), because the draft can still change.
+- Any other difference from the draft is a deviation, because the draft can still change.
 - What an algorithm itself asks for is no question of the draft: a FrodoKEM or composite key has to agree with the published algorithm.
 - A module that follows v3.2 gets no remark for a rule of the draft.
 - A module can use a number of the draft for something else. Then its flags do not fit, and the tests are skipped with `the module uses its number ... for another mechanism`.
@@ -229,9 +259,13 @@ C_GenerateKey with CKM_AES_KEY_GEN: a session key without a label is refused wit
 
 The end of the run lists the other templates that its tests used, and `provisioning.json` has them under `other_form`. [`profile`](profile.md) names them among the permitted choices.
 
+## CKR_GENERAL_ERROR for a refusal
+
+PKCS#11 keeps `CKR_GENERAL_ERROR` for an error that nobody can recover from, so a client may give up the token. A wrong length, parameter or key has a code of its own. So a test that wants a refusal and gets this code is a deviation (`nonspec_reject`), also where the test itself does not look at the code. If the test has another result already, or if a probe process made the call, there is a `not_recommended` note instead: many probes break the rules for a caller on purpose, and the standard says nothing about the answer then.
+
 ## Notes that name a client
 
-A compliance note or an XFAIL that starts with "Client compatibility" names a client, such as OpenSSL with pkcs11-provider or NSS, that cannot go on after an answer of the module. Where no known client uses the mechanism, it describes the kind of client instead. A note alone is no violation: the standard allows the answer and the test passes. Read it as "this client will not work with this module" and decide whether that client matters to you. Wrong output or a lost operation in the same test is a failure for every client.
+A compliance note or a deviation that starts with "Client compatibility" names a client, such as OpenSSL with pkcs11-provider or NSS, that cannot go on after an answer of the module. Where no known client uses the mechanism, it describes the kind of client instead. A note alone is no violation: the standard allows the answer and the test passes. Read it as "this client will not work with this module" and decide whether that client matters to you. Wrong output or a lost operation in the same test is a failure for every client.
 
 ## HKDF inventories and input-specific checks
 
@@ -269,11 +303,11 @@ diagnostics alongside this raw evidence.
 
 `pkcs11-check test --ckr-strict ...` (or pytest with `--ckr-strict`) only
 changes the judgment of checks that hand the flag to the CKR table
-assertion. It converts no other XFAIL to FAIL, selects no extra tests,
+assertion. It turns no other deviation into a failure, selects no extra tests,
 and certifies no provider.
 
 Concretely, a table row can judge `CKR_FUNCTION_FAILED` where the spec
-prefers `CKR_MECHANISM_INVALID` as XFAIL by default (`nonspec_reject`)
+prefers `CKR_MECHANISM_INVALID` as a deviation by default (`nonspec_reject`)
 and FAIL in strict mode (`self_contradiction`): one observed return code,
 two judgments, both worth reviewing. Other checks judge for themselves,
 and a table entry may allow success or record leniency in both modes.
@@ -360,7 +394,7 @@ the token refuses it all the same, the test passes. With the flag, the same beha
 
 Two things are still reported for a token without the flag. A user PIN that is set
 (`CKF_USER_PIN_INITIALIZED`) has to be checked: a wrong one that is accepted is a failure. And if
-such a token shows private objects to a session without a login, one test gives an expected failure
+such a token shows private objects to a session without a login, one test gives a deviation
 that says so, because the PIN protects nothing then.
 
 A refused `C_Logout` leaves the user logged in. A test about a session without a login ends there

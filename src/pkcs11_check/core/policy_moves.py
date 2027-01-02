@@ -18,7 +18,7 @@ from pkcs11_check.core.moved_tests import MovedTests, clean_path
 from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
 from pkcs11_check.core.test_selection import moved_old_path, prepare_selection_matcher
 
-_EXPECTED = "expected failures"
+_EXPECTED = "reviewed list"
 _DISABLED = "disabled entry"
 _PROMOTION = "isolation promotion"
 _OUTSIDE = "not one of the shipped tests, not looked at"

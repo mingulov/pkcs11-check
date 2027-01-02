@@ -1,4 +1,4 @@
-"""Platform helpers for the raw ctypes layer (Windows DLL search path, unloading)."""
+"""Platform helpers for the raw ctypes layer (Windows DLL search path, unloading, threads)."""
 
 from __future__ import annotations
 
@@ -97,3 +97,67 @@ def is_library_loaded(path: str) -> bool:
         return False
     _ctypes.dlclose(handle)
     return True
+
+
+def count_native_threads() -> int | None:
+    """How many threads of this process the system sees. None if it does not say."""
+    if sys.platform == "win32":
+        return _threads_on_windows()
+    if sys.platform == "darwin":
+        return _threads_on_macos()
+    try:
+        return len(os.listdir("/proc/self/task"))
+    except OSError:
+        return None
+
+
+def _threads_on_macos() -> int | None:
+    # struct proc_taskinfo of sys/proc_info.h: 96 bytes, and pti_threadnum is the int at byte 84.
+    proc_pidtaskinfo, pti_threadnum = 4, 84 // 4
+    info = (ctypes.c_int32 * 24)()
+    size = ctypes.sizeof(info)
+    ask = ctypes.CDLL(None).proc_pidinfo
+    ask.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    answered = ask(os.getpid(), proc_pidtaskinfo, 0, info, size) == size
+    return info[pti_threadnum] if answered else None
+
+
+def _threads_on_windows() -> int | None:
+    """Count them without the workers of the thread pool: the loader starts some in each process."""
+    if sys.platform != "win32":
+        return None
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    look, next_one = kernel32.Thread32First, kernel32.Thread32Next
+    look.argtypes = next_one.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    th32cs_snapthread, size = 4, 28
+    entry = (ctypes.c_uint32 * (size // 4))(size)  # THREADENTRY32: size, usage, thread, process, ..
+    snapshot = kernel32.CreateToolhelp32Snapshot(th32cs_snapthread, 0)
+    own = []
+    while look(snapshot, entry):
+        if entry[3] == os.getpid():
+            own.append(entry[2])
+        entry[0], look = size, next_one
+    kernel32.CloseHandle(snapshot)
+    return sum(not _is_pool_worker(thread) for thread in own) if own else None
+
+
+def _is_pool_worker(thread: int) -> bool:
+    """Whether a thread of this process began in the library of Windows that has the pool."""
+    if sys.platform != "win32":
+        return False
+    kernel32, ntdll = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("ntdll")
+    kernel32.OpenThread.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    ask = ntdll.NtQueryInformationThread
+    ask.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+    library_at = kernel32.GetModuleHandleExW
+    library_at.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+    thread_query_information, start_address, by_address_only = 0x40, 9, 0x4 | 0x2
+    begun, library = ctypes.c_void_p(), ctypes.c_void_p()
+    handle = kernel32.OpenThread(thread_query_information, False, thread)
+    ask(handle, start_address, ctypes.byref(begun), ctypes.sizeof(begun), None)
+    kernel32.CloseHandle(handle)
+    library_at(by_address_only, begun, ctypes.byref(library))
+    return library.value == ntdll._handle

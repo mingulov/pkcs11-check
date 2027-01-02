@@ -48,7 +48,7 @@ from pkcs11_check.core.subprocess_trace import (
 )
 from pkcs11_check.fixtures import MODULE_SESSION_CALL_FAILED_ATTR
 from pkcs11_check.raw.bootstrap import TargetNotConfirmedError, set_target_error_type
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, general_errors
 
 _RV_TRACE_RAW_SOURCES = (
     "p11_raw_session",
@@ -389,6 +389,13 @@ def _attach_compliance_notes_to_report(item: pytest.Item, report: Any) -> None:
     if when == "teardown" and _EARLY_TEARDOWN_NOTES in item.stash:
         notes = item.stash[_EARLY_TEARDOWN_NOTES]
         del item.stash[_EARLY_TEARDOWN_NOTES]
+    if general_errors:
+        from pkcs11_check.testcases._poor_codes import judge_general_errors
+
+        judge_general_errors(
+            str(report.longrepr or "") if report.failed else "",
+            is_green=when == "call" and report.passed,
+        )
     notes.extend(_take_compliance_notes(item))
     user_properties = getattr(report, "user_properties", None)
     if isinstance(user_properties, list):
@@ -425,13 +432,14 @@ def _attach_check_evidence_to_report(item: pytest.Item, report: Any) -> None:
 
 
 def _attach_refused_cleanups_to_report(item: pytest.Item, report: Any) -> None:
-    """Attach the clean-ups that the module refused in this phase. The outcome stays."""
-    from pkcs11_check.refused_cleanups import PROPERTY, take_refused_cleanups
+    """Attach the clean-ups that the module refused. A wrong refusal is a deviation."""
+    from pkcs11_check.refused_cleanups import PROPERTY, record_wrong_ones, take_refused_cleanups
 
     refused = take_refused_cleanups()
     user_properties = getattr(report, "user_properties", None)
     if refused is not None and _is_testcase_item(item) and isinstance(user_properties, list):
         user_properties.append((PROPERTY, refused))
+        record_wrong_ones(refused["refused"])
 
 
 def _report_is_fail_or_xfail(report: Any) -> bool:

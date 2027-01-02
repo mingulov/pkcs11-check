@@ -4,8 +4,8 @@ The variants with a nonce of 96 bits and a counter of 32, and with 192 and 64 bi
 A lost carry uses a part of the key stream twice, which gives away both texts.
 
 The file calls more blocks than the counter has values "invalid". PKCS#11 v3.2 tells a module to
-refuse that with AES-CTR (section 6.11.3), but section 6.58.5 has no such rule for ChaCha20, so a
-module that goes on is a noted deviation here and no failure.
+refuse that with AES-CTR (section 6.11.3), but section 6.58 has no such rule for ChaCha20, so a
+module that goes on passes with a note.
 """
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import set_mechanism, set_params, xfail_as
+from pkcs11_check.classification import set_mechanism, set_params
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import mech_chacha20
 from pkcs11_check.raw.recipes import decrypt_single, destroy_quietly, encrypt_single
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -94,15 +95,12 @@ def test_chacha20_counter(p11_module_session: Any, case: dict[str, Any]) -> None
                     label=f"{name}: more blocks than the counter has values",
                 )
                 return
-            xfail_as(
-                "honest_deviation",
-                label=f"{name}: end of the counter",
-                operation="C_Encrypt",
-                mechanism="CKM_CHACHA20",
-                summary=f"{name}: C_Encrypt went on after the last value of the block counter",
-                source=case.get("_source"),
-                vector_id=case.get("_vector_id"),
+            note(
+                f"{name}: C_Encrypt goes on after the last value of the block counter",
+                ComplianceLevel.NOT_RECOMMENDED,
+                "PKCS#11 v3.2, section 6.58: no rule for the end of the counter",
             )
+            return
         for operation, function, data, expected in (
             ("C_Encrypt", encrypt_single, text, answer),
             ("C_Decrypt", decrypt_single, answer, text),

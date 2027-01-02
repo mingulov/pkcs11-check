@@ -40,6 +40,7 @@ import ctypes
 import re
 import sys
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import suppress
@@ -1685,6 +1686,16 @@ def _part_at(parts: dict[int, _Same], address: int, size: int) -> tuple[_Same, i
     return None
 
 
+def _has_reader() -> bool:
+    """Whether another process read the memory since the last look. The end of the run says so."""
+    if not forbidden_pages.take_reader():
+        return False
+    if not _state.told_of_reader:
+        _state.told_of_reader = True
+        _tell(HAS_READER)
+    return True
+
+
 def _is_only_zeros(hit: Hit) -> bool:
     """A module may have locked its data in memory (mlock), and a page more. That is no fault."""
     tag: Any = hit.region.tag
@@ -1703,6 +1714,8 @@ def _look_at_pages(name: str, inputs: _Inputs, rv: int, found: list[_Found]) -> 
     forbidden_pages.put_back(inputs.lent)
     if inputs.note is not None and inputs.regions:
         inputs.note.did("neighbours")
+    if _has_reader():
+        _leave_out(name, "another process read the memory", inputs.note, ("neighbours",))
     for hit in hits:
         if hit.where == "after the call":
             _add_late_use(hit, name, rv, inputs.note)
@@ -1723,9 +1736,13 @@ def _stop_watching(error: OSError) -> None:
     if not _state.watches_pages:
         return
     _state.watches_pages = False
-    text = f"{NOT_WATCHED} in a part of the run, because the system refused it: {error}."
+    _tell(f"{NOT_WATCHED} in a part of the run, because the system refused it: {error}.")
+
+
+def _tell(text: str) -> None:
+    """Something for the end of the run."""
     if not _state.tell(text):
-        _state.remark = text
+        _state.remark = " ".join(filter(None, [_state.remark, text]))
 
 
 def _add_late_use(hit: Hit, name: str | None, rv: int, note: CallChecks | None = None) -> None:
@@ -1880,6 +1897,8 @@ class _State:
     left_out: Counter[tuple[str, str]] = field(default_factory=Counter)
     #: What is only read stands next to pages that nobody may touch.
     watches_pages: bool = False
+    told_of_reader: bool = False
+    waited_for_reader: bool = False
     #: The number of the last call, see `_next_turn`.
     turn: int | None = None
     #: Outputs have a pattern in them before the call, and how many had one in this test.
@@ -2015,17 +2034,24 @@ def _add_finding(finding: Finding, note: CallChecks | None = None) -> None:
 
 def take_findings() -> list[Finding]:
     """The findings since the last call."""
-    if _state.was_called and _state.watches_pages:
-        _state.was_called = False
-        try:
-            hits = forbidden_pages.take_late_hits()
-        except OSError as error:
-            _stop_watching(error)
-            hits = []
-        for hit in hits:
-            _add_late_use(hit, None, _OK)
+    _look_for_late_uses()
     taken, _state.findings = _state.findings, []
     return taken
+
+
+def _look_for_late_uses() -> None:
+    """Note what touched the pages since the last call, and forget it."""
+    if not (_state.was_called and _state.watches_pages):
+        return
+    _state.was_called = False
+    try:
+        hits = forbidden_pages.take_late_hits()
+    except OSError as error:
+        _stop_watching(error)
+        return
+    for hit in hits:
+        _add_late_use(hit, None, _OK)
+    _has_reader()
 
 
 def end_of_test() -> None:
@@ -2049,8 +2075,25 @@ def watch_memory(wanted: bool = True, tell: Callable[[str], bool] = _nobody) -> 
     _state.watches_pages = wanted and forbidden_pages.available()
 
 
+def let_a_reader_finish() -> None:
+    """After the first request of this process for 1 GiB or more, before the next call.
+
+    On the runners of GitHub a program then reads the memory of the process, once, and is ready
+    after 10 to 30 ms (measured in 120 processes). Without the wait, the check of the very call
+    that gets the large block would be uncertain there.
+    """
+    if _state.watches_pages and not _state.waited_for_reader:
+        _state.waited_for_reader = True
+        time.sleep(0.05)
+        _look_for_late_uses()
+
+
 #: For the end of a run, which says why.
 NOT_WATCHED = "Reads and writes next to data and later uses of it were not looked for"
+HAS_READER = (
+    "Another process read the memory of the tests in a part of the run. That is no fault of the "
+    "module, but PINs and keys of the token are in this memory."
+)
 #: Set for a probe process if its parent does `watch_memory`.
 WATCH_ENV = "_P11CHECK_WATCH_MEMORY"
 
@@ -2065,6 +2108,7 @@ def forget_everything() -> None:
     global _state
     with suppress(OSError):
         forbidden_pages.take_late_hits()
+    forbidden_pages.take_reader()
     _state = _State()
 
 

@@ -365,12 +365,9 @@ def _cancel_operation(raw: RawPKCS11, session: int, flags: int) -> None:
     the call. A module that does not expose ``C_SessionCancel`` (pre-v3.0, or a
     v3.x module whose function pointer is NULL) raises ``AttributeError`` from
     the binding; a malformed invocation raises ``OSError`` / ``ctypes.ArgumentError``.
-    Clean teardown errors are swallowed because this is best-effort recovery -- it
-    must never mask the original error on the terminal-failure path, nor turn a
-    failed cancel on the recovery path into a hard error. A ctypes-translated
-    Windows access violation is different: it is a provider crash finding and
-    propagates. The cancel's own return value is likewise ignored: the effect is
-    verified by the caller, never the cancel's claim.
+    Other errors are swallowed, or they would hide the one that led here. Only a Windows
+    access violation propagates: it is a crash of the module. The return value is
+    ignored too: the caller verifies the effect, never the claim.
     """
     try:
         raw.C_SessionCancel(session, flags)
@@ -815,6 +812,22 @@ def describe_request(*templates: Mapping[Any, Any] | None) -> tuple[object, ...]
     return tuple(_describe_template(each or {}) for each in templates)
 
 
+def describe_call(
+    function: str, mech: PackedMechanism, *templates: Mapping[Any, Any] | None, keys: object = ()
+) -> tuple[object, ...]:
+    """A request for a key with ``mech``, for `expect_rv`. Read it before the call is made.
+
+    Another hash, KDF or stage is another request, which a module need not offer.
+    """
+    return (
+        function,
+        int(mech.ck.mechanism),
+        keys,
+        mech.choices(),
+        describe_request(*templates),
+    )
+
+
 def _describe_template(attrs: Mapping[Any, Any]) -> tuple[object, ...]:
     by_size = attrs.get(CKA_CLASS) != CKO_SECRET_KEY or is_unobjectionable(attrs)
     return tuple(
@@ -839,7 +852,7 @@ def size_asked(
     key_type = given if isinstance(given, int) else None
     if bits is None and (mechanism is not None or key_type is None):
         return None
-    return SizeAsked(function, mechanism, key_type, bits)
+    return SizeAsked(function, mechanism, key_type, bits, named_curve(attrs.get(CKA_EC_PARAMS)))
 
 
 def _announced_bits(attrs: Mapping[int, object]) -> int | None:
@@ -849,7 +862,7 @@ def _announced_bits(attrs: Mapping[int, object]) -> int | None:
     prime, and for the post-quantum keys the public key, also if ``attrs`` describe a private one.
     """
     if (curve := attrs.get(CKA_EC_PARAMS)) is not None:
-        return curve_bits(curve) if isinstance(curve, bytes) else None
+        return curve_bits(curve)
     if isinstance(prime := attrs.get(CKA_PRIME), bytes):
         return len(prime.lstrip(b"\0")) * 8
     key_type = attrs.get(CKA_KEY_TYPE)
@@ -1158,9 +1171,9 @@ def gen_secret_key(
     tmpl = template(*pack_attrs(attrs))
     mech = mechanism if isinstance(mechanism, PackedMechanism) else mech_simple(mechanism)
     sent, details = mech.byref(), mech.describe()  # before the module writes an IV there
+    asked = describe_call("C_GenerateKey", mech, attrs)
     key = CK_OBJECT_HANDLE(0) if handle is None else handle
     rv = raw.C_GenerateKey(sh, sent, tmpl.ptr, tmpl.count, byref(key))
-    asked = ("C_GenerateKey", int(mech.ck.mechanism), describe_request(attrs))
     _expect_made(rv, {"": attrs}, context=context, request=asked, details=details)
     made = None if CKA_PRIME_BITS in attrs else CKO_SECRET_KEY  # or domain parameters
     _note_key(
@@ -1888,13 +1901,15 @@ def _look_for_a_refused_size(
         key_login.log_in(raw, session, key)
         # Real room for the size that it asked for, in case it writes that much all the same.
         out, out_len = (ctypes.c_ubyte * max(length, refused.own_size))(), CK_ULONG(length)
-        if isinstance(data, bytes):
-            rv = raw.C_Sign(session, to_ubyte_buf(data), len(data), out, byref(out_len))
-        else:
-            for part in data:
-                if raw.C_SignUpdate(session, to_ubyte_buf(part), len(part)) != CKR_OK:
-                    return  # it says nothing about the size
-            rv = raw.C_SignFinal(session, out, byref(out_len))
+        whole = (to_ubyte_buf(data), len(data)) if isinstance(data, bytes) else ()
+        for part in () if isinstance(data, bytes) else data:
+            if raw.C_SignUpdate(session, to_ubyte_buf(part), len(part)) != CKR_OK:
+                return  # it says nothing about the size
+        finish = raw.C_Sign if whole else raw.C_SignFinal
+        rv = finish(session, *whole, out, byref(out_len))
+        if rv == CKR_BUFFER_TOO_SMALL:  # The operation goes on, and a module can have no cancel.
+            out_len.value = len(out)
+            finish(session, *whole, out, byref(out_len))
         if rv == CKR_OK:
             if out_len.value <= length:
                 refused.only_the_size_was_wrong(length)
@@ -2250,8 +2265,8 @@ def _is_template_like(at: int) -> bool:
 #: TRUE) so single-byte flag reads stay sound.
 _PATTERN_PERIOD = 256
 _PATTERN_CHUNK = _PATTERN_PERIOD * 256
-_PATTERN_BLOCK = bytes((0xA5 + i) & 0xFF for i in range(_PATTERN_CHUNK))
-_PATTERN_BLOCK_ALT = bytes(b ^ 0xFF for b in _PATTERN_BLOCK)
+_PATTERN_BLOCK = bytes((0xA5 + i) & 0xFF for i in range(_PATTERN_PERIOD)) * 256
+_PATTERN_BLOCK_ALT = bytes(b ^ 0xFF for b in _PATTERN_BLOCK[:_PATTERN_PERIOD]) * 256
 #: Larger than every key and certificate of the tests.
 _MOST_COMPARED = 16 * 1024
 
@@ -3758,18 +3773,18 @@ def unwrap_key(
     tmpl = template(*packed) if packed else None
     in_buf = to_ubyte_buf(wrapped_key)
     handle = CK_OBJECT_HANDLE(0)
+    used = key_for("C_UnwrapKey", int(unwrapping_key))
+    sent, asked = mech.byref(), describe_call("C_UnwrapKey", mech, attrs, keys=used)
+    details: tuple[object, ...] = (len(wrapped_key), *mech.describe())
     rv = raw.C_UnwrapKey(
         session,
-        mech.byref(),
+        sent,
         unwrapping_key,
         in_buf,
         len(wrapped_key),
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    used = key_for("C_UnwrapKey", int(unwrapping_key))
-    asked = ("C_UnwrapKey", int(mech.ck.mechanism), used, describe_request(attrs))
-    details: tuple[object, ...] = (len(wrapped_key), *mech.describe())
     if CKA_VALUE_LEN not in (attrs or {}):
         # The size of the wrapped key is not known: under RSA every blob is equally long.
         details = (*details, hashlib.sha256(wrapped_key).hexdigest())
@@ -3792,16 +3807,17 @@ def derive_key(
     packed = pack_attrs(attrs)
     tmpl = template(*packed)
     handle = CK_OBJECT_HANDLE(0)
+    used = key_for("C_DeriveKey", int(base_key))
+    sent, asked = mech.byref(), describe_call("C_DeriveKey", mech, attrs, keys=used)
+    details = mech.describe()
     rv = raw.C_DeriveKey(
         session,
-        mech.byref(),
+        sent,
         base_key,
         *template_ptr_count(tmpl),
         byref(handle),
     )
-    used = key_for("C_DeriveKey", int(base_key))
-    asked = ("C_DeriveKey", int(mech.ck.mechanism), used, describe_request(attrs))
-    expect_rv(rv, CKR_OK, request=asked, details=mech.describe(), context="C_DeriveKey")
+    expect_rv(rv, CKR_OK, request=asked, details=details, context="C_DeriveKey")
     _note_key("C_DeriveKey", handle.value, attrs)
     return handle.value
 
@@ -3947,6 +3963,16 @@ def set_attributes(
 # --- Multipart operation helpers ---
 
 
+def _give_up_parts(raw: RawPKCS11, session: int, flag: int) -> None:
+    """End an operation in parts after a refused part.
+
+    Some modules refuse the first part with CKR_OPERATION_NOT_INITIALIZED and keep the operation
+    for a call in one part, also after C_SessionCancel. So the next test gets a new session.
+    """
+    _cancel_operation(raw, session, flag)
+    request_session_reopen()
+
+
 def _multipart_output(
     raw: RawPKCS11,
     session: int,
@@ -3966,18 +3992,15 @@ def _multipart_output(
     C_DecryptUpdate). Sign/Digest Update calls do not produce output --
     use the manual Init+Update+_two_call_output(Final) pattern instead.
 
-    ``cancel_flag`` is the operation-class flag (e.g. ``CKF_ENCRYPT``) used to
-    cancel the dangling operation if an Update or Final call raises after the
-    ``*Init`` succeeded -- mirroring the single-shot cancel-on-error fix
-    (commit c509013) so a reused session is not left with an active op that
-    would mis-attribute a spurious ``CKR_OPERATION_ACTIVE`` to a later call.
+    ``cancel_flag`` names the operation that is given up after an error, such as CKF_ENCRYPT.
 
     ``final_size_hint`` is the buffer for the Final call. With 0 the module is asked for the
     size first, as most clients do.
     """
-    rv = start_cipher(raw, init_fn, session, mech, key)
+    rv = _init_or_recover(
+        raw, session, lambda: start_cipher(raw, init_fn, session, mech, key), operation=init_fn
+    )
     expect_rv(rv, CKR_OK, context=init_fn)
-    _note_operation_started(session, init_fn)
     key_login.log_in(raw, session, key)
     try:
         parts: list[bytes] = []
@@ -3985,13 +4008,9 @@ def _multipart_output(
             in_buf = to_ubyte_buf(chunk)
             # Allocate a conservative output buffer upfront: chunk + 256 bytes. A single
             # C_EncryptUpdate/C_DecryptUpdate emits at most the input length plus one cipher
-            # block held back for buffering/padding (<=32 bytes for every PKCS#11 block cipher;
-            # AEAD tags are emitted at Final, not Update), so +256 is an ~8x margin that is
-            # provably sufficient for every conformant mechanism. Do NOT fall back to the
-            # two-call size-probe / re-feed-the-chunk pattern for Update functions -- that
-            # corrupts cipher state; the Final two-call pattern remains correct. A module that
-            # still returns CKR_BUFFER_TOO_SMALL here needed more than a block over the input on
-            # an Update, which is non-conformant -- expect_rv(CKR_OK) surfaces it as a finding.
+            # block held back for padding (at most 32 bytes; AEAD tags come at Final). Asking for
+            # the size first would feed the chunk twice and corrupt the state of the cipher.
+            # A module that returns CKR_BUFFER_TOO_SMALL here is not conformant.
             max_out = len(chunk) + 256
             out_buf = (ctypes.c_ubyte * max_out)()
             out_len = CK_ULONG(max_out)
@@ -4010,10 +4029,7 @@ def _multipart_output(
         parts.append(_two_call_output(raw, final_fn, session, output_size_hint=final_size_hint))
         return b"".join(parts)
     except BaseException:
-        # An Update or Final call raised after *Init succeeded: cancel the
-        # dangling operation so it does not leak into the next op on a reused
-        # session, then re-raise the original error unchanged.
-        _cancel_operation(raw, session, cancel_flag)
+        _give_up_parts(raw, session, cancel_flag)
         raise
 
 
@@ -4090,15 +4106,14 @@ def sign_multipart(
     )
     expect_rv(rv, CKR_OK, operation="C_SignInit")
     key_login.log_in(raw, session, key)
-    for chunk in chunks:
-        in_buf = to_ubyte_buf(chunk)
-        rv = raw.C_SignUpdate(session, in_buf, len(chunk))
-        expect_rv(rv, CKR_OK, context="C_SignUpdate")
     try:
+        for chunk in chunks:
+            rv = raw.C_SignUpdate(session, to_ubyte_buf(chunk), len(chunk))
+            expect_rv(rv, CKR_OK, context="C_SignUpdate")
         signature = _two_call_output(raw, "C_SignFinal", session)
     except CkrAssertionError as exc:
+        _give_up_parts(raw, session, int(CKF_SIGN))
         if exc.own_size is not None:
-            _cancel_operation(raw, session, int(CKF_SIGN))
             _look_for_a_refused_size(raw, session, key, mech, chunks, exc)
         raise
     if _KEY_OBSERVER is not None:
@@ -4129,8 +4144,9 @@ def verify_multipart(
     )
     expect_rv(rv, CKR_OK)
     for chunk in chunks:
-        in_buf = to_ubyte_buf(chunk)
-        rv = raw.C_VerifyUpdate(session, in_buf, len(chunk))
+        rv = raw.C_VerifyUpdate(session, to_ubyte_buf(chunk), len(chunk))
+        if rv != CKR_OK:
+            _give_up_parts(raw, session, int(CKF_VERIFY))
         expect_rv(rv, CKR_OK, context="C_VerifyUpdate")
     sig_buf = to_ubyte_buf(signature)
     rv = raw.C_VerifyFinal(session, sig_buf, len(signature))
@@ -4789,7 +4805,7 @@ def unwrap_key_authenticated(
         len(aad),
         byref(key_handle),
     )
-    expect_rv(rv, CKR_OK, context="C_UnwrapKeyAuthenticated")
+    expect_rv(rv, CKR_OK, context="C_UnwrapKeyAuthenticated", operation="C_UnwrapKeyAuthenticated")
     return key_handle.value
 
 

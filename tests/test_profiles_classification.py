@@ -82,13 +82,14 @@ def test_pubcert_plain_assertion_propagates(monkeypatch: pytest.MonkeyPatch) -> 
         )
 
 
-def test_pubcert_no_certs_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_public_certificates_token_may_be_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Section 5.5 asks that the token supports certificates, not that it has one already."""
     monkeypatch.setattr(tp, "_read_profile_ids_detailed", lambda _rs: ({0x00000004}, False))
     monkeypatch.setattr(cp, "lookup_profile", lambda _pid: _profile())
     monkeypatch.setattr(cp, "PROFILE_TEST_EXCLUDED", set(), raising=False)
     monkeypatch.setattr(tp, "find_objects", lambda *_a, **_k: [])
     rs = SimpleNamespace(raw=object(), sh=1)
-    with pytest.raises(XFailed):
+    with pytest.raises(pytest.skip.Exception, match="no certificate"):
         tp.TestProfileBehavioralConformance().test_advertised_profiles_have_required_object_classes(
             rs
         )

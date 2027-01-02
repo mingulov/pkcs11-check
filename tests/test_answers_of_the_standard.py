@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,24 +12,36 @@ import pytest
 from _pytest.outcomes import Failed, Skipped, XFailed
 
 from pkcs11_check import classification as C  # noqa: N812 - existing convention
+from pkcs11_check.compliance import clear_notes, get_notes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_EC_PARAMS,
+    CKA_EC_POINT,
     CKA_LOCAL,
     CKF_DECRYPT,
+    CKF_EC_COMPRESS,
+    CKF_EC_UNCOMPRESS,
     CKF_ENCRYPT,
     CKF_UNWRAP,
     CKF_WRAP,
     CKK_DES3,
     CKM_AES_GCM,
     CKM_RSA_PKCS_OAEP,
+    CKR_BUFFER_TOO_SMALL,
+    CKR_CURVE_NOT_SUPPORTED,
     CKR_DEVICE_ERROR,
+    CKR_DOMAIN_PARAMS_INVALID,
     CKR_GENERAL_ERROR,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
+    CKR_SIGNATURE_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_UNWRAPPING_KEY_HANDLE_INVALID,
     CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
 from pkcs11_check.testcases import (
@@ -36,14 +49,20 @@ from pkcs11_check.testcases import (
     test_always_authenticate,
     test_attribute_defaults,
     test_dual_function,
+    test_ec_import_coherence,
     test_hkdf_extended,
     test_mech_flags,
     test_misc_kdf,
     test_oaep_parameter_fidelity,
     test_pss_parameter_fidelity,
 )
+from pkcs11_check.testcases._error_tuples import not_permitted_rvs
+from pkcs11_check.testcases._genuine_data import record_replaced
+from pkcs11_check.testcases._wrap_structures import record_older_structure
+from pkcs11_check.testcases.ckr import test_ckr_keygen, test_ckr_raw_buffer
 from pkcs11_check.testcases.conftest import skip_if_use_not_offered
 from pkcs11_check.testcases.security import test_api_security, test_handle_reuse
+from tests import test_signature_width_contract as signatures
 
 
 @pytest.fixture(autouse=True)
@@ -290,3 +309,170 @@ def test_a_generated_key_that_is_not_local_is_a_failure(
     with pytest.raises(Failed):
         getattr(getattr(module, group)(), name)((rs, *given))
     assert C.get_records()[-1].reason == "self_contradiction"
+
+
+@pytest.mark.parametrize(
+    ("odd", "short", "expected"),
+    [
+        # An even length below 64 bytes is allowed (6.3.1), so the signature is just another one.
+        (CKR_SIGNATURE_LEN_RANGE, CKR_SIGNATURE_INVALID, "pass"),
+        (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE, "xfail"),
+        (CKR_SIGNATURE_LEN_RANGE, CKR_OK, "fail"),
+        (CKR_OK, CKR_SIGNATURE_INVALID, "fail"),
+        (CKR_SIGNATURE_INVALID, CKR_OK, "fail"),
+    ],
+)
+def test_only_an_odd_length_is_a_wrong_length(odd: int, short: int, expected: str) -> None:
+    raw = signatures._W1Raw(verify_rvs=[int(odd), int(short)])
+    outcome = signatures._outcome(
+        signatures.ckr_mod.TestVerifyErrors().test_ecdsa_signature_wrong_length,
+        signatures._w1_session(raw),
+        False,
+    )
+    assert outcome == expected
+
+
+def _is_whole_der(value: bytes) -> bool:
+    return len(value) >= 2 and value[1] == len(value) - 2
+
+
+def test_broken_curve_parameters_are_really_broken() -> None:
+    """An unknown curve with a right encoding has another code, CKR_CURVE_NOT_SUPPORTED (6.3)."""
+
+    def generate(_sh: int, _mech: Any, public: Any, count: int, *_rest: Any) -> int:
+        given = {public[i].type: public[i] for i in range(count)}[int(CKA_EC_PARAMS)]
+        value = ctypes.string_at(given.pValue, given.ulValueLen)
+        return int(CKR_CURVE_NOT_SUPPORTED if _is_whole_der(value) else CKR_DOMAIN_PARAMS_INVALID)
+
+    rs = _token({"EC_KEY_PAIR_GEN": 0})
+    rs.raw.C_GenerateKeyPair = generate
+    test_ckr_keygen.TestGenerateKeyPairErrors().test_domain_params_invalid(rs, False)
+    assert [record.outcome for record in C.get_records()] in ([], ["pass"])
+
+
+@pytest.mark.parametrize(
+    ("flags", "skips"),
+    [
+        (CKF_EC_UNCOMPRESS, True),
+        (CKF_EC_UNCOMPRESS | CKF_EC_COMPRESS, False),
+        (0, False),  # one of the two has to be set, so this token says nothing
+    ],
+)
+def test_a_compressed_point_is_used_only_if_the_token_has_this_form(
+    flags: int, skips: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = []
+
+    def probe(*_args: Any) -> tuple[int, str, str]:
+        started.append(True)
+        return 0, "", ""
+
+    monkeypatch.setattr(test_ckr_raw_buffer, "_run_probe", probe)
+    monkeypatch.setattr(test_ckr_raw_buffer, "_check_buffer_probe", lambda *_a, **_k: None)
+    rs = _token({"ECDH_AES_KEY_WRAP": int(flags), "EC_KEY_PAIR_GEN": 0, "AES_KEY_GEN": 0})
+    test = (
+        test_ckr_raw_buffer.TestByteOutputBufferTooSmallGuards()
+    ).test_ecdh_aes_wrap_compressed_public_key_buffer_too_small_preserves_guard
+    if skips:
+        with pytest.raises(Skipped, match="CKF_EC_COMPRESS"):
+            test(None, rs)
+    else:
+        test(None, rs)
+    assert bool(started) is not skips
+
+
+@pytest.mark.parametrize(
+    ("flags", "answer", "expected"),
+    [
+        (CKF_EC_UNCOMPRESS, CKR_TEMPLATE_INCONSISTENT, "pass"),
+        (CKF_EC_UNCOMPRESS, CKR_DOMAIN_PARAMS_INVALID, "xfail"),
+        (CKF_EC_UNCOMPRESS, CKR_OK, "xfail"),
+        (CKF_EC_UNCOMPRESS, CKR_DEVICE_ERROR, "error"),
+        (CKF_EC_UNCOMPRESS | CKF_EC_COMPRESS, CKR_OK, "skip"),
+        (0, CKR_OK, "skip"),
+    ],
+)
+def test_the_answer_to_a_form_that_the_token_does_not_have(
+    flags: int, answer: int, expected: str
+) -> None:
+    forms = []
+
+    def create(_sh: int, attributes: Any, count: int, _handle: Any) -> int:
+        given = {attributes[i].type: attributes[i] for i in range(count)}[int(CKA_EC_POINT)]
+        forms.append(ctypes.string_at(given.pValue, given.ulValueLen)[2])
+        # The usual form works, or the answer to the other one would say nothing.
+        return int(CKR_OK if forms[-1] == 4 else answer)
+
+    rs = _token({"ECDSA": int(flags)})
+    rs.raw.C_CreateObject = create
+    rs.raw.C_DestroyObject = lambda *_a: int(CKR_OK)
+    test = test_ec_import_coherence.test_compressed_point_without_its_flag
+    if expected == "error":
+        with pytest.raises(CkrAssertionError):
+            test(rs)
+    else:
+        assert signatures._outcome(test, rs) == expected
+    assert forms == ([] if expected == "skip" else [4, 2])
+
+
+@pytest.mark.parametrize(
+    ("flags", "function", "mechanism", "rv", "deviates"),
+    [
+        (CKF_ENCRYPT, "C_Encrypt", CKM_AES_GCM, CKR_BUFFER_TOO_SMALL, True),
+        (CKF_ENCRYPT, "C_EncryptInit", CKM_AES_GCM, CKR_MECHANISM_INVALID, True),
+        (CKF_DECRYPT, "C_EncryptInit", CKM_AES_GCM, CKR_MECHANISM_INVALID, False),
+        (0, "C_CreateObject", None, CKR_TEMPLATE_INCONSISTENT, False),
+        (CKF_DECRYPT, "C_EncryptInit", CKM_AES_GCM, CKR_GENERAL_ERROR, True),
+    ],
+)
+def test_a_refused_step_is_a_deviation_if_the_token_offers_it(
+    flags: int, function: str, mechanism: int | None, rv: int, deviates: bool
+) -> None:
+    """The test goes on with other data, and its right end does not hide the step."""
+    clear_notes()
+    refused = CkrAssertionError("refused", int(rv))
+    refused.called, refused.mechanism = function, mechanism
+    record_replaced(_token({"AES_GCM": int(flags)}), refused, "a genuine tag", "other bytes")
+    assert [record.reason for record in C.get_records()] == ["not_operational"] * deviates
+    assert len(get_notes()) == (not deviates)
+
+
+@pytest.mark.parametrize(
+    ("version", "deviates"), [((3, 2), True), ((3, 1), False), ((2, 40), False), (None, False)]
+)
+def test_the_wrap_structure_of_3_2_is_asked_of_a_module_of_3_2(
+    version: tuple[int, int] | None, deviates: bool
+) -> None:
+    """Before 3.2 the structure for encryption was the right one for a wrap as well."""
+
+    def info(pointer: Any) -> int:
+        if version is None:
+            return int(CKR_GENERAL_ERROR)
+        pointer._obj.cryptokiVersion.major, pointer._obj.cryptokiVersion.minor = version
+        return int(CKR_OK)
+
+    clear_notes()
+    rs = SimpleNamespace(raw=SimpleNamespace(C_GetInfo=info), sh=1)
+    refused = CkrAssertionError("refused", int(CKR_MECHANISM_PARAM_INVALID))
+    record_older_structure(rs, refused, "C_WrapKey", "CKM_AES_GCM", "refuses the new one")
+    assert [record.reason for record in C.get_records()] == ["honest_deviation"] * deviates
+    assert len(get_notes()) == (not deviates)
+
+
+@pytest.mark.parametrize(
+    ("function", "listed"),
+    [
+        ("C_SignInit", None),
+        ("C_WrapKey", CKR_WRAPPING_KEY_HANDLE_INVALID),
+        ("C_WrapKeyAuthenticated", CKR_WRAPPING_KEY_HANDLE_INVALID),
+        ("C_UnwrapKey", CKR_UNWRAPPING_KEY_HANDLE_INVALID),
+        ("C_UnwrapKeyAuthenticated", CKR_UNWRAPPING_KEY_HANDLE_INVALID),
+        ("C_DeriveKey", CKR_KEY_HANDLE_INVALID),
+    ],
+)
+def test_a_code_outside_the_list_is_not_the_only_right_one(
+    function: str, listed: int | None
+) -> None:
+    """Five lists lack CKR_KEY_FUNCTION_NOT_PERMITTED, so a code that they have is right too."""
+    wanted = (CKR_KEY_FUNCTION_NOT_PERMITTED, *([listed] if listed else []))
+    assert not_permitted_rvs(function) == wanted

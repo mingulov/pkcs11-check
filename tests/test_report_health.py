@@ -62,7 +62,7 @@ def test_health_first_line_content() -> None:
     assert "fail 16 (CRITICAL 2" in line
     assert "HIGH 14)" in line
     assert "crash 7" in line
-    assert "xfail 50" in line
+    assert "deviations 50" in line
     assert "unclassified 11 (no reason code)" in line
 
 
@@ -72,7 +72,7 @@ def test_health_counts_tests_as_the_results_do() -> None:
     summary |= {"error": 0, "crashed": 2, "timeout": 1, "crash_limited": 13, "total": 200}
     tests, records = health_lines({**summary, "child_crash": 3, "child_timeout": 0}, None, GROUPS)
     assert tests == (
-        "passed 100/200 (50%) · failed 5 · crashed 2 · timeout 1 · xfailed 9 · skipped 70"
+        "passed 100/200 (50%) · failed 5 · crashed 2 · timeout 1 · deviations 9 · skipped 70"
         " · not run after crashes 13 · crashed child processes of tests 3"
     )
     assert "fail 16" in records
@@ -82,7 +82,7 @@ def test_health_shows_zero_failures_only_if_the_results_say_so() -> None:
     assert "failed" not in health_lines({"passed": 1, "total": 2}, None, GROUPS)[0]
     summary = {"passed": 2, "failed": 0, "crashed": 0, "xfailed": 0, "skipped": 0, "total": 2}
     line = health_lines(summary, None, [])[0]
-    assert line == "passed 2/2 (100%) · failed 0 · crashed 0 · xfailed 0 · skipped 0"
+    assert line == "passed 2/2 (100%) · failed 0 · crashed 0 · deviations 0 · skipped 0"
 
 
 def test_health_omits_unclassified_when_zero() -> None:

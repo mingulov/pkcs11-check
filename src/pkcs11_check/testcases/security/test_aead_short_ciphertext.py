@@ -78,7 +78,7 @@ def _cut_tag(rs: Any, key: int, mechanism: CKM, param: PackedMechanism, length: 
     try:
         tag = encrypt_single(rs.raw, rs.sh, key, mechanism, b"", mech_param=param)
     except CkrAssertionError as refused:  # the refusal to encrypt has its own tests
-        record_replaced(refused, "a genuine tag to cut short", "arbitrary bytes")
+        record_replaced(rs, refused, "a genuine tag to cut short", "arbitrary bytes")
         tag = b""
     return cut_short(tag if len(tag) == _TAG_BYTES else b"\xaa" * _TAG_BYTES, length)
 

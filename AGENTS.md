@@ -71,6 +71,8 @@ Every test classifies `pass`/`xfail`/`fail`/`skip` by one provider-general rule.
 | **fail** | crash / hang | crash / hang |
 | **skip** | capability genuinely absent | capability genuinely absent |
 
+The files and pytest call a deviation `xfailed` (verdict `xfail`); texts for people say **deviation**.
+
 **Core principle:** Self-contradiction = `fail`. A single honest deviation = `xfail`. **Verify the *effect*, not the return code.** `xfail` is the universal provider-general "noted deviation, investigate later" bucket - it is recorded, not hidden, and is **never gated on provider identity**. No per-provider config, baselines, or allowlists.
 
 - The four self-contradiction classes (the `kind` field) that `fail` on acceptance: **crypto** (wrong/forgeable result), **policy** (attribute/permission - claimed a protection then violated it), **lifecycle** (claimed success then didn't honor it), **metadata** (derived-attribute invariant - two linked attributes that cannot both be true).
@@ -81,6 +83,7 @@ Every test classifies `pass`/`xfail`/`fail`/`skip` by one provider-general rule.
 Two spec-grounded refinements (advertised-capability-honesty model):
 - **Sanctioned policy refusal = pass:** in the `test_mech_*` claim layer, a clean refusal with `CKR_OPERATION_NOT_VALIDATED` (PKCS#11 v3.2 validation-policy code) is conformant → **pass** + `compliance.note`. Any other clean refusal of an advertised (mechanism, operation) stays xfail.
 - **Vacuous reject = xfail:** where a canonical operability probe says NOT_OPERATIONAL, a negative-op "rejection" never evaluated the input → **xfail**, not pass (INCONCLUSIVE never triggers this; WRONG_OUTPUT also leaves the pass untouched).
+- **A wrong step on the way = xfail:** if a test works around a wrong answer (another unit, another parameter, other data), or its clean-up is wrongly refused, the test is **xfail** also when its end result is right. Record it with `classification.record_wrong_step()`, never with a note only. A note is for what the standard allows or leaves open. A failure still counts more.
 - At claim-layer xfail sites the first refinement **supersedes** the "every CKR check must list SPECIFIC acceptable return codes" rule below; that rule remains in force for negative-op assertions.
 
 #### At-source emission (how tests record verdicts)

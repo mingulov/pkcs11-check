@@ -21,7 +21,7 @@ from pkcs11_check._plugin_state import (
 from pkcs11_check._plugin_state import (
     _TEARDOWN_FINALIZED as _TEARDOWN_FINALIZED,
 )
-from pkcs11_check.core import child_progress
+from pkcs11_check.core import child_progress, module_unload
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.cleanup_evidence import (
     KIND_MODULE_FINALIZE,
@@ -29,7 +29,6 @@ from pkcs11_check.core.cleanup_evidence import (
     record_cleanup_outcome,
 )
 from pkcs11_check.core.crash_codes import crash_detail_name, ctypes_access_violation_code
-from pkcs11_check.raw.api import unload_all
 from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
@@ -125,8 +124,7 @@ def unload_at_exit(config: pytest.Config) -> None:
     for stream in (sys.stdout, sys.stderr):
         with contextlib.suppress(OSError, ValueError):
             stream.flush()  # pytest's last lines are still in it
-    child_progress.note_closing("unload")
-    child_progress.note_closing("unloaded" if unload_all() else "exit")
+    module_unload.unload(child_progress.note_closing)
 
 
 def _build_provisioning_report(counts: Counter[tuple[str, str]]) -> dict[str, Any]:

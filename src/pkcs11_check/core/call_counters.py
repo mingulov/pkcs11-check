@@ -143,6 +143,8 @@ _worker_uuid_pid: int | None = None
 _registration: Registration | None = None
 _registration_pid: int | None = None
 _dirty = False
+#: Whether something waits for a snapshot that the windows of the tests do not carry.
+_only_in_snapshot = False
 _pending_calls = 0
 #: Effective sidecar flush cadence (None until first read, then cached for
 #: the process; children inherit via env, so a normal run is consistent).
@@ -639,7 +641,7 @@ def _flush_locked() -> None:
     roles the snapshot doubles as the WAL checkpoint: it stamps the marks
     and clears covered segments (preflight snapshots carry no marks).
     """
-    global _dirty, _pending_calls, _persistence_pending
+    global _dirty, _pending_calls, _persistence_pending, _only_in_snapshot
     if _registration is None or _registration_pid != cached_pid():
         return
     if durability_dir() is None:
@@ -692,6 +694,7 @@ def _flush_locked() -> None:
         sink.note_snapshot(wal_mark)
         sink.checkpoint_clear(wal_mark)
     _dirty = False
+    _only_in_snapshot = False
     _pending_calls = 0
     # This flush covered every retained kind (counts, receipts, loss scalar).
     _persistence_pending = None
@@ -888,8 +891,10 @@ def _persist_unit_locked(kind: str, fields: dict[str, Any], *, covered_proceed: 
     admitted). Without a sink (creation failed at registration) the
     snapshot carries the unit instead.
     """
-    global _dirty
+    global _dirty, _only_in_snapshot
     _dirty = True
+    if kind in ("lost", "spawn"):
+        _only_in_snapshot = True
     sink = _wal_sink if _uses_wal_locked() else None
     if sink is None:
         _flush_locked()
@@ -2119,13 +2124,24 @@ def publish_test_window(nodeid: str, block: Mapping[str, Any] | None = None) -> 
         _journal_len += 1
         # The append covered every retained kind: clear any marker even
         # though the boundary flush below may still fail (journal leg).
+        has_failed = _persistence_pending is not None
         _persistence_pending = None
         _inprog_entry.clear()
         _inprog_exit.clear()
         _inprog_entry_mech.clear()
         _inprog_exit_mech.clear()
         _dirty = True
-        _flush_locked()
+        # The journal has the window now. The older snapshot and the lines of the calls carry
+        # its number, so the collector leaves them out (see above), and the next snapshot
+        # comes after some more windows, when a segment is full, or at the end. What is known
+        # of helper processes is in no window, and neither is what could not be written.
+        is_due = _journal_len % _WINDOWS_PER_SNAPSHOT == 0
+        if is_due or has_failed or _only_in_snapshot or not _uses_wal_locked():
+            _flush_locked()
+
+
+#: So many windows of tests go to the journal before the whole snapshot is written again.
+_WINDOWS_PER_SNAPSHOT = 64
 
 
 def reset_for_tests() -> None:
@@ -2135,7 +2151,7 @@ def reset_for_tests() -> None:
     global _persistence_pending, _flush_k_cache, _probe_flush_warned
     global _birth_token_cache
     global _consumed_probes
-    global _wal_sink
+    global _wal_sink, _only_in_snapshot
     global _wal_clear_warned, _wal_covered_warned, _wal_rotation_warned
     global _journal_heal_newline
     with _lock:
@@ -2155,6 +2171,7 @@ def reset_for_tests() -> None:
         _registration = None
         _registration_pid = None
         _dirty = False
+        _only_in_snapshot = False
         _pending_calls = 0
         _flush_k_cache = None
         _birth_token_cache = None

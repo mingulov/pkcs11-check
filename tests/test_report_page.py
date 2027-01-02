@@ -67,12 +67,12 @@ def test_the_first_line_has_the_numbers_of_the_results(tmp_path: Path) -> None:
     text = _page(run_folder(tmp_path / "run", tests), name="Example 1.4")
     lines = text.split("\n")
     assert lines[0] == "## Example 1.4"
-    assert lines[2] == "1 passed · 1 failed · 1 xfailed · 1 skipped"
+    assert lines[2] == "1 passed · 1 failed · 1 deviation · 1 skipped"
 
 
 def test_a_run_without_failures_has_no_problems(tmp_path: Path) -> None:
     text = _page(run_folder(tmp_path / "run", {"test_a": OK}))
-    assert "0 failed · 0 xfailed" in text
+    assert "0 failed · 0 deviations" in text
     assert "### Problems" not in text and "Not complete" not in text
 
 
@@ -135,6 +135,30 @@ def test_texts_that_say_the_same_are_one_cause(
     tests = {f"test_{n}": ("failed", finding("fail", text)) for n, text in enumerate((one, other))}
     run = read_run(run_folder(tmp_path / "run", tests))
     assert len(causes(run.cases.values())) == number
+
+
+@pytest.mark.parametrize(
+    ("key", "values", "text"),
+    [
+        ("attribute", ("CKA_TOKEN", "CKA_CLASS"), "C_CopyObject with two values for {}"),
+        ("curve", ("secp256r1", "secp521r1"), "{} public key import with a truncated point"),
+        ("case", ("bad-sealed", "dab-both"), "{}: downgrade request accepted (protected)"),
+        ("curve", ("ed25519", "ed448"), "KeyVer-{}-tc4: took a public key that is not valid"),
+    ],
+)
+def test_one_fault_for_each_curve_or_attribute_is_one_cause(
+    tmp_path: Path, key: str, values: tuple[str, str], text: str
+) -> None:
+    names = {"ed25519": "ED-25519", "ed448": "ED-448"}
+    tests = {
+        f"test_x[{one}]": (
+            "xfailed",
+            finding("xfail", text.format(names.get(one, one)), params={key: one}),
+        )
+        for one in values
+    }
+    run = read_run(run_folder(tmp_path / "run", tests))
+    assert len(causes(run.cases.values(), {"xfailed"})) == 1
 
 
 def test_a_bare_assertion_has_the_name_of_its_test(tmp_path: Path) -> None:
@@ -400,8 +424,8 @@ WRONG = finding("fail", "AES_GCM is wrong", mechanism="CKM_AES_GCM")
     ("old", "new", "way"),
     [
         (OK, ("failed", WRONG), "passed → failed"),
-        (OK, ("xfailed", REFUSED), "passed → xfailed"),
-        (("xfailed", REFUSED), ("failed", WRONG), "xfailed → failed"),
+        (OK, ("xfailed", REFUSED), "passed → deviation"),
+        (("xfailed", REFUSED), ("failed", WRONG), "deviation → failed"),
         (("failed", WRONG), ("crashed", "C_Encrypt did not return"), "failed → crashed"),
     ],
 )
@@ -410,18 +434,18 @@ def test_worse_one_way_is_better_the_other_way(
 ) -> None:
     now, before = _pair(tmp_path, old, new)
     text = _page(now, before, since="v1.3.0")
-    assert "### Since v1.3.0" in text and "**1 worse** · 0 better" in text
+    assert "### Since v1.3.0: 1 worse · 0 better · 0 new mechanisms · 0 gone" in text
     assert way in text
     back = _page(before, now)
-    assert "0 worse · **1 better**" in back
+    assert "0 worse · 1 better" in back
     assert " → ".join(reversed(way.split(" → "))) in back
 
 
 @pytest.mark.parametrize(
     ("old", "new", "totals"),
     [
-        (("skipped", "no"), ("failed", WRONG), "**1 worse** · 0 better"),
-        (("skipped", "no"), ("xfailed", REFUSED), "0 worse · 0 better"),
+        (("skipped", "no"), ("failed", WRONG), "1 worse · 0 better"),
+        (("skipped", "no"), ("xfailed", REFUSED), "1 worse · 0 better"),
         (("skipped", "no"), OK, "0 worse · 0 better"),
         (("failed", WRONG), ("skipped", "no"), "0 worse · 0 better"),
     ],
@@ -489,18 +513,16 @@ def test_the_tests_and_the_profile_give_one_line_for_one_change(tmp_path: Path) 
     now, before = (read_run(one) for one in _pair(tmp_path, OK, ("failed", WRONG)))
     _with_profile(before, _measured(ENCRYPT={"right": 2}))
     _with_profile(now, _measured(ENCRYPT={"wrong": 2}))
-    assert "**1 worse** · 0 better" in page(now, before)
+    assert "1 worse · 0 better" in page(now, before)
 
 
 @pytest.mark.parametrize(
     ("old", "new", "totals"),
     [
-        pytest.param({"right": 2}, {"right": 1, "wrong": 1}, "**1 worse** · 0 better", id="wrong"),
-        pytest.param(
-            {"right": 2}, {"right": 1, "refused": 1}, "**1 worse** · 0 better", id="refused"
-        ),
+        pytest.param({"right": 2}, {"right": 1, "wrong": 1}, "1 worse · 0 better", id="wrong"),
+        pytest.param({"right": 2}, {"right": 1, "refused": 1}, "1 worse · 0 better", id="refused"),
         pytest.param({"right": 26}, {"right": 22}, "0 worse · 0 better", id="only fewer cases"),
-        pytest.param({"wrong": 1}, {"right": 1}, "0 worse · **1 better**", id="repaired"),
+        pytest.param({"wrong": 1}, {"right": 1}, "0 worse · 1 better", id="repaired"),
     ],
 )
 def test_changes_of_the_profile(
@@ -544,7 +566,7 @@ def test_new_and_gone_mechanisms(tmp_path: Path) -> None:
     info = {"CKM_AES_GCM": {"flags": 0x300}, "CKM_AES_CCM": {"flags": 0x300}}
     now, before = _pair(tmp_path, OK, OK, module=module_facts(mechanism_info=info))
     text = _page(now, before)
-    assert "**1 new mechanism** · **1 gone**" in text
+    assert "1 new mechanism · 1 gone" in text
     assert "- Post-quantum: `ML_DSA`" in text and "- AES: `AES_CCM`" in text
 
 
@@ -617,7 +639,7 @@ def test_the_short_form_fits_into_release_notes(tmp_path: Path) -> None:
     now = read_run(run_folder(tmp_path / "new", tests))
     before = read_run(run_folder(tmp_path / "old", dict.fromkeys(tests, OK)))
     text = short_page(now, before, name="Example", since="v1")
-    assert text.startswith("**Example**: 0 passed · 29 failed · 0 xfailed")
+    assert text.startswith("**Example**: 0 passed · 29 failed · 0 deviations")
     assert len(text.strip().split("\n")) <= 14
     assert "<details>" not in text and "- since v1: **" in text
 
@@ -758,7 +780,7 @@ def test_a_very_large_run_stays_below_the_limit_of_a_page(tmp_path: Path) -> Non
     }
     folder = run_folder(tmp_path / "run", tests, module=module_facts(mechanism_info=info))
     text = _page(folder)
-    assert "0 passed · 10000 failed · 10000 xfailed" in text
+    assert "0 passed · 10,000 failed · 10,000 deviations" in text
     assert len(text.encode()) < 1 << 20
     assert "and 4000 more mechanisms" in text
 

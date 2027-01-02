@@ -1997,6 +1997,7 @@ class TestK1Cadence:
         # The journal leg covers retained evidence even when the sidecar
         # leg fails: a failed publish-flush raises (fail-visible) but sets
         # no pending marker, and a later success converges the mark.
+        monkeypatch.setattr(call_counters, "_WINDOWS_PER_SNAPSHOT", 1)
         original = call_counters.write_sidecar_atomic
         for nodeid in ("a.py::t1", "a.py::t2"):
             before = call_counters.take_snapshot()

@@ -16,7 +16,15 @@ from typing import Any, TypeGuard
 
 from rich.console import Console
 
+from pkcs11_check.core._counters_of_tests import (
+    EntriesOfTests,
+    as_nonneg_int,
+    parse_counters_block,
+    parse_receipts_list,
+    parse_round,
+)
 from pkcs11_check.core._file_replace import write_whole_text
+from pkcs11_check.core._report_lines import no_test_report, records_with_claims
 from pkcs11_check.core._report_records import (
     _COMPLIANCE_NOTE_FIELDS as _COMPLIANCE_NOTE_FIELDS,
 )
@@ -188,24 +196,17 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core._run_units import (
     normalize_policy_file_key as normalize_policy_file_key,
 )
-from pkcs11_check.core.call_counters import (
-    CALL_COUNTERS_PROPERTY,
-    CALL_COUNTERS_REPORT_TYPE,
-)
+from pkcs11_check.core.call_counters import CALL_COUNTERS_REPORT_TYPE
 from pkcs11_check.core.child_progress import CUT_OFF_TYPE
 from pkcs11_check.core.counters_schema import (
     LOST_REPORT_TYPE,
     PARTIAL_REPORT_TYPE,
     canonicalize_module_first,
     is_end_state,
-    is_legacy_buckets_block,
     is_lost_key,
-    is_module_first_block,
-    is_receipt,
     is_role,
     is_worker_uuid,
     merge_module_first,
-    normalize_legacy_to_module_first,
 )
 from pkcs11_check.core.provisioning_events import EXTERNAL_FAILED, OTHER_FORM
 from pkcs11_check.core.quality_audit import (
@@ -222,9 +223,6 @@ from pkcs11_check.core.report_log import (
 )
 from pkcs11_check.core.report_log import (
     map_report_record_outcome as _map_record_outcome,
-)
-from pkcs11_check.core.report_log import (
-    user_property as _user_property,
 )
 from pkcs11_check.core.run_metrics import (
     RESULT_OUTCOME_KEYS,
@@ -460,7 +458,7 @@ def extract_coverage_from_jsonl(
     # every remaining record. An invalid line may BE a destroyed session boundary,
     # so each one opens a fresh unmeasured segment (fail closed: claims after it
     # are never attributed to the previous session).
-    for yielded, rec in enumerate(_iter_report_log_records(jsonl_path, on_invalid=_open_segment)):
+    for yielded, rec in enumerate(records_with_claims(jsonl_path, _open_segment)):
         if yielded in boundaries:
             _open_segment()
             lost.end()
@@ -727,7 +725,7 @@ def extract_provisioning_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     # rather than a text-mode `for line in fh` loop, so a single undecodable byte anywhere
     # in the file only drops that one line instead of raising UnicodeDecodeError and losing
     # every remaining record.
-    for rec in _iter_report_log_records(jsonl_path):
+    for rec in _iter_report_log_records(jsonl_path, needs=no_test_report):
         if rec.get("$report_type") != "ProvisioningReport":
             continue
         found = True
@@ -754,75 +752,12 @@ def extract_provenance_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     # rather than a text-mode `for line in fh` loop, so a single undecodable byte anywhere
     # in the file only drops that one line instead of raising UnicodeDecodeError and losing
     # every remaining record.
-    for rec in _iter_report_log_records(jsonl_path):
+    for rec in _iter_report_log_records(jsonl_path, needs=no_test_report):
         if rec.get("$report_type") != "ProvenanceReport":
             continue
         framework = rec.get("framework")
         return dict(framework) if isinstance(framework, dict) else None
     return None
-
-
-def _as_nonneg_int(value: Any) -> int | None:
-    """Return ``value`` as a non-negative int, else None (bools rejected)."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
-
-
-def _parse_counters_block(record: dict[str, Any], total: int) -> dict[str, Any] | None:
-    """Validate a record's counters into a module-first block, else None (fail-closed).
-
-    Exactly one of ``buckets`` (rc1 legacy) or ``by_module`` (module-first)
-    must be present; both or neither is malformed. Shapes validate through
-    the frozen Task-1 predicates (known buckets only, decimal RV keys, exact
-    totals at every level, ``sum(by_rv) <= calls``); legacy blocks normalize
-    to the ``""`` unknown module, never inferred to a real module id.
-    """
-    has_buckets = "buckets" in record
-    has_modules = "by_module" in record
-    if has_buckets == has_modules:
-        return None
-    if has_buckets:
-        legacy = {"total_calls": total, "buckets": record["buckets"]}
-        if not is_legacy_buckets_block(legacy):
-            return None
-        normalized = normalize_legacy_to_module_first(legacy)
-        assert normalized is not None  # validated above; never None here
-        return normalized
-    module_first = {"total_calls": total, "by_module": record["by_module"]}
-    if not is_module_first_block(module_first):
-        return None
-    return module_first
-
-
-def _parse_round(record: dict[str, Any]) -> str | None:
-    """Return the record's round key: implicit ``""`` when absent, None when malformed.
-
-    Fail-closed (mirror I2): a ``run_id`` that is present but not a non-empty
-    string (wrong type, empty string, explicit null) skips the whole record.
-    An absent key is the pre-round / direct-pytest shape and folds into the
-    implicit ``""`` round.
-    """
-    if "run_id" not in record:
-        return ""
-    run_id = record["run_id"]
-    if not isinstance(run_id, str) or not run_id:
-        return None
-    return run_id
-
-
-def _parse_receipts_list(value: Any) -> frozenset[tuple[str, int]]:
-    """Return the well-formed receipt keys from a record's receipts list.
-
-    Item-tolerant like the live ingest path: a non-list container yields
-    nothing and malformed items are skipped, so one hostile receipt never
-    discards the record's counts.
-    """
-    if not isinstance(value, list):
-        return frozenset()
-    return frozenset(
-        (entry["worker_uuid"], entry["probe_seq"]) for entry in value if is_receipt(entry)
-    )
 
 
 def _parse_lost_keys_list(value: Any) -> frozenset[tuple[str, int]]:
@@ -867,8 +802,8 @@ def _parse_session_counters(
     counters block (legacy buckets-first normalized to ``""``); a present but
     malformed ``worker_uuid`` or ``role`` fails the whole record closed (a
     forged attribution tag must not fold). ``run`` is the round key from
-    :func:`_parse_round` (implicit ``""`` when the key is absent). Receipts
-    fold item-tolerantly (see :func:`_parse_receipts_list`). A present
+    :func:`parse_round` (implicit ``""`` when the key is absent). Receipts
+    fold item-tolerantly (see :func:`parse_receipts_list`). A present
     non-None ``persistence_pending`` marker (any shape: its contents are
     forensic, not validity-gating) reads as pending — fail closed, since an
     unreadable marker cannot prove clean persistence; absent/None reads clean.
@@ -876,13 +811,13 @@ def _parse_session_counters(
     unkeyed remainder (clamped at zero: identities win over an inconsistent
     scalar, fail closed toward incomplete).
     """
-    pid = _as_nonneg_int(record.get("pid"))
-    total = _as_nonneg_int(record.get("total_calls"))
-    probes_lost = _as_nonneg_int(record.get("probes_lost"))
-    run = _parse_round(record)
+    pid = as_nonneg_int(record.get("pid"))
+    total = as_nonneg_int(record.get("total_calls"))
+    probes_lost = as_nonneg_int(record.get("probes_lost"))
+    run = parse_round(record)
     if pid is None or total is None or probes_lost is None or run is None:
         return None
-    block = _parse_counters_block(record, total)
+    block = parse_counters_block(record, total)
     if block is None:
         return None
     uuid = record.get("worker_uuid")
@@ -894,7 +829,7 @@ def _parse_session_counters(
     isolation = record.get("isolation")
     if not isinstance(isolation, str):
         isolation = "unknown"
-    receipts = _parse_receipts_list(record.get("receipts"))
+    receipts = parse_receipts_list(record.get("receipts"))
     pending = record.get("persistence_pending") is not None
     keys = _parse_lost_keys_list(record.get("lost_keys"))
     assert role is None or isinstance(role, str)
@@ -941,18 +876,18 @@ def _parse_partial_counters(
     uuid = record.get("worker_uuid")
     if not is_worker_uuid(uuid):
         return None
-    total = _as_nonneg_int(record.get("total_calls"))
-    run = _parse_round(record)
+    total = as_nonneg_int(record.get("total_calls"))
+    run = parse_round(record)
     if total is None or run is None:
         return None
-    block = _parse_counters_block(record, total)
+    block = parse_counters_block(record, total)
     if block is None:
         return None
     pid: int | None
     if "pid" not in record:
         pid = None
     else:
-        pid = _as_nonneg_int(record.get("pid"))
+        pid = as_nonneg_int(record.get("pid"))
         if pid is None:
             return None
     role = record.get("role")
@@ -961,7 +896,7 @@ def _parse_partial_counters(
     isolation = record.get("isolation")
     if not isinstance(isolation, str):
         isolation = "unknown"
-    part_lost = _as_nonneg_int(record.get("probes_lost", 0))
+    part_lost = as_nonneg_int(record.get("probes_lost", 0))
     if part_lost is None:
         return None
     assert isinstance(uuid, str)
@@ -972,7 +907,7 @@ def _parse_partial_counters(
         block,
         uuid,
         run,
-        _parse_receipts_list(record.get("receipts")),
+        parse_receipts_list(record.get("receipts")),
         role,
         isolation,
         part_lost,
@@ -995,9 +930,9 @@ def _parse_lost_record(record: dict[str, Any]) -> dict[str, Any] | None:
     """
     if not is_end_state(record.get("end_state")):
         return None
-    if _as_nonneg_int(record.get("scope_index")) is None:
+    if as_nonneg_int(record.get("scope_index")) is None:
         return None
-    run = _parse_round(record)
+    run = parse_round(record)
     if run is None:
         return None
     uuid = record.get("worker_uuid")
@@ -1007,7 +942,7 @@ def _parse_lost_record(record: dict[str, Any]) -> dict[str, Any] | None:
     if "pid" not in record:
         pid = None
     else:
-        pid = _as_nonneg_int(record.get("pid"))
+        pid = as_nonneg_int(record.get("pid"))
         if pid is None:
             return None
     if uuid is None and pid is None:
@@ -1016,7 +951,7 @@ def _parse_lost_record(record: dict[str, Any]) -> dict[str, Any] | None:
     if unit is not None and (not isinstance(unit, str) or not unit):
         return None
     attempt = record.get("attempt")
-    if attempt is not None and _as_nonneg_int(attempt) is None:
+    if attempt is not None and as_nonneg_int(attempt) is None:
         return None
     origin = record.get("origin_shard")
     if origin is not None and not isinstance(origin, str):
@@ -1101,47 +1036,6 @@ def _is_framing_marker(rec: dict[str, Any], following: dict[str, Any] | None) ->
         and not isinstance(following_attempt, bool)
         and target == following_target
         and attempt == following_attempt
-    )
-
-
-def _parse_test_counters(
-    entry: Any,
-) -> tuple[int, int, dict[str, Any], str, str | None, frozenset[tuple[str, int]], str] | None:
-    """Validate a per-test counter entry into (pid, total, block, run, uuid, receipts, isolation).
-
-    Same fail-closed contract as session records (I2): shape, bucket
-    membership, exact totals, the RV upper bound, a well-formed
-    ``worker_uuid`` when present, and a well-formed round key, or the entry
-    is skipped. Counters normalize to a module-first block like sessions.
-    Receipts fold item-tolerantly (a superseded entry still unions its
-    receipts into the group). ``isolation`` is informational like on
-    sessions: the stamped value when it is a string, else ``"unknown"``
-    (bare-pytest entries carry no stamp).
-    """
-    if not isinstance(entry, dict):
-        return None
-    pid = _as_nonneg_int(entry.get("pid"))
-    total = _as_nonneg_int(entry.get("total_calls"))
-    run = _parse_round(entry)
-    if pid is None or total is None or run is None:
-        return None
-    block = _parse_counters_block(entry, total)
-    if block is None:
-        return None
-    uuid = entry.get("worker_uuid")
-    if uuid is not None and not is_worker_uuid(uuid):
-        return None
-    isolation = entry.get("isolation")
-    if not isinstance(isolation, str):
-        isolation = "unknown"
-    return (
-        pid,
-        total,
-        block,
-        run,
-        uuid,
-        _parse_receipts_list(entry.get("receipts")),
-        isolation,
     )
 
 
@@ -1242,9 +1136,6 @@ class _CountersGroup:
     fallback_used: bool = False
     has_partial: bool = False
     has_lost: bool = False
-    pending: list[tuple[int, int, dict[str, Any], str | None, frozenset[tuple[str, int]], str]] = (
-        field(default_factory=list)
-    )
 
 
 @dataclass
@@ -1523,6 +1414,7 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     per-round. Keys and rows are sorted for determinism.
     """
     groups: dict[tuple[str, int, str | None, int | None], _CountersGroup] = {}
+    of_tests = EntriesOfTests(jsonl_path)
     pids: dict[tuple[str, int], _CountersPid] = {}
     merged: dict[str, Any] = {"total_calls": 0, "by_module": {}}
     merged_by_round: dict[str, dict[str, Any]] = {}
@@ -1563,9 +1455,9 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         return pids.setdefault(key, _CountersPid())
 
     def _fold(run: str, block: dict[str, Any]) -> None:
-        merge_module_first(merged, block)
+        merge_module_first(merged, block, is_sum=True)
         round_merged = merged_by_round.setdefault(run, {"total_calls": 0, "by_module": {}})
-        merge_module_first(round_merged, block)
+        merge_module_first(round_merged, block, is_sum=True)
 
     def _union_receipts(run: str, keys: frozenset[tuple[str, int]]) -> None:
         receipts_all.update(keys)
@@ -1597,7 +1489,7 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         else:
             current = (scope_id, None, None)
 
-    records = _iter_report_log_records(jsonl_path)
+    records = of_tests.records()
     pending: dict[str, Any] | None = next(records, None)
     nxt: dict[str, Any] | None = next(records, None)
     while pending is not None:
@@ -1735,28 +1627,9 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         if report_type != "TestReport":
             continue
         reported.add(current)
-        # I1: the shared _user_property iterates the container blindly, so a
-        # non-list container (e.g. user_properties: 1) would raise TypeError
-        # and abort the whole extraction; validate locally and skip instead
-        # (the report still counts as execution evidence above).
-        if not isinstance(rec.get("user_properties"), (list, tuple)):
-            continue
-        parsed_entry = _parse_test_counters(_user_property(rec, CALL_COUNTERS_PROPERTY))
-        if parsed_entry is None:
-            continue
-        (
-            entry_pid,
-            entry_total,
-            entry_block,
-            entry_run,
-            entry_uuid,
-            entry_receipts,
-            entry_isolation,
-        ) = parsed_entry
-        _union_receipts(entry_run, entry_receipts)
-        _group((entry_run, *current)).pending.append(
-            (entry_pid, entry_total, entry_block, entry_uuid, entry_receipts, entry_isolation)
-        )
+        if (counted := of_tests.add(rec, current)) is not None:
+            _union_receipts(counted.run, counted.receipts)
+            _group((counted.run, *current))
 
     # Session records sort after the test reports they supersede, so fallback
     # folds only now that every group's session-pid set is final. Receipts
@@ -1764,20 +1637,18 @@ def extract_call_counters_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     # Fallback rows inherit the entry's stamped isolation (first source
     # wins, like sessions); pids with session evidence keep the session
     # stamp, and unstamped bare-pytest entries leave "unknown".
-    for group_key, group in groups.items():
-        for pid, total, block, uuid, _entry_receipts, isolation in group.pending:
-            if pid in group.session_pids:
-                continue
-            _fold(group_key[0], block)
-            group.fallback_used = True
-            pid_state = _pid_state((group_key[0], pid))
-            if not pid_state.has_session and not pid_state.fallback_used:
-                pid_state.isolation = isolation
-            pid_state.fallback_total += total
-            pid_state.fallback_used = True
-            if uuid is not None and pid_state.worker_uuid is None:
-                pid_state.worker_uuid = uuid
-            _fold_module_calls(pid_state.fallback_modules, block)
+    sessions = {group_key: group.session_pids for group_key, group in groups.items()}
+    for group_key, counted in of_tests.without_session(sessions):
+        _fold(group_key[0], counted.block)
+        _group(group_key).fallback_used = True
+        pid_state = _pid_state((group_key[0], counted.pid))
+        if not pid_state.has_session and not pid_state.fallback_used:
+            pid_state.isolation = counted.isolation
+        pid_state.fallback_total += counted.total
+        pid_state.fallback_used = True
+        if counted.uuid is not None and pid_state.worker_uuid is None:
+            pid_state.worker_uuid = counted.uuid
+        _fold_module_calls(pid_state.fallback_modules, counted.block)
 
     # Keyed staging: an authoritative session anywhere in the run supersedes
     # same-producer partials (both input orders); repeats of one partial
@@ -2165,7 +2036,7 @@ def announce_provisioning(data: Mapping[str, Any]) -> None:
     if refused := totals.get("refused_import", 0):
         Console(stderr=True).print(
             f"The token refused {refused} key or object imports. Tests that need them are"
-            " expected failures: what they check was not checked.",
+            " deviations: what they check was not checked.",
             style="yellow",
             highlight=False,
         )

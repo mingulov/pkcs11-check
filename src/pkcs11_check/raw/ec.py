@@ -32,6 +32,8 @@ _CURVE_OIDS: dict[str, bytes] = {
     # secp256k1 (Bitcoin)
     "secp256k1": bytes([0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x0A]),
     # NIST/SEC K-curves (binary, SEC 2)
+    "sect163k1": bytes([0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x01]),
+    "sect163r2": bytes([0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x0F]),
     "sect283k1": bytes([0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x10]),
     "sect283r1": bytes([0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x11]),
     "sect409k1": bytes([0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x24]),
@@ -102,15 +104,24 @@ _NAMES: dict[bytes, str] = {
 }
 
 
-def named_curve(ec_params: bytes) -> str | None:
+def named_curve(ec_params: object) -> str | None:
     """The name of the curve in a CKA_EC_PARAMS, or None if it is not one of the known ones."""
-    return _NAMES.get(ec_params)
+    return _NAMES.get(ec_params) if isinstance(ec_params, bytes) else None
 
 
-def curve_bits(ec_params: bytes) -> int | None:
-    """The size of the field of a known Weierstrass curve, which is how a token counts them."""
-    found = re.fullmatch(r"(?:secp|sect|brainpoolp)(\d{3})[kr]\d", named_curve(ec_params) or "")
-    return int(found[1]) if found else None
+def curve_bits(ec_params: object) -> int | None:
+    """The size of the field of a known curve, which is how a token counts them (v3.2, 6.3)."""
+    name = named_curve(ec_params) or ""
+    if name.endswith("25519"):
+        return 255
+    found = re.fullmatch(r"(?:secp|sect|brainpoolp)(\d{3})[kr]\d|\D+(448)", name)
+    return int(found[1] or found[2]) if found else None
+
+
+#: The names of the curves that CKM_EC_KEY_PAIR_GEN can make keys on, as far as they are known.
+WEIERSTRASS_CURVES = tuple(
+    name for name in _CURVE_OIDS if name.startswith(("secp", "sect", "brainpool"))
+)
 
 
 def same_curve(one: bytes, other: bytes) -> bool:
@@ -125,6 +136,7 @@ def same_curve(one: bytes, other: bytes) -> bool:
 
 
 __all__ = [
+    "WEIERSTRASS_CURVES",
     "curve_bits",
     "encode_edwards_curve_name_parameters",
     "encode_named_curve_parameters",

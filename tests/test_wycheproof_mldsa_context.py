@@ -8,7 +8,13 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKP_ML_DSA_44, CKR_GENERAL_ERROR, CKR_SIGNATURE_INVALID
+from pkcs11_check.raw.types_std import (
+    CKP_ML_DSA_44,
+    CKR_ARGUMENTS_BAD,
+    CKR_GENERAL_ERROR,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_SIGNATURE_INVALID,
+)
 from pkcs11_check.testcases.wycheproof import (
     test_wycheproof_mldsa,
 )
@@ -79,6 +85,37 @@ def test_mldsa_verify_omits_empty_context(monkeypatch: Any) -> None:
     )
 
     assert seen["verify_param"] is None
+
+
+@pytest.mark.parametrize(
+    ("size", "rv", "fits"),
+    [
+        (256, CKR_MECHANISM_PARAM_INVALID, True),
+        (256, CKR_ARGUMENTS_BAD, True),
+        (256, CKR_GENERAL_ERROR, False),
+        (255, CKR_ARGUMENTS_BAD, False),
+    ],
+)
+def test_a_context_that_is_too_long_is_a_bad_argument(
+    monkeypatch: pytest.MonkeyPatch, size: int, rv: int, fits: bool
+) -> None:
+    rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
+    vec = {
+        **{"_group": {"publicKey": "01" * 1312}, "_param_set": 44, "msg": "6d", "sig": "02" * 2420},
+        **{"ctx": "00" * size, "result": "invalid", "flags": ["InvalidContext"]},
+    }
+
+    def refuse(*_args: Any, **_kwargs: Any) -> bool:
+        raise CkrAssertionError("C_VerifyInit", int(rv), "C_VerifyInit")
+
+    monkeypatch.setattr(test_wycheproof_mldsa, "import_pqc_public_key", lambda *_a, **_kw: 10)
+    monkeypatch.setattr(test_wycheproof_mldsa, "destroy_quietly", lambda *_a, **_kw: None)
+    monkeypatch.setattr(test_wycheproof_mldsa, "verify_single", refuse)
+    if fits:
+        test_wycheproof_mldsa.test_mldsa_verify(rs, "tc", vec)
+    else:
+        with pytest.raises(pytest.xfail.Exception):
+            test_wycheproof_mldsa.test_mldsa_verify(rs, "tc", vec)
 
 
 def _context_vector() -> dict[str, Any]:

@@ -26,13 +26,28 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any
 
+from pkcs11_check.raw.red_zones import let_a_reader_finish
 from pkcs11_check.testcases._probes._emit import note_large_region
 
 SETUP_XFAIL_PREFIX = "SETUP_XFAIL:"
 
+#: In each message of :class:`HoneypotUnavailable`. It is about this computer, not the module.
+NO_MEMORY = "demand-zero"
+
 # Demand-zero mmap sizes: try 1 TiB down to 1 GiB. MAP_NORESERVE (Linux) reserves no
 # swap; the mapping outlasts the returned pointer (the OS reclaims it at process exit).
 _HONEYPOT_SIZES = (1 << 40, 1 << 38, 1 << 36, 1 << 34, 1 << 32, 1 << 30)
+
+#: No claimed length above this can have memory behind it.
+LARGEST_MAPPING = _HONEYPOT_SIZES[0]
+
+#: A probe prints this line before a call whose claimed length has no such memory behind it. What
+#: the module does then is an observation (`security/_hostile_caller.py`), never a fault.
+HOSTILE_CALLER_PREFIX = "HOSTILE_CALLER:"
+
+#: The real size of a buffer with a false length. A module that only looks at its own result writes
+#: all of it here, so this is larger than any result: less would damage the memory of the probe.
+_HOSTILE_BUFFER = 1 << 16
 
 # Module-level ref keeps the mapping alive for the process lifetime (ctypes pointer
 # does not own it).
@@ -66,6 +81,13 @@ class ZeroRegion:
     honest: int = 1
 
 
+def _is_ready(size: int) -> None:
+    """A new region can be given to the module."""
+    note_large_region()
+    if size >= _HONEYPOT_SIZES[-1]:
+        let_a_reader_finish()
+
+
 class HoneypotUnavailable(RuntimeError):  # noqa: N818
     """The demand-zero buffer cannot be allocated on this platform/run.
 
@@ -83,6 +105,20 @@ def hostile_unbacked_region(
     Such an input is an out-of-contract hostile-caller observation only.
     """
     return ZeroRegion(ptr=pointer, mapped_length=0, honest=0)
+
+
+def readable_or_hostile(claimed_length: int) -> tuple[ZeroRegion, Any]:
+    """Memory of the claimed length, or a small marked buffer if no mapping can be that large.
+
+    Returns the region and what the caller keeps for the time of the call. Raises
+    `HoneypotUnavailable` if this run cannot map a length that is possible: then the probe prints
+    ``SETUP_XFAIL`` and makes no call. For a region that is not ``honest`` the probe prints
+    `HOSTILE_CALLER_PREFIX` first.
+    """
+    if claimed_length <= LARGEST_MAPPING:
+        return demand_zero_region(claimed_length), None
+    small = (ctypes.c_ubyte * _HOSTILE_BUFFER)(*range(16))
+    return hostile_unbacked_region(ctypes.cast(small, ctypes.POINTER(ctypes.c_ubyte))), small
 
 
 def demand_zero_region(minimum_length: int = 0) -> ZeroRegion:
@@ -124,7 +160,7 @@ def demand_zero_region(minimum_length: int = 0) -> ZeroRegion:
         _honeypot_size = size
         one = (ctypes.c_ubyte * 1).from_buffer(mm)
         _honeypot_ptr = ctypes.cast(one, ctypes.POINTER(ctypes.c_ubyte))
-        note_large_region()
+        _is_ready(size)
         return ZeroRegion(ptr=_honeypot_ptr, mapped_length=size, honest=1)
     if last_exc is None:
         raise HoneypotUnavailable(
@@ -259,8 +295,11 @@ def _reserve(length: int) -> tuple[mmap.mmap, Any]:
     return mapping, (ctypes.c_ubyte * length).from_buffer(mapping)
 
 
-def output_region(length: int) -> OutputRegion:
+def output_region(length: int, *, own_start: bool = False) -> OutputRegion:
     """Memory for an output of ``length`` bytes. Raises HoneypotUnavailable if there is none.
+
+    With ``own_start`` the first 8 MiB have memory of their own as well: for a small result there,
+    which a module must not lose when it fills the rest.
 
     Where the system does not map the same memory many times, each page has its own memory,
     and a module that fills the region takes all of it.
@@ -273,7 +312,8 @@ def output_region(length: int) -> OutputRegion:
     count = max(0, length - _OWN_BYTES) // _REPEATED_BYTES
     if count > 1:
         try:
-            _repeat_memory(ctypes.addressof(view), count)
+            own = int(own_start)
+            _repeat_memory(ctypes.addressof(view) + own * _REPEATED_BYTES, count - own)
         except (OSError, AttributeError):
             # A mapping that failed may leave a hole: go on with a new region, without holes.
             view = None
@@ -282,5 +322,5 @@ def output_region(length: int) -> OutputRegion:
             count = 0
     else:
         count = 0
-    note_large_region()
+    _is_ready(length)
     return OutputRegion(mapping, view, length, own_from=count * _REPEATED_BYTES)

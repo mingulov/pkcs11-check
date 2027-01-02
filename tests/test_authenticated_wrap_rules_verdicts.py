@@ -32,8 +32,10 @@ from pkcs11_check.raw.types_std import (
     CKR_AEAD_DECRYPT_FAILED,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_KEY_NOT_WRAPPABLE,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_UNEXTRACTABLE,
@@ -42,6 +44,8 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
+    CKR_UNWRAPPING_KEY_HANDLE_INVALID,
+    CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
 from pkcs11_check.testcases import test_authenticated_wrap_rules as rules
 from pkcs11_check.testcases._generated_iv import CCM, GCM
@@ -62,6 +66,12 @@ def _clear_classifications() -> Generator[None, None, None]:
 
 class _WrapToken(FakeToken):
     """AES-GCM and AES-CCM with the two authenticated functions of PKCS#11 v3.2."""
+
+    was_small = False
+
+    def __init__(self, *bugs: str, **more: Any) -> None:
+        super().__init__(*bugs, **more)
+        self.gone: dict[int, dict[Any, bytes]] = {}
 
     def has_mechanism_flag(self, mechanism: str | int, flag: int) -> bool:
         return "no_flags" not in self.bugs and super().has_mechanism_flag(mechanism, flag)
@@ -98,6 +108,14 @@ class _WrapToken(FakeToken):
             made[int(CKA_EXTRACTABLE)] = _TRUE
         return rv
 
+    def C_DestroyObject(self, sh: int, handle: int) -> int:  # noqa: N802
+        if "knows_gone_keys" in self.bugs and handle in self.objects:
+            self.gone[handle] = self.objects[handle]
+        return super().C_DestroyObject(sh, handle)
+
+    def _key(self, handle: int) -> dict[Any, bytes] | None:
+        return self.objects.get(handle) or self.gone.get(handle)
+
     def _operate(self, mech: Any, wrapping: int, usage: int) -> tuple[int, Any, Any, str, str]:
         """The return value, the cipher, the parameters, and the names of its IV and tag."""
         gcm = mech._obj.mechanism == CKM_AES_GCM
@@ -106,7 +124,13 @@ class _WrapToken(FakeToken):
         for bug, code in _NOT_SUPPORTED.items():
             if bug in self.bugs:
                 return int(code), None, None, "", ""
-        attrs = self.objects[wrapping]
+        attrs = self._key(wrapping)
+        if attrs is None:
+            wraps = usage == CKA_WRAP
+            unknown = (
+                CKR_WRAPPING_KEY_HANDLE_INVALID if wraps else CKR_UNWRAPPING_KEY_HANDLE_INVALID
+            )
+            return int(unknown), None, None, "", ""
         ignored = "ignores_wrap" if usage == CKA_WRAP else "ignores_unwrap"
         if attrs.get(int(usage)) != _TRUE and ignored not in self.bugs:
             other = "other_code" in self.bugs
@@ -129,7 +153,9 @@ class _WrapToken(FakeToken):
         rv, cipher, params, iv_name, tag_name = self._operate(mech, wrapping, CKA_WRAP)
         if rv != CKR_OK:
             return rv
-        target = self.objects[key]
+        target = self._key(key)
+        if target is None:
+            return int(CKR_KEY_HANDLE_INVALID)
         if target[int(CKA_EXTRACTABLE)] == _FALSE and "gives_unextractable" not in self.bugs:
             return int(CKR_KEY_UNEXTRACTABLE)
         trusted_only = target.get(int(CKA_WRAP_WITH_TRUSTED)) == _TRUE
@@ -151,6 +177,15 @@ class _WrapToken(FakeToken):
         used_iv, used_aad = self._used(iv, ctypes.string_at(aad, aad_len) if aad_len else b"")
         sealed = cipher.encrypt(used_iv, target[int(CKA_VALUE)], used_aad)
         out, out_len = output
+        room = out_len._obj.value if out else len(sealed)
+        if room < len(sealed) - 16 and "takes_a_small_buffer" not in self.bugs:
+            if "writes_past_the_buffer" in self.bugs:
+                ctypes.memmove(out, sealed[:-16], len(sealed) - 16)
+            self.was_small = True
+            out_len._obj.value = room if "tells_no_size" in self.bugs else len(sealed) - 16
+            return int(CKR_BUFFER_TOO_SMALL)
+        if out and self.was_small and "spoils_the_next_call" in self.bugs:
+            sealed = bytes(len(sealed))
         if out:
             ctypes.memmove(out, sealed[:-16], len(sealed) - 16)
             ctypes.memmove(address, iv, 12)
@@ -193,6 +228,9 @@ class _WrapToken(FakeToken):
             if "accepts_any_tag" not in self.bugs:
                 return int(CKR_AEAD_DECRYPT_FAILED)
             value = bytes(length)
+        wanted = attrs.pop(int(CKA_VALUE_LEN), None)
+        if wanted and wanted[0] != length and "ignores_the_length" not in self.bugs:
+            return int(CKR_TEMPLATE_INCONSISTENT)
         if "opens_another_key" in self.bugs:
             value = value[::-1]
         if "ignores_the_template" in self.bugs:
@@ -207,6 +245,7 @@ class _WrapToken(FakeToken):
 _other = rules.TestWithAnotherImplementation()
 _asked = rules.TestRequestedAttributes()
 _keys = rules.TestRulesForTheKeys()
+_wrong = rules.TestWrongRequests()
 
 #: Every test of the file, by a short name.
 _TESTS: dict[str, Callable[[Any, Any], None]] = {
@@ -230,6 +269,11 @@ _TESTS: dict[str, Callable[[Any, Any], None]] = {
     "trusted only": _keys.test_key_for_trusted_wrapping_keys_stays,
     "no CKA_WRAP": _keys.test_wrapping_key_without_permission_to_wrap,
     "no CKA_UNWRAP": _keys.test_wrapping_key_without_permission_to_unwrap,
+    "wrapping key gone": _wrong.test_wrapping_key_that_is_gone,
+    "key gone": _wrong.test_key_to_wrap_that_is_gone,
+    "unwrapping key gone": _wrong.test_unwrapping_key_that_is_gone,
+    "small buffer": _wrong.test_small_buffer_and_then_a_right_one,
+    "another length": _wrong.test_template_with_another_length,
 }
 _COMPARED = [name for name in _TESTS if "opens" in name]
 
@@ -279,6 +323,8 @@ _ANOTHER = "another implementation cannot open"
                 **dict.fromkeys(("wrong GCM tag", "wrong CCM tag"), "wrong_result: "),
                 "fixed bits": f"wrong_result: {_ANOTHER}",
                 "template": "wrong_result: ",
+                "small buffer": f"wrong_result: {_ANOTHER}",
+                "another length": "wrong_result: ",
             },
         ),
         (
@@ -293,6 +339,8 @@ _ANOTHER = "another implementation cannot open"
                 ),
                 "fixed bits": f"wrong_result: {_ANOTHER}",
                 "no CKA_UNWRAP": "wrong_result: ",
+                "unwrapping key gone": "wrong_result: ",
+                "small buffer": f"wrong_result: {_ANOTHER}",
             },
         ),
         ("loses_fixed_bits", {"fixed bits": "wrong_result: C_WrapKeyAuthenticated did not keep"}),
@@ -323,6 +371,17 @@ _ANOTHER = "another implementation cannot open"
         ("ignores_trusted", {"trusted only": "self_contradiction: C_WrapKeyAuthenticated"}),
         ("ignores_wrap", {"no CKA_WRAP": "accepted_invalid: C_WrapKeyAuthenticated"}),
         ("ignores_unwrap", {"no CKA_UNWRAP": "accepted_invalid: C_UnwrapKeyAuthenticated"}),
+        (
+            "knows_gone_keys",
+            dict.fromkeys(
+                ("wrapping key gone", "key gone", "unwrapping key gone"), "accepted_invalid: "
+            ),
+        ),
+        ("takes_a_small_buffer", {"small buffer": "accepted_invalid: C_WrapKeyAuthenticated"}),
+        ("tells_no_size", {"small buffer": "self_contradiction: C_WrapKeyAuthenticated"}),
+        ("writes_past_the_buffer", {"small buffer": "self_contradiction: C_WrapKeyAuthenticated"}),
+        ("spoils_the_next_call", {"small buffer": f"wrong_result: {_ANOTHER}"}),
+        ("ignores_the_length", {"another length": "accepted_invalid: C_UnwrapKeyAuthenticated"}),
         ("makes_extractable", {"not extractable": "self_contradiction: C_GenerateKey"}),
     ],
 )

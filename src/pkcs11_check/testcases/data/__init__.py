@@ -99,6 +99,14 @@ def _find_repo_data_dir() -> Path | None:
     return None
 
 
+def has_files(folder: Path) -> bool:
+    """Whether it is a folder with something in it. A cache that was not restored leaves none."""
+    try:
+        return any(folder.iterdir())
+    except OSError:
+        return False
+
+
 def resolve_data_dir() -> Path:
     """Resolve the third-party vendor data directory.
 

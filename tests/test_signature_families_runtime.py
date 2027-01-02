@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
@@ -48,6 +49,7 @@ from pkcs11_check.testcases._signature_schemes import FAMILIES, MESSAGES, Signin
 _SIZE = {"RSA_PKCS": 256, "RSA_PSS": 256, "ML_DSA": 3309, "SLH_DSA": 17088, "HMAC": 32}
 #: The handle of a key without CKA_SIGN and CKA_VERIFY.
 _FORBIDDEN = 2
+_NO_OPERATION = CKR_OPERATION_NOT_INITIALIZED
 
 
 def _signature(mechanism: int, data: bytes, size: int) -> bytes:
@@ -80,6 +82,7 @@ class _Token:
         self.old: dict[str, _Operation] = {}
         self.calls: list[str] = []
         self.missing: set[str] = set()
+        self.gone: set[int] = set()
 
     def available_function_names(self) -> set[str]:
         return {name for name in dir(self) if name.startswith("C_")} - self.missing
@@ -96,7 +99,9 @@ class _Token:
             return answer
         if key == _FORBIDDEN and "permany" not in self.faults:
             return int(CKR_KEY_FUNCTION_NOT_PERMITTED)
-        if kind in self.active:
+        if key in self.gone and "gonekey" not in self.faults:
+            return int(CKR_KEY_HANDLE_INVALID)
+        if kind in self.active and not {"restarts", "startsagain"} & {*self.faults}:
             return int(CKR_OPERATION_ACTIVE)
         self.active[kind] = _Operation(code, signature)
         return int(CKR_OK)
@@ -161,6 +166,17 @@ class _Token:
             del self.active["sign"]
         return rv
 
+    def _part(self, operation: _Operation, data: Any, size: int) -> int:
+        """Add a part to the message. One without data is an error, which ends the message."""
+        if operation.data is None:
+            return int(CKR_ARGUMENTS_BAD if "othercode" in self.faults else _NO_OPERATION)
+        if data is None and size and "takesnothing" not in self.faults:
+            if "goeson" not in self.faults:
+                operation.data = None
+            return int(CKR_ARGUMENTS_BAD)
+        operation.data += _bytes(data, size)
+        return int(CKR_OK)
+
     def C_SignMessageBegin(self, _session: int, _p: Any, _pl: int) -> int:  # noqa: N802
         if "onemsg" in self.faults and self.active["sign"].messages:
             return int(CKR_OPERATION_NOT_INITIALIZED)
@@ -171,11 +187,15 @@ class _Token:
         self, _s: int, _p: Any, _pl: int, data: Any, size: int, out: Any, length: Any
     ) -> int:
         operation = self.active["sign"]
-        assert operation.data is not None
-        operation.data += _bytes(data, size)
-        if length is None:
-            return int(CKR_OK)
-        whole = operation.data
+        if (rv := self._part(operation, data, size)) != CKR_OK or length is None:
+            return rv
+        whole = operation.data or b""
+        needed = _size(operation.mechanism)
+        if length._obj.value < needed and "smallok" not in self.faults:
+            if "smallcounts" not in self.faults:
+                operation.data = whole[: len(whole) - size]
+            length._obj.value = needed
+            return int(CKR_BUFFER_TOO_SMALL)
         operation.data = None
         operation.messages += 1
         return self._put(self._made(operation, whole, changed="wrong" in self.faults), out, length)
@@ -210,11 +230,9 @@ class _Token:
         self, _s: int, _p: Any, _pl: int, data: Any, size: int, given: Any, length: int
     ) -> int:
         operation = self.active["verify"]
-        assert operation.data is not None
-        operation.data += _bytes(data, size)
-        if given is None:
-            return int(CKR_OK)
-        whole = operation.data
+        if (rv := self._part(operation, data, size)) != CKR_OK or given is None:
+            return rv
+        whole = operation.data or b""
         operation.data = None
         return self._judge(operation, whole, _bytes(given, length), takes_all="vn" in self.faults)
 
@@ -222,6 +240,10 @@ class _Token:
         if "verify" not in self.active:
             return int(CKR_OPERATION_NOT_INITIALIZED)
         self.old["verify"] = self.active.pop("verify")
+        return int(CKR_OK)
+
+    def C_DestroyObject(self, _session: int, handle: int) -> int:  # noqa: N802
+        self.gone.add(handle)
         return int(CKR_OK)
 
     def C_SessionCancel(self, _session: int, flags: int) -> int:  # noqa: N802
@@ -342,6 +364,13 @@ _ONCE: list[tuple[Callable[..., None], tuple[str, ...]]] = [
     (_FIRST.test_wrong_length_is_refused, ()),
     (_FIRST.test_a_null_mechanism_cancels, ()),
     (_FIRST.test_a_verdict_ends_the_operation, ()),
+    (_FIRST.test_a_key_that_is_gone_is_refused, ()),
+    (_FIRST.test_a_second_start_is_refused, ()),
+    (_LIFE.test_second_start, ("sign",)),
+    (_LIFE.test_second_start, ("verify",)),
+    (_LIFE.test_a_small_buffer_keeps_the_message_in_parts, ()),
+    (_LIFE.test_an_error_ends_the_message, ("sign",)),
+    (_LIFE.test_an_error_ends_the_message, ("verify",)),
 ]
 _FORBIDS: list[tuple[Callable[..., None], str]] = [
     (_PERMISSION.test_message_sign_init_refuses_it, "C_MessageSignInit"),
@@ -424,6 +453,8 @@ def test_a_fault_is_found_for_every_family(
         ("vsnull", 6, "C_VerifySignatureInit", ("nonspec_reject", "xfail")),
         ("vsnullok", 6, "C_VerifySignatureInit", _LIFECYCLE),
         ("vsstays", 7, "C_VerifySignature", _LIFECYCLE),
+        ("gonekey", 8, "C_VerifySignatureInit", _FORGERY),
+        ("restarts", 9, "C_VerifySignatureInit", ("honest_deviation", "xfail")),
     ],
 )
 def test_a_fault_in_the_life_of_an_operation_is_found(
@@ -502,11 +533,8 @@ def test_a_token_without_the_mechanisms_is_told_so() -> None:
 
 
 def test_mechanisms_for_whole_messages_are_not_asked_for_parts() -> None:
-    """Without CKF_MULTI_MESSAGE, and with a mechanism that takes a digest."""
+    """A mechanism that takes a digest has no parts."""
     token = _Token()
-    one = _signer(token, lambda _mechanism, flag: flag != CKF_MULTI_MESSAGE)
-    with pytest.raises(pytest.skip.Exception, match="CKF_MULTI_MESSAGE"):
-        _MESSAGES.test_each_message_in_parts_gets_its_own_signature(one, "HMAC")
     raw_only = FAMILIES["ECDSA"][-1].mechanism
     digest = _signer(token, lambda mechanism, _flag: mechanism == raw_only)
     with pytest.raises(pytest.skip.Exception, match="only as a whole"):
@@ -514,6 +542,28 @@ def test_mechanisms_for_whole_messages_are_not_asked_for_parts() -> None:
     with pytest.raises(pytest.skip.Exception, match="only as a whole"):
         _FIRST.test_another_part_is_refused(digest, "ECDSA")
     assert token.calls == []
+
+
+@pytest.mark.parametrize("name", ["sign", "verify"])
+def test_without_the_flag_for_parts_the_module_is_asked(name: str) -> None:
+    """A module that only forgot CKF_MULTI_MESSAGE gets the test, another one a skip."""
+    test = {
+        "sign": _MESSAGES.test_each_message_in_parts_gets_its_own_signature,
+        "verify": _MESSAGES.test_verify_message_in_parts_refuses_another_part,
+    }[name]
+
+    def lists(_mechanism: int, flag: int) -> bool:
+        return flag != CKF_MULTI_MESSAGE
+
+    assert _run(test, _Token(), "HMAC", lists=lists) == []
+    faulty = _run(test, _Token("wrong", "vn"), "HMAC", lists=lists)
+    assert [each[2] for each in faulty] == ["fail"]
+    token = _Token()
+    for begin in ("C_SignMessageBegin", "C_VerifyMessageBegin"):
+        setattr(token, begin, lambda *_args: int(CKR_FUNCTION_NOT_SUPPORTED))
+    with pytest.raises(pytest.skip.Exception, match="CKF_MULTI_MESSAGE"):
+        test(_signer(token, lists), "HMAC")
+    assert not token.active
 
 
 def test_a_promised_function_that_is_missing_is_an_expected_failure() -> None:
@@ -622,3 +672,52 @@ def test_the_generation_is_blamed_for_a_key_that_is_not_as_asked(
     found = _run(_PERMISSION.test_message_sign_init_refuses_it, _Token("permany"), "RSA")
     assert found == [("self_contradiction", "C_GenerateKeyPair", "fail")]
     assert asked == [(_FORBIDDEN, int(CKA_SIGN), False, "C_GenerateKeyPair")]
+
+
+_DEVIATION = ("honest_deviation", "xfail")
+
+
+@pytest.mark.parametrize(
+    ("fault", "test", "args", "function", "verdict"),
+    [
+        ("startsagain", _LIFE.test_second_start, ("sign",), "C_MessageSignInit", _DEVIATION),
+        ("startsagain", _LIFE.test_second_start, ("verify",), "C_MessageVerifyInit", _DEVIATION),
+        *(
+            (fault, _LIFE.test_an_error_ends_the_message, (direction,), function, verdict)
+            for direction, function in (
+                ("sign", "C_SignMessageNext"),
+                ("verify", "C_VerifyMessageNext"),
+            )
+            for fault, verdict in (
+                ("goeson", _LIFECYCLE),
+                ("othercode", ("nonspec_reject", "xfail")),
+            )
+        ),
+        *(
+            (
+                fault,
+                _LIFE.test_a_small_buffer_keeps_the_message_in_parts,
+                (),
+                "C_SignMessageNext",
+                verdict,
+            )
+            for fault, verdict in (("smallok", _LIFECYCLE), ("smallcounts", _BROKEN))
+        ),
+    ],
+)
+def test_a_fault_in_a_message_in_parts_is_found(
+    fault: str,
+    test: Callable[..., None],
+    args: tuple[str, ...],
+    function: str,
+    verdict: tuple[str, str],
+) -> None:
+    token = _Token(fault)
+    assert _run(test, token, *args) == [(verdict[0], function, verdict[1])]
+    assert not token.active
+
+
+@pytest.mark.parametrize("direction", ["sign", "verify"])
+def test_a_part_without_data_that_is_taken_is_no_error(direction: str) -> None:
+    with pytest.raises(pytest.skip.Exception, match="no error ended the message"):
+        _LIFE.test_an_error_ends_the_message(_signer(_Token("takesnothing")), direction)

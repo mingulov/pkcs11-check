@@ -169,35 +169,52 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # HKDF base key name their operation. No unsafe state is added or lost.
 # A fault in a side question, a session key in a read-only session and the default dates of a key
 # add three sites. No unsafe state.
+# Dates, attributes of another class, trust objects, signal handlers and data in mapped memory
+# name their operation. No unsafe state is added or lost.
+# A probe without enough memory is skipped and no longer a deviation, and so is a token with the
+# profile for certificates that has none yet: two sites less.
+# An EC key of a form that the token does not announce adds its own sites. No unsafe state.
+# Key pairs in the negative tests, DSA and DH pairs of known domains, announced key sizes, messages
+# with a wrong parameter, and older parameters for a wrap add their own sites. No unsafe state.
+# The texts for people say deviation.
+# The newer functions of v3.2 in the tables of misused keys, with their handles and buffers.
+# tests for the counter of a HOTP key
+# tests for optional derivation parameters and broken keys in C_UnwrapKey
+# merge of the new starts, dates and additional keys with the newer functions
+# Curves and values that a token does not take, with one test that judges the code.
+# one reader less in the HOTP tests
+# no read of the value of a sensitive key
+# merge of the right answers
+# a key of one byte may be refused
 _PINNED = CensusDigest(
-    total=3515,
-    candidate_total=2850,
-    file_total=439,
+    total=3644,
+    candidate_total=2964,
+    file_total=463,
     statuses=(
-        ("explicit_mechanism_grouping", 867),
+        ("explicit_mechanism_grouping", 866),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 665),
-        ("safe_mechanism_free_readback", 345),
-        ("unresolved", 1582),
+        ("non_readback", 680),
+        ("safe_mechanism_free_readback", 346),
+        ("unresolved", 1696),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6605),
-        ("explicit_mechanism_readback", 387),
-        ("non_readback", 2651),
-        ("safe_mechanism_free_readback", 4311),
-        ("unresolved", 5830),
+        ("explicit_mechanism_grouping", 6945),
+        ("explicit_mechanism_readback", 391),
+        ("non_readback", 2689),
+        ("safe_mechanism_free_readback", 4312),
+        ("unresolved", 5981),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="04d59f446082b93cea4e1d51820b209b14bba691b38950165a3f6c96cd09ddf7",
-    candidate_digest="c5c88855c4fb6b9af83b818ee792a9dcfcd42e25ce1aadb2088d133a9bb58a16",
+    digest="060e3a993643c78d689afb77dba236df4544b5597e8046fc38832e3cb04bd8eb",
+    candidate_digest="7cfcfe66bb2824992e55eb98fcfdfd2129d96c50125a7923241fdc5e66f758ae",
     direct_emitter_census=(
-        ("assert_correct", 398),
-        ("classify", 624),
-        ("fail_as", 798),
-        ("record_as", 578),
-        ("xfail_as", 543),
+        ("assert_correct", 403),
+        ("classify", 629),
+        ("fail_as", 826),
+        ("record_as", 590),
+        ("xfail_as", 554),
     ),
 )
 

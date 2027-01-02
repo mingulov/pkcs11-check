@@ -249,7 +249,7 @@ def _reasons() -> list[str]:
 
 def _hostile(module: Any, code: int) -> None:
     names = {"context": "C_X", "label_op": "C_X", "input_desc": "a value", "test_id": "t"}
-    observe = module._observe_hostile_caller_robustness
+    observe = module.observe_hostile_caller_robustness
     wanted = inspect.signature(observe).parameters
     observe(code, "", "", **{name: text for name, text in names.items() if name in wanted})
 

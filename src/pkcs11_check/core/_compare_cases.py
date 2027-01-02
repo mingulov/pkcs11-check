@@ -85,6 +85,8 @@ class CaseChanges:
     """Failed, crashed or xfailed before, and has a better result or is skipped now."""
     newly_xfailed: tuple[CaseChange, ...] = ()
     """Xfailed now, and skipped or not in the baseline before."""
+    newly_failing: tuple[CaseChange, ...] = ()
+    """Fails or crashes now, and did not before. ``before`` is empty for a test that was absent."""
 
 
 @dataclass
@@ -109,6 +111,14 @@ class _File:
     @property
     def all_named(self) -> bool:
         return self.passed_named and len(self.named) >= self.total
+
+    def before(self, case: str) -> str:
+        """The result of a test in this file; empty if it has none, ``unknown`` if nobody knows."""
+        if case in self.named or self.all_named:
+            return self.named.get(case, "")
+        others = [outcome for outcome in self.counts if outcome not in ("skipped", _NOT_RUN)]
+        # A test that was skipped with its whole file has no name.
+        return "skipped" if self.passed_named and not self.unnamed(*others) else "unknown"
 
     @property
     def only_a_number(self) -> bool:
@@ -358,6 +368,15 @@ def _first_xfails(base: _File, curr: _File) -> Iterator[CaseChange]:
             yield CaseChange(case, before, "")
 
 
+def _newly_failing(base: _File, curr: _File) -> Iterator[CaseChange]:
+    """The tests that began to fail. One can be a failure that had no name before."""
+    if base.unnamed(*_FAILING):
+        return
+    for case, outcome in curr.named.items():
+        if outcome in _FAILING and (before := base.before(case)) not in _FAILING:
+            yield CaseChange(case, before, outcome)
+
+
 def _whole_run(data: Mapping[str, Any]) -> _File:
     """The totals of a run as if they were one file."""
     summary = data.get("summary", {})
@@ -449,6 +468,9 @@ def compare_cases(
         },
         no_longer_failing=tuple(change for pair in pairs for change in _better(*pair)),
         newly_xfailed=tuple(change for pair in (*pairs, *added) for change in _first_xfails(*pair)),
+        newly_failing=tuple(
+            change for pair in (*pairs, *added) for change in _newly_failing(*pair)
+        ),
         fewer_by_number=tuple(
             CaseChange(name, "", "", fewer)
             for name in by_number

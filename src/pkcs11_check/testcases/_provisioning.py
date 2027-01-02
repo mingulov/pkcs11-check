@@ -22,7 +22,6 @@ from cryptography.hazmat.primitives.asymmetric import rsa as _crypto_rsa
 from cryptography.hazmat.primitives.serialization import Encoding as _Encoding
 from cryptography.hazmat.primitives.serialization import PublicFormat as _PublicFormat
 from cryptography.x509 import ObjectIdentifier as _CryptoObjectIdentifier
-from pydantic import SecretStr
 
 from pkcs11_check.classification import classify, raise_for_record, record_as, xfail_as
 from pkcs11_check.core.call_counters import counted_bucket
@@ -782,7 +781,7 @@ def _usual_attributes(kind: KeyKind) -> dict[Any, Any]:
             return {**attrs, CKA_SIGN: True}
         return {**attrs, CKA_ENCRYPT: True, CKA_DECRYPT: True}
     if kind.obj_class == "cert":
-        return _usual_cert()
+        return usual_certificate()
     if kind.key_type is None:
         value = {CKA_LABEL: b"prov-probe", CKA_VALUE: b"\x00"}
         return {CKA_CLASS: CKO_DATA, CKA_TOKEN: False, **value}
@@ -840,7 +839,7 @@ def _usual_rsa_key(private: bool) -> dict[Any, Any]:
     return {**_key_attributes(CKK_RSA, private), **octets}
 
 
-def _usual_cert() -> dict[int, Any]:
+def usual_certificate() -> dict[int, Any]:
     """The attributes of a minimal self-signed certificate."""
     import datetime
 
@@ -1358,11 +1357,11 @@ def _configured_rsa_material(
     )
 
 
-def _kek_bytes_or_none(value: SecretStr | str | None) -> bytes | None:
+def _kek_bytes_or_none(value: Any) -> bytes | None:
     """Decode configured-KEK hex (SecretStr from real configs, str from doubles)."""
     if value is None:
         return None
-    hexstr = value.get_secret_value() if isinstance(value, SecretStr) else value
+    hexstr = value if isinstance(value, str) else value.get_secret_value()
     return bytes.fromhex(hexstr)
 
 
@@ -1971,6 +1970,7 @@ def provision_rsa_private_key(
             wrap-context / strategy is unavailable.
     """
     from pkcs11_check.raw.recipes import unwrap_key
+    from pkcs11_check.testcases._optional_values import three_primes_may_be_refused
 
     mode: str = getattr(cfg, "key_inject", "off")
     multiprime_pkcs8 = pkcs8 is not None and int.from_bytes(n, "big") != (
@@ -2018,9 +2018,7 @@ def provision_rsa_private_key(
         )
 
     if mode == "off":
-        # Multi-prime keys never probed create (the CRT template cannot express
-        # 3+ primes), so the skip must name the material limit, not a missing
-        # C_CreateObject (issue #27).
+        # The object has no attribute for a third prime, so create was never asked (issue #27).
         if multiprime_pkcs8:
             skip_msg = (
                 "multi-prime RSA key requires PKCS#8-preserving injection "
@@ -2095,15 +2093,16 @@ def provision_rsa_private_key(
     unwrap_template: dict[Any, Any] = {CKA_CLASS: CKO_PRIVATE_KEY, CKA_KEY_TYPE: CKK_RSA}
     unwrap_template.update(attrs)
 
-    handle = unwrap_key(
-        rs.raw,
-        rs.sh,
-        unwrap_handle,
-        blob,
-        strategy.unwrap_mech,
-        attrs=unwrap_template,
-        mech_param=strategy.unwrap_mech_param(ctx),
-    )
+    with three_primes_may_be_refused(multiprime_pkcs8, label):
+        handle = unwrap_key(
+            rs.raw,
+            rs.sh,
+            unwrap_handle,
+            blob,
+            strategy.unwrap_mech,
+            attrs=unwrap_template,
+            mech_param=strategy.unwrap_mech_param(ctx),
+        )
 
     from pkcs11_check.compliance import ComplianceLevel, note
 

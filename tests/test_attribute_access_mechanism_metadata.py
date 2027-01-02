@@ -60,6 +60,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_FUNCTION_NOT_PERMITTED,
 )
 from pkcs11_check.testcases import _block_cipher
+from pkcs11_check.testcases import _key_pair_refusals as refusals
 from pkcs11_check.testcases import test_mech_attribute as ta
 from pkcs11_check.testcases import test_mech_keygen as tk
 from pkcs11_check.testcases import test_mech_message as tmsg
@@ -162,9 +163,9 @@ def test_claim_false_message_missing_records_and_skips_policy_call(
 
     into a policy-claim contradiction -- the downstream classify_policy_enforcement()
     call is skipped entirely for a missing attribute (it never observed a claim)."""
-    monkeypatch.setattr(tmsg, "read_attributes", lambda *_a, **_k: {})
+    monkeypatch.setattr(refusals, "read_attributes", lambda *_a, **_k: {})
     calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(tmsg, "classify_policy_enforcement", lambda **kw: calls.append(kw))
+    monkeypatch.setattr(refusals, "classify_policy_enforcement", lambda **kw: calls.append(kw))
     rs = _raw_session()
 
     tmsg._claim_false_or_xfail(rs, 9, CKA_SIGN, "CKA_SIGN on wrong-type key")
@@ -182,9 +183,9 @@ def test_claim_false_message_present_true_still_calls_policy_enforcement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A present (non-False) value keeps the original enforcement-check behavior."""
-    monkeypatch.setattr(tmsg, "read_attributes", lambda *_a, **_k: {CKA_SIGN: True})
+    monkeypatch.setattr(refusals, "read_attributes", lambda *_a, **_k: {CKA_SIGN: True})
     calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(tmsg, "classify_policy_enforcement", lambda **kw: calls.append(kw))
+    monkeypatch.setattr(refusals, "classify_policy_enforcement", lambda **kw: calls.append(kw))
     rs = _raw_session()
 
     tmsg._claim_false_or_xfail(rs, 9, CKA_SIGN, "CKA_SIGN on wrong-type key")
@@ -194,9 +195,9 @@ def test_claim_false_message_present_true_still_calls_policy_enforcement(
 
 
 def test_claim_false_message_present_false_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tmsg, "read_attributes", lambda *_a, **_k: {CKA_SIGN: False})
+    monkeypatch.setattr(refusals, "read_attributes", lambda *_a, **_k: {CKA_SIGN: False})
     calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(tmsg, "classify_policy_enforcement", lambda **kw: calls.append(kw))
+    monkeypatch.setattr(refusals, "classify_policy_enforcement", lambda **kw: calls.append(kw))
     rs = _raw_session()
 
     tmsg._claim_false_or_xfail(rs, 9, CKA_SIGN, "CKA_SIGN on wrong-type key")
@@ -209,9 +210,9 @@ def test_claim_false_negative_missing_records_and_skips_policy_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Same guard shape, duplicated in test_mech_negative.py."""
-    monkeypatch.setattr(tneg, "read_attributes", lambda *_a, **_k: {})
+    monkeypatch.setattr(refusals, "read_attributes", lambda *_a, **_k: {})
     calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(tneg, "classify_policy_enforcement", lambda **kw: calls.append(kw))
+    monkeypatch.setattr(refusals, "classify_policy_enforcement", lambda **kw: calls.append(kw))
     rs = _raw_session()
 
     tneg._claim_false_or_xfail(rs, 11, CKA_ENCRYPT, "CKA_ENCRYPT on wrong-type key")
@@ -228,9 +229,9 @@ def test_claim_false_negative_missing_records_and_skips_policy_call(
 def test_claim_false_negative_present_true_still_calls_policy_enforcement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(tneg, "read_attributes", lambda *_a, **_k: {CKA_ENCRYPT: True})
+    monkeypatch.setattr(refusals, "read_attributes", lambda *_a, **_k: {CKA_ENCRYPT: True})
     calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(tneg, "classify_policy_enforcement", lambda **kw: calls.append(kw))
+    monkeypatch.setattr(refusals, "classify_policy_enforcement", lambda **kw: calls.append(kw))
     rs = _raw_session()
 
     tneg._claim_false_or_xfail(rs, 11, CKA_ENCRYPT, "CKA_ENCRYPT on wrong-type key")

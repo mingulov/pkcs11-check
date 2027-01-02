@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -59,6 +60,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._generated_key import import_refused
 from pkcs11_check.testcases._genuine_data import may_be_refused
+from pkcs11_check.testcases._optional_values import optional_choice
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_secret_key_negotiated,
@@ -96,23 +98,6 @@ _REFUSALS = (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-
-
-@contextmanager
-def optional_choice(choice: str | None) -> Iterator[None]:
-    """A skip if the request inside is refused because of a value that a token need not take.
-
-    ``choice`` names this value of the parameter, of a mechanism that other tests use with a
-    value that each token must take. No module can announce it, and for
-    CKR_MECHANISM_PARAM_INVALID the standard says: "Which parameter values are supported by a
-    given mechanism can vary from token to token."
-    """
-    try:
-        yield
-    except CkrAssertionError as exc:
-        if choice is not None and exc.rv == CKR_MECHANISM_PARAM_INVALID and not exc.accepted_before:
-            pytest.skip(f"the token does not take {choice}: CKR_MECHANISM_PARAM_INVALID")
-        raise
 
 
 def hash_choice(name: str, mechanism: Any) -> str | None:
@@ -180,6 +165,17 @@ def nonce_choice(mechanism: int, bits: int) -> str | None:
     module with the mechanism should take the one of the IETF, the others are extras.
     """
     return None if bits == 96 else f"a nonce of {bits} bits for {ckm_name(mechanism)}"
+
+
+def prf_plus(name: str, key: bytes, data: bytes, length: int) -> bytes:
+    """RFC 7296, section 2.13, with the HMAC of the hash ``name``."""
+    output = block = b""
+    number = 1
+    while len(output) < length:
+        block = hmac.digest(key, block + data + bytes([number]), name)
+        output += block
+        number += 1
+    return output[:length]
 
 
 def acvp_selection(name: str) -> list[dict[str, Any]]:

@@ -79,7 +79,7 @@ def oaep_for(rs: Any, public_key: int) -> Oaep:
     try:
         return oaep_encrypt(rs, public_key, b"\x00")[0]
     except CkrAssertionError as refused:  # only chooses the hash; the test judges what follows
-        record_replaced(refused, "an encryption to choose the hash of OAEP", "SHA-1")
+        record_replaced(rs, refused, "an encryption to choose the hash of OAEP", "SHA-1")
         return oaep_with(CKM_SHA_1)
 
 

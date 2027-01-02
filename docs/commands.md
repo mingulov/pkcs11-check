@@ -82,7 +82,9 @@ The tests create objects on the second token and remove them again, all with a l
 
 ### Using several tokens at once
 
-A run normally uses one token. If you have several independent tokens of the same module, `--worker-config` lists them and `--workers N` shares the test files among up to N of them. This shortens a run when the provider, not the computer, is the slow part.
+A run normally uses one token. If you have several independent tokens of the same module, `--worker-config` lists them and `--workers N` shares the test files among up to N separate worker processes. Without `--worker-config`, `test --workers N` still uses one token and warns when N is greater than one. Workers share the files of one run, shards share a selection across jobs, and a matrix repeats the selection for each build or provider.
+
+You can load the same module in each worker and use `env` to select an independent store. Both workers may have `slot = 0` when the module sees a separate token in each store. See the [Haskoki setup example](../.github/haskoki/with-tokens.sh) for the disposable-store pattern.
 
 ```toml
 # workers.toml
@@ -103,6 +105,22 @@ pin_env = "LAB_B_PIN"
 uv run pkcs11-check test --module /path/to/module.so --worker-config workers.toml --workers 2
 ```
 
+**A module with only one token.** Many modules have one token for each configuration. Then give each worker its own configuration. Every worker sees one token, at the same slot, and they share nothing:
+
+```toml
+[[worker]]
+id = "first"
+slot = 0
+env = { MY_MODULE_CONF = "/lab/first/module.conf" }   # its own store too
+
+[[worker]]
+id = "second"
+slot = 0
+env = { MY_MODULE_CONF = "/lab/second/module.conf" }
+```
+
+This works because each worker starts processes of its own, which load the module with these variables. Initialize the tokens before the run, with different labels. Without `--worker-config` the option `--workers` changes nothing: one token is used, and a warning says so.
+
 | Setting | Meaning |
 |---|---|
 | `id` | Name of the target in messages and results |
@@ -115,7 +133,7 @@ uv run pkcs11-check test --module /path/to/module.so --worker-config workers.tom
 
 **What stays the same.** A test file runs on one token from start to end, in its normal order, and no two test processes ever use one token at the same time. Results are reported in the normal order. Crashes, timeouts, retries and `--max-crashes-per-file` are handled as in a run with one token. There is no list of tests that are allowed to run this way: every selected test runs.
 
-**Requests that the module accepted in another file.** A module that refuses a request which it accepted earlier in the run contradicts itself, and the test fails. Within a file this is known at once. Between files, equal requests are compared when all files are done, in the normal order of the files and of the tests in them, whichever token they used: the end of the output lists each result that changed and names both tests, and says if they ran on different tokens. For the same reason `--stop-on-failure` does not stop at a contradiction that is found this way. A test that was skipped because the module said that it has no such function becomes an expected failure if the function worked for another request in any file. Requests are equal if what a module may look at is equal, also the state of the session. Of a label or an ID only the length counts, in steps of 20, 32 and 64 bytes. A device or general error for a request that was accepted before counts like a refusal. For an operation such as a digest or a signature the amount of data counts instead: such an error is a failure if the same kind of operation worked with as much data before. For the import of a secret key the size and the attributes are enough, but only if no correct module may dislike its value: a DES key with wrong parity or an AES-XTS key with two equal halves is compared with the very same key only. A refusal is no contradiction if another object may have the label, the ID or the value.
+**Requests that the module accepted in another file.** A module that refuses a request which it accepted earlier in the run contradicts itself, and the test fails. Within a file this is known at once. Between files, equal requests are compared when all files are done, in the normal order of the files and of the tests in them, whichever token they used: the end of the output lists each result that changed and names both tests, and says if they ran on different tokens. For the same reason `--stop-on-failure` does not stop at a contradiction that is found this way. A test that was skipped because the module said that it has no such function becomes a deviation if the function worked for another request in any file. Requests are equal if what a module may look at is equal, also the state of the session. Of a label or an ID only the length counts, in steps of 20, 32 and 64 bytes. A device or general error for a request that was accepted before counts like a refusal. For an operation such as a digest or a signature the amount of data counts instead: such an error is a failure if the same kind of operation worked with as much data before. For the import of a secret key the size and the attributes are enough, but only if no correct module may dislike its value: a DES key with wrong parity or an AES-XTS key with two equal halves is compared with the very same key only. A refusal is no contradiction if another object may have the label, the ID or the value.
 
 **A module that stops taking objects.** After a refused import, an object like one that the same token accepted earlier in the run is sent, and the test fails if it is refused now. It gets a new label and ID, and a secret key a new value, because a module may allow each of them only once. That finding belongs to the token where it happened. **With several workers a module that stops taking objects at some point can pass**, because each token then sees fewer objects: if no such object was accepted on that token before, there is nothing to compare with. Test such a module with one worker. With `--isolation none` it can fail more tests, because one process also remembers the private keys, which are never written down for another one. A module that answers the same request in the same way every time gets the same results with any number of tokens.
 
@@ -435,7 +453,7 @@ has two places for that, and these are all the checks with this marker:
 Which mechanism gets a flag is the policy of the module, so no test expects a certain flag. A
 flag that depends on an earlier operation or on another session is a failure, because the
 module then says two things about one operation. A digest that did not complete and still
-changes the flags is an expected failure.
+changes the flags is a deviation.
 
 Modules without these v3.2 features skip most of them, which is no fault. The marker selects
 tests. It says nothing about an approval, a FIPS mode or a validation of the module: a run does
@@ -537,8 +555,10 @@ manifest as a whole. Neither the text nor JSON status verifies bytes.
 
 For a **dedicated** public-data directory, see [read-only snapshot
 verification](ci-sharding.md#data-only-lookup-and-verification).
-`fetch-data --snapshot-key` computes a portable lookup key from bundled
-pins. `fetch-data --verify-snapshot --data-dir DIR` rechecks extracted
+`fetch-data --snapshot-key` prints a portable lookup key from bundled
+pins, alone on one line. If it cannot, it exits with 2 and the output is
+empty. Both commands take the names of several sources, such as
+`"cctv wycheproof"`. `fetch-data --verify-snapshot --data-dir DIR` rechecks extracted
 bytes without a download. For a restore add `--expect-receipt HEX`
 from a trusted parent. An older unstamped directory can still be current
 for fetch yet not qualify for transfer. On a miss prepare into a new empty
@@ -548,7 +568,7 @@ directory before planning. Never re-fetch on a worker of an existing plan.
 
 | Option | Meaning |
 |---|---|
-| `--ckr-strict` | Makes only the return-code checks described in [What `--ckr-strict` changes](interpreting-results.md#what---ckr-strict-changes) fail instead of xfail |
+| `--ckr-strict` | Makes only the return-code checks described in [What `--ckr-strict` changes](interpreting-results.md#what---ckr-strict-changes) fail instead of being a deviation |
 | `--thread-safe` | Also run the tests in which two threads use one session at the same time. The standard leaves that undefined, so only a crash, a hang and a wrong result fail. Not possible with `--shard-plan` |
 | `--time-factor N` | Multiply every time limit and every waiting time by N, for a slow module such as a simulator. See [A slow module](configuration.md#a-slow-module) |
 | `--junit-file PATH` | Also write JUnit XML, with a case for each test; needs `--output json`. With `--output junit`, an isolated run has one case for each file or test that had a process of its own |
@@ -608,7 +628,7 @@ supported, and the collection itself shifts with corpus, module, and configurati
 selectors. A nonempty `--match` wins over `--category`, while `--marker` filters
 separately. A bare keyword such as `256` can catch a vector number from another curve,
 and one curve can be spelled both `P-256` and `secp256r1`. Read the actual IDs before
-scoping a run, and keep exclusions apart from SKIP, XFAIL, and FAIL.
+scoping a run, and keep exclusions apart from skips, deviations and failures.
 
 ### Preview what the selected tests may do to a token
 
@@ -652,6 +672,10 @@ uv run pkcs11-check list-tests test_digest.py
 uv run pkcs11-check test --module ./module.so testcases/test_slot.py wycheproof
 ```
 
+The tests of this package never use the pytest settings of a project around them, such as
+`addopts` in its `pyproject.toml`. If you also name a test file of your own, the settings of
+your project apply to the whole run.
+
 If your current folder has a file or folder with that name, it is used. A node-id
 from `results.json` or a report, which has no slash at the start, works too.
 
@@ -693,7 +717,7 @@ another file is `unresolved` and that file is not looked at, unless you name it
 as a target. For example:
 
 ```text
-change: expected failures (gaps.toml): testcases/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
+change: reviewed list (gaps.toml): testcases/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
   current: testcases/digest/test_sha3.py::TestSHA3Digest::test_sha3_abc[SHA3_256]
   not observed any more: a run reports not_observed until the entry has the current ID
 ```
@@ -734,7 +758,7 @@ uv run pytest src/pkcs11_check/testcases --p11-module ./module.so \
 ## Review known findings without deselecting tests
 
 Use `--expected-failures gaps.toml` to check a short reviewed list against a
-run's own JSON report. It does **not** select tests or mark them with xfail.
+run's own JSON report. It does **not** select tests or turn them into deviations.
 Keep separate lists for different providers/configurations and review the
 run provenance. Use the full node ID including parameters and the stable
 classification fields from the failing call. Example for an arithmetic
@@ -758,7 +782,7 @@ uv run pkcs11-check merge-shards --plan plan shard-0 shard-1 -o combined \
   --expected-failures gaps.toml --fail-on-now-passing
 ```
 
-Version 1 is UTF-8 TOML (at most 1 MiB). Each case needs a unique `nodeid`,
+Version 1 is TOML (at most 1 MiB), in UTF-8 or as PowerShell 5 saves it. Each case needs a unique `nodeid`,
 a nonempty public `note` and exactly one of these reasons: `not_operational`,
 `nonspec_reject`, `honest_deviation`, `undeclared_capability`, `wrong_result`,
 `accepted_invalid`, `self_contradiction`, `crash`. Include all non-null signature
@@ -801,7 +825,7 @@ Read `results.json.expected_failures` separately from `summary`:
   successful review.
 
 The block identifies the exact policy and analyzed report bytes by SHA-256.
-Raw failures, xfails, quality metrics, worker receipts and existing nonzero
+Raw failures, deviations, quality metrics, worker receipts and existing nonzero
 exit codes stay visible. The remaining counts are **not** an overall CI
 verdict: do not ignore diagnostics, incomplete evidence or nonzero exits.
 Without these options the review is absent.
@@ -845,6 +869,12 @@ uv run pkcs11-check test -m /path/to/module.so --recover-cmd "systemctl restart 
 - Recovery is **liveness-gated, not a CK_RV allowlist**: it fires only when a fresh-subprocess liveness probe confirms the provider is actually unreachable, so a normal rejection (e.g. kryoptic's `CKR_DEVICE_ERROR`/`CKR_GENERAL_ERROR`) never triggers it and no finding is masked. Default is `off` (inert; runs are byte-identical).
 - Limitations: the probe is **reachability-only** (a daemon whose RPC front-end answers but whose crypto backend died is not detected: its real per-op results are recorded verbatim). A supervisor that restarts the daemon *before* the between-unit probe makes the brief outage invisible (the few units in that window keep their real observed failures). An unrecoverable daemon (recovery attempts or the global budget exhausted) aborts that provider's run honestly with a non-zero exit.
 
+## Run a CI check and compare saved reports
+
+`pkcs11-check ci` tests a module, compares it with an older report, and decides with one exit
+code. `pkcs11-check-report compare` makes the same report from saved files. See
+[Checks in CI](ci.md).
+
 ## Profile a configured test module
 
 ```bash
@@ -883,14 +913,15 @@ uv run pkcs11-check compare-results base.json curr.json --require-complete # for
 
 `compare-results` exits 1 when the candidate regresses (new failures, a test that begins to fail or crash in a file that was already red, lost coverage of a
 previously-exercised target (a file with only skipped tests is none), an increase in the failure or crash/timeout count, an
-unrecognized unit status, or a test that passed and is xfailed or skipped now). A file that is
+unrecognized unit status, or a test that passed and is a deviation or skipped now). A file that is
 no `results.json` ends with exit 2.
 
 A test that has no result now, in a file that both runs have, is listed under a heading of its
 own, and so is a failing or crashed file that is gone. Test sets change between versions, so
 this alone keeps exit 0, but the last line then says how many results are missing instead of
-`NO REGRESSIONS`. A test that gets better is no regression. It is listed too, by name, and so
-is a test that is xfailed now and was skipped or absent before, for example because a new
+`NO REGRESSIONS`. A test that gets better is no regression. It is listed too, by name. A test
+that failed and is a deviation now has a heading of its own: the module still deviates from the
+standard. So has a test that is skipped now, because it says nothing any more. Also listed is a test that is a deviation now and was skipped or absent before, for example because a new
 version of the module has a new mechanism but refuses to use it.
 
 `results.json` has no names for tests that passed. They come from the `report.jsonl` in the
@@ -1016,7 +1047,7 @@ form; a plain name, because the files get it), `--out` (output directory), `--mo
 
 Writes for each provider `<provider>.md`, the report; `<provider>.fail.md`, every different text
 of the failures and crashes with a test of each test function (the report shortens long groups);
-`<provider>.xfail.md`, all expected failures by function, mechanism and return code (the report
+`<provider>.xfail.md`, all deviations by function, mechanism and return code (the report
 shows the most frequent ones); and
 `<provider>.jsonl`, the findings for a program. It also writes
 `_index.md` + `_universal.md` when more than one provider is given; with only one, older ones
@@ -1028,7 +1059,7 @@ that this version does not know (a file without one is from an earlier release a
 `results.json`, or the `quality.json` next to it, is from another run than the report log: give
 the files of one run directory. Files of an earlier release do not name their run. They are
 still combined, with a warning and a line `NOT PROVEN` in the report, also after
-`merge-shards`. If the log lacks failures or xfails that `results.json` has, for example because
+`merge-shards`. If the log lacks failures or deviations that `results.json` has, for example because
 the copy ends early, there is a warning and a line `INCOMPLETE` in the report. The two lists then
 name the missing tests, and `<provider>.jsonl` lacks them. The exit code stays 0. The report names one
 version of pkcs11-check only if it ran all the tests. Otherwise it says `mixed`, with the
@@ -1057,8 +1088,8 @@ has only a profile. A part that nobody recorded is not on the page.
 | Since the older run | What is worse, better, new or gone. A change that the tests and the profile both show is one line. A warning says when also the crypto library, the system, the interface, the chosen tests or the version of pkcs11-check is different. |
 | Problems | The failures by cause: many tests can fail for one reason. Each cause has the function, the answer, the number of tests, one example and the command to run it again. A crash also has its place in the module and the last words of the process. |
 | Module and token | Versions, crypto library, flags, PIN length, sessions, memory. A value that cannot be right has a warning. The label and the serial number of the token are not shown. |
-| Mechanisms | One table for each family, post-quantum first: key sizes, what was tried, the results, and the failed and xfailed tests. |
-| Differences from the standard | The xfailed tests by cause. |
+| Mechanisms | One table for each family, post-quantum first: key sizes, what was tried, the results, and the failures and deviations. |
+| Deviations from the standard | The tests that `results.json` calls `xfailed`, by kind and cause, each to look at. |
 | Not tested | The skipped tests by reason, and the functions that no test called. |
 
 Flags and mechanisms that are not in the published standard keep their number: from the draft of

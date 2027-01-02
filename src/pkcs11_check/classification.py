@@ -35,6 +35,7 @@ from pkcs11_check.raw.rv import (
     answer_contradicts,
     calls_of_test,
     ckr_name,
+    general_errors,
     is_undefined_ckr,
     is_vendor_defined_ckr,
     mechanisms_of_test,
@@ -146,6 +147,7 @@ def call_facts(rec: Classification, exc: BaseException | None) -> dict[str, Any]
     """The module call that ``rec`` is about: ``function``, ``mechanism`` and ``answer``.
 
     Only what is certain. ``exc`` is the refusal that led to the record, if there is one.
+    If the test names no function, a refusal is that of the only function that gave this code.
     Without a mechanism, ``mechanisms`` are those that the test had used until then.
     """
     from pkcs11_check.raw.api import ckm_name
@@ -154,6 +156,14 @@ def call_facts(rec: Classification, exc: BaseException | None) -> dict[str, Any]
     if isinstance(exc, CkrAssertionError) and exc.called is not None:
         if rec.actual_ckr in (None, ckr_name(exc.rv)):
             function, calls = exc.called, ((exc.mechanism, int(exc.rv)),)
+    if function is None and rec.actual_ckr not in (None, "CKR_OK"):
+        gave = [
+            name
+            for name, answers in calls_of_test.items()
+            if any(ckr_name(rv) == rec.actual_ckr for _mechanism, rv in answers)
+        ]
+        if len(gave) == 1:
+            function, calls = gave[0], calls_of_test[gave[0]]
     if rec.actual_ckr is not None:
         calls = tuple(call for call in calls if ckr_name(call[1]) == rec.actual_ckr)
     out: dict[str, Any] = {}
@@ -481,6 +491,7 @@ def clear() -> None:
     _records.clear()
     refused_mechanisms.clear()
     unsupported_functions.clear()
+    general_errors.clear()
     calls_of_test.clear()
     mechanisms_of_test.clear()
     _active_params = None
@@ -646,6 +657,17 @@ def _code_of(refused: BaseException | None, actual: object) -> tuple[int, str | 
     if isinstance(actual, int) and not isinstance(actual, bool):
         return actual, None
     return None
+
+
+def record_wrong_step(
+    reason: str, *, label: str, operation: str | None, actual: object, **more: Any
+) -> None:
+    """A step that a test needed on its way got a wrong answer, and the test goes on without it.
+
+    The test is then a deviation, also if its end result is right. Said once in each test.
+    """
+    if not any((each.label, each.operation) == (label, operation) for each in get_records()):
+        record_as(reason, label=label, operation=operation, actual=actual, **more)
 
 
 def record_as(

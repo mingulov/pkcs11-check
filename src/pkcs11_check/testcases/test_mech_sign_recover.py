@@ -25,9 +25,14 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._key_pair_refusals import (
+    refuses_another_type,
+    refuses_without_permission,
+)
 from pkcs11_check.testcases._signature_policy import require_rejected
 from pkcs11_check.testcases._usable_sizes import rsa_len
 from pkcs11_check.testcases.conftest import gen_rsa_keypair_or_xfail, skip_without_function
+from pkcs11_check.testcases.mechanism_catalog import MechEntry
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.sign_recover, pytest.mark.key_is_a_means]
 
@@ -126,3 +131,32 @@ class TestSignRecover:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
+
+
+class TestRegistryRecoverKeys:
+    """Every mechanism with recovery refuses a key of another type and one without the use.
+
+    Each test has its own session: a start with CKR_OK stays active.
+    """
+
+    def test_registry_sign_recover_wrong_key_type(
+        self, p11_raw_session: RawSession, mech_sign_recover_entry: MechEntry
+    ) -> None:
+        refuses_another_type(p11_raw_session, mech_sign_recover_entry, "C_SignRecoverInit")
+
+    def test_registry_verify_recover_wrong_key_type(
+        self, p11_raw_session: RawSession, mech_verify_recover_entry: MechEntry
+    ) -> None:
+        refuses_another_type(p11_raw_session, mech_verify_recover_entry, "C_VerifyRecoverInit")
+
+    def test_registry_sign_recover_without_flag(
+        self, p11_raw_session: RawSession, mech_sign_recover_entry: MechEntry
+    ) -> None:
+        refuses_without_permission(p11_raw_session, mech_sign_recover_entry, "C_SignRecoverInit")
+
+    def test_registry_verify_recover_without_flag(
+        self, p11_raw_session: RawSession, mech_verify_recover_entry: MechEntry
+    ) -> None:
+        refuses_without_permission(
+            p11_raw_session, mech_verify_recover_entry, "C_VerifyRecoverInit"
+        )

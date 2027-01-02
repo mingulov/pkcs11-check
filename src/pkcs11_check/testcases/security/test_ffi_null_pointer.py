@@ -30,7 +30,6 @@ from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.types_std import (
     CKA_UNWRAP,
     CKR_AEAD_DECRYPT_FAILED,
-    CKR_ARGUMENTS_BAD,
     CKR_KEY_HANDLE_INVALID,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
@@ -90,13 +89,6 @@ _NO_KEM_RVS = (
     CKR_MECHANISM_INVALID,
     CKR_UNWRAPPING_KEY_HANDLE_INVALID,
 )
-
-
-def _skip_if_init_needs_a_parameter(stdout: str, function: str) -> None:
-    """The probe gives none, and the standard does not say that a token must accept that."""
-    rv = printed_number(stdout, "init_rv")
-    if rv in (CKR_ARGUMENTS_BAD, CKR_MECHANISM_PARAM_INVALID):
-        pytest.skip(f"{function} needs a mechanism parameter, so the message call was not tried")
 
 
 def _preflight_aes_key(
@@ -655,7 +647,6 @@ class TestNullMessageApi:
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
         if "not_supported" in result.stdout:
             pytest.skip("C_MessageEncryptInit not available")
-        _skip_if_init_needs_a_parameter(result.stdout, "C_MessageEncryptInit")
         judge_bad_argument(
             result.stdout,
             "C_EncryptMessage",
@@ -690,7 +681,6 @@ class TestNullMessageApi:
         assert_subprocess_no_crash(result.returncode, result.stdout, result.stderr, context=context)
         if "not_supported" in result.stdout:
             pytest.skip("C_MessageDecryptInit not available")
-        _skip_if_init_needs_a_parameter(result.stdout, "C_MessageDecryptInit")
         judge_bad_argument(
             result.stdout,
             "C_DecryptMessage",

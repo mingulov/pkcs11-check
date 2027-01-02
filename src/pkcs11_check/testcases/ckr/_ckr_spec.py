@@ -18,6 +18,7 @@ from pkcs11_check.raw.types_std import (
     CKR_UNWRAPPING_KEY_HANDLE_INVALID,
     CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
+from pkcs11_check.testcases._error_tuples import fits
 from pkcs11_check.testcases.ckr._ckr_spec_base import (
     _SESSION_UNIVERSAL,
     _TOKEN_UNIVERSAL,
@@ -199,9 +200,9 @@ def assert_ckr(
                                      rejection; a noted deviation);
                                      fail only for an undefined CK_RV
                                      (return-value-contract violation).
-        * rv in spec_codes        -> pass (spec-preferred rejection).
+        * rv fits spec_codes      -> pass (spec-preferred rejection, see `fits`).
         * rv in full_compat but
-          not in spec_codes       -> xfail (clean but non-spec rejection;
+          fits no spec code       -> xfail (clean but non-spec rejection;
                                      a noted deviation to investigate later).
 
     In both modes CKR_OBJECT_HANDLE_INVALID for a key that the module made right before is a
@@ -298,26 +299,27 @@ def assert_ckr(
                 detail={"ckr_mode": mode},
             )
             return
+        if fits(actual, spec_codes):
+            return
         full = full_compat(expectation.compat_tuple)
         if actual not in full:
             _classify_outside_acceptable_set(expectation, actual, spec_codes, full, mode)
             return
-        if actual not in spec_codes:
-            C.classify(
-                "nonspec_reject",
-                kind=expectation.kind,
-                label=expectation.condition,
-                operation=expectation.function,
-                actual=actual,
-                expected=spec_codes,
-                spec_ref=expectation.spec_ref,
-                summary=(
-                    f"{prefix}: rejected with {ckr_name(actual)}, "
-                    f"spec prefers {[ckr_name(c) for c in spec_codes]} "
-                    f"[{expectation.spec_ref}]"
-                ),
-                detail={"ckr_mode": mode},
-            )
+        C.classify(
+            "nonspec_reject",
+            kind=expectation.kind,
+            label=expectation.condition,
+            operation=expectation.function,
+            actual=actual,
+            expected=spec_codes,
+            spec_ref=expectation.spec_ref,
+            summary=(
+                f"{prefix}: rejected with {ckr_name(actual)}, "
+                f"spec prefers {[ckr_name(c) for c in spec_codes]} "
+                f"[{expectation.spec_ref}]"
+            ),
+            detail={"ckr_mode": mode},
+        )
 
 
 __all__ = [

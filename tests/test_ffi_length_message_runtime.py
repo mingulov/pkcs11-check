@@ -275,10 +275,22 @@ def test_single_hostile_sign_does_not_require_multi_message(
         )
 
 
-def test_multipart_hostile_sign_requires_multi_message_before_keygen(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("begins", [True, False])
+def test_multipart_hostile_sign_without_its_flag_asks_the_module(
+    monkeypatch: pytest.MonkeyPatch, begins: bool
 ) -> None:
+    """The hostile call runs if C_SignMessageBegin works, and is skipped if not."""
+
+    class ReachedProbeError(Exception):
+        pass
+
+    def reach(*_args: object, **_kwargs: object) -> None:
+        raise ReachedProbeError
+
     rs, config = _boundary_inputs()
+    rs.sh, rs.has_mechanism_flag = 1, lambda *_args: False
+    rs.raw.C_MessageSignInit = rs.raw.C_MessageSignFinal = lambda *_args: 0
+    rs.raw.C_SignMessageBegin = lambda *_args: 0 if begins else int(CKR_FUNCTION_NOT_SUPPORTED)
     monkeypatch.setattr(
         "pkcs11_check.raw.recipes.get_mechanism_info",
         lambda *_args: {"flags": int(CKF_MESSAGE_SIGN)},
@@ -286,22 +298,18 @@ def test_multipart_hostile_sign_requires_multi_message_before_keygen(
     monkeypatch.setattr(
         boundary,
         "gen_rsa_keypair_or_xfail",
-        lambda *_args, **_kwargs: pytest.fail("key generation must not run after a gate skip"),
+        lambda *_args, **_kwargs: (1, 2),
     )
-    monkeypatch.setattr(
-        boundary,
-        "run_probe",
-        lambda *_args, **_kwargs: pytest.fail("probe must not run after a gate skip"),
-    )
+    monkeypatch.setattr(boundary, "destroy_returned_handles", lambda *_args: None)
+    monkeypatch.setattr(boundary, "run_probe", reach)
 
-    assert_skips(
-        boundary.TestMessageApiLengthBoundary().test_sign_message_multipart_isize_input_len,
-        rs,
-        config,
-        boundary._ISIZE_MAX_64,
-        "C_SignMessageBegin",
-        match="CKF_MULTI_MESSAGE",
-    )
+    test = boundary.TestMessageApiLengthBoundary().test_sign_message_multipart_isize_input_len
+    given = (rs, config, boundary._ISIZE_MAX_64, "C_SignMessageBegin")
+    if begins:
+        with pytest.raises(ReachedProbeError):
+            test(*given)
+    else:
+        assert_skips(test, *given, match="CKF_MULTI_MESSAGE")
 
 
 @pytest.mark.parametrize(

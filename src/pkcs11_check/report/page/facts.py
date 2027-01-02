@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from pkcs11_check.core.characterization.fields import _FLAG_NAMES
 from pkcs11_check.core.characterization.mechanisms import size_unit
+from pkcs11_check.provenance import data_commit
 from pkcs11_check.raw import types_std
 from pkcs11_check.raw.draft33 import DRAFT_MECHANISMS, VENDOR_DEFINED
 from pkcs11_check.report.page.run import Run, as_dict, as_list
-from pkcs11_check.report.page.text import code, joined, memory, names, plain, short
+from pkcs11_check.report.page.text import code, count, joined, memory, names, plain, short
 
 #: Behind a version that only the build of the module told.
 BUILD_MARK = "(of the build)"
@@ -101,6 +102,8 @@ class Module:
     slots: int | None
     file: dict[str, Any]
     system: str
+    #: Each set of test vectors with the revision that was downloaded; empty if it is missing.
+    data: dict[str, str]
 
 
 def size_text(value: int) -> str:
@@ -189,6 +192,51 @@ def _crypto(run: Run) -> list[str]:
     return [f"{text} {BUILD_MARK}"] if text else []
 
 
+def library_text(found: str, facts: Mapping[str, Any]) -> str:
+    """The crypto library that was found, and what the user said of it, which can say more."""
+    told = (facts.get(key) for key in ("crypto_backend", "backend_family"))
+    given = ", ".join(str(one) for one in told if one and one != found)
+    return f"{found} (given: {given})" if found and given else found or given
+
+
+def library_names(run: Run) -> frozenset[str]:
+    """The crypto libraries without their versions. A provider of OpenSSL is a part of it."""
+    loaded = as_list(as_dict(run.provenance.get("module")).get("crypto_libraries"))
+    names = [as_dict(one).get("name") for one in loaded]
+    built = as_dict(run.provenance.get("crypto_backend")).get("name")
+    found = {str(name) for name in names or [built] if name}
+    return frozenset(name for name in found if not any(name.startswith(f"{one} ") for one in found))
+
+
+def selection_of(run: Run) -> dict[str, Any]:
+    """What was chosen of the tests. An empty one is the full suite."""
+    given = as_dict(as_dict(run.results.get("run")).get("selection"))
+    return {key: given[key] for key in ("marker", "keyword", "targets") if given.get(key)}
+
+
+def selection_text(run: Run) -> str:
+    """The same in words, with the options of the command."""
+    chosen = selection_of(run)
+    parts = [
+        f'{option} "{chosen[key]}"'
+        for key, option in (("marker", "-m"), ("keyword", "-k"))
+        if key in chosen
+    ]
+    if files := as_list(chosen.get("targets")):
+        parts.append(count(len(files), "chosen test file"))
+    return ", ".join(parts) or "full suite"
+
+
+def _data(run: Run) -> dict[str, str]:
+    sets = (as_dict(one) for one in as_list(run.provenance.get("test_data")))
+    return {
+        str(one.get("name")): str(data_commit(one) or one.get("commit") or "unknown")[:10]
+        if one.get("present")
+        else ""
+        for one in sets
+    }
+
+
 def joined_words(parts: Iterator[Any]) -> str:
     return " ".join(str(part) for part in parts if part)
 
@@ -224,6 +272,7 @@ def module_of(run: Run) -> Module:
             joined_words(system.get(key) for key in ("id", "version_id")) or platform.get("system"),
             platform.get("machine"),
         ),
+        data=_data(run),
     )
 
 

@@ -125,7 +125,7 @@ _TEST_COUNTS = (
     ("crashed", "crashed", True),
     ("timeout", "timeout", False),
     ("error", "error", False),
-    ("xfailed", "xfailed", True),
+    ("xfailed", "deviations", True),
     ("xpassed", "xpassed", False),
     ("skipped", "skipped", True),
     ("crash_limited", "not run after crashes", False),
@@ -161,7 +161,7 @@ def health_lines(
     parts = [
         f"fail {counts['fail']} (CRITICAL {sev['CRITICAL']}{_SEP}HIGH {sev['HIGH']})",
         f"crash {counts['crash']}" + ("" if measured else " or more"),
-        f"xfail {counts['xfail']}",
+        f"deviations {counts['xfail']}",
     ]
     if counts["unclassified"]:
         parts.append(f"unclassified {counts['unclassified']} (no reason code)")

@@ -42,7 +42,6 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     pack_attrs,
-    read_attributes,
     sign_single,
     unwrap_key,
     wrap_key,
@@ -120,11 +119,20 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
+from pkcs11_check.testcases._error_tuples import not_permitted_rvs
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_forms import gen_keypair, gen_secret_key
+from pkcs11_check.testcases._key_pair_refusals import (
+    DERIVED_SECRET as _DERIVED_GENERIC_SECRET_ATTRS,
+)
+from pkcs11_check.testcases._key_pair_refusals import (
+    also_with_key_pairs,
+    refuses_another_type,
+    refuses_without_permission,
+)
+from pkcs11_check.testcases._key_pair_refusals import claim_false_or_xfail as _claim_false_or_xfail
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._key_type_contracts import (
     DERIVES_FROM_ANY_SECRET_KEY,
@@ -173,9 +181,6 @@ _WRONG_KEY_SETUP_REJECTS = refusal_codes(
 _MUST_STAY_RVS = (CKR_KEY_UNEXTRACTABLE, CKR_KEY_NOT_WRAPPABLE, CKR_ACTION_PROHIBITED)
 _MISSING_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 _MALFORMED_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
-# EdDSA-only malformed policy: exact canonical PASS is CKR_MECHANISM_PARAM_INVALID;
-# any other defined clean refusal (including CKR_ARGUMENTS_BAD) is adverse XFAIL.
-_EDDSA_MALFORMED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 _MALFORMED_WRAPPED_BLOB_RVS = (
     CKR_WRAPPED_KEY_LEN_RANGE,
     CKR_WRAPPED_KEY_INVALID,
@@ -268,16 +273,6 @@ try:
 except ImportError:
     pass
 
-_DERIVED_GENERIC_SECRET_ATTRS: dict[int, Any] = {
-    CKA_CLASS: CKO_SECRET_KEY,
-    CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-    CKA_VALUE_LEN: 16,
-    CKA_DERIVE: True,
-    CKA_TOKEN: False,
-    CKA_EXTRACTABLE: True,
-    CKA_SENSITIVE: False,
-}
-
 
 def _derive_negative_param_or_skip(
     rs: RawSession,
@@ -365,26 +360,6 @@ def _gen_claimed_false_secret_key(
     handle, priv = generate_key_from_recipe(rs, entry, config, extra_attrs=attrs)
     assert priv is None, f"{entry.mech_name}: permission setup needs a secret key"
     return handle
-
-
-def _claim_false_or_xfail(rs: RawSession, key: int, flag: int, label: str) -> None:
-    attrs = read_attributes(rs.raw, rs.sh, key, [flag])
-    value = attr_or_record(
-        attrs,
-        flag,
-        inherit_mechanism=False,
-        label=label,
-        reason="honest_deviation",
-        kind="metadata",
-    )
-    if value is MISSING_ATTRIBUTE:
-        return
-    if value is not False:
-        classify_policy_enforcement(
-            claimed=False,
-            violated=False,
-            label=label,
-        )
 
 
 def _wrong_secret_key_type(entry: MechEntry) -> int:
@@ -822,13 +797,13 @@ class TestWrongKeyType:
                 if handle:
                     destroy_quietly(rs.raw, rs.sh, handle)
 
+    @also_with_key_pairs(refuses_another_type, "C_EncryptInit")
     def test_registry_encrypt_wrong_key_type(
         self, p11_raw_session: RawSession, mech_encrypt_entry: MechEntry
     ) -> None:
         """Registry-driven wrong-secret-key-type check for advertised encrypt mechanisms."""
         rs = p11_raw_session
         entry = mech_encrypt_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         key = _import_wrong_secret_key_or_xfail(
             rs,
@@ -856,13 +831,13 @@ class TestWrongKeyType:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_another_type, "C_DecryptInit")
     def test_registry_decrypt_wrong_key_type(
         self, p11_raw_session: RawSession, mech_encrypt_entry: MechEntry
     ) -> None:
         """Registry-driven wrong-secret-key-type check for advertised decrypt mechanisms."""
         rs = p11_raw_session
         entry = mech_encrypt_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         key = _import_wrong_secret_key_or_xfail(
             rs,
@@ -878,13 +853,13 @@ class TestWrongKeyType:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_another_type, "C_SignInit")
     def test_registry_sign_wrong_key_type(
         self, p11_raw_session: RawSession, mech_sign_entry: MechEntry
     ) -> None:
         """Registry-driven wrong-secret-key-type check for advertised sign mechanisms."""
         rs = p11_raw_session
         entry = mech_sign_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         key = _import_wrong_secret_key_or_xfail(
             rs,
@@ -910,13 +885,13 @@ class TestWrongKeyType:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_another_type, "C_VerifyInit")
     def test_registry_verify_wrong_key_type(
         self, p11_raw_session: RawSession, mech_sign_entry: MechEntry
     ) -> None:
         """Registry-driven wrong-secret-key-type check for advertised verify mechanisms."""
         rs = p11_raw_session
         entry = mech_sign_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         key = _import_wrong_secret_key_or_xfail(
             rs,
@@ -932,13 +907,13 @@ class TestWrongKeyType:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_another_type, "C_WrapKey")
     def test_registry_wrap_wrong_key_type(
         self, p11_raw_session: RawSession, mech_wrap_entry: MechEntry
     ) -> None:
         """Registry-driven wrong-secret-key-type check for advertised wrap mechanisms."""
         rs = p11_raw_session
         entry = mech_wrap_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         wrapping_key = _import_wrong_secret_key_or_xfail(
             rs,
@@ -963,13 +938,13 @@ class TestWrongKeyType:
             destroy_quietly(rs.raw, rs.sh, wrapping_key)
             destroy_quietly(rs.raw, rs.sh, target_key)
 
+    @also_with_key_pairs(refuses_another_type, "C_UnwrapKey")
     def test_registry_unwrap_wrong_key_type(
         self, p11_raw_session: RawSession, mech_wrap_entry: MechEntry
     ) -> None:
         """Registry-driven wrong-secret-key-type check for advertised unwrap mechanisms."""
         rs = p11_raw_session
         entry = mech_wrap_entry
-        _skip_if_not_secret_key_registry_case(entry)
         config = entry.config
         assert config is not None
 
@@ -1042,6 +1017,7 @@ class TestWrongKeyType:
             destroy_quietly(rs.raw, rs.sh, unwrapping_key)
             destroy_quietly(rs.raw, rs.sh, target_key)
 
+    @also_with_key_pairs(refuses_another_type, "C_DeriveKey")
     def test_registry_derive_wrong_key_type(
         self, p11_raw_session: RawSession, mech_derive_entry: MechEntry
     ) -> None:
@@ -1052,7 +1028,6 @@ class TestWrongKeyType:
         """
         rs = p11_raw_session
         entry = mech_derive_entry
-        _skip_if_not_secret_key_registry_case(entry)
         needs_private_key = entry.mech_id in {*DERIVES_FROM_ANY_SECRET_KEY, int(CKM_HKDF_DERIVE)}
 
         base_key = 0
@@ -1697,7 +1672,7 @@ class TestEdDSAParameters:
             rv = rs.raw.C_SignInit(rs.sh, mech_bytes(CKM_EDDSA, b"\x00").byref(), priv)
             classify_negative_rv(
                 rv,
-                _EDDSA_MALFORMED_PARAM_RVS,
+                _MALFORMED_REQUIRED_PARAM_RVS,
                 label="C_SignInit with CKM_EDDSA and an Ed448 key, but 1 byte as CK_EDDSA_PARAMS",
             )
         finally:
@@ -1733,7 +1708,7 @@ class TestEdDSAParameters:
             rv = rs.raw.C_VerifyInit(rs.sh, mech_bytes(CKM_EDDSA, b"\x00").byref(), pub)
             classify_negative_rv(
                 rv,
-                _EDDSA_MALFORMED_PARAM_RVS,
+                _MALFORMED_REQUIRED_PARAM_RVS,
                 label="C_VerifyInit with CKM_EDDSA and an Ed448 key, but 1 byte as CK_EDDSA_PARAMS",
             )
         finally:
@@ -1909,13 +1884,13 @@ class TestMissingPermission:
     contaminate later rows as ``CKR_OPERATION_ACTIVE`` (fw#38).
     """
 
+    @also_with_key_pairs(refuses_without_permission, "C_EncryptInit")
     def test_registry_encrypt_without_flag(
         self, p11_raw_session: RawSession, mech_encrypt_entry: MechEntry
     ) -> None:
         """Registry-driven CKA_ENCRYPT=False check for advertised encrypt mechanisms."""
         rs = p11_raw_session
         entry = mech_encrypt_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         key = _gen_claimed_false_secret_key(
             rs,
@@ -1935,13 +1910,13 @@ class TestMissingPermission:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_without_permission, "C_DecryptInit")
     def test_registry_decrypt_without_flag(
         self, p11_raw_session: RawSession, mech_encrypt_entry: MechEntry
     ) -> None:
         """Registry-driven CKA_DECRYPT=False check for advertised decrypt mechanisms."""
         rs = p11_raw_session
         entry = mech_encrypt_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         key = _gen_claimed_false_secret_key(
             rs,
@@ -1961,13 +1936,13 @@ class TestMissingPermission:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_without_permission, "C_SignInit")
     def test_registry_sign_without_flag(
         self, p11_raw_session: RawSession, mech_sign_entry: MechEntry
     ) -> None:
         """Registry-driven CKA_SIGN=False check for advertised sign mechanisms."""
         rs = p11_raw_session
         entry = mech_sign_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         key = _gen_claimed_false_secret_key(
             rs,
@@ -1987,13 +1962,13 @@ class TestMissingPermission:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_without_permission, "C_VerifyInit")
     def test_registry_verify_without_flag(
         self, p11_raw_session: RawSession, mech_sign_entry: MechEntry
     ) -> None:
         """Registry-driven CKA_VERIFY=False check for advertised verify mechanisms."""
         rs = p11_raw_session
         entry = mech_sign_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         key = _gen_claimed_false_secret_key(
             rs,
@@ -2013,13 +1988,13 @@ class TestMissingPermission:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
+    @also_with_key_pairs(refuses_without_permission, "C_WrapKey")
     def test_registry_wrap_without_flag(
         self, p11_raw_session: RawSession, mech_wrap_entry: MechEntry
     ) -> None:
         """Registry-driven CKA_WRAP=False check for advertised wrap mechanisms."""
         rs = p11_raw_session
         entry = mech_wrap_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         wrapping_key = _gen_claimed_false_secret_key(
             rs,
@@ -2041,7 +2016,7 @@ class TestMissingPermission:
             rv = wrap_key_rv(rs.raw, rs.sh, mech, wrapping_key, target_key)
             if rv == CKR_OK:
                 classify_policy_enforcement(claimed=True, violated=True, label=label)
-            classify_negative_rv(rv, (CKR_KEY_FUNCTION_NOT_PERMITTED,), label=label)
+            classify_negative_rv(rv, not_permitted_rvs("C_WrapKey"), label=label)
         finally:
             destroy_quietly(rs.raw, rs.sh, wrapping_key)
             destroy_quietly(rs.raw, rs.sh, target_key)
@@ -2087,13 +2062,13 @@ class TestMissingPermission:
             for handle in (wrapping_key, *targets.values()):
                 destroy_quietly(rs.raw, rs.sh, handle)
 
+    @also_with_key_pairs(refuses_without_permission, "C_UnwrapKey")
     def test_registry_unwrap_without_flag(
         self, p11_raw_session: RawSession, mech_wrap_entry: MechEntry
     ) -> None:
         """Registry-driven CKA_UNWRAP=False check for advertised unwrap mechanisms."""
         rs = p11_raw_session
         entry = mech_wrap_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         unwrapping_key = _gen_claimed_false_secret_key(
             rs,
@@ -2149,24 +2124,20 @@ class TestMissingPermission:
                 unwrap_exc = caught
             if unwrap_exc is None:
                 classify_policy_enforcement(claimed=True, violated=True, label=label)
-            reject_or_classify(
-                unwrap_exc,
-                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
-                label=label,
-            )
+            reject_or_classify(unwrap_exc, not_permitted_rvs("C_UnwrapKey"), label=label)
         finally:
             if unwrapped_key != 0:
                 destroy_quietly(rs.raw, rs.sh, unwrapped_key)
             destroy_quietly(rs.raw, rs.sh, unwrapping_key)
             destroy_quietly(rs.raw, rs.sh, target_key)
 
+    @also_with_key_pairs(refuses_without_permission, "C_DeriveKey")
     def test_registry_derive_without_flag(
         self, p11_raw_session: RawSession, mech_derive_entry: MechEntry
     ) -> None:
         """Registry-driven CKA_DERIVE=False check for advertised derive mechanisms."""
         rs = p11_raw_session
         entry = mech_derive_entry
-        _skip_if_not_secret_key_registry_case(entry)
 
         base_key = 0
         derived_key = 0
@@ -2193,7 +2164,7 @@ class TestMissingPermission:
                 classify_policy_enforcement(claimed=True, violated=True, label=label)
             reject_or_classify(
                 derive_exc,
-                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                not_permitted_rvs("C_DeriveKey"),
                 label=label,
             )
         finally:
@@ -2349,7 +2320,7 @@ class TestMissingPermission:
                 fail_if_made_differently(rs, wrapping_key, CKA_WRAP, False, "C_GenerateKey")
             classify_refusal(
                 rv,
-                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                not_permitted_rvs("C_WrapKey"),
                 label="C_WrapKey with CKA_WRAP=False",
                 operation="C_WrapKey",
             )
@@ -2404,7 +2375,7 @@ class TestMissingPermission:
                 fail_if_made_differently(rs, base_key, CKA_DERIVE, False, "C_GenerateKey")
             classify_refusal(
                 rv2,
-                (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+                not_permitted_rvs("C_DeriveKey"),
                 label="C_DeriveKey with CKA_DERIVE=False",
                 operation="C_DeriveKey",
                 mechanism="CKM_SHA256_KEY_DERIVATION",

@@ -1847,21 +1847,6 @@ def _assert_terminal_pass() -> Any:
     return terminal
 
 
-def _assert_terminal_xfail_not_operational() -> Any:
-    """B4: absent peer claim records not_operational; the leg evidence still completes.
-
-    The complete stream carries exactly one leading not_operational xfail
-    followed by the passing terminal record (F1: whole-stream assertion).
-    """
-    records = C.get_records()
-    assert [(rec.reason, rec.outcome) for rec in records] == [
-        ("not_operational", "xfail"),
-        ("sanctioned_refusal", "pass"),
-    ], [(rec.reason, rec.outcome) for rec in records]
-    assert _reported_outcome() == "xfail"
-    return records[-1]
-
-
 def _assert_peer_note() -> None:
     """A peer observation left neutral evidence on the compliance channel."""
     notes = [note for note in get_notes() if "peer claim" in note.description]
@@ -3094,11 +3079,11 @@ def test_no_labeled_objects_refused_inventory_voids() -> None:
 
 
 @pytest.mark.parametrize("use", ["classic", "message"])
-def test_qc4a_wrap_included_success_xfails_on_absent_peer_list(use: str) -> None:
-    """B4: included wrap evidence intact; absent peer list xfails not_operational."""
+def test_qc4a_wrap_included_success_passes_without_a_peer_list(use: str) -> None:
+    """The other key was made without a list, so it has none: included wrap passes."""
     fake = _PolicyFake()
     _qc4a_wrap(_rs(fake), "included", use)
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     record = _terminal_record()
     assert record.reason == "sanctioned_refusal", record.summary
     assert (record.detail or {}).get("oracle_match") is True, record.detail
@@ -3118,11 +3103,11 @@ def test_qc4a_wrap_peer_list_is_observed_not_failed_on() -> None:
     assert (record.detail or {}).get("peer_allowed_mechanisms") == ["CKM_AES_KEY_WRAP"]
 
 
-def test_qc4a_wrap_absent_peer_list_xfails_not_operational() -> None:
-    """B4: wrap + absent peer list → terminal XFAIL (not_operational record)."""
+def test_qc4a_wrap_absent_peer_list_is_no_deviation() -> None:
+    """wrap: a key that was made without a list has none."""
     fake = _PolicyFake()
     _qc4a_wrap(_rs(fake), "included", "classic")
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     record = _terminal_record()
     assert (record.detail or {}).get("peer_allowed_mechanisms") is None, record.detail
     _assert_peer_note()
@@ -3167,38 +3152,37 @@ def test_qc4a_wrap_undefined_peer_read_fails_metadata() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4a_unwrap_absent_peer_list_xfails_not_operational() -> None:
-    """B4: unwrap + absent peer list → terminal XFAIL (not_operational record)."""
+def test_qc4a_unwrap_absent_peer_list_is_no_deviation() -> None:
+    """unwrap: a key that was made without a list has none."""
     fake = _PolicyFake()
     _qc4a_unwrap(_rs(fake), "included", "classic")
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     _assert_peer_note()
 
 
-def test_qc4a_encaps_absent_peer_list_xfails_not_operational() -> None:
-    """B4: encapsulate + absent peer list → terminal XFAIL (not_operational record)."""
+def test_qc4a_encaps_absent_peer_list_is_no_deviation() -> None:
+    """encapsulate: a key that was made without a list has none."""
     fake = _PolicyFake()
     _qc4a_encaps(_rs(fake), "included")
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     _assert_peer_note()
 
 
-def test_qc4a_decaps_absent_peer_list_xfails_not_operational() -> None:
-    """B4: decapsulate + absent peer list → terminal XFAIL (not_operational record)."""
+def test_qc4a_decaps_absent_peer_list_is_no_deviation() -> None:
+    """decapsulate: a key that was made without a list has none."""
     fake = _PolicyFake()
     _qc4a_decaps(_rs(fake), "included")
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     _assert_peer_note()
 
 
-def test_read_peer_claim_absence_records_not_operational(monkeypatch: pytest.MonkeyPatch) -> None:
-    """B4: peer absence records a not_operational xfail (neutral note still emitted)."""
+def test_a_key_made_without_a_list_has_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Table 26 gives no default for CKA_ALLOWED_MECHANISMS, so its absence is a note only."""
     mod = _policy_module()
     monkeypatch.setattr(mod, "read_attributes", lambda *args: {})
     assert mod.read_peer_claim(SimpleNamespace(raw=object(), sh=1), 1, label="probe") is None
-    records = C.get_records()
-    assert [(rec.reason, rec.outcome) for rec in records] == [("not_operational", "xfail")]
-    assert _reported_outcome() == "xfail"
+    assert C.get_records() == []
+    assert _reported_outcome() == "pass"
     _assert_peer_note()
 
 
@@ -3321,11 +3305,11 @@ def test_qc4a_wrap_included_round_trip_break_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_qc4a_wrap_excluded_policy_refusal_xfails_on_absent_peer_list() -> None:
-    """B4: excluded refusal evidence intact; absent peer list xfails not_operational."""
+def test_qc4a_wrap_excluded_policy_refusal_passes_without_a_peer_list() -> None:
+    """The other key was made without a list, so it has none: excluded refusal passes."""
     fake = _PolicyFake(wrap_script=[None, None, _KEY_NOT_PERMITTED])
     _qc4a_wrap(_rs(fake), "excluded", "classic")
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     record = _terminal_record()
     assert record.reason == "sanctioned_refusal", record.summary
     assert record.actual_ckr == ckr_name(_KEY_NOT_PERMITTED), record.summary
@@ -3443,11 +3427,11 @@ def test_qc4a_wrap_message_unsupported_skips() -> None:
 
 
 @pytest.mark.parametrize("use", ["classic", "message"])
-def test_qc4a_unwrap_included_success_xfails_on_absent_peer_list(use: str) -> None:
-    """B4: included unwrap evidence intact; absent peer list xfails not_operational."""
+def test_qc4a_unwrap_included_success_passes_without_a_peer_list(use: str) -> None:
+    """The other key was made without a list, so it has none: included unwrap passes."""
     fake = _PolicyFake()
     _qc4a_unwrap(_rs(fake), "included", use)
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     record = _terminal_record()
     assert record.reason == "sanctioned_refusal", record.summary
     assert (record.detail or {}).get("oracle_match") is True, record.detail
@@ -3506,11 +3490,11 @@ def test_qc4a_unwrap_included_use_refused_is_unproved() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_qc4a_unwrap_excluded_policy_refusal_xfails_on_absent_peer_list() -> None:
-    """B4: excluded refusal evidence intact; absent peer list xfails not_operational."""
+def test_qc4a_unwrap_excluded_policy_refusal_passes_without_a_peer_list() -> None:
+    """The other key was made without a list, so it has none: excluded refusal passes."""
     fake = _PolicyFake(unwrap_script=[None, _KEY_NOT_PERMITTED])
     _qc4a_unwrap(_rs(fake), "excluded", "classic")
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     record = _terminal_record()
     assert record.reason == "sanctioned_refusal", record.summary
     assert record.actual_ckr == ckr_name(_KEY_NOT_PERMITTED), record.summary
@@ -3614,11 +3598,11 @@ def test_qc4a_unwrap_message_round_trip_break_fails() -> None:
 # -- QC4a encapsulate -----------------------------------------------------------------
 
 
-def test_qc4a_encaps_included_success_xfails_on_absent_peer_list() -> None:
-    """B4: included encaps evidence intact; absent peer list xfails not_operational."""
+def test_qc4a_encaps_included_success_passes_without_a_peer_list() -> None:
+    """The other key was made without a list, so it has none: included encaps passes."""
     fake = _PolicyFake()
     _qc4a_encaps(_rs(fake), "included")
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     record = _terminal_record()
     assert record.reason == "sanctioned_refusal", record.summary
     assert (record.detail or {}).get("secrets_match") is True, record.detail
@@ -3714,11 +3698,11 @@ def test_qc4a_encaps_included_secret_unreadable_is_unproved() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_qc4a_encaps_excluded_policy_refusal_xfails_on_absent_peer_list() -> None:
-    """B4: excluded refusal evidence intact; absent peer list xfails not_operational."""
+def test_qc4a_encaps_excluded_policy_refusal_passes_without_a_peer_list() -> None:
+    """The other key was made without a list, so it has none: excluded refusal passes."""
     fake = _PolicyFake(encaps_script=[None, None, _KEY_NOT_PERMITTED])
     _qc4a_encaps(_rs(fake), "excluded")
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     record = _terminal_record()
     assert record.reason == "sanctioned_refusal", record.summary
     assert record.actual_ckr == ckr_name(_KEY_NOT_PERMITTED), record.summary
@@ -3806,11 +3790,11 @@ def test_qc4a_encaps_missing_keygen_skips() -> None:
 # -- QC4a decapsulate -----------------------------------------------------------------
 
 
-def test_qc4a_decaps_included_success_xfails_on_absent_peer_list() -> None:
-    """B4: included decaps evidence intact; absent peer list xfails not_operational."""
+def test_qc4a_decaps_included_success_passes_without_a_peer_list() -> None:
+    """The other key was made without a list, so it has none: included decaps passes."""
     fake = _PolicyFake()
     _qc4a_decaps(_rs(fake), "included")
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     record = _terminal_record()
     assert record.reason == "sanctioned_refusal", record.summary
     assert (record.detail or {}).get("secrets_match") is True, record.detail
@@ -3868,11 +3852,11 @@ def test_qc4a_decaps_included_secret_unreadable_is_unproved() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_qc4a_decaps_excluded_policy_refusal_xfails_on_absent_peer_list() -> None:
-    """B4: excluded refusal evidence intact; absent peer list xfails not_operational."""
+def test_qc4a_decaps_excluded_policy_refusal_passes_without_a_peer_list() -> None:
+    """The other key was made without a list, so it has none: excluded refusal passes."""
     fake = _PolicyFake(decaps_script=[None, _KEY_NOT_PERMITTED])
     _qc4a_decaps(_rs(fake), "excluded")
-    _assert_terminal_xfail_not_operational()
+    _assert_terminal_pass()
     record = _terminal_record()
     assert record.reason == "sanctioned_refusal", record.summary
     assert record.actual_ckr == ckr_name(_KEY_NOT_PERMITTED), record.summary
@@ -6468,13 +6452,15 @@ def test_qc4c_undefined_creation_rv_fails_metadata(malformation: str) -> None:
 
 
 @pytest.mark.parametrize("malformation", _QC4C_MALS)
-def test_qc4c_admitted_sign_refused_xfails(malformation: str) -> None:
-    """Clean refusal of the downstream sign path xfails as defense-in-depth held."""
+def test_qc4c_admitted_sign_refused(malformation: str) -> None:
+    """The refusal of the wrong key is right. A code without a reason is a deviation."""
     fake = _PolicyFake(sign_script=[_KEY_TYPE_INCONSISTENT])
+    _qc4c(_rs(fake), malformation)
+    assert C.get_records() == []
+    _assert_cleaned_up(fake)
+    fake = _PolicyFake(sign_script=[_FUNCTION_FAILED])
     assert_xfails(_qc4c, _rs(fake), malformation)
-    record = _assert_xfail_record("honest_deviation")
-    assert "defense in depth" in (record.summary or "").lower(), record.summary
-    assert record.actual_ckr == ckr_name(_KEY_TYPE_INCONSISTENT), record.summary
+    assert _assert_xfail_record("honest_deviation").actual_ckr == ckr_name(_FUNCTION_FAILED)
     _assert_cleaned_up(fake)
 
 
@@ -6562,12 +6548,10 @@ def test_qc4c_wrong_algo_missing_mechanism_skips() -> None:
     assert_skips(_qc4c_wrong_algo, _rs(fake, mechs=mechs), "SHA256_RSA_PKCS")
 
 
-def test_qc4c_wrong_algo_init_refused_xfails_held() -> None:
+def test_qc4c_wrong_algo_init_refused_passes() -> None:
     fake = _PolicyFake(sign_init_script=[_KEY_TYPE_INCONSISTENT])
-    assert_xfails(_qc4c_wrong_algo, _rs_wrong_algo(fake), "SHA256_RSA_PKCS")
-    record = _assert_xfail_record("honest_deviation")
-    assert record.actual_ckr == ckr_name(_KEY_TYPE_INCONSISTENT), record.summary
-    assert "held at init" in (record.summary or ""), record.summary
+    _qc4c_wrong_algo(_rs_wrong_algo(fake), "SHA256_RSA_PKCS")
+    assert C.get_records() == []
     _assert_cleaned_up(fake)
 
 

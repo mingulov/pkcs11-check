@@ -24,7 +24,7 @@ from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.pack import mech_simple, template
 from pkcs11_check.raw.recipes import (
     _note_key,
-    describe_request,
+    describe_call,
     destroy_quietly,
     pack_attrs,
     told_attribute,
@@ -148,10 +148,10 @@ def _generate(raw: Any, sh: int, key_type: int, size: int, attrs: Mapping[Any, A
         asked[CKA_VALUE_LEN] = size
     packed = template(*pack_attrs(asked))
     mech = mech_simple(mechanism)
+    request = describe_call("C_GenerateKey", mech, asked)
     key = CK_OBJECT_HANDLE(0)
     try:
         rv = raw.C_GenerateKey(sh, mech.byref(), packed.ptr, packed.count, byref(key))
-        request = ("C_GenerateKey", mechanism, describe_request(asked))
         expect_rv(rv, CKR_OK, operation="C_GenerateKey", request=request)
     except CkrAssertionError as exc:
         if is_clean_refusal(exc):

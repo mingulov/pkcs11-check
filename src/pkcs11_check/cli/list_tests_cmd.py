@@ -47,6 +47,7 @@ from pkcs11_check.core.policy_moves import (
     files_to_collect,
     id_items,
 )
+from pkcs11_check.core.pytest_settings import settings_for
 from pkcs11_check.core.test_selection import get_testcases_root
 
 _err = Console(stderr=True)
@@ -127,6 +128,7 @@ def _selected_pairs(
         interface=interface,
         slot=slot,
     )
+    args += settings_for(collect_targets)
     pairs = collect_pytest_nodeids_with_files(collect_targets, args, require_parseable=True)
     if not include_disabled:
         pairs = enabled_listing_pairs(pairs, stderr=_err)
@@ -173,6 +175,7 @@ def check_moves(
             interface=interface,
             slot=slot,
         )
+        args += settings_for(paths)
         return collect_pytest_nodeids_with_files(paths, args, require_parseable=True)
 
     named = files_to_collect([*expected, *disabled], moved, root)
@@ -191,7 +194,7 @@ def check_moves(
         root=root,
     )
     sources = {
-        "expected failures": expected_failures,
+        "reviewed list": expected_failures,
         "disabled entry": disabled_file or "disabled-tests.txt of the data directory",
     }
     return [
@@ -277,7 +280,7 @@ def list_tests_command(
         False,
         "--check-moves",
         help="Instead of node-ids, list the saved policies that a moved test file affects "
-        "(disabled entries, isolation promotions, expected failures). Changes no file",
+        "(disabled entries, isolation promotions, the reviewed list). Changes no file",
     ),
     expected_failures: Path | None = typer.Option(
         None, "--expected-failures", help="With --check-moves: the reviewed list to check"

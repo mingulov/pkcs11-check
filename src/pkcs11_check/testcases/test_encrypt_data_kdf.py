@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+from pkcs11_check.testcases._error_tuples import Exactly
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -243,7 +244,7 @@ def test_data_too_short_for_the_key(p11_raw_session: Any, name: str) -> None:
         judge_valid_start(rs, derive(16), "C_DeriveKey", mechanism)
         classify_negative_rv(
             derive(32),
-            (CKR_DATA_LEN_RANGE,),
+            Exactly((CKR_DATA_LEN_RANGE,)),  # 6.17.3 names it
             label=f"CKM_{name}: a key of 32 bytes from 16 bytes of data",
             kind="metadata",
             operation="C_DeriveKey",

@@ -183,7 +183,7 @@ def test_the_cut_wrapped_key_lies_whole_in_memory() -> None:
 def test_the_probe_tells_when_the_whole_ciphertext_was_opened(
     capsys: pytest.CaptureFixture[str], given: str
 ) -> None:
-    """Another plaintext is the answer of a module that hides a wrong padding."""
+    """Another plaintext is the answer of a module that takes the short text for a number."""
     plaintext = {"the whole": b"genuine", "another": b"random!", "a longer one": b"genuine!"}
 
     class Module:
@@ -209,9 +209,8 @@ def test_the_probe_tells_when_the_whole_ciphertext_was_opened(
         mechanism="CKM_RSA_PKCS",
         expected_rvs=(int(CKR_ENCRYPTED_DATA_LEN_RANGE),),
     )
-    reason = record.reason if record else ""
-    others = "" if given == "none" else "honest_deviation"
-    assert reason == ("accepted_invalid" if given == "the whole" else others)
+    assert (record.reason if record else "") == ("" if given == "none" else "accepted_invalid")
+    assert ("reads past" in str(record)) is (given == "the whole")
 
 
 @pytest.mark.parametrize(

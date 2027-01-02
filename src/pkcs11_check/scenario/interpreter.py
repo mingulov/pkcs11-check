@@ -684,9 +684,9 @@ class Interpreter:
             return pack.mech_simple(kind)
         if not isinstance(parameter, Structure):
             raw_value = self._resolve(parameter)
-            return pack.mech_bytes(
-                kind, raw_value if isinstance(raw_value, bytes) else pack.ck_ulong_bytes(raw_value)
-            )
+            if isinstance(raw_value, bytes):
+                return pack.mech_bytes(kind, raw_value)
+            return pack.mech_ulong(kind, raw_value)
         structure = getattr(types_std, parameter.type)()
         pointers = {each.name: each for each in pointer_fields(getattr(types_std, parameter.type))}
         keep: list[Any] = [structure]

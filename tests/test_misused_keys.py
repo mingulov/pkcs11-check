@@ -65,7 +65,8 @@ def ends(monkeypatch: pytest.MonkeyPatch) -> Callable[[_Rule], dict[str, str]]:
         monkeypatch.setattr(misuse.Keys, "handle", lambda _self, kind, _use: kind)
         monkeypatch.setattr(misuse, "mechanism_of", lambda _rs, use: use.mechanisms[0])
         kept = misuse.Keys()
-        kept.use(SimpleNamespace(raw=object(), sh=1), lambda: 1)
+        rs = SimpleNamespace(raw=object(), sh=1, has_mechanism_flag=lambda *_args: True)
+        kept.use(rs, lambda: 1)
         found = {
             name: outcome(lambda name=name: misuse.test_misused_key(kept, name))  # type: ignore[misc]
             for name in misuse.CASES

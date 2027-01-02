@@ -9,7 +9,8 @@ Key types covered:
 - RSA-PKCS, RSA-PSS, RSA-X9.31, SHA*-RSA-PKCS, SHA*-RSA-PKCS-PSS: RSA keypair
 - ECDSA, ECDSA-SHA*, EdDSA: EC keypair
 - ML-DSA, SLH-DSA: PQC keypair
-- DSA/GOSTR/KEA: require domain parameters -- skipped
+- DSA: keypair of published domain parameters
+- GOSTR/KEA: require domain parameters -- skipped
 
 The tampered-data test verifies that C_Verify returns False (CKR_SIGNATURE_INVALID
 or CKR_SIGNATURE_LEN_RANGE) when the data does not match the signature.
@@ -17,7 +18,6 @@ or CKR_SIGNATURE_LEN_RANGE) when the data does not match the signature.
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any, Literal
 
 import pytest
@@ -59,6 +59,7 @@ from pkcs11_check.testcases._announced_sizes import NOT_ANNOUNCED, outside
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_signature_answers import ED448, judge_signature, key_type_of
 from pkcs11_check.testcases._genuine_data import require_verified
+from pkcs11_check.testcases._mechanism_requirements import skip_otp
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._provisioning import (
     provision_ec_private_key,
@@ -73,7 +74,7 @@ from pkcs11_check.testcases._unjudged_refusal import (
     missing_call_behind,
     skip_missing,
 )
-from pkcs11_check.testcases._x931 import x931_sign_input
+from pkcs11_check.testcases._x931 import data_to_sign
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_rsa_public_key_negotiated,
@@ -291,24 +292,6 @@ def _xfail_kat_import_not_operational(
     raise exc
 
 
-def _skip_otp(entry: MechEntry) -> None:
-    """C_Sign gives a structure with the one-time password in it, and data is not signed."""
-    recipe = entry.config.param_recipe if entry.config is not None else None
-    if recipe is not None and recipe.style == "otp":
-        pytest.skip(f"{entry.mech_name}: one-time passwords have their own tests (test_otp.py)")
-
-
-def _data_to_sign(config: MechConfig, message: bytes) -> bytes:
-    """What the mechanism takes for ``message``: some take only a digest or mu of it."""
-    if config.input_constraint == "prehash":
-        return hashlib.sha256(message).digest()
-    if config.input_constraint == "x931":
-        return x931_sign_input(message, "sha256")
-    if config.input_constraint == "mu":
-        return hashlib.sha512(message).digest()  # any 64 bytes can be a mu
-    return message
-
-
 class TestMechSignRoundtrip:
     """Sign then verify roundtrip for every advertised sign mechanism."""
 
@@ -318,13 +301,13 @@ class TestMechSignRoundtrip:
         entry = mech_sign_entry
         config = entry.config
         assert config is not None
-        _skip_otp(entry)
+        skip_otp(entry)
 
         sign_key, verify_key = generate_key_for_sign(rs, entry, config)
         verify_key_handle = verify_key if verify_key is not None else sign_key
 
         try:
-            data = _data_to_sign(config, b"hello pkcs11 sign test" * 2)
+            data = data_to_sign(config, b"hello pkcs11 sign test" * 2)
             mech_param = make_mech_param_or_skip(entry)
 
             try:
@@ -367,14 +350,14 @@ class TestMechSignRoundtrip:
         entry = mech_sign_entry
         config = entry.config
         assert config is not None
-        _skip_otp(entry)
+        skip_otp(entry)
 
         sign_key, verify_key = generate_key_for_sign(rs, entry, config)
         verify_key_handle = verify_key if verify_key is not None else sign_key
 
         try:
-            data_a = _data_to_sign(config, b"original data for signing")
-            data_b = _data_to_sign(config, b"tampered data XXXXXXXXXXX")
+            data_a = data_to_sign(config, b"original data for signing")
+            data_b = data_to_sign(config, b"tampered data XXXXXXXXXXX")
             mech_param = make_mech_param_or_skip(entry)
 
             try:

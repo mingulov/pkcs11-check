@@ -18,8 +18,12 @@ from typing import Any
 import pytest
 
 import pkcs11_check.testcases as testcases
+from pkcs11_check import classification
+from pkcs11_check.core.quality_audit import classify_skip_reason
 from pkcs11_check.raw.types_std import CKM_SHA256, CKR_ATTRIBUTE_VALUE_INVALID, CKR_OK
 from pkcs11_check.testcases._probes import digest_length, honeypot, random_length
+from pkcs11_check.testcases.security import conftest as security
+from pkcs11_check.testcases.security import test_ffi_length_boundary
 from pkcs11_check.testcases.security import test_scalar_attr_length_extended as subject
 from tests._scripted_objects import ObjectStore, session
 
@@ -165,3 +169,30 @@ def test_no_test_gives_an_attribute_a_length_of_its_own() -> None:
     ]
 
     assert claims == []
+
+
+@pytest.mark.parametrize(
+    ("said", "outcome"),
+    [
+        ("demand-zero honeypot allocation failed: [Errno 12] Cannot allocate memory", "skip"),
+        ("demand-zero honeypot needs POSIX mmap (unavailable on this platform)", "skip"),
+        ("HMAC key import rejected: CKR_GENERAL_ERROR", "xfail"),
+    ],
+)
+@pytest.mark.parametrize("judge", ["probe", "length"])
+def test_no_memory_for_a_probe_is_no_result_about_the_module(
+    said: str, outcome: str, judge: str
+) -> None:
+    """Nobody asked the module anything then. A set-up that it refused is a result."""
+    stdout = f"SETUP_XFAIL:{said}\n"
+    wanted = {"skip": pytest.skip.Exception, "xfail": pytest.xfail.Exception}[outcome]
+    with pytest.raises(wanted, match=said[:11]) as caught:
+        if judge == "probe":
+            security.assert_subprocess_no_crash(0, stdout, "", context="C_X")
+        else:
+            test_ffi_length_boundary._classify_unhonorable_length_outcome(
+                0, stdout, "", reject_rvs=(), label_op="C_X", test_id="x"
+            )
+    if outcome == "skip":
+        assert classify_skip_reason(str(caught.value)) == "framework_constraint"
+    classification.clear()

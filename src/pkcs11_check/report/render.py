@@ -9,7 +9,7 @@ Layout (health-first, noise-reduced):
   ``kind/reason``; every line runs through the sanitizer (long hex truncated,
   want-lists capped), with the finding's routing/soft-token tags surfaced
 * a capability-gap table (advertised-but-not-operational + not-supported counts)
-* a ``## deviations (xfail)`` section: for each reason the most frequent functions, mechanisms
+* a ``## deviations`` section: for each reason the most frequent functions, mechanisms
   and return codes; :func:`render_xfails` makes the file with all of them
 * ``## appendix`` one-liners (sanctioned refusals, migration backlog)
 
@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pkcs11_check.classification import HARNESS_REASONS
+from pkcs11_check.core.deviations import KINDS
 from pkcs11_check.core.missing_functions import describe_missing_functions
 from pkcs11_check.core.report_log import F11_CONTRACT_VERSION
 from pkcs11_check.core.run_metrics import coverage_gap
@@ -43,7 +44,6 @@ _MAX_OBSERVABILITY_TOP_ITEMS = 5
 # Parse a coverage.invoked_detail entry: ``CKM_X[k1=v1,k2=v2]`` -> mechanism, params.
 _INVOKED_DETAIL_RE = re.compile(r"^(CKM_[A-Z0-9_]+)\[(.+)\]$")
 
-_XFAIL_REASONS = ("not_operational", "nonspec_reject", "honest_deviation", "undeclared_capability")
 
 # How many functions, mechanisms and codes each reason of an xfail shows in the main report.
 _SHOWN_XFAILS = 15
@@ -99,9 +99,9 @@ _AUTOMATION_NOTE = (
     "This report is produced by an automated suite and is not hand-verified: it can both"
     " MISS real issues (a probe that does not cover them, or a finding mis-bucketed as a"
     " benign deviation - false negatives) and OVER-REPORT (false positives, or harness"
-    " artifacts that are not module defects). Also, a large fail/xfail count is usually one"
-    " underlying behavior repeated across many test vectors, not that many distinct defects"
-    " - read the per-finding count, the `by param` breakdown, and the reproducer before"
+    " artifacts that are not module defects). Also, a large number of failures or deviations is"
+    " usually one underlying behavior repeated across many test vectors, not that many distinct"
+    " defects - read the per-finding count, the `by param` breakdown, and the reproducer before"
     " concluding. Treat every line as a lead to verify against the module's behavior and the"
     " PKCS#11 spec; investigate deeper before acting on or forwarding it."
 )
@@ -463,14 +463,14 @@ class NotInLog:
         return ["## not in the report log", "", *lines, "", *(f"- {test}" for test in self.tests)]
 
 
-FAILED_TESTS, EXPECTED_FAILURES = "failed test(s)", "expected failure(s)"
+FAILED_TESTS, DEVIATIONS = "failed test(s)", "deviation(s)"
 
 
 def describe_not_in_log(failed: NotInLog, xfailed: NotInLog) -> str:
     """What an incomplete report log lacks, or an empty string."""
     parts = [
         f"{lost.number} {what}"
-        for lost, what in ((failed, FAILED_TESTS), (xfailed, EXPECTED_FAILURES))
+        for lost, what in ((failed, FAILED_TESTS), (xfailed, DEVIATIONS))
         if lost.number
     ]
     if not parts:
@@ -527,12 +527,12 @@ def _xfail_section(groups: list[dict[str, Any]], shorten_for: str | None) -> lis
     if not xfails:
         return []
     total = sum(int(g.get("count", 0)) for g in xfails)
-    out = [f"## deviations (xfail) ({health.records(total)})", ""]
+    out = [f"## deviations ({health.records(total)})", ""]
     # Render the known reasons in a stable order, then any leftover reason, so the per-reason
     # lines always sum to the heading total (a new xfail reason can never go uncounted).
     present = {str(g.get("reason") or "") for g in xfails}
-    leftover = sorted(present - set(_XFAIL_REASONS))
-    for reason in (*_XFAIL_REASONS, *leftover):
+    leftover = sorted(present - set(KINDS))
+    for reason in (*KINDS, *leftover):
         members = [g for g in xfails if str(g.get("reason") or "") == reason]
         if not members:
             continue
@@ -557,17 +557,17 @@ def _xfail_section(groups: list[dict[str, Any]], shorten_for: str | None) -> lis
 
 
 def xfail_file_name(provider: str | None) -> str:
-    """The file with the complete list of the expected failures."""
+    """The file with the complete list of the deviations."""
     return f"{provider}.xfail.md"
 
 
 def render_xfails(
     provider: str, groups: list[dict[str, Any]], not_in_log: NotInLog = NotInLog()
 ) -> str:
-    """Render the complete list of the expected failures of one provider."""
-    lines = _xfail_section(groups, None) + not_in_log.section(EXPECTED_FAILURES)
-    lines = lines or ["no expected failures"]
-    return "\n".join([f"# {provider} - expected failures", "", *lines]).rstrip() + "\n"
+    """Render the complete list of the deviations of one provider."""
+    lines = _xfail_section(groups, None) + not_in_log.section(DEVIATIONS)
+    lines = lines or ["no deviations"]
+    return "\n".join([f"# {provider} - deviations", "", *lines]).rstrip() + "\n"
 
 
 def _sanctioned_line(sanctioned_groups: list[dict[str, Any]], total: int) -> str:
@@ -616,7 +616,7 @@ def _appendix(groups: list[dict[str, Any]]) -> list[str]:
         lines.append(vendor_codes)
     if unclassified:
         lines.append(
-            f"- {unclassified} failures and expected failures without a reason code (unclassified)"
+            f"- {unclassified} failures and deviations without a reason code (unclassified)"
         )
     lines.append("- full detail (raw stdout/stderr, full traces, full hex): see <provider>.jsonl")
     return ["## appendix", "", *lines]

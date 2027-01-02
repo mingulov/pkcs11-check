@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.security import _leak_statistics
 from pkcs11_check.testcases.security import test_padding_oracle as tpo
+from tests._note_assert import notes_of
 
 _K = 256
 _N = 2**2048 - 159
@@ -339,10 +340,9 @@ def test_synthetic_outputs_yield_posture_not_certificate(
 ) -> None:
     """Stable per-input, cross-input-varying outputs plus an exact valid control.
 
-    This is the OpenSSL-style deterministic implicit-rejection shape: it must
-    xfail as named posture evidence, explicitly not a pass and not a security
-    certificate (timing/side-channel safety is unassessed). The messages have random
-    lengths, so now and then there is an empty one or a single zero byte.
+    This is the OpenSSL-style deterministic implicit-rejection shape. The standard has no
+    sentence about it, so it is a note, which says that the time was not measured. The messages
+    have random lengths, so now and then there is an empty one or a single zero byte.
     """
 
     def answer(ct: bytes, qi: int) -> _Behavior:
@@ -353,14 +353,9 @@ def test_synthetic_outputs_yield_posture_not_certificate(
         return _output(_synthetic_output(ct))
 
     raw = _V15FakeRaw(answer)
-    with pytest.raises(pytest.xfail.Exception, match="implicit rejection"):
-        _run_structured(monkeypatch, raw)
+    (text,) = notes_of(_run_structured, monkeypatch, raw)
     assert raw.init_count == 103
-    assert [r.reason for r in _records()] == ["honest_deviation"]
-    record = _records()[0]
-    assert record.detail is not None
-    assert record.detail["assessment"] == "synthetic_consistent"
-    assert "not a security certificate" in record.summary
+    assert "implicit rejection" in text and "time was not measured" in text
 
 
 def test_constant_output_stays_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1244,17 +1239,15 @@ def test_incomplete_accepted_output_evidence_stays_unresolved() -> None:
 def test_serialized_semantic_decrypt_count_covers_repeat_and_control(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Serialized evidence counts 103 semantic decrypts, not 101 + 1.
+    """Serialized evidence of a constant output counts 103 semantic decrypts, not 101 + 1.
 
     The 101 sample observations hold 102 first/repeat attempts (the witness
     observation contains two semantic decrypts) plus the valid control.
     """
     raw = _V15FakeRaw(
-        lambda ct, _qi: (
-            _output(_CONTROL_MESSAGE) if ct == _CONTROL_CT else _output(_synthetic_output(ct))
-        )
+        lambda ct, _qi: _output(_CONTROL_MESSAGE) if ct == _CONTROL_CT else _output(b"C" * 32)
     )
-    with pytest.raises(pytest.xfail.Exception, match="implicit rejection"):
+    with pytest.raises(pytest.xfail.Exception, match="unresolved"):
         _run_structured(monkeypatch, raw)
     assert raw.init_count == 103
     record = _records()[0]

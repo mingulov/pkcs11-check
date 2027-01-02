@@ -28,8 +28,7 @@ from rich.markup import escape
 from rich.text import Text
 
 from pkcs11_check.classification import Classification, serialize
-from pkcs11_check.config_layers import read_toml_settings
-from pkcs11_check.core import changed_pins, never_called, process_log
+from pkcs11_check.core import changed_pins, never_called, prepared_processes, process_log
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
     COUNTERS_DIR_ENV,
@@ -369,6 +368,7 @@ from pkcs11_check.core._run_units import (
     _report_counter_lines,
     _reports_line,
     _unit_totals_line,
+    passed_line,
     time_limit_lines,
 )
 from pkcs11_check.core._run_units import (
@@ -494,6 +494,7 @@ from pkcs11_check.core._unit_tests import (
     kill_note,
     name_dead_test,
     name_in_file,
+    names_by_file,
     remember_dead_tests,
     restore_deaths,
     session_cut_off,
@@ -506,6 +507,7 @@ from pkcs11_check.core.characterization.profile_auth import (
     native_profile_user,
     profile_user_setup_unverified,
 )
+from pkcs11_check.core.checked_settings import FOLDER_ENV as CHECKED_SETTINGS_ENV
 from pkcs11_check.core.child_progress import (
     CUT_OFF_TYPE,
     PROGRESS_ENV,
@@ -532,6 +534,7 @@ from pkcs11_check.core.collection_errors import (
     ensure_failed_collection_report,
 )
 from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
+from pkcs11_check.core.deviations import deviation_end_lines
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
 from pkcs11_check.core.process_observation import build_process_observation
@@ -561,6 +564,7 @@ from pkcs11_check.core.report_log import (
 from pkcs11_check.core.request_history import describe_changes, settle_run
 from pkcs11_check.core.test_selection import extract_required_mechanisms, write_deselect_file
 from pkcs11_check.core.time_factor import stretched
+from pkcs11_check.core.toml_settings import read_toml_settings
 from pkcs11_check.provenance import (
     known_run_ids,
     mixed_data_sets,
@@ -1973,7 +1977,7 @@ def _run_subprocess_tee(
     """
     if (remaining := seconds_remaining()) is not None and remaining <= 0:
         raise ProfileBudgetExpiredError
-    proc = subprocess.Popen(
+    proc = prepared_processes.start(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -2415,6 +2419,7 @@ def _run_outer_tee(
         env.pop(PROGRESS_ENV, None)
     if (folder := _LOG_FOLDER_CTX.get()) is not None:
         env[DEVICE_GONE_ENV] = str(_device_gone_file(folder, lane.worker.id if lane else ""))
+        env[CHECKED_SETTINGS_ENV] = str(folder)
     # Passed only when set (default False == absent): keeps the legacy call
     # shape for the many fixed-signature test doubles of the tee.
     tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
@@ -3447,16 +3452,16 @@ def _print_end_of_run(
     """End every run with the same lines, whatever kind of report it writes."""
     config = report_config
     lines = _failed_test_lines(payload, config.output_path if config else None)
+    log = config.jsonl_path if config else None
     lines += _report_counter_lines(state, details, payload["summary"])
+    lines += deviation_end_lines(payload["summary"], log)
     lines += _incomplete_lines(payload, gaps)
     lines += time_limit_lines(payload, planned=_SHARD_BINDING_CTX.get() is not None)
     if state.results:
         lines.append(_unit_totals_line(state))
-    if config is None:
-        lines.append(_reports_line())
-    else:
-        log = config.jsonl_path if config.jsonl_path and config.jsonl_path.exists() else None
-        lines.append(_reports_line(config.output_path, log, config.junit_path))
+    shown = log if log and log.exists() else None
+    reports = (config.output_path, shown, config.junit_path) if config else ()
+    lines.append(_reports_line(*reports))
     _print_lines(console, lines)
 
 
@@ -3935,18 +3940,12 @@ def _run_isolated_pytest_units_impl(
         unit: {normalize_nodeid(_absolute_nodeid(_unit_file_key(unit), n)) for n in nodeids}
         for unit, nodeids in (deselect_by_file or {}).items()
     }
-    tests_by_file: dict[str, list[str]] = {}
-    for item in collected_items or ():
-        file_key = normalize_policy_file_key(item.file_path)
-        tests_by_file.setdefault(file_key, []).append(name_in_file(item.nodeid))
+    tests_by_file = names_by_file(collected_items or ())
     file_test_counts = {file_key: len(tests) for file_key, tests in tests_by_file.items()}
     if unit_test_counts:
         for k, v in unit_test_counts.items():
-            norm_k = normalize_policy_file_key(k)
-            unit_k = _unit_file_key(k)
-            file_test_counts[k] = v
-            file_test_counts[norm_k] = v
-            file_test_counts[unit_k] = v
+            for key in (k, normalize_policy_file_key(k), _unit_file_key(k)):
+                file_test_counts[key] = v
     group_units = _class_and_function_units(units, tests_by_file)
     _shard_identity = shard_binding.fingerprint_payload() if shard_binding is not None else None
     if workers:
@@ -4658,6 +4657,10 @@ def _run_isolated_pytest_units_impl(
                 except (KeyboardInterrupt, WorkerStoppedError):
                     # The unit runs again after --resume, but what its tests showed stays.
                     if unit_jsonl_path is not None:
+                        # The process was stopped from outside, like one that the system kills.
+                        _collect_counters_for_attempt(
+                            unit, unit_jsonl_path, "crashed", -9, state=state
+                        )
                         earlier = [prior_cache_snapshot] if prior_cache_snapshot is not None else []
                         _write_unit_report_record_cache_from_jsonl_paths(
                             state_file, unit, [*earlier, unit_jsonl_path]
@@ -5379,9 +5382,7 @@ def _run_isolated_pytest_units_impl(
                     continue
 
                 if status in {"passed", "empty"}:
-                    console.print(
-                        f"[green]{status.upper()}[/green] {escape(unit)} ({duration_s:.1f}s)"
-                    )
+                    console.print(passed_line(unit, status, duration_s, detail))
                     index += 1
                     continue
 
@@ -6031,7 +6032,8 @@ def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
         ) as folder:
             logs = _LOG_FOLDER_CTX.set(folder)
             try:
-                return _run_isolated_pytest_units_impl(*args, **kwargs)
+                with prepared_processes.of_a_run():
+                    return _run_isolated_pytest_units_impl(*args, **kwargs)
             finally:
                 _LOG_FOLDER_CTX.reset(logs)
     finally:

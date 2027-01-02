@@ -77,6 +77,6 @@ def test_index_counts_tests_where_the_results_are_known(tmp_path: Path) -> None:
     correlation: dict[str, Any] = {"universal_themes": [], "outliers": []}
     _write_index(groups, correlation, tmp_path, summaries={"alpha": summary})
     rows = (tmp_path / "_index.md").read_text(encoding="utf-8").splitlines()
-    assert "| provider | failed | xfailed | crashed | failed without a reason code |" in rows
+    assert "| provider | failed | deviations | crashed | failed without a reason code |" in rows
     assert "| [alpha](alpha.md) | 1 | 3 | 0 | 0 records |" in rows
     assert "| [beta](beta.md) | 0 records | 2 records | 0 records | 0 records |" in rows

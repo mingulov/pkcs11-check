@@ -1,0 +1,1 @@
+{"credential_scope": "user", "read_only_selected": 2, "report": {"bytes": 12178, "sha256": "83673ac1719c54e84cf2fd79c00c86c829dca5c80cae2cb2733efd9b5f059de5"}, "roster_sha256": "1ca844ab9521204789be1cf1c51450ca549e4e7905c425bdfaa85a344cb403a7", "schema": "pkcs11-check/profile-selection/1", "scope": "full", "selected": 6, "session_object_selected": 4, "status": "planned"}

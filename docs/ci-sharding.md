@@ -458,15 +458,15 @@ intact; a later successful merge without this option removes the old XML.
   successes inferred from a summary. XML-invalid characters are escaped;
   identities colliding after escaping receive a distinguishing suffix.
 * Failures, errors and skips use the direct sidecar conventions, including
-  xfail as skipped and non-strict xpass as passed. A typed vector absence
+  deviation (`xfailed`) as skipped and non-strict xpass as passed. A typed vector absence
   or missing input names its reason. An absent worker is `missing`; an
   unfinished worker can supply a finding, never a verified pass. Other
   cases from it show `unfinished`. A skipped vector teardown cannot give
   clean credit for a passing call.
 * One additional `pkcs11-check.plan` error appears for an incomplete
   merge, worker diagnostic, failed vector requirement, unsatisfied
-  vector checks or failure counts beyond the case ledger. It also records an unverified expected-failures
-  review or an observed improvement rejected by `--fail-on-now-passing`.
+  vector checks or failure counts beyond the case ledger. It also records an unverified
+  reviewed list or an observed improvement rejected by `--fail-on-now-passing`.
   These conditions never change an individual case's outcome.
   The XML case count is therefore the admitted count plus zero or one,
   **not** necessarily the retained JSON outcome count.
@@ -560,13 +560,17 @@ prepare a new plan rather than mixing attempts.
 ### Data-only lookup and verification
 
 ```sh
-# Both commands are read-only and emit JSON.
+# Both commands are read-only. The first prints the key alone on one line, the second JSON.
 pkcs11-check fetch-data --snapshot-key
 pkcs11-check fetch-data --verify-snapshot --data-dir "$RESTORED" \
   --expect-receipt "$TRUSTED_EXACT_SHA256"
 ```
 
-1. **Look up** the dedicated full-data snapshot by `cache_key` from
+Both take a choice of sources too, such as `fetch-data --snapshot-key
+"cctv wycheproof"`. The key is another one then, and a folder with more or
+fewer sources is a miss.
+
+1. **Look up** the dedicated snapshot by this key, which is made from
    the bundled public pins. It binds extraction schema, source names,
    repositories, commits and dates, archive digests and include-selection
    digests. It is not proof of contents. No prior timing or private provider

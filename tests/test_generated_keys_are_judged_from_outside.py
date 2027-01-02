@@ -130,7 +130,7 @@ def test_a_secret_that_cannot_be_read_is_not_compared(
 
 
 def test_an_error_of_the_module_in_that_read_is_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(AssertionError, match="no value"):
+    with pytest.raises(pytest.xfail.Exception, match="CKR_DEVICE_ERROR"):
         _run_kem(monkeypatch, int(ck.CKR_DEVICE_ERROR), bytes(32))
 
 

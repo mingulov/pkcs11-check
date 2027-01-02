@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from pkcs11_check.testcases._key_pairs import KeyUse
 
 from pkcs11_check import classification as _classification
+from pkcs11_check._running import Running
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.core.missing_functions import tag
 from pkcs11_check.raw.api import ckm_name
@@ -103,6 +104,7 @@ from pkcs11_check.testcases._capability import Capability, capability_for
 from pkcs11_check.testcases._error_tuples import (
     MECH_PARAM_UNSUPPORTED_ERRORS,
     NO_ROOM_RVS,
+    fits,
     lists_refusal,
 )
 from pkcs11_check.testcases._genuine_data import (
@@ -183,22 +185,20 @@ def set_vector_context_from_node(node: Any) -> None:
             return
 
 
-@pytest.fixture(autouse=True)
-def _vector_reproducer_context(request: pytest.FixtureRequest) -> None:
-    """Attach a parametrized vector's reproducer identity (source/vector_id) to every
-    classify() the test emits - including the not_operational/xfail paths - without
-    per-emission-site wiring. A no-op for tests with no vector-dict parameter; the
-    classification context is reset per test by the plugin teardown (clear()).
-    """
-    set_vector_context_from_node(request.node)
-
-
 _KEY_STRENGTH = KeyStrength()
 
 
 @pytest.fixture(autouse=True)
 def _keys_as_strong_as_asked_for() -> Iterator[None]:
-    """Compare each generated key and its signatures with the requested strength."""
+    """Compare each generated key and its signatures with the requested strength.
+
+    And attach a parametrized vector's reproducer identity (source/vector_id) to every classify()
+    the test emits - including the not_operational/xfail paths - without per-emission-site wiring.
+    That is a no-op for tests with no vector-dict parameter; the classification context is reset
+    per test by the plugin teardown (clear()). Both are here because each fixture costs time in
+    every test.
+    """
+    set_vector_context_from_node(Running.test)
     with observe_keys(_KEY_STRENGTH):
         yield
 
@@ -314,11 +314,9 @@ HMAC_OP_RUNTIME_REJECT_RVS = (
 
 # CKO_DATA C_CreateObject rejection codes returned by modules that do not
 # implement free-form data-object storage (architectural absence — network/HSM
-# tokens accept only key/certificate objects). PKCS#11 asks no token to store
-# objects of every class. A setup site hitting one of
-# these -> xfail (advertised-but-not-operational class); a test whose purpose
-# is to assert CKO_DATA semantics should skip instead (genuine capability
-# absence) via skip_if_data_objects_unsupported.
+# tokens accept only key/certificate objects). Section 5.7.1 lets C_CreateObject
+# refuse a template that it cannot support. A test that needs one is skipped, see
+# skip_if_data_objects_unsupported and _own_objects.data_object_needed.
 CKO_DATA_NOT_SUPPORTED_RVS: tuple[int, ...] = (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -1781,7 +1779,7 @@ def negative_rv_record(
             actual=rv,
             summary=accepted_summary,
         )
-    if rv in expected_rvs or _says_write_protected_first(rv, expected_rvs):
+    if fits(rv, expected_rvs) or _says_write_protected_first(rv, expected_rvs):
         return None
     reason, arm_kind, default_summary = _negative_rv_unexpected_arm(
         rv, expected_rvs, label=label, kind=kind
@@ -1816,7 +1814,7 @@ def classify_negative_rv(
 
     - ``CKR_OK`` -> ``fail`` (the module accepted an invalid/forbidden op),
       unless ``allow_ok`` is set for the rare case where success is tolerable.
-    - ``rv in expected_rvs`` -> ``pass`` (spec-correct rejection).
+    - ``rv`` `fits` ``expected_rvs`` -> ``pass`` (spec-correct rejection).
     - any other clean reject code -> ``xfail`` (honest non-spec deviation,
       noted for later investigation).
 
@@ -2022,15 +2020,14 @@ def reject_or_classify(
 
     - ``exc is None`` means the operation SUCCEEDED (accepted the invalid /
       forbidden input) -> ``fail``.
-    - a caught error whose ``rv`` is in ``expected_rvs`` -> ``pass`` (spec-correct
+    - a caught error whose ``rv`` `fits` ``expected_rvs`` -> ``pass`` (spec-correct
       rejection).
     - any other clean reject code -> ``xfail`` (honest non-spec deviation).
 
     With no ``expected_rvs`` the request is a valid one: a code that calls its data invalid
     is a wrong result.
 
-    Mirrors ``classify_negative_rv`` for the exception path, reusing
-    ``is_known_error`` for the match. ``operation``/``mechanism`` land on the
+    Mirrors ``classify_negative_rv`` for the exception path. ``operation``/``mechanism`` land on the
     emitted record, overriding any ambient context.
     """
     from pkcs11_check import classification as C
@@ -2050,7 +2047,7 @@ def reject_or_classify(
         return
     if not isinstance(exc, CkrAssertionError):
         raise exc
-    if is_known_error(exc, expected_rvs):
+    if fits(exc.rv, expected_rvs):
         return
     if not expected_rvs:
         fail_if_called_invalid(exc, label=label)

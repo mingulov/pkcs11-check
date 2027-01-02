@@ -93,8 +93,10 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._asked_attributes import fail_if_other
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._error_tuples import not_permitted_rvs
 from pkcs11_check.testcases._key_material_ivs import IVS_OF_BOTH_SIDES, record_missing_ivs
 from pkcs11_check.testcases._left_keys import judge_refused_key_material
+from pkcs11_check.testcases._optional_values import optional_choice
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._tls_recorders import (
@@ -1689,29 +1691,26 @@ class TestTLS12KDF:
                 client_random=_CLIENT_RANDOM,
                 server_random=_SERVER_RANDOM,
             )
-            derived = derive_key(
-                rs.raw,
-                rs.sh,
-                base_key,
-                CKM_TLS_KDF,
-                attrs={
-                    CKA_CLASS: CKO_SECRET_KEY,
-                    CKA_KEY_TYPE: CKK_GENERIC_SECRET,
-                    CKA_VALUE_LEN: 32,
-                    CKA_SENSITIVE: False,
-                    CKA_EXTRACTABLE: True,
-                    CKA_DERIVE: True,
-                    CKA_TOKEN: False,
-                },
-                mech_param=mech,
-            )
+            with optional_choice("the function of TLS 1.0 for CKM_TLS_KDF"):
+                derived = derive_key(
+                    rs.raw,
+                    rs.sh,
+                    base_key,
+                    CKM_TLS_KDF,
+                    attrs={
+                        CKA_CLASS: CKO_SECRET_KEY,
+                        CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                        CKA_VALUE_LEN: 32,
+                        CKA_SENSITIVE: False,
+                        CKA_EXTRACTABLE: True,
+                        CKA_DERIVE: True,
+                        CKA_TOKEN: False,
+                    },
+                    mech_param=mech,
+                )
             try:
                 expected = _tls_prf_legacy_md5_sha1(
-                    _PRE_MASTER_SECRET,
-                    b"key expansion",
-                    _CLIENT_RANDOM,
-                    _SERVER_RANDOM,
-                    32,
+                    _PRE_MASTER_SECRET, b"key expansion", _CLIENT_RANDOM, _SERVER_RANDOM, 32
                 )
                 value = MISSING_ATTRIBUTE
                 if _guard_producer_handle(
@@ -2086,9 +2085,8 @@ def _run_neg(p11_config: Any, probe: str) -> tuple[int, str, str]:
     """Run a TLS negative-attribute probe; return ``(returncode, stdout, stderr)`` (stripped).
 
     The child body lives in ``_probes/tls12.py``, dispatched on ``extra["probe"]``.  The PIN
-    travels ONLY via ``run_probe(pin=...)`` -> ``_P11CHECK_PIN`` env (Invariant I3); it is
-    never embedded in the probe params or source.  Coverage routes to the session accumulator;
-    rv-trace is recorded by ``run_probe`` (I7).
+    travels ONLY via ``run_probe(pin=...)``; it is never embedded in the probe params or
+    source.  Coverage routes to the session accumulator; ``run_probe`` records the rv-trace.
     """
     result = run_probe(
         "tls12",
@@ -2124,7 +2122,7 @@ def _judge_neg(out: str, attribute: int, *, function: str, mechanism: str) -> No
         )
     classify_negative_rv(
         rv,
-        (CKR_KEY_FUNCTION_NOT_PERMITTED,),
+        not_permitted_rvs(function),
         label=label,
         kind="policy",
         operation=function,

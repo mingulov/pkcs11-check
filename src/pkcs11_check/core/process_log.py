@@ -30,6 +30,7 @@ import tempfile
 import threading
 import time
 import warnings
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -212,6 +213,12 @@ def _program() -> str:
 #: later, and what it says at the first call is only the first of many tests.
 _TEST_ENV = "PYTEST_CURRENT_TEST"
 _started_by = os.environ.get(_TEST_ENV, "")
+
+
+def started() -> None:
+    """This process is new, though it has the modules of another one (``fork_server``)."""
+    global _started_by
+    _started_by = os.environ.get(_TEST_ENV, "")
 
 
 def _about() -> dict[str, Any]:
@@ -673,15 +680,15 @@ def _hex(number: int) -> str | None:
 
 
 def _key_rows(page: Any) -> list[dict[str, Any]]:
-    rows = []
-    for number, kind in enumerate(page.kinds):
-        used = {
-            use.function.decode(): {
+    uses: defaultdict[int, dict[str, dict[str, int]]] = defaultdict(dict)
+    for use in page.uses:
+        if use.calls:
+            uses[use.kind][use.function.decode()] = {
                 name: getattr(use, name) for name in ("keys", "calls", "most_for_one_key")
             }
-            for use in page.uses
-            if use.calls and use.kind == number
-        }
+    rows = []
+    for number, kind in enumerate(page.kinds):
+        used = uses.get(number, {})
         if not used and not kind.made:
             continue
         size = {kind.unit.decode(): kind.size} if kind.unit else {}

@@ -1,0 +1,11 @@
+# Known failures of the Haskoki version of this job. A listed test that passes is
+# reported, not failed. See docs/commands.md, "Review known findings".
+version = 1
+
+[[case]]
+nodeid = 'testcases/test_mech_attribute.py::TestKeyAttributes::test_class_attribute[HOTP_KEY_GEN]'
+note = "The key of CKM_HOTP_KEY_GEN is a CKO_SECRET_KEY, and the standard wants CKO_OTP_KEY"
+reason = "wrong_result"
+kind = "metadata"
+mechanism = "CKM_HOTP_KEY_GEN"
+operation = "C_GetAttributeValue"
