@@ -26,6 +26,16 @@ def _now() -> int:
 
 
 def test_it_follows_what_the_process_takes_and_gives_back() -> None:
+    """In a small process: macOS moves other memory of a large one away at any time."""
+    call = "from tests.test_memory_use import _take_and_give_back; _take_and_give_back()"
+    root = Path(__file__).resolve().parents[1]
+    done = subprocess.run(
+        [sys.executable, "-c", call], cwd=root, capture_output=True, text=True, timeout=50
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def _take_and_give_back() -> None:
     before = _now()
     with mmap.mmap(-1, _BLOCK) as block:
         assert abs(_now() - before) < _OTHER, "memory that nobody touched is not in use"

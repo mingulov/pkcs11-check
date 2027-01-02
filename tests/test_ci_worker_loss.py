@@ -53,7 +53,7 @@ def _leave_late():
 
 
 def _leave_busy():
-    end = time.monotonic() + 4.5
+    end = time.monotonic() + (4.5 if LOSE == "busy-exit" else 11)
     while time.monotonic() < end:
         sum(range(100))
 
@@ -64,7 +64,7 @@ def pytest_configure(config):
         atexit.register(os.abort)
     if LOSE == "slow-exit":
         atexit.register(_leave_late)
-    if LOSE == "busy-exit":
+    if LOSE in ("busy-exit", "long-exit"):
         atexit.register(_leave_busy)
 """
 
@@ -115,15 +115,16 @@ def _run(root: Path, lose: str) -> tuple[int, str]:
         ("exit", pytest.ExitCode.TESTS_FAILED),
         ("slow-exit", pytest.ExitCode.TESTS_FAILED),
         ("busy-exit", 0),  # busy past the stack dump, but ends well
+        ("long-exit", 0),  # longer than the 10 seconds of xdist, as on a slow macOS machine
     ],
 )
 def test_lost_worker_fails_the_run(lose: str, expected: int, tmp_path: Path) -> None:
     code, text = _run(tmp_path, lose)
     assert code == expected, text
-    assert ("lost test worker" in text) is (lose not in {"nothing", "busy-exit"}), text
+    assert ("lost test worker" in text) is (expected != 0), text
     if lose == "test":
         assert "test_second.py::test_second[1]" in text
-    if lose not in {"nothing", "test", "busy-exit"}:
+    if expected != 0 and lose != "test":
         assert "8 passed" in text and "gw1" in text
     if lose == "slow-exit":
         assert "exit status 1" in text and "_leave_late" in text
