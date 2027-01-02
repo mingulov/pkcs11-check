@@ -295,6 +295,11 @@ accepted, and otherwise make one control request per process. If that is refused
 test ends as a skip (feature not offered) or a deviation, not as a pass. If only the very
 same request without the defect can show it, use `require_right_request`.
 
+A test that makes several requests, for example with each of several keys or lengths, puts each one
+in `with attempts.one():` of `Attempts` (`testcases/_attempts.py`) and judges it in there. Then the
+worst verdict is the result, whatever ends another request. Do not collect answers in a list and
+judge them after the loop: a skip or an error in between loses them.
+
 If a test still ends at a clean refusal that it did not judge, one rule does
 (`testcases/_unjudged_refusal.py`): a skip if the module answers
 `CKR_MECHANISM_INVALID` for a mechanism that the token does not list or that has no flag for
