@@ -2730,27 +2730,3 @@ def generate_report(
             "ckr_coverage_pct": ckr_pct,
         },
     }
-
-
-def generate_report_json(
-    module_path: str,
-    module: Any = None,
-    test_results_path: Path | None = None,
-    slot_index: int = 0,
-    *,
-    module_probe: Mapping[str, Any] | None = None,
-    test_results_payload: Mapping[str, Any] | None = None,
-) -> str:
-    """Generate a compliance report as a JSON string.
-
-    Convenience wrapper around :func:`generate_report`.
-    """
-    report = generate_report(
-        module_path=module_path,
-        module=module,
-        test_results_path=test_results_path,
-        slot_index=slot_index,
-        module_probe=module_probe,
-        test_results_payload=test_results_payload,
-    )
-    return json.dumps(report, indent=2)

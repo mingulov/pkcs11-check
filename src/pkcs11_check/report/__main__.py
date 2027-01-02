@@ -289,22 +289,6 @@ def _outer_execution(
     return found[0] if found else None
 
 
-def _payload_from_results(results_json: Path | None) -> dict[str, Any]:
-    """Read the full results.json payload (summary/coverage/units), or ``{}``.
-
-    Tolerant legacy reader: anything unreadable or not a mapping is "no
-    payload". The CLI itself preflights explicit companions strictly (see
-    :func:`_read_results_payload`) and never reaches this on a bad input.
-    """
-    if results_json is None:
-        return {}
-    try:
-        payload = json.loads(results_json.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, json.JSONDecodeError):
-        return {}
-    return payload if isinstance(payload, dict) else {}
-
-
 def _read_results_payload(provider: str, path: Path) -> tuple[dict[str, Any] | None, str | None]:
     """Parse one explicit results companion exactly once.
 

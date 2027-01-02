@@ -1086,10 +1086,6 @@ def _unit_key_from_target(target: str) -> str:
     return target.split("::", 1)[0]
 
 
-def _unit_key_from_nodeid(nodeid: str) -> str:
-    return nodeid.split("::", 1)[0]
-
-
 def _merge_outcomes(
     target: MutableMapping[str, set[str]],
     source: Mapping[str, set[str]],

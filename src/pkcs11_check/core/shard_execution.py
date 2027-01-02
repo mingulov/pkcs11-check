@@ -36,7 +36,6 @@ from pkcs11_check.core.shard_plan import (
 )
 from pkcs11_check.core.time_factor import IN_PLANNED_SHARDS
 
-ATTEMPT_ID_ENV = "PKCS11_CHECK_ATTEMPT_ID"
 ALLOWED_NODEIDS_ENV = "PKCS11_CHECK_SHARD_ALLOWED_NODEIDS"
 RECEIPT_FILENAME = "shard-receipt.json"
 RESULTS_FILENAME = "results.json"
