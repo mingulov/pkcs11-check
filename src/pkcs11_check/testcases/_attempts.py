@@ -46,13 +46,14 @@ def worst(ends: Sequence[BaseException]) -> BaseException | None:
 
 
 class Attempts:
-    """``with Attempts("keys") as attempts``, and each attempt in ``with attempts.one(name)``.
+    """``with Attempts() as attempts``, and each attempt in ``with attempts.one()``.
 
-    An attempt that is skipped does not skip the test if another one was judged: a note then says
-    which were made. ``what`` begins that note, as in "CKM_X: of the wrong keys".
+    What ends the test outside of `one` is one more end: nothing is tried after it, and a worse one
+    before it still wins. One attempt may be enough, as for one of several keys. Then ``what``
+    says "CKM_X: of the wrong keys", and a skip of the others is only noted if one was judged.
     """
 
-    def __init__(self, what: str, *, reference: str = "") -> None:
+    def __init__(self, what: str = "", *, reference: str = "") -> None:
         self._what, self._reference = what, reference
         self._ends: list[BaseException] = []
         self._judged: list[str] = []
@@ -62,7 +63,7 @@ class Attempts:
         return self
 
     @contextlib.contextmanager
-    def one(self, name: str) -> Iterator[None]:
+    def one(self, name: str = "") -> Iterator[None]:
         try:
             yield
         except _STOPS:
@@ -82,11 +83,11 @@ class Attempts:
     ) -> None:
         if exc is not None and (isinstance(exc, _STOPS) or not isinstance(exc, _ENDS)):
             return
-        between = [] if exc is None else [exc]
-        if self._judged and self._skipped:
+        between: list[BaseException] = [] if exc is None else [exc]
+        if self._what and self._judged and self._skipped:
             text = f"{self._what}, only {', '.join(self._judged)} was tried. {self._skipped[0]}"
             note(text, ComplianceLevel.STANDARD, reference=self._reference)
-        elif not self._judged:
+        else:
             between += self._skipped
         end = worst([*self._ends, *between])
         if end is None or end is exc:

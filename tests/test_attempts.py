@@ -35,9 +35,9 @@ _ENDS: dict[str, Callable[[], BaseException]] = {
 }
 
 
-def _try(*ends: BaseException | None) -> list[int]:
+def _try(*ends: BaseException | None, what: str = "keys") -> list[int]:
     made = []
-    with Attempts("keys") as attempts:
+    with Attempts(what) as attempts:
         for number, end in enumerate(ends):
             with attempts.one(f"key {number}"):
                 made.append(number)
@@ -82,6 +82,14 @@ def test_a_skip_is_only_said_if_another_attempt_was_judged() -> None:
     compliance.clear_notes()
     with pytest.raises(pytest.skip.Exception, match="first"):
         _try(pytest.skip.Exception("first"), pytest.skip.Exception("second"))
+    assert not compliance.get_notes()
+
+
+def test_a_skip_counts_if_every_attempt_is_needed() -> None:
+    compliance.clear_notes()
+    for ends in ((None, pytest.skip.Exception("no")), (pytest.skip.Exception("no"), None)):
+        with pytest.raises(pytest.skip.Exception, match="no"):
+            _try(*ends, what="")
     assert not compliance.get_notes()
 
 
