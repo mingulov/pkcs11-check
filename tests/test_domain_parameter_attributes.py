@@ -13,8 +13,10 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.testcases import _usable_sizes
+from pkcs11_check.testcases._domain_parameters import PRIME_SEARCH_LIMIT
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY
+from pkcs11_check.testcases.test_mech_attribute import KeptParameters
 from pkcs11_check.testcases.test_mech_attribute import TestKeyAttributes as Attributes
 
 _KEY_TYPES = {
@@ -56,6 +58,7 @@ class _Module(so.ObjectStore):
         self.shown, self.smallest = shown or {}, smallest
         self.sizes: list[int] = []
         self.answer = int(ck.CKR_OK)
+        self.session = 1
 
     def C_GenerateKey(  # noqa: N802
         self, session: int, mechanism: Any, template: Any, count: int, out: Any
@@ -79,15 +82,16 @@ class _Module(so.ObjectStore):
         return self.add({each: v for each, v in shown.items() if v is not None}, out, "")
 
 
-def _run(attribute: int, module: _Module, mechanism: int) -> None:
+def _run(
+    attribute: int, module: _Module, mechanism: int, kept: KeptParameters | None = None
+) -> None:
     config = MECHANISM_REGISTRY[mechanism]
-    entry = MechEntry(
-        mechanism, ckm_name(mechanism).removeprefix("CKM_"), ck.CKF_GENERATE, 0, 0, config
-    )
-    try:
-        _TESTS[attribute](so.session(module), entry)
-    finally:
-        assert not module.objects  # nothing is left
+    name = ckm_name(mechanism).removeprefix("CKM_")
+    entry = MechEntry(mechanism, name, ck.CKF_GENERATE, 0, 0, config)
+    rs = so.session(module)
+    kept = kept or KeptParameters()
+    kept.use(rs, lambda: module.session)
+    _TESTS[attribute](rs, entry, kept)
 
 
 @_ATTRIBUTES
@@ -154,3 +158,36 @@ def test_a_generator_with_a_structure_is_left_to_the_dsa_tests(attribute: int) -
     with pytest.raises(pytest.skip.Exception, match="test_dsa_complete"):
         _run(attribute, module, int(ck.CKM_DSA_FIPS_G_GEN))
     assert not module.sizes
+
+
+@_MECHANISMS
+def test_one_set_is_enough_for_all_four_tests(mechanism: int) -> None:
+    """The search for a prime can take minutes."""
+    module, kept = _Module(), KeptParameters()
+    for attribute in _TESTS:
+        _run(attribute, module, mechanism, kept)
+    assert len(module.sizes) == len(module.objects) == 1
+
+
+def test_a_new_session_gets_a_new_set() -> None:
+    """The old one went with its session."""
+    module, kept = _Module(), KeptParameters()
+    for module.session in (1, 2):
+        module.objects.clear()
+        _run(ck.CKA_TOKEN, module, int(ck.CKM_DSA_PARAMETER_GEN), kept)
+    assert len(module.sizes) == 2
+
+
+def test_a_refusal_is_not_asked_for_again() -> None:
+    module, kept = _Module(smallest=4096), KeptParameters()
+    with pytest.raises(pytest.skip.Exception, match="CKR_ATTRIBUTE_VALUE_INVALID"):
+        _run(ck.CKA_CLASS, module, int(ck.CKM_DH_PKCS_PARAMETER_GEN), kept)
+    asked = len(module.sizes)
+    with pytest.raises(pytest.skip.Exception, match="an earlier test of this file"):
+        _run(ck.CKA_LOCAL, module, int(ck.CKM_DH_PKCS_PARAMETER_GEN), kept)
+    assert len(module.sizes) == asked
+
+
+def test_the_search_for_a_prime_may_take_as_long_as_in_the_dh_tests() -> None:
+    (mark,) = [each for each in Attributes.pytestmark if each.name == "timeout"]
+    assert mark.args == (PRIME_SEARCH_LIMIT,)

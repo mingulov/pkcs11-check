@@ -17,7 +17,6 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify, xfail_as
-from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.pack import (
     attr_bool,
     attr_bytes,
@@ -106,7 +105,7 @@ from pkcs11_check.testcases._dh_fixture import (
 from pkcs11_check.testcases._dh_fixture import (
     GROUP14_EXPECTED_SECRET_32 as _DH_RFC3526_GROUP14_EXPECTED_SECRET_32,
 )
-from pkcs11_check.testcases._domain_parameters import check_generated_parameters
+from pkcs11_check.testcases._domain_parameters import PRIME_SEARCH_LIMIT, check_generated_parameters
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
 from pkcs11_check.testcases._usable_sizes import DOMAIN_PARAMETERS, with_usable_size
 from pkcs11_check.testcases._well_formed import judge_valid_start
@@ -118,10 +117,6 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = pytest.mark.keymgmt
-
-#: Seconds for a test that lets the module search a safe prime. The time is random: 1 to 50 seconds
-#: for 2048 bits in software on one machine, and more than 180 when that machine was busy.
-_PRIME_SEARCH_LIMIT = stretched(900)
 
 _DH_DERIVE_RUNTIME_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
@@ -1327,7 +1322,7 @@ class TestDHKeyAgreement:
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(_PRIME_SEARCH_LIMIT)
+@pytest.mark.timeout(PRIME_SEARCH_LIMIT)
 class TestDHParameterGeneration:
     """Test CKM_DH_PKCS_PARAMETER_GEN (on-token DH parameter generation)."""
 

@@ -54,6 +54,8 @@ from pkcs11_check.testcases._attribute_values import (
     require_bool_attr,
     require_ulong_attr,
 )
+from pkcs11_check.testcases._domain_parameters import PRIME_SEARCH_LIMIT
+from pkcs11_check.testcases._signature_schemes import Signer
 from pkcs11_check.testcases._usable_sizes import DOMAIN_PARAMETERS, with_usable_size
 from pkcs11_check.testcases.conftest import assert_correct, skip_refused
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
@@ -179,8 +181,6 @@ def _fail_generated_local_false(mech_name: str, label: str) -> NoReturn:
 
 def _domain_parameters(rs: RawSession, entry: MechEntry) -> int:
     """A generated set. The DSA, DH and X9.42 tests judge the refusal of it."""
-    if entry.mech_id not in _PARAMETER_GENERATORS:
-        pytest.skip(f"{entry.mech_name} takes a structure: test_dsa_complete.py has its tests")
 
     def generate(bits: int) -> int:
         wanted: dict[Any, Any] = {CKA_PRIME_BITS: bits, CKA_TOKEN: False}
@@ -202,6 +202,34 @@ def _domain_parameters(rs: RawSession, entry: MechEntry) -> int:
         skip_refused(int(exc.rv), refused, label=what, operation="C_GenerateKey")
 
 
+class KeptParameters(Signer):
+    """One set for each mechanism and session, for all tests of this file."""
+
+    def of(self, entry: MechEntry) -> int:
+        if entry.mech_id not in _PARAMETER_GENERATORS:
+            pytest.skip(f"{entry.mech_name} takes a structure: test_dsa_complete.py has its tests")
+        what = f"domain parameters with {entry.mech_name}"
+        handle: int = self._once(what, lambda: _domain_parameters(self.rs, entry))
+        return handle
+
+
+@pytest.fixture(scope="module")
+def _kept_parameters() -> KeptParameters:
+    return KeptParameters()
+
+
+@pytest.fixture
+def parameters(
+    p11_module_session: RawSession,
+    _p11_module_session_holder: Any,
+    _kept_parameters: KeptParameters,
+) -> KeptParameters:
+    """The domain parameters of this file, for the session of this test."""
+    rs, holder = p11_module_session, _p11_module_session_holder
+    _kept_parameters.use(rs, lambda: (rs.sh, holder.reopen_count))
+    return _kept_parameters
+
+
 def _config(entry: MechEntry) -> MechConfig:
     """What the registry says of the mechanism. Skips one that generates nothing by itself."""
     config = entry.config
@@ -213,12 +241,15 @@ def _config(entry: MechEntry) -> MechConfig:
 
 
 @contextmanager
-def _generated(rs: RawSession, entry: MechEntry) -> Iterator[list[tuple[str, int, int]]]:
+def _generated(
+    rs: RawSession, entry: MechEntry, parameters: KeptParameters
+) -> Iterator[list[tuple[str, int, int]]]:
     """Each object that the mechanism generates: which one of a pair it is, handle and class."""
     config = _config(entry)
     if config.is_param_gen:
-        made = [("", _domain_parameters(rs, entry), int(CKO_DOMAIN_PARAMETERS))]
-    elif config.is_keypair:
+        yield [("", parameters.of(entry), int(CKO_DOMAIN_PARAMETERS))]
+        return
+    if config.is_keypair:
         pub, priv = gen_keypair_for_mech(rs, entry, config)
         made = [("public", pub, int(CKO_PUBLIC_KEY)), ("private", priv, int(CKO_PRIVATE_KEY))]
     else:
@@ -231,10 +262,17 @@ def _generated(rs: RawSession, entry: MechEntry) -> Iterator[list[tuple[str, int
             destroy_quietly(rs.raw, rs.sh, handle)
 
 
-def _check(rs: RawSession, entry: MechEntry, attribute: int, name: str, expected: Any) -> None:
+def _check(
+    rs: RawSession,
+    entry: MechEntry,
+    parameters: KeptParameters,
+    attribute: int,
+    name: str,
+    expected: Any,
+) -> None:
     """``attribute`` of each generated object is ``expected``, or with None the right class."""
     require = require_bool_attr if isinstance(expected, bool) else require_ulong_attr
-    with _generated(rs, entry) as made:
+    with _generated(rs, entry, parameters) as made:
         for which, handle, right_class in made:
             shown = _read_attr_safe(rs, handle, attribute, f"{name} on {which}" if which else name)
             its = f"{which} {name}" if which else name
@@ -248,11 +286,15 @@ def _check(rs: RawSession, entry: MechEntry, attribute: int, name: str, expected
             )
 
 
+@pytest.mark.timeout(PRIME_SEARCH_LIMIT)
 class TestKeyAttributes:
     """Verify attributes of what each keygen mechanism generates."""
 
     def test_key_type_matches_template(
-        self, p11_module_session: RawSession, mech_keygen_entry: MechEntry
+        self,
+        p11_module_session: RawSession,
+        mech_keygen_entry: MechEntry,
+        parameters: KeptParameters,
     ) -> None:
         """CKA_KEY_TYPE must match the registry config.
 
@@ -262,10 +304,13 @@ class TestKeyAttributes:
         key_type = _config(entry).key_type
         if key_type is None:
             pytest.skip(f"{entry.mech_name}: no key_type defined in registry config")
-        _check(rs, entry, CKA_KEY_TYPE, "CKA_KEY_TYPE", int(key_type))
+        _check(rs, entry, parameters, CKA_KEY_TYPE, "CKA_KEY_TYPE", int(key_type))
 
     def test_local_flag_on_generated_key(
-        self, p11_module_session: RawSession, mech_keygen_entry: MechEntry
+        self,
+        p11_module_session: RawSession,
+        mech_keygen_entry: MechEntry,
+        parameters: KeptParameters,
     ) -> None:
         """CKA_LOCAL must be True for what C_GenerateKey / C_GenerateKeyPair generated.
 
@@ -276,7 +321,7 @@ class TestKeyAttributes:
         if not config.is_param_gen:
             skip_if_judged_with_the_generator(rs, entry, config)
         kind = "domain parameters" if config.is_param_gen else "key"
-        with _generated(rs, entry) as made:
+        with _generated(rs, entry, parameters) as made:
             for which, handle, _ in made:
                 label = f"CKA_LOCAL on {which}" if which else "CKA_LOCAL"
                 shown = _read_attr_safe(rs, handle, CKA_LOCAL, label)
@@ -285,17 +330,23 @@ class TestKeyAttributes:
                     _fail_generated_local_false(entry.mech_name, what)
 
     def test_token_flag_matches_template(
-        self, p11_module_session: RawSession, mech_keygen_entry: MechEntry
+        self,
+        p11_module_session: RawSession,
+        mech_keygen_entry: MechEntry,
+        parameters: KeptParameters,
     ) -> None:
         """CKA_TOKEN read back must match the False value we put in the template.
 
         All keygen helpers in this suite request CKA_TOKEN=False (session objects).
         The module must honour this.
         """
-        _check(p11_module_session, mech_keygen_entry, CKA_TOKEN, "CKA_TOKEN", False)
+        _check(p11_module_session, mech_keygen_entry, parameters, CKA_TOKEN, "CKA_TOKEN", False)
 
     def test_class_attribute(
-        self, p11_module_session: RawSession, mech_keygen_entry: MechEntry
+        self,
+        p11_module_session: RawSession,
+        mech_keygen_entry: MechEntry,
+        parameters: KeptParameters,
     ) -> None:
         """CKA_CLASS is the one of a secret, OTP, public or private key, or of parameters."""
-        _check(p11_module_session, mech_keygen_entry, CKA_CLASS, "CKA_CLASS", None)
+        _check(p11_module_session, mech_keygen_entry, parameters, CKA_CLASS, "CKA_CLASS", None)

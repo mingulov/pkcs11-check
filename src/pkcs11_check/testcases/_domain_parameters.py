@@ -8,6 +8,11 @@ from __future__ import annotations
 from typing import Any
 
 from pkcs11_check.classification import fail_as
+from pkcs11_check.core.time_factor import stretched
+
+#: Seconds for a test that lets the module search a safe prime. The time is random: 1 to 50 seconds
+#: for 2048 bits in software on one machine, and more than 180 when that machine was busy.
+PRIME_SEARCH_LIMIT = stretched(900)
 
 _SMALL_PRIMES = tuple(n for n in range(2, 150) if all(n % d for d in range(2, n)))
 
