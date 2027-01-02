@@ -80,5 +80,5 @@ def test_mech_message_has_registry_required_param_negatives() -> None:
     ):
         assert test_name in source
 
-    assert "_MESSAGE_MISSING_REQUIRED_PARAM_RVS" in source
-    assert "_MESSAGE_MALFORMED_REQUIRED_PARAM_RVS" in source
+    assert "MISSING_PARAMETER_RVS" in source
+    assert "MALFORMED_PARAMETER_RVS" in source

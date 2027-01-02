@@ -33,18 +33,14 @@ from pkcs11_check.raw.pack import (
     mech_ssl3_key_mat,
     mech_ssl3_master_key_derive,
     mech_ulong,
-    template,
-    template_ptr_count,
 )
 from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
     destroy_quietly,
-    pack_attrs,
     read_attributes,
     sign_single,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_VERSION,
@@ -79,6 +75,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._derive_requests import derive_key_material_to_params
 from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._key_material_ivs import IVS_OF_BOTH_SIDES, record_missing_ivs
 from pkcs11_check.testcases._left_keys import judge_refused_key_material
@@ -367,25 +364,6 @@ def _ssl3_key_block_reference(
     return bytes(out[:block_length])
 
 
-def _derive_key_material_to_params(
-    rs: Any,
-    base_key: int,
-    attrs: Mapping[Any, Any],
-    mech: Any,
-) -> None:
-    """Run SSL3 key-material derive, whose output handles live in mechanism params."""
-    packed = pack_attrs(attrs)
-    tmpl = template(*packed)
-    rv = rs.raw.C_DeriveKey(
-        rs.sh,
-        mech.byref(),
-        base_key,
-        *template_ptr_count(tmpl),
-        None,
-    )
-    expect_rv(rv, CKR_OK)
-
-
 def _derive_ssl3_key_material_template_conflict(
     rs: Any,
     base_key: int,
@@ -403,7 +381,7 @@ def _derive_ssl3_key_material_template_conflict(
     }
     judge_refused_key_material(
         rs,
-        lambda: _derive_key_material_to_params(rs, base_key, attrs, mech),
+        lambda: derive_key_material_to_params(rs, base_key, attrs, mech),
         mech.key_mat_out,
         _SSL3_TEMPLATE_CONFLICT_REJECT_RVS,
         label=label,
@@ -979,7 +957,7 @@ class TestSSL3KeyAndMacDerive:
             )
 
             def derive() -> None:
-                _derive_key_material_to_params(
+                derive_key_material_to_params(
                     rs,
                     master_secret,
                     {
@@ -1075,7 +1053,7 @@ class TestSSL3KeyAndMacDerive:
 
             out = mech.key_mat_out
             try:
-                _derive_key_material_to_params(
+                derive_key_material_to_params(
                     rs,
                     master_secret,
                     {

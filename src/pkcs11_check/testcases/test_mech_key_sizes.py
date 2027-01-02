@@ -11,7 +11,8 @@ have, and that works, is a failure.
 
 Not tried: RSA keys above 4096 bits, which take too long to make; RSA mechanisms with a parameter
 below 2048 bits, because the hash and the salt decide there; DSA and the post-quantum mechanisms,
-whose parameters are fixed. `test_capability_boundary` has the generation of keys.
+whose keys have domain parameters or a parameter set: `test_signature_key_sizes` signs with them.
+`test_capability_boundary` has the generation of keys.
 """
 
 from __future__ import annotations
@@ -191,7 +192,9 @@ def _sizes(entry: MechEntry) -> _Sizes:
         chosen = (inside[0], usual, inside[-1])
         return _Sizes(usual, tuple(dict.fromkeys(chosen)), tuple(below))
     if config.keygen_recipe.style not in ("symmetric", "fixed_length"):
-        pytest.skip(f"{entry.mech_name}: the parameters of its keys are fixed")
+        pytest.skip(
+            f"{entry.mech_name}: a parameter set or domain parameters give the size of its keys"
+        )
     if _takes_any_secret(entry) or config.key_type in _ANY_LENGTH:
         return _sizes_in_bytes(entry, low, high, meant)
     made = get_config(int(config.keygen_mech or 0))
@@ -294,6 +297,8 @@ def _offered_sizes_work(rs: RawSession, entry: MechEntry, keys: _Keys, function:
 
 def _other_sizes_are_refused(rs: RawSession, entry: MechEntry, keys: _Keys, function: str) -> None:
     sizes, made = _sizes(entry), 0
+    if not sizes.outside:
+        pytest.skip(f"{entry.mech_name}: no size outside the range of the token is known here")
     late: list[tuple[str, int]] = []
     works: list[str] = []
     with Case(rs, entry, function) as case:
@@ -351,9 +356,7 @@ def _other_sizes_are_refused(rs: RawSession, entry: MechEntry, keys: _Keys, func
                 f"{case.name}, but it works with {' and '.join(works)}",
             )
     if not made:
-        pytest.skip(
-            f"{entry.mech_name}: the token makes no key of another size, or none is known here"
-        )
+        pytest.skip(f"{entry.mech_name}: the token makes no key of another size")
 
 
 class TestKeySizes:

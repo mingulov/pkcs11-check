@@ -15,6 +15,7 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_mech_derive, test_mech_negative
 from pkcs11_check.testcases import test_sha512_t as tests
+from pkcs11_check.testcases._derivation_refusals import DERIVATIONS
 from pkcs11_check.testcases._sha512_t import hmac_sha512_t, sha512_t
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import get_config
@@ -312,7 +313,10 @@ def test_the_generic_tests_do_not_ask_for_a_derivation_without_t() -> None:
 def test_the_other_derive_negatives_give_t() -> None:
     """test_mech_negative.py uses this parameter where it tests something else."""
     module = _Module()
-    mech, handles = test_mech_negative._derive_negative_param_or_skip(session(module), _entry())
-    assert mech is not None and not handles
+    mech = DERIVATIONS[int(ck.CKM_SHA512_T_KEY_DERIVATION)].parameter(
+        int(ck.CKM_SHA512_T_KEY_DERIVATION),
+        None,  # type: ignore[arg-type]
+    )
+    assert mech is not None
     module.objects[1] = {VALUE: b"base"}
     assert module._start(mech.byref(), 1) == OK and module.t == 256

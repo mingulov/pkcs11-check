@@ -191,35 +191,40 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # a key of one byte may be refused
 # merge of release/notes-052
 # one look at the curve of a key that names no curve
+# More refused derivations, wrapped data and HMAC keys: one table instead of the code in four tests.
+# The attributes of generated domain parameters: one check for three attributes instead of a copy for each kind of object.
+# a late refusal is a fault of the start
+# wrong keys of derivations, and a signature with each size of key
+# trial merge of test/more-negatives
 _PINNED = CensusDigest(
-    total=3641,
-    candidate_total=2960,
-    file_total=463,
+    total=3642,
+    candidate_total=2961,
+    file_total=464,
     statuses=(
-        ("explicit_mechanism_grouping", 864),
+        ("explicit_mechanism_grouping", 863),
         ("explicit_mechanism_readback", 56),
         ("non_readback", 681),
         ("safe_mechanism_free_readback", 345),
-        ("unresolved", 1695),
+        ("unresolved", 1697),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6945),
+        ("explicit_mechanism_grouping", 6943),
         ("explicit_mechanism_readback", 391),
         ("non_readback", 2690),
-        ("safe_mechanism_free_readback", 4282),
-        ("unresolved", 5979),
+        ("safe_mechanism_free_readback", 4254),
+        ("unresolved", 5973),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="45139ce4360390fe58a0fa51da719d22bc12cd923b59bcd74ec270d9233d5cb4",
-    candidate_digest="bd5b6b477151b398239e8ee90ed287ab8c2e6c0a3d6f1fb0f6f9dbe5c6ae3ff4",
+    digest="fd2292a5e00ec70f7a030f47e568bd5dbbf1846637151681ad8d9af18c8ab0b0",
+    candidate_digest="b234fc4fb7d0e4c54468ab1c6a2aa139024c3b6910b94ab31f3595cad68e9004",
     direct_emitter_census=(
-        ("assert_correct", 403),
+        ("assert_correct", 397),
         ("classify", 628),
         ("fail_as", 826),
         ("record_as", 589),
-        ("xfail_as", 553),
+        ("xfail_as", 554),
     ),
 )
 

@@ -130,6 +130,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._error_tuples import lists_refusal
+from pkcs11_check.testcases._external_mu import mech_mu_gen
 from pkcs11_check.testcases._gost_keys import KEY_FORMS, OTHER_TEMPLATE_RVS
 from pkcs11_check.testcases._key_forms import (
     ask_in_a_form,
@@ -602,11 +603,9 @@ def build_test_params(mech_id: int, recipe: ParamRecipe) -> Any:
             hash_mech=_resolve_const(d.get("hash_mech", "CKM_SHA256")),
         )
     elif style == "chacha20":
-        nonce = os.urandom(12)
-        return mech_chacha20(CKM(mech_id), nonce=nonce)
+        return mech_chacha20(CKM(mech_id), nonce=os.urandom(12))
     elif style == "chacha20_poly1305":
-        nonce = os.urandom(12)
-        return mech_chacha20_poly1305(CKM(mech_id), nonce=nonce)
+        return mech_chacha20_poly1305(CKM(mech_id), nonce=os.urandom(12))
     elif style == "salsa20":
         nonce = os.urandom(d.get("nonce_len", 8))
         return mech_salsa20(CKM(mech_id), nonce=nonce, counter=d.get("counter", 0))
@@ -619,8 +618,7 @@ def build_test_params(mech_id: int, recipe: ParamRecipe) -> Any:
         return mech_rc2(CKM(mech_id), effective_bits=effective_bits)
     elif style == "rc2_cbc":
         effective_bits = d.get("effective_bits", 128)
-        iv = os.urandom(8)
-        return mech_rc2_cbc(CKM(mech_id), effective_bits=effective_bits, iv=iv)
+        return mech_rc2_cbc(CKM(mech_id), effective_bits=effective_bits, iv=os.urandom(8))
     elif style == "rc2_mac_general":
         effective_bits = d.get("effective_bits", 128)
         mac_len = d.get("mac_len", 8)
@@ -671,6 +669,8 @@ def build_test_params(mech_id: int, recipe: ParamRecipe) -> Any:
             d["mac_len"],
             1,  # server
         )
+    elif style == "mu_gen":
+        return mech_mu_gen(hash_of_key=bytes(range(64)), context=b"context")
     elif style == "pbe":
         password = b"test1234"
         salt = os.urandom(8)

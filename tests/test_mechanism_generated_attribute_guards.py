@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_mech_attribute, test_mech_keygen
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY
+from pkcs11_check.testcases.test_mech_attribute import KeptParameters
 
 
 def _rs() -> Any:
@@ -133,7 +134,9 @@ def test_true_token_readback_is_metadata_failure(
     )
 
     with pytest.raises(Failed):
-        test_mech_attribute.TestKeyAttributes().test_token_flag_matches_template(rs, entry)
+        test_mech_attribute.TestKeyAttributes().test_token_flag_matches_template(
+            rs, entry, KeptParameters()
+        )
 
     record = get_records()[-1]
     assert record.reason == "wrong_result"
@@ -174,7 +177,7 @@ def test_the_class_of_a_generated_key_is_the_one_of_its_type(
     entry: Any = SimpleNamespace(mech_name="A_KEY_GEN", config=MECHANISM_REGISTRY[mechanism])
     run = test_mech_attribute.TestKeyAttributes().test_class_attribute
     if shown == right:
-        run(_rs(), entry)
+        run(_rs(), entry, KeptParameters())
     else:
         with pytest.raises(Failed):
-            run(_rs(), entry)
+            run(_rs(), entry, KeptParameters())

@@ -93,7 +93,7 @@ def _patch_digest(monkeypatch: pytest.MonkeyPatch, module_name: str, wrong: bool
 
     if hasattr(module, "digest_single"):
         monkeypatch.setattr(
-            module, "digest_single", lambda _raw, _sh, mechanism, data: answer(mechanism, data)
+            module, "digest_single", lambda _raw, _sh, *asked, **_parameter: answer(*asked)
         )
     if hasattr(module, "_digest_or_xfail"):
         monkeypatch.setattr(

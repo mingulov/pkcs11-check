@@ -16,6 +16,10 @@ from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases import test_tls12 as tls
 from pkcs11_check.testcases import test_uncommon_mechanisms as uncommon
+from pkcs11_check.testcases.mechanism_catalog import MechEntry
+from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY
+from pkcs11_check.testcases.test_mech_digest import TestMechDigest as MechDigest
+from pkcs11_check.testcases.test_mech_multipart import TestMultipartDigest as MultipartDigest
 from tests._scripted_objects import ObjectStore, parse, session
 
 VALUE = int(ck.CKA_VALUE)
@@ -111,7 +115,7 @@ class _Module(ObjectStore):
             return int(ck.CKR_MECHANISM_INVALID)
         params = ck.CK_MU_GEN_PARAMS.from_address(mechanism._obj.pParameter)
         assert bool(params.hKey) is not bool(params.ulTRLen)
-        self.context = string_at(params.pctx, params.ulctxLen)
+        self.context, self.parts = string_at(params.pctx, params.ulctxLen), b""
         self.hash_of_key = (
             hashlib.shake_256(self.objects[params.hKey][VALUE]).digest(64)
             if params.hKey
@@ -124,6 +128,16 @@ class _Module(ObjectStore):
         formatted = bytes([0, len(context)]) + context + string_at(data, size)
         return self._give(hashlib.shake_256(self.hash_of_key + formatted).digest(64), out, length)
 
+    def C_DigestUpdate(self, session: int, data: Any, size: int) -> int:  # noqa: N802
+        if self.fault == "takes no parts":
+            return int(ck.CKR_FUNCTION_NOT_SUPPORTED)
+        before = b"" if self.fault == "last part only" else self.parts
+        self.parts = before + string_at(data, size)
+        return OK
+
+    def C_DigestFinal(self, session: int, out: Any, length: Any) -> int:  # noqa: N802
+        return self.C_Digest(session, self.parts, len(self.parts), out, length)
+
 
 class _WithoutPublicValue(_Module):
     """Shows no CKA_VALUE of its public keys."""
@@ -132,6 +146,26 @@ class _WithoutPublicValue(_Module):
         return attributes.get(VALUE) != ML_DSA_PUBLIC
 
 
+def _mu_entry() -> MechEntry:
+    mechanism = int(ck.CKM_ML_DSA_EXTERNAL_MU_GEN)
+    config = MECHANISM_REGISTRY[mechanism]
+    return MechEntry(mechanism, "ML_DSA_EXTERNAL_MU_GEN", int(ck.CKF_DIGEST), 0, 0, config)
+
+
+def _the_digest_tests(name: str) -> Callable[[Any], None]:
+    owner: Any = MultipartDigest() if "streaming" in name else MechDigest()
+    return lambda rs: getattr(owner, name)(rs, _mu_entry())
+
+
+#: The general tests of digests, with the parameter of the registry.
+DIGEST_TESTS = (
+    "test_streaming_equals_single",
+    "test_streaming_single_chunk_equals_single",
+    "test_known_empty",
+    "test_length",
+    "test_deterministic",
+)
+
 TESTS: dict[str, Callable[[Any], None]] = {
     "md2": uncommon.test_md2_key_derivation,
     "tls": tls.TestTLS10PreMasterKeyGen().test_tls_master_key_derive,
@@ -139,6 +173,7 @@ TESTS: dict[str, Callable[[Any], None]] = {
     "extra bits": uncommon.test_ec_key_pair_with_extra_bits_signs,
     "mu, hash": uncommon.test_external_mu_from_the_hash_of_the_key,
     "mu, key": uncommon.test_external_mu_from_the_key,
+    **{name: _the_digest_tests(name) for name in DIGEST_TESTS},
 }
 
 
@@ -164,6 +199,8 @@ def test_a_correct_module_passes(name: str) -> None:
         ("tls dh", "wrong value", "wrong_result"),
         ("mu, hash", "wrong value", "wrong_result"),
         ("mu, key", "wrong value", "wrong_result"),
+        ("mu, hash", "last part only", "wrong_result"),
+        ("mu, key", "last part only", "wrong_result"),
         ("extra bits", "halves", "wrong_result"),
         ("extra bits", "refuses its own", "self_contradiction"),
     ],
@@ -172,6 +209,18 @@ def test_a_wrong_result_fails(name: str, fault: str, reason: str) -> None:
     with pytest.raises(pytest.fail.Exception):
         _run(name, fault)
     assert (C.get_records()[-1].reason, C.get_records()[-1].kind) == (reason, "crypto")
+
+
+def test_a_digest_in_parts_differs() -> None:
+    with pytest.raises(AssertionError, match="multipart digest .* != single-part"):
+        _run("test_streaming_equals_single", "last part only")
+
+
+@pytest.mark.parametrize("name", DIGEST_TESTS[:2])
+def test_a_module_that_takes_no_parts_deviates(name: str) -> None:
+    """The draft of 3.3 has it for "single-part and multiple-part digest operations"."""
+    with pytest.raises(pytest.xfail.Exception):
+        _run(name, "takes no parts")
 
 
 @pytest.mark.parametrize("fault", ["bare point", "cannot verify"])

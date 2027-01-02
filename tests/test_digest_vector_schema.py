@@ -53,7 +53,10 @@ def test_valid_digest_vector_still_invokes_provider(
         ],
     )
 
-    def _digest(_raw: object, _sh: int, mechanism: int, data: bytes) -> bytes:
+    def _digest(
+        _raw: object, _sh: int, mechanism: int, data: bytes, *, mech_param: object
+    ) -> bytes:
+        assert mech_param is None
         calls.append((mechanism, data))
         return expected
 

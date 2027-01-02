@@ -64,7 +64,7 @@ from pkcs11_check.testcases._message_case import (
     message_case,
 )
 from pkcs11_check.testcases._message_operation import end_message, start_message
-from pkcs11_check.testcases._signature_schemes import MESSAGES, Scheme, Signer
+from pkcs11_check.testcases._signature_schemes import MESSAGES, Scheme, Signer, SigningKey
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     is_refusal_without_a_reason,
@@ -251,7 +251,7 @@ def signer(p11_module_session: Any, _p11_module_session_holder: Any, _kept_keys:
 
 
 class _Unfit(NamedTuple):
-    """Two parameters of one mechanism: one that every key takes, and one that is too long."""
+    """Two parameters of one mechanism: one that the key takes, and one that is too long."""
 
     what: str
     family: str
@@ -260,6 +260,7 @@ class _Unfit(NamedTuple):
     #: It gets the size of a signature of the key.
     wrong: Callable[[Scheme, int], PackedMechanism]
     reference: str
+    key: Callable[[Signer, Scheme], SigningKey] = Signer.key
 
 
 def _pss(scheme: Scheme, salt: int) -> PackedMechanism:
@@ -294,6 +295,7 @@ _UNFIT = (
         # "0 <= ulContextDataLen <= 255"
         lambda scheme, _size: _context(scheme, 256),
         "PKCS#11 v3.2 section 6.3.14",
+        Signer.key_with_curve_name,
     ),
 )
 
@@ -343,7 +345,7 @@ class TestParameterThatDoesNotFit:
         if parts and not all(hasattr(rs.raw, name) for name in needed):
             pytest.skip("the module does not sign messages in parts")
         _require_message_functions(rs, "C_MessageSignInit", *needed, "C_MessageSignFinal")
-        key = signer.key(scheme)
+        key = unfit.key(signer, scheme)
 
         def attempt(packed: PackedMechanism) -> tuple[str, int]:
             rv = start_message(rs.raw, rs.sh, "C_MessageSignInit", packed, key.sign)

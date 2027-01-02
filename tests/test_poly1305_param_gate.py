@@ -17,7 +17,7 @@ from pkcs11_check.testcases.mechanism_helpers import (
 )
 from pkcs11_check.testcases.mechanism_registry import get_config
 from pkcs11_check.testcases.test_mech_negative import (
-    _MALFORMED_REQUIRED_PARAM_RVS,
+    MALFORMED_PARAMETER_RVS,
     _skip_if_not_required_param_registry_case,
 )
 from tests._skip_assert import assert_skips
@@ -69,15 +69,15 @@ def test_poly1305_explicit_param_rejection_classifies() -> None:
     assert explicit.ck.pParameter is not None
     assert explicit.ck.ulParameterLen == 1
 
-    assert CKR_MECHANISM_PARAM_INVALID in _MALFORMED_REQUIRED_PARAM_RVS
-    assert CKR_ARGUMENTS_BAD in _MALFORMED_REQUIRED_PARAM_RVS
+    assert CKR_MECHANISM_PARAM_INVALID in MALFORMED_PARAMETER_RVS
+    assert CKR_ARGUMENTS_BAD in MALFORMED_PARAMETER_RVS
     classify_negative_rv(
         CKR_MECHANISM_PARAM_INVALID,
-        _MALFORMED_REQUIRED_PARAM_RVS,
+        MALFORMED_PARAMETER_RVS,
         label="CKM_POLY1305 C_SignInit with explicit non-NULL params",
     )
     classify_negative_rv(
         CKR_ARGUMENTS_BAD,
-        _MALFORMED_REQUIRED_PARAM_RVS,
+        MALFORMED_PARAMETER_RVS,
         label="CKM_POLY1305 C_VerifyInit with explicit non-NULL params",
     )

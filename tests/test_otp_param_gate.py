@@ -52,7 +52,7 @@ from pkcs11_check.testcases.mechanism_helpers import (
 )
 from pkcs11_check.testcases.mechanism_registry import get_config
 from pkcs11_check.testcases.test_mech_negative import (
-    _MALFORMED_REQUIRED_PARAM_RVS,
+    MALFORMED_PARAMETER_RVS,
     _skip_if_null_param_is_not_refusable,
 )
 from pkcs11_check.testcases.test_mech_sign import TestMechSignRoundtrip
@@ -135,16 +135,16 @@ def test_otp_explicit_param_rejection_classifies(mech_id: int, mech_name: str) -
     assert explicit.ck.pParameter is not None
     assert explicit.ck.ulParameterLen == 1
 
-    assert CKR_MECHANISM_PARAM_INVALID in _MALFORMED_REQUIRED_PARAM_RVS
-    assert CKR_ARGUMENTS_BAD in _MALFORMED_REQUIRED_PARAM_RVS
+    assert CKR_MECHANISM_PARAM_INVALID in MALFORMED_PARAMETER_RVS
+    assert CKR_ARGUMENTS_BAD in MALFORMED_PARAMETER_RVS
     classify_negative_rv(
         CKR_MECHANISM_PARAM_INVALID,
-        _MALFORMED_REQUIRED_PARAM_RVS,
+        MALFORMED_PARAMETER_RVS,
         label=f"{mech_name} C_SignInit with explicit non-NULL params",
     )
     classify_negative_rv(
         CKR_ARGUMENTS_BAD,
-        _MALFORMED_REQUIRED_PARAM_RVS,
+        MALFORMED_PARAMETER_RVS,
         label=f"{mech_name} C_VerifyInit with explicit non-NULL params",
     )
 

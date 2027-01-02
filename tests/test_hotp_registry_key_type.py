@@ -6,7 +6,7 @@ The HOTP/SecurID/ACTI registry entries must carry their CKK_* key type. With
 and proper-key setup self-skips instead of reaching C_GenerateKey.
 
 Six-row behavioral table: each row drives the real negative probe
-(``_wrong_secret_key_type``) and the real proper-key path
+(``wrong_secret_key_type``) and the real proper-key path
 (``generate_key_for_sign``) against a fake token, asserting per-case rc, CKK
 code, and witness. Witnesses compare portably via int(), so an enum member
 or an accepted legacy plain-int numeric both satisfy them. The SecurID/ACTI
@@ -44,7 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SECURID_KEY_GEN,
     CKR_OK,
 )
-from pkcs11_check.testcases import test_mech_negative
+from pkcs11_check.testcases._key_type_contracts import wrong_secret_key_type
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import generate_key_for_sign
 from pkcs11_check.testcases.mechanism_registry import get_config
@@ -132,7 +132,7 @@ def test_otp_registry_key_type(case: _OtpCase) -> None:
     )
 
     # 1. Negative probe: the wrong-key-type leg must resolve a concrete wrong type.
-    wrong = test_mech_negative._wrong_secret_key_type(entry)
+    wrong = wrong_secret_key_type(entry)
     _assert_code_equal(wrong, CKK_GENERIC_SECRET, 0x10, f"{case.case_id}: wrong-key probe type")
 
     # 2. Proper-key setup must reach C_GenerateKey with the correct CKA_KEY_TYPE.

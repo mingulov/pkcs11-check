@@ -113,12 +113,11 @@ DERIVES_FROM_ANY_SECRET_KEY = frozenset(
 
 
 def wrong_secret_key_type(entry: MechEntry) -> int:
-    """Return a key type that is genuinely incompatible with *entry*.
+    """A type of secret key that the mechanism of *entry* must not take.
 
-    Generic-secret keys are legal for BLAKE2 HMAC and ordinary HMAC operations,
-    while AES keys are not.  Conversely, generic-secret is the negative control
-    for AES, DES, and other non-HMAC secret-key mechanisms.  This selector stays
-    pure; callers retain any capability-specific skip policy around it.
+    A mechanism for a generic secret, and each HMAC with a key type of its own, gets an AES key:
+    both take a generic secret. Every other one gets a generic secret. For C_DeriveKey the
+    sections differ, so `_derivation_refusals` has its own table.
     """
     config = entry.config
     assert config is not None

@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+from pkcs11_check.testcases._derive_requests import mech_block_cbc_encrypt_data
 from pkcs11_check.testcases._error_tuples import Exactly
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
@@ -58,7 +59,6 @@ from pkcs11_check.testcases.conftest import (
 )
 from pkcs11_check.testcases.mechanism_vectors import load_vectors
 from pkcs11_check.testcases.test_aes_kdf import _check_derived_value, _read_derived_value
-from pkcs11_check.testcases.test_mech_derive import _mech_block_cbc_encrypt_data
 
 pytestmark = [pytest.mark.full, pytest.mark.keymgmt, pytest.mark.derive]
 
@@ -145,9 +145,7 @@ def test_the_derived_key_is_the_ciphertext(p11_raw_session: Any, name: str) -> N
     if case.params is None:
         param = mech_string_data(case.mechanism, case.data)
     else:
-        param = _mech_block_cbc_encrypt_data(
-            case.mechanism, case.params, iv=case.iv, data=case.data
-        )
+        param = mech_block_cbc_encrypt_data(case.mechanism, case.params, iv=case.iv, data=case.data)
     attrs = {CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
     derived = 0
     base = import_secret_key_negotiated(
@@ -218,7 +216,7 @@ def test_data_too_short_for_the_key(p11_raw_session: Any, name: str) -> None:
     if params is None:
         param = mech_string_data(mechanism, data)
     else:
-        param = _mech_block_cbc_encrypt_data(mechanism, params, iv=bytes(iv_len), data=data)
+        param = mech_block_cbc_encrypt_data(mechanism, params, iv=bytes(iv_len), data=data)
     attrs = {CKA_TOKEN: False, CKA_SENSITIVE: False, CKA_EXTRACTABLE: True}
     base = import_secret_key_negotiated(
         rs, key_type, key, attrs={**attrs, CKA_DERIVE: True}, purpose=f"{name} base key"

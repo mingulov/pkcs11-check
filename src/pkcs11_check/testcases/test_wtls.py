@@ -33,7 +33,6 @@ from pkcs11_check.raw.pack import (
     mech_wtls_master_key_derive,
     mech_wtls_prf,
     template,
-    template_ptr_count,
 )
 from pkcs11_check.raw.recipes import (
     create_object,
@@ -73,6 +72,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._derive_requests import derive_key_material_to_params
 from pkcs11_check.testcases._key_forms import gen_secret_key
 from pkcs11_check.testcases._key_material_ivs import record_missing_ivs
 from pkcs11_check.testcases._left_keys import judge_refused_key_material
@@ -373,25 +373,6 @@ def _wtls_derived_secret_attrs() -> dict[int, Any]:
     }
 
 
-def _derive_key_material_to_params(
-    rs: Any,
-    base_key: int,
-    attrs: Mapping[Any, Any],
-    mech: Any,
-) -> None:
-    """Run WTLS key-material derive, whose output handles live in mechanism params."""
-    packed = pack_attrs(attrs)
-    tmpl = template(*packed)
-    rv = rs.raw.C_DeriveKey(
-        rs.sh,
-        mech.byref(),
-        base_key,
-        *template_ptr_count(tmpl),
-        None,
-    )
-    expect_rv(rv, CKR_OK)
-
-
 def _derive_wtls_prf_output(
     rs: Any,
     secret: int,
@@ -492,7 +473,7 @@ def _derive_wtls_key_material_invalid_digest(
     attrs = _wtls_derived_secret_attrs()
     judge_refused_key_material(
         rs,
-        lambda: _derive_key_material_to_params(rs, base_key, attrs, mech),
+        lambda: derive_key_material_to_params(rs, base_key, attrs, mech),
         mech.key_mat_out,
         _WTLS_INVALID_DIGEST_REJECT_RVS,
         label=label,
@@ -523,7 +504,7 @@ def _derive_wtls_key_material_template_conflict(
     }
     judge_refused_key_material(
         rs,
-        lambda: _derive_key_material_to_params(rs, base_key, attrs, mech),
+        lambda: derive_key_material_to_params(rs, base_key, attrs, mech),
         mech.key_mat_out,
         _WTLS_TEMPLATE_CONFLICT_REJECT_RVS,
         label=label,
@@ -1004,7 +985,7 @@ class TestWTLSKeyAndMacDerive:
             )
 
             def derive() -> None:
-                _derive_key_material_to_params(
+                derive_key_material_to_params(
                     rs,
                     master,
                     {
@@ -1108,7 +1089,7 @@ class TestWTLSKeyAndMacDerive:
             )
 
             def derive() -> None:
-                _derive_key_material_to_params(
+                derive_key_material_to_params(
                     rs,
                     master,
                     {
@@ -1220,7 +1201,7 @@ class TestWTLSKeyAndMacDerive:
                 # a provider rejects a leg after writing handles, cleanup must
                 # still cover those handles.
                 srv_out = srv_mech.key_mat_out
-                _derive_key_material_to_params(
+                derive_key_material_to_params(
                     rs,
                     master,
                     {
@@ -1277,7 +1258,7 @@ class TestWTLSKeyAndMacDerive:
                     server_random=_SERVER_RANDOM,
                 )
                 cli_out = cli_mech.key_mat_out
-                _derive_key_material_to_params(
+                derive_key_material_to_params(
                     rs,
                     master,
                     {
