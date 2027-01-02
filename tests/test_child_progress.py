@@ -260,27 +260,23 @@ def test_crash_in_a_setup_counts_once(tmp_path: Path) -> None:
 def limit_in_a_hang(monkeypatch: pytest.MonkeyPatch) -> None:
     """The limit of a process passes when a test hangs, however long the start took."""
 
-    class _Child(subprocess.Popen[bytes]):
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            self.progress = (kwargs.get("env") or {}).get(child_progress.PROGRESS_ENV)
-            super().__init__(*args, **kwargs)
+    wait_for_child = file_runner._wait_for_child
 
-        def _hangs(self) -> bool:
-            try:
-                state = json.loads(Path(self.progress or "").read_bytes().split(b"\n", 1)[0])
-            except (OSError, ValueError):  # not there yet, or being written
-                return False
-            return bool(state["nodeid"]) and not state["nodeid"].endswith("::test_first")
+    def hangs(progress: str) -> bool:
+        try:
+            state = json.loads(Path(progress).read_bytes().split(b"\n", 1)[0])
+        except (OSError, ValueError):  # not there yet, or being written
+            return False
+        return bool(state["nodeid"]) and not state["nodeid"].endswith("::test_first")
 
-        def wait(self, timeout: float | None = None) -> int:
-            if timeout is not None and self.progress:
-                until = time.monotonic() + timeout
-                while self.poll() is None and not self._hangs() and time.monotonic() < until:
-                    time.sleep(0.02)
-                timeout = 0.5
-            return super().wait(timeout)
+    def wait(process: Any, timeout: float, command: list[str], env: dict[str, str]) -> None:
+        until = time.monotonic() + timeout
+        progress = env[child_progress.PROGRESS_ENV]
+        while process.poll() is None and not hangs(progress) and time.monotonic() < until:
+            time.sleep(0.02)
+        wait_for_child(process, 0.5, command, env)
 
-    monkeypatch.setattr(subprocess, "Popen", _Child)
+    monkeypatch.setattr(file_runner, "_wait_for_child", wait)
     # Only a process that never gets to a test needs all of it.
     monkeypatch.setattr(file_runner, "_unit_timeout_seconds", lambda *_a, **_k: 40)
 

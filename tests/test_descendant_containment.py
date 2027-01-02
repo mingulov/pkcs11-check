@@ -82,18 +82,14 @@ def test_file_deadline_kill_reaps_grandchild(
     """A file-deadline kill takes the whole group, not just the child."""
     pid_file = tmp_path / "grandchild.pid"
 
-    class _Child(subprocess.Popen[bytes]):
+    def wait(process: subprocess.Popen[bytes], timeout: float) -> int:
         """The deadline passes as soon as the grandchild runs, however long its start takes."""
+        until = time.monotonic() + timeout
+        while not pid_file.exists() and time.monotonic() < until:
+            time.sleep(0.02)
+        return process.wait(0.1)
 
-        def wait(self, timeout: float | None = None) -> int:
-            if timeout is not None:
-                until = time.monotonic() + timeout
-                while not pid_file.exists() and time.monotonic() < until:
-                    time.sleep(0.02)
-                timeout = 0.1
-            return super().wait(timeout)
-
-    monkeypatch.setattr(file_runner_mod.subprocess, "Popen", _Child)
+    monkeypatch.setattr(file_runner_mod, "wait_for_end", wait)
     script = (
         "import subprocess, sys, time; "
         f"subprocess.Popen([sys.executable, '-c', {_SLEEPER!r}, {str(pid_file)!r}]); "

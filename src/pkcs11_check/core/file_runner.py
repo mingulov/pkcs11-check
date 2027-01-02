@@ -537,6 +537,7 @@ from pkcs11_check.core.crash_codes import crash_detail_name, is_crash_returncode
 from pkcs11_check.core.deviations import deviation_end_lines
 from pkcs11_check.core.device_gone import DEVICE_GONE_ENV, print_losses, read_events
 from pkcs11_check.core.nodeids import normalize_nodeid, pytest_target_args
+from pkcs11_check.core.process_end import wait_for_end
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
 from pkcs11_check.core.provider_workers import (
@@ -1922,7 +1923,7 @@ def _wait_for_child(
     except ValueError:
         per_test = 0
     if not progress or per_test <= 0:
-        proc.wait(timeout=timeout)
+        wait_for_end(proc, timeout)
         return
     deadline = time.monotonic() + timeout
     for_others = deadline
@@ -1933,7 +1934,7 @@ def _wait_for_child(
     while True:
         remaining = max(0.0, deadline - time.monotonic())
         try:
-            proc.wait(timeout=min(1.0, remaining))
+            wait_for_end(proc, min(1.0, remaining))
             return
         except subprocess.TimeoutExpired:
             said = read_progress(Path(progress)) or said  # or it is being written just now
