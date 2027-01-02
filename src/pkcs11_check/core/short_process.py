@@ -10,15 +10,10 @@ from collections.abc import Callable
 from typing import NoReturn
 
 
-def keep_all_objects() -> None:
-    """Nothing of now is garbage, so the next search for it, as at the end of pytest, is short."""
-    gc.freeze()
-
-
 def run(main: Callable[[], object]) -> NoReturn:
     """Run a program and end it. Only for one that loaded no module and has no threads.
 
-    Python does not look for garbage on the way: nearly all objects live until the end.
+    Python does not look for garbage by itself on the way: nearly all objects live until the end.
     At a normal end Python takes all objects apart one by one, which needs seconds for a million
     of them. Here only what has to happen at the end does: exit functions, and the output.
     """
@@ -30,6 +25,8 @@ def run(main: Callable[[], object]) -> NoReturn:
         if not isinstance(end.code, int):
             raise
         code = end.code
+    finally:
+        gc.enable()
     run_exit_functions = getattr(atexit, "_run_exitfuncs", None)
     if run_exit_functions is None:
         raise SystemExit(code)

@@ -11,8 +11,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.core import short_process
-from pkcs11_check.core.collection import _CollectionPlugin, collect_pytest_item_metadata
+from pkcs11_check.core.collection import collect_pytest_item_metadata
 from pkcs11_check.core.nodeids import InheritedMarks, ResolvedPaths
 
 _PROGRAM = """
@@ -57,8 +56,10 @@ def test_an_error_ends_it_as_usual(end: str, says: str) -> None:
     assert code == 1 and "exit function" in out and says in err
 
 
-def test_python_does_not_look_for_garbage_on_the_way() -> None:
-    assert _run("import gc; print(gc.isenabled())")[1] == "result\nFalse\nexit function\n"
+@pytest.mark.parametrize("end", ["", "; sys.exit(3)", "; raise ValueError"])
+def test_python_looks_for_garbage_again_at_the_end(end: str) -> None:
+    ask = "import gc; say = lambda: print(gc.isenabled()); atexit.register(say); say()"
+    assert _run(ask + end)[1].split("\n")[1:3] == ["False", "True"]
 
 
 def test_without_the_function_of_python_it_ends_as_usual() -> None:
@@ -129,8 +130,23 @@ def test_every_mark_of_a_test_is_in_the_list(tmp_path: Path) -> None:
     }
 
 
-def test_no_garbage_is_looked_for_after_the_list_is_there(monkeypatch: pytest.MonkeyPatch) -> None:
-    kept: list[str] = []
-    monkeypatch.setattr(short_process.gc, "freeze", lambda: kept.append("all"))
-    _CollectionPlugin().pytest_collection_finish(SimpleNamespace(items=[]))  # type: ignore[arg-type]
-    assert kept == ["all"]
+_GARBAGE = """
+import os
+from pathlib import Path
+
+class Left:
+    def __del__(self): Path(__file__).with_name("ended").write_text(str(os.getpid()))
+
+left = Left()
+left.itself = left
+del left
+
+def test_one(): pass
+"""
+
+
+def test_the_end_of_pytest_still_finds_garbage(tmp_path: Path) -> None:
+    (tmp_path / "test_garbage.py").write_text(_GARBAGE, encoding="utf-8")
+    environment = {**os.environ, "PKCS11_CHECK_NO_COLLECTION_CACHE": "1"}
+    assert collect_pytest_item_metadata([str(tmp_path / "test_garbage.py")], [], env=environment)
+    assert (tmp_path / "ended").read_text(encoding="utf-8") != str(os.getpid())

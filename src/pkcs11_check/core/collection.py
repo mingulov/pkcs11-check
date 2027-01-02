@@ -1909,7 +1909,6 @@ class _CollectionPlugin:
                 markers.append(split_token(item, nodeid))
             self.items.append(CollectedPytestItem(nodeid, resolved_paths[item_path], markers))
         self._resolve_pending()
-        short_process.keep_all_objects()
 
     def collection_completeness(self, exit_code: int) -> CollectionCompletion:
         """Reconcile the observed signals into a completion signal.
