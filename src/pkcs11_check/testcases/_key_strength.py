@@ -55,7 +55,7 @@ from pkcs11_check.testcases._side_question import note_fault
 
 #: Length of the public key and of a signature (FIPS 203 table 3, FIPS 204 table 2 and
 #: FIPS 205 table 2), by the mechanism that makes the key and its parameter set.
-_LENGTHS: dict[tuple[int, int], tuple[int, int | None]] = {
+LENGTHS: dict[tuple[int, int], tuple[int, int | None]] = {
     (int(mechanism), int(parameter_set)): lengths
     for mechanism, sets in (
         (
@@ -133,7 +133,7 @@ class KeyStrength:
             codes.append(code)
             told = None if value is None else len(value)
             if attribute == CKA_PARAMETER_SET:
-                known = _LENGTHS.get((mechanism, wanted))
+                known = LENGTHS.get((mechanism, wanted))
                 wanted_told = known[0] if known else None
             else:
                 wanted_told = wanted
@@ -171,7 +171,7 @@ class KeyStrength:
         if mechanism is None or parameter_set is None:
             return
         maker = _MAKER.get(mechanism, mechanism)
-        _, length = _LENGTHS.get((maker, parameter_set), (0, None))
+        _, length = LENGTHS.get((maker, parameter_set), (0, None))
         if length is None or len(signature) == length:
             return
         about = ckm_name(maker)

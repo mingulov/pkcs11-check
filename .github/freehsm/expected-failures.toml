@@ -261,3 +261,87 @@ kind = "metadata"
 operation = "C_CreateObject"
 actual_ckr = "CKR_OK"
 expected_ckr = ["CKR_TEMPLATE_INCONSISTENT"]
+
+[[case]]
+nodeid = 'testcases/test_mech_negative.py::TestWrongKeyType::test_registry_sign_wrong_key_type[SHA512_224_HMAC]'
+note = "C_SignInit takes an AES key for CKM_SHA512_224_HMAC"
+reason = "accepted_invalid"
+kind = "crypto"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_KEY_TYPE_INCONSISTENT"]
+
+[[case]]
+nodeid = 'testcases/test_mech_negative.py::TestWrongKeyType::test_registry_sign_wrong_key_type[SHA512_256_HMAC]'
+note = "C_SignInit takes an AES key for CKM_SHA512_256_HMAC"
+reason = "accepted_invalid"
+kind = "crypto"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_KEY_TYPE_INCONSISTENT"]
+
+[[case]]
+nodeid = 'testcases/test_mech_negative.py::TestWrongKeyType::test_registry_verify_wrong_key_type[SHA512_224_HMAC]'
+note = "C_VerifyInit takes an AES key for CKM_SHA512_224_HMAC"
+reason = "accepted_invalid"
+kind = "crypto"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_KEY_TYPE_INCONSISTENT"]
+
+[[case]]
+nodeid = 'testcases/test_mech_negative.py::TestWrongKeyType::test_registry_verify_wrong_key_type[SHA512_256_HMAC]'
+note = "C_VerifyInit takes an AES key for CKM_SHA512_256_HMAC"
+reason = "accepted_invalid"
+kind = "crypto"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_KEY_TYPE_INCONSISTENT"]
+
+[[case]]
+nodeid = 'testcases/test_mech_message.py::TestRegistryMessageWrongKeyType::test_registry_message_sign_wrong_key_type[SHA512_224_HMAC]'
+note = "C_MessageSignInit takes an AES key for CKM_SHA512_224_HMAC"
+reason = "accepted_invalid"
+kind = "crypto"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_KEY_TYPE_INCONSISTENT"]
+
+[[case]]
+nodeid = 'testcases/test_mech_message.py::TestRegistryMessageWrongKeyType::test_registry_message_sign_wrong_key_type[SHA512_256_HMAC]'
+note = "C_MessageSignInit takes an AES key for CKM_SHA512_256_HMAC"
+reason = "accepted_invalid"
+kind = "crypto"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_KEY_TYPE_INCONSISTENT"]
+
+[[case]]
+nodeid = 'testcases/test_mech_message.py::TestRegistryMessageWrongKeyType::test_registry_message_verify_wrong_key_type[SHA512_224_HMAC]'
+note = "C_MessageVerifyInit takes an AES key for CKM_SHA512_224_HMAC"
+reason = "accepted_invalid"
+kind = "crypto"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_KEY_TYPE_INCONSISTENT"]
+
+[[case]]
+nodeid = 'testcases/test_mech_message.py::TestRegistryMessageWrongKeyType::test_registry_message_verify_wrong_key_type[SHA512_256_HMAC]'
+note = "C_MessageVerifyInit takes an AES key for CKM_SHA512_256_HMAC"
+reason = "accepted_invalid"
+kind = "crypto"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_KEY_TYPE_INCONSISTENT"]
+
+[[case]]
+nodeid = 'testcases/test_mech_negative.py::TestWrongKeyType::test_registry_derive_wrong_key_type[HKDF_DERIVE]'
+note = "C_DeriveKey takes an AES key for CKM_HKDF_DERIVE"
+reason = "accepted_invalid"
+kind = "policy"
+mechanism = "CKM_HKDF_DERIVE"
+operation = "C_DeriveKey"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_KEY_TYPE_INCONSISTENT"]
+
+[[case]]
+nodeid = 'testcases/test_mech_negative.py::TestWrongKeyType::test_registry_derive_wrong_key_type[HKDF_DATA]'
+note = "C_DeriveKey takes an AES key for CKM_HKDF_DATA"
+reason = "accepted_invalid"
+kind = "policy"
+mechanism = "CKM_HKDF_DATA"
+operation = "C_DeriveKey"
+actual_ckr = "CKR_OK"
+expected_ckr = ["CKR_KEY_TYPE_INCONSISTENT"]

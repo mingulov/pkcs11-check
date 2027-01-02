@@ -98,6 +98,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._announced_sizes import outside
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._ec_export import (
     SECP256R1_ORDER,
     assert_exact_dss_width_or_classify,
@@ -556,16 +557,15 @@ class TestVerifyErrors:
             genuine = _genuine_signature(rs, _priv, CKM_ECDSA, data, 64)
             mech = mech_simple(CKM_ECDSA)
             data_buf = (ctypes.c_ubyte * len(data))(*data)
-            answers = {}
-            for size in (63, 32):
-                rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
-                judge_valid_start(rs, rv, "C_VerifyInit", CKM_ECDSA)
-                short = to_ubyte_buf(cut_short(genuine, size))
-                answers[size] = rs.raw.C_Verify(rs.sh, data_buf, len(data), short, size)
-            # An accepted signature is the worst answer, so it is judged first.
-            for size, rv in sorted(answers.items(), key=lambda answer: answer[1] != CKR_OK):
-                if size % 2 or rv != CKR_SIGNATURE_INVALID:
-                    assert_ckr(CKR_VERIFY["ecdsa_signature_len_range"], rv, ckr_strict)
+            with Attempts() as lengths:
+                for size in (63, 32):
+                    with lengths.one():
+                        rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), pub)
+                        judge_valid_start(rs, rv, "C_VerifyInit", CKM_ECDSA)
+                        short = to_ubyte_buf(cut_short(genuine, size))
+                        rv = rs.raw.C_Verify(rs.sh, data_buf, len(data), short, size)
+                        if size % 2 or rv != CKR_SIGNATURE_INVALID:
+                            assert_ckr(CKR_VERIFY["ecdsa_signature_len_range"], rv, ckr_strict)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, _priv)
@@ -953,28 +953,28 @@ class TestVerifyErrors:
         def known(rv: int) -> bool:
             return is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
 
-        # The worst answer first: only one of them becomes the verdict.
-        for shown, (operation, rv) in sorted(
-            answers.items(), key=lambda item: (known(item[1][1]), "Init" in item[1][0])
-        ):
-            if known(rv) and operation not in ("C_Verify", "C_VerifyFinal"):
-                fail_if_start_contradicts(
-                    rv,
-                    operation,
-                    name,
-                    label=f"{name}: {operation} for the tag {shown}",
-                    worked=True,  # with the correct tag
-                )
-                xfail_as(
-                    "not_operational",
-                    label=f"{name}: tag of a wrong length",
-                    operation=operation,
-                    mechanism=name,
-                    actual=rv,
-                    summary=f"{name}: {operation} refused with {ckr_name(rv)} before the tag "
-                    f"({shown}) was compared, although the correct tag verified",
-                )
-            assert_ckr(replace(CKR_VERIFY["mac_length_range"], function=operation), rv, ckr_strict)
+        expected = CKR_VERIFY["mac_length_range"]
+        with Attempts() as attempts:
+            for shown, (operation, rv) in answers.items():
+                with attempts.one():
+                    if known(rv) and operation not in ("C_Verify", "C_VerifyFinal"):
+                        fail_if_start_contradicts(
+                            rv,
+                            operation,
+                            name,
+                            label=f"{name}: {operation} for the tag {shown}",
+                            worked=True,  # with the correct tag
+                        )
+                        xfail_as(
+                            "not_operational",
+                            label=f"{name}: tag of a wrong length",
+                            operation=operation,
+                            mechanism=name,
+                            actual=rv,
+                            summary=f"{name}: {operation} refused with {ckr_name(rv)} before the "
+                            f"tag ({shown}) was compared, although the correct tag verified",
+                        )
+                    assert_ckr(replace(expected, function=operation), rv, ckr_strict)
 
     def test_eddsa_signature_wrong_length(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """EdDSA (Ed25519) signature with wrong length -> CKR_SIGNATURE_LEN_RANGE."""

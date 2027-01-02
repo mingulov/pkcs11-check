@@ -615,8 +615,10 @@ _S4_CENSUS: tuple[tuple[str, str], ...] = (
     # route through the platform-width CK_UNAVAILABLE_INFORMATION (32-bit
     # on Windows would diverge parse behavior by platform).
     ("src/pkcs11_check/core/counters_schema.py", "MAX_MECH_ID"),
-    # the fields of a process record have 64 bits on every platform; this value says
-    # that a field has no value, and no call into the module gets it
+    # the fields of a process record have 64 bits on every platform; the first value keeps a
+    # counter in its field, the second says that a field has no value. No call into the
+    # module gets them
+    ("src/pkcs11_check/core/process_log.py", "_LARGEST"),
     ("src/pkcs11_check/core/process_log.py", "_NOT_GIVEN"),
     # the generated 32-bit seam definition itself
     ("src/pkcs11_check/raw/types_std.py", "CK_UNAVAILABLE_INFORMATION_32"),

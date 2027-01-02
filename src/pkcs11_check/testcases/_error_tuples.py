@@ -66,6 +66,11 @@ def not_permitted_rvs(function: str) -> tuple[int, ...]:
     return (CKR_KEY_FUNCTION_NOT_PERMITTED, *(() if listed is None else (listed,)))
 
 
+#: The mechanism needs a parameter and got none.
+MISSING_PARAMETER_RVS = (CKR_MECHANISM_PARAM_INVALID,)
+#: It got bytes that are no structure for it.
+MALFORMED_PARAMETER_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
+
 # Bad attribute template (create_object, generate_key with wrong attrs)
 TEMPLATE_ERRORS = (
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -75,6 +80,11 @@ TEMPLATE_ERRORS = (
     CKR_ARGUMENTS_BAD,
     CKR_FUNCTION_FAILED,
 )
+
+#: The size zero: a wrong value, or no size at all. "It can be difficult for a Cryptoki library
+#: developer to know which of CKR_ATTRIBUTE_VALUE_INVALID, CKR_TEMPLATE_INCOMPLETE, or
+#: CKR_TEMPLATE_INCONSISTENT to return" (v3.2, section 5.1.8). Another wrong size is a value.
+ZERO_SIZE_RVS = (CKR_ATTRIBUTE_VALUE_INVALID, CKR_TEMPLATE_INCOMPLETE)
 
 # Bad key size (generate_key/keypair with invalid size)
 KEY_SIZE_ERRORS = (
@@ -134,6 +144,12 @@ SECURITY_POLICY_ERRORS = (
 
 # The token has no room for one more object. That says nothing about the object, and the
 # standard sets no minimum for their number.
+#
+# No memory is also an honest answer to data of many gigabytes: each function may return
+# CKR_HOST_MEMORY, and each that uses a token CKR_DEVICE_MEMORY (v3.2, sections 5.1.1 and 5.1.3).
+# The lists of the functions that sign and verify have CKR_TOKEN_RESOURCE_EXCEEDED too. None of
+# them fits a number or a size with a limit, such as ulTagBits, which "can be any value between 0
+# and 128": more memory does not help there.
 NO_ROOM_RVS = (
     CKR_DEVICE_MEMORY,
     CKR_HOST_MEMORY,

@@ -91,7 +91,6 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
-    CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_FAILED,
@@ -200,8 +199,6 @@ _DERIVE_TEMPLATE_ENFORCEMENT_RVS = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
-_CLAIMED_TEMPLATE_READ_REFUSAL_RVS = (CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID)
-
 
 def _read_claimed_template(
     rs: Any,
@@ -220,27 +217,7 @@ def _read_claimed_template(
     unreadable readback must not downgrade that claim; only a present but
     malformed value is real (non-missing) evidence and stays unclaimed.
     """
-    try:
-        attrs = read_attributes(rs.raw, rs.sh, handle, [attr])
-    except CkrAssertionError as exc:
-        # CkrAssertionError is an AssertionError subclass.  Catch it explicitly
-        # so an expected read refusal remains evidence, while an unexpected CKR
-        # retains its exact provider error and traceback.
-        if exc.rv not in _CLAIMED_TEMPLATE_READ_REFUSAL_RVS:
-            raise
-        record = C.record_as(
-            "not_operational",
-            kind="metadata",
-            label=label,
-            operation="C_GetAttributeValue",
-            inherit_mechanism=False,
-            expected=CKR_OK,
-            actual=exc.rv,
-            detail={"attribute": int(attr)},
-            summary=f"{label}: attribute read was rejected with {ckr_name(exc.rv)}",
-        )
-        return True, record
-
+    attrs = read_closed(rs, handle, attr)
     before = len(C.get_records())
     raw_template = attr_or_record(
         attrs,

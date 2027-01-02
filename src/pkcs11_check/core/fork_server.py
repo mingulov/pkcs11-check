@@ -44,6 +44,7 @@ from contextlib import suppress
 from typing import Any
 
 from pkcs11_check.core import linux_process, process_log
+from pkcs11_check.core.frozen_objects import freeze_until_the_end
 from pkcs11_check.core.time_factor import stretched
 
 #: Set to 0 to start each process as a new program.
@@ -365,11 +366,13 @@ def _command(
 class ForkServers:
     """The prepared processes of a run: one, and more only if its workers start differently."""
 
-    #: So many processes start as programs first: for a few it is not worth it.
-    _FIRST = 2
+    #: For so few processes it is not worth it: they start as programs.
+    _FEW = 2
 
-    def __init__(self, modules: Iterable[str]) -> None:
+    def __init__(self, modules: Iterable[str], expected: int = 0) -> None:
+        """``expected`` is how many processes there will be at least, as far as that is known."""
         self._modules = tuple(modules)
+        self._first = 0 if expected > self._FEW else self._FEW
         self._servers: list[tuple[dict[str, str], list[ForkServer | None], list[int]]] = []
         self._lock = threading.Lock()
 
@@ -385,7 +388,7 @@ class ForkServers:
                 known, server, count = at_start, [], [0]
                 self._servers.append((known, server, count))
             count[0] += 1
-            if count[0] <= self._FIRST:
+            if count[0] <= self._first:
                 return None
             if not server:
                 server.append(start_server(self._modules, env))
@@ -477,8 +480,7 @@ def _main() -> None:
         for name in _names(argument):
             importlib.import_module(name)
     gc.enable()
-    gc.collect()
-    gc.freeze()  # so the collector does not touch this memory, and the copies share it
+    freeze_until_the_end()  # the collector does not touch this memory, and the copies share it
     if not _is_simple():
         os._exit(1)
     job: Job | None = serve(connection)

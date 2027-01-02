@@ -15,8 +15,10 @@ from pkcs11_check.cli import _worker_targets
 from pkcs11_check.cli._worker_targets import WorkerSet, open_worker_set
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest
+from pkcs11_check.core.process_check import ProcessCheck
 from pkcs11_check.core.worker_config import WorkerConfigError, WorkerTarget
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV
+from tests._process_checks import answering
 
 _MODULE = Path("module.so")
 _ARGS = ["-q", "--p11-slot", "0", "--p11-manifest", "first.json", "-m", "x"]
@@ -62,7 +64,7 @@ def opened() -> Iterator[Any]:
 def _check(workers: WorkerSet, *manifests: CapabilityManifest) -> CapabilityManifest:
     others = iter(manifests[1:])
     return workers.preflight_others(
-        _MODULE, manifests[0], Path("first.json"), lambda *_: next(others)
+        _MODULE, manifests[0], Path("first.json"), answering(lambda *_: next(others)).begin
     )
 
 
@@ -88,7 +90,7 @@ def test_a_target_never_gets_the_pin_of_another(
         tried.append((ready.target.id, pin, os.environ["P11TEST_PIN"]))
         return LoginProbe(status="ok", detail="")
 
-    assert workers.check_logins(login) is None
+    assert workers.check_logins(answering(login).begin) is None
     assert tried == [("a", "1111", "1111"), ("b", "2222", "2222")]
     first, second = workers.run_workers(_ARGS, _never)
     assert first.env["P11TEST_PIN"] == "1111" and second.env["P11TEST_PIN"] == "2222"
@@ -141,7 +143,9 @@ def test_each_target_sees_its_own_environment_and_the_caller_gets_it_back(
         seen.append((os.environ["CONF"], os.environ["ONLY_B"]))
         return _manifest(2, "two")
 
-    workers.preflight_others(_MODULE, _manifest(1, "one"), Path("first.json"), probe)
+    workers.preflight_others(
+        _MODULE, _manifest(1, "one"), Path("first.json"), answering(probe).begin
+    )
     assert seen == [("caller", "b")]
     assert os.environ["CONF"] == "a" and "ONLY_B" not in os.environ
     assert workers.run_workers(_ARGS, _never)[0].env["ONLY_B"] is None
@@ -192,12 +196,12 @@ def test_a_failed_check_of_another_target_is_returned_with_its_name(opened: Any)
         WorkerTarget("a", slot=0), WorkerTarget("b", slot=1), WorkerTarget("c", slot=2)
     )
     crashed = _manifest(2, None, status="crashed", error="signal 11")
-    assert _check(workers, _manifest(1, "one"), crashed) is crashed
+    assert _check(workers, _manifest(1, "one"), crashed, _manifest(3, "three")) is crashed
     assert workers.failed == "b"
 
 
 @pytest.mark.parametrize("status", sorted(_worker_targets.LOGIN_REFUSALS))
-def test_a_refused_login_stops_before_the_next_target(opened: Any, status: str) -> None:
+def test_a_refused_login_is_the_first_one_of_the_list(opened: Any, status: str) -> None:
     targets = [WorkerTarget(name, slot=n) for n, name in enumerate("abc")]
     workers = opened(*targets, pin="1234")
     _check(workers, _manifest(1, "one"), _manifest(2, "two"), _manifest(3, "three"))
@@ -207,10 +211,108 @@ def test_a_refused_login_stops_before_the_next_target(opened: Any, status: str) 
         tried.append((ready.target.id, pin))
         return LoginProbe(status=status, detail="")
 
-    refused = workers.check_logins(login, LoginProbe(status="ok"))
+    refused = workers.check_logins(answering(login).begin, LoginProbe(status="ok"))
     assert refused is not None and refused.status == status
-    assert tried == [("b", "1234")] and workers.failed == "b"
+    assert tried == [("b", "1234"), ("c", "1234")] and workers.failed == "b"
     assert workers.slot_of("b") == 0
+
+
+def test_the_other_targets_are_looked_up_at_the_same_time(opened: Any) -> None:
+    workers = opened(*(WorkerTarget(name, slot=n) for n, name in enumerate("abc")))
+    steps: list[tuple[str, int]] = []
+
+    @ProcessCheck
+    def probe(_target: Any, _path: Path, position: int) -> Any:
+        steps.append(("begin", position))
+        yield
+        steps.append(("answer", position))
+        return _manifest(position, f"token {position}")
+
+    workers.preflight_others(_MODULE, _manifest(7, "one"), Path("first.json"), probe.begin)
+    assert steps == [("begin", 1), ("begin", 2), ("answer", 1), ("answer", 2)]
+
+
+@pytest.mark.parametrize("first_was_tried", [True, False])
+def test_one_pin_is_tried_before_the_others_which_go_together(
+    opened: Any, first_was_tried: bool
+) -> None:
+    workers = opened(*(WorkerTarget(n, slot=0) for n in "abc"), pin="1234")
+    _check(workers, *(_manifest(n, f"token {n}") for n in range(3)))
+    steps: list[tuple[str, str]] = []
+
+    @ProcessCheck
+    def login(ready: Any, _pin: str, _position: int) -> Any:
+        steps.append(("begin", ready.target.id))
+        yield
+        steps.append(("answer", ready.target.id))
+        return LoginProbe("ok")
+
+    assert workers.check_logins(login.begin, LoginProbe("ok") if first_was_tried else None) is None
+    alone = [] if first_was_tried else [("begin", "a"), ("answer", "a")]
+    assert steps == [*alone, ("begin", "b"), ("begin", "c"), ("answer", "b"), ("answer", "c")]
+
+
+@pytest.mark.parametrize("token", ["same", None])
+@pytest.mark.parametrize("answer", ["ok", "pin_incorrect"])
+def test_two_tries_on_what_may_be_one_token_never_go_together(
+    opened: Any, token: str | None, answer: str
+) -> None:
+    """The list can call one token independent twice, and two wrong tries can lock it."""
+    targets = [WorkerTarget(n, slot=0, env={"CONF": n}, independent=True) for n in "abcd"]
+    workers = opened(*targets, pin="1234")
+    tokens = (_manifest(n, name) for n, name in enumerate(("first", token, "other", token)))
+    _check(workers, *tokens)
+    running: list[str] = []
+    together: list[list[str]] = []
+
+    @ProcessCheck
+    def login(ready: Any, _pin: str, _position: int) -> Any:
+        running.append(ready.target.id)
+        together.append(list(running))
+        yield
+        running.remove(ready.target.id)
+        return LoginProbe(answer if ready.target.id == "b" else "ok")
+
+    refused = workers.check_logins(login.begin, LoginProbe("ok"))
+    assert not any({"b", "d"} <= set(names) for names in together)
+    # A token that says nothing about itself can be any of the others.
+    assert token is not None or all(len(names) == 1 for names in together)
+    tried = {name for names in together for name in names}
+    assert ("d" in tried) == (answer == "ok") and (refused is None) == (answer == "ok")
+
+
+def test_all_refused_targets_are_known_and_each_was_tried_once(opened: Any) -> None:
+    workers = opened(*(WorkerTarget(n, slot=0) for n in "abcd"), pin="1234")
+    _check(workers, *(_manifest(n, f"token {n}") for n in range(4)))
+    answers = {
+        "b": LoginProbe("error"),
+        "c": LoginProbe("pin_incorrect"),
+        "d": LoginProbe("pin_locked"),
+    }
+    tried = []
+
+    def login(ready: Any, _pin: str, _position: int) -> LoginProbe:
+        tried.append(ready.target.id)
+        return answers[ready.target.id]
+
+    # A refusal counts more than an answer that only differs.
+    assert workers.check_logins(answering(login).begin, LoginProbe("ok")) == answers["c"]
+    assert workers.refused == [("c", answers["c"]), ("d", answers["d"])]
+    assert workers.failed == "c" and sorted(tried) == ["b", "c", "d"]
+
+
+@pytest.mark.parametrize("status", sorted(_worker_targets.LOGIN_REFUSALS))
+def test_no_other_pin_is_tried_if_the_first_one_is_refused(opened: Any, status: str) -> None:
+    workers = opened(*(WorkerTarget(n, slot=0) for n in "abc"), pin="1234")
+    _check(workers, *(_manifest(n, f"token {n}") for n in range(3)))
+    tried = []
+
+    def login(ready: Any, _pin: str, _position: int) -> LoginProbe:
+        tried.append(ready.target.id)
+        return LoginProbe(status)
+
+    assert workers.check_logins(answering(login).begin) == LoginProbe(status)
+    assert tried == ["a"] and workers.failed == "a" and not workers.pins_accepted
 
 
 def test_every_target_must_answer_the_login_alike(opened: Any) -> None:
@@ -219,9 +321,9 @@ def test_every_target_must_answer_the_login_alike(opened: Any) -> None:
     _check(workers, _manifest(1, "one"), _manifest(2, "two"))
     answers = iter([LoginProbe("ok"), LoginProbe(status, "C_Login")])
     with pytest.raises(WorkerConfigError, match=f"a and b answer .* \\(ok; {status} C_Login"):
-        workers.check_logins(lambda *_: next(answers))
+        workers.check_logins(answering(lambda *_: next(answers)).begin)
     # A login that no target supports does not prevent the run: the tests report it.
-    assert workers.check_logins(lambda *_: LoginProbe(status, "C_Login")) is None
+    assert workers.check_logins(answering(lambda *_: LoginProbe(status, "C_Login")).begin) is None
 
 
 @pytest.mark.parametrize(

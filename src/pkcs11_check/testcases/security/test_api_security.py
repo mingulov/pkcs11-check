@@ -99,6 +99,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_TYPE_INVALID,
 )
+from pkcs11_check.testcases._allowed_mechanisms import refused_by_the_list
 from pkcs11_check.testcases._asked_attributes import (
     fail_if_made_differently,
     must_be_as_asked,
@@ -2038,7 +2039,7 @@ def _check_table_premise(
                 kind="policy",
                 expected=tuple(POLICY_SHAPED_REFUSE_RVS),
             )
-            if exc.rv in POLICY_SHAPED_REFUSE_RVS:
+            if refused_by_the_list(rs, exc.rv, excluded):
                 classify(
                     "sanctioned_refusal",
                     kind="policy",
@@ -2550,18 +2551,17 @@ def _verify_widen_accept(
     else:
         readback_list = list(readback)
     readback_set = None if readback_list is None else set(readback_list)
+    by_the_list = refused_by_the_list(rs, refusal_rv, excluded)
     evidence: dict[str, Any] = {
         "excluded_mechanism": f"CKM_{excluded.name}",
         "excluded_completed": completed,
         "refusal_rv": refusal,
-        "refusal_policy_shaped": (
-            (refusal_rv in POLICY_SHAPED_REFUSE_RVS) if refusal_rv is not None else None
-        ),
+        "refusal_policy_shaped": by_the_list if refusal_rv is not None else None,
         "readback": readback_list,
     }
     unchanged = readback_set == {cipher.mechanism}
     widened = readback_set == {cipher.mechanism, excluded.mechanism}
-    if unchanged and not completed and refusal_rv in POLICY_SHAPED_REFUSE_RVS:
+    if unchanged and not completed and by_the_list:
         classify_ignored_or_mutated(
             mutated=False,
             label=label,
@@ -2707,18 +2707,17 @@ def _verify_narrow_accept(
     else:
         readback_list = list(readback)
     readback_set = None if readback_list is None else set(readback_list)
+    by_the_list = refused_by_the_list(rs, refusal_rv, excluded)
     evidence: dict[str, Any] = {
         "excluded_mechanism": f"CKM_{excluded.name}",
         "excluded_refused": refused,
         "refusal_rv": refusal,
-        "refusal_policy_shaped": (
-            (refusal_rv in POLICY_SHAPED_REFUSE_RVS) if refusal_rv is not None else None
-        ),
+        "refusal_policy_shaped": by_the_list if refusal_rv is not None else None,
         "readback": readback_list,
     }
     narrowed = readback_set == {cipher.mechanism}
     unchanged = readback_set == {cipher.mechanism, excluded.mechanism}
-    if narrowed and refused and refusal_rv in POLICY_SHAPED_REFUSE_RVS:
+    if narrowed and refused and by_the_list:
         classify_ignored_or_mutated(
             mutated=True,
             label=label,

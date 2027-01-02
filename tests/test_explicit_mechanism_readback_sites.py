@@ -72,7 +72,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKA_VALUE, CKR_ATTRIBUTE_TYPE_INVALID
+from pkcs11_check.raw.types_std import CKA_VALUE, CKA_WRAP_TEMPLATE, CKR_ATTRIBUTE_TYPE_INVALID
 from pkcs11_check.testcases import test_aead_wrap_outputs as _aead_wrap_outputs
 from pkcs11_check.testcases import test_aes_modes as _aes_modes
 from pkcs11_check.testcases import test_authenticated_wrap as _authenticated_wrap
@@ -101,6 +101,7 @@ from tests._readback_attribution_inventory import (
     labeled_call_shapes,
     scan_tree,
 )
+from tests._replaced_read import replace_read
 
 _BARE_C_GET_ATTRIBUTE_VALUE = "PKCS#11 v3.2 · C_GetAttributeValue"
 _STALE_MECHANISM = "CKM_STALE"
@@ -199,7 +200,7 @@ def test_stateful_sigs_check_expected_attributes_is_mechanism_free() -> None:
 def test_nested_template_read_claimed_template_is_mechanism_free(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(_nte, "read_attributes", lambda *_a, **_kw: {})
+    replace_read(monkeypatch, _nte, lambda *_a, **_kw: {})
     _set_stale_mechanism()
     claimed, record = _nte._read_claimed_template(
         _rs(), 1, 0, label="probe readback", mechanism="CKM_TEST_PRODUCER"
@@ -1270,10 +1271,10 @@ def test_nested_template_claimed_refusal_is_mechanism_free(
     def _raise(*_a: Any, **_kw: Any) -> Any:
         raise CkrAssertionError("refused", CKR_ATTRIBUTE_TYPE_INVALID)
 
-    monkeypatch.setattr(_nte, "read_attributes", _raise)
+    replace_read(monkeypatch, _nte, _raise)
     _set_stale_mechanism()
     claimed, record = _nte._read_claimed_template(
-        _rs(), 1, 0, label="probe readback", mechanism="CKM_TEST_PRODUCER"
+        _rs(), 1, int(CKA_WRAP_TEMPLATE), label="probe readback", mechanism="CKM_TEST_PRODUCER"
     )
     assert claimed is True
     assert record is not None
@@ -1284,7 +1285,7 @@ def test_nested_template_claimed_malformed_is_mechanism_free(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``_read_claimed_template``'s malformed branch is a bare readback."""
-    monkeypatch.setattr(_nte, "read_attributes", lambda *_a, **_kw: {0: b"short"})
+    replace_read(monkeypatch, _nte, lambda *_a, **_kw: {0: b"short"})
     _set_stale_mechanism()
     claimed, record = _nte._read_claimed_template(
         _rs(), 1, 0, label="probe readback", mechanism="CKM_TEST_PRODUCER"

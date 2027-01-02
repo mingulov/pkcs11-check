@@ -97,7 +97,7 @@ def test_encrypt_sanctioned_refusal_passes_with_note(monkeypatch: pytest.MonkeyP
         "note",
         lambda d, level, reference="", *, test_id="": notes.append(d),
     )
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda rs: "False")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda rs: "False")
     _wire_encrypt(
         monkeypatch,
         encrypt=_raise(int(CKR_OPERATION_NOT_VALIDATED), "CKR_OPERATION_NOT_VALIDATED"),
@@ -125,7 +125,7 @@ def test_decrypt_sanctioned_refusal_passes_with_note(monkeypatch: pytest.MonkeyP
         "note",
         lambda d, level, reference="", *, test_id="": notes.append(d),
     )
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda rs: "False")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda rs: "False")
     _wire_encrypt(
         monkeypatch,
         encrypt=lambda *a, **k: b"\x00" * 32,
@@ -171,7 +171,7 @@ def test_digest_sanctioned_refusal_returns_none(monkeypatch: pytest.MonkeyPatch)
         "note",
         lambda d, level, reference="", *, test_id="": notes.append(d),
     )
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda rs: "False")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda rs: "False")
     monkeypatch.setattr(
         tmd,
         "digest_single",
@@ -202,7 +202,7 @@ def test_digest_sanctioned_refusal_stops_test_early(monkeypatch: pytest.MonkeyPa
         "note",
         lambda d, level, reference="", *, test_id="": notes.append(d),
     )
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda rs: "False")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda rs: "False")
     monkeypatch.setattr(
         tmd,
         "digest_single",

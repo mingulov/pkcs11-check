@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 from types import SimpleNamespace
 from typing import Any
@@ -116,6 +117,7 @@ from pkcs11_check.testcases.security import (
     test_parameter_validation,
     test_tookan,
 )
+from pkcs11_check.testcases.test_mech_attribute import KeptParameters
 from tests._skip_assert import assert_skips, assert_xfails
 
 
@@ -1821,7 +1823,10 @@ def test_the_local_flag_is_judged_once_for_each_generator(
         "keygen": (test_mech_keygen, test_mech_keygen.TestMechKeygen().test_local_flag),
         "attribute": (
             test_mech_attribute,
-            test_mech_attribute.TestKeyAttributes().test_local_flag_on_generated_key,
+            functools.partial(
+                test_mech_attribute.TestKeyAttributes().test_local_flag_on_generated_key,
+                parameters=KeptParameters(),
+            ),
         ),
     }[file]
     mechanism = int(types_std.CKM_ECDSA)
@@ -1864,7 +1869,9 @@ def test_mechanism_attribute_local_false_is_hard_failure(
     )
 
     with pytest.raises(pytest.fail.Exception, match="CKA_LOCAL=False"):
-        test_mech_attribute.TestKeyAttributes().test_local_flag_on_generated_key(rs, entry)
+        test_mech_attribute.TestKeyAttributes().test_local_flag_on_generated_key(
+            rs, entry, KeptParameters()
+        )
 
     record = C.get_records()[-1]
     assert record.reason == "self_contradiction"
@@ -1894,7 +1901,9 @@ def test_mechanism_attribute_malformed_ulong_is_hard_failure(
     )
 
     with pytest.raises(pytest.fail.Exception, match="malformed CK_ULONG"):
-        test_mech_attribute.TestKeyAttributes().test_key_type_matches_template(rs, entry)
+        test_mech_attribute.TestKeyAttributes().test_key_type_matches_template(
+            rs, entry, KeptParameters()
+        )
 
     record = C.get_records()[-1]
     assert record.reason == "wrong_result"
@@ -2164,7 +2173,7 @@ def test_mechanism_attribute_local_malformed_bool_is_hard_failure(
     entry = SimpleNamespace(
         mech_id=1,
         mech_name="DES3_KEY_GEN",
-        config=SimpleNamespace(keygen_mech=1, is_param_gen=False, is_keypair=False),
+        config=SimpleNamespace(keygen_mech=1, is_param_gen=False, is_keypair=False, key_type=None),
     )
     rs = SimpleNamespace(raw=object(), sh=1)
 
@@ -2178,7 +2187,9 @@ def test_mechanism_attribute_local_malformed_bool_is_hard_failure(
     )
 
     with pytest.raises(pytest.fail.Exception, match="malformed CK_BBOOL"):
-        test_mech_attribute.TestKeyAttributes().test_local_flag_on_generated_key(rs, entry)
+        test_mech_attribute.TestKeyAttributes().test_local_flag_on_generated_key(
+            rs, entry, KeptParameters()
+        )
 
     record = C.get_records()[-1]
     assert record.reason == "wrong_result"
@@ -2190,7 +2201,7 @@ def test_mechanism_attribute_token_malformed_bool_is_hard_failure(
 ) -> None:
     entry = SimpleNamespace(
         mech_name="DES3_KEY_GEN",
-        config=SimpleNamespace(is_param_gen=False, is_keypair=False),
+        config=SimpleNamespace(is_param_gen=False, is_keypair=False, key_type=None),
     )
     rs = SimpleNamespace(raw=object(), sh=1)
 
@@ -2204,7 +2215,9 @@ def test_mechanism_attribute_token_malformed_bool_is_hard_failure(
     )
 
     with pytest.raises(pytest.fail.Exception, match="malformed CK_BBOOL"):
-        test_mech_attribute.TestKeyAttributes().test_token_flag_matches_template(rs, entry)
+        test_mech_attribute.TestKeyAttributes().test_token_flag_matches_template(
+            rs, entry, KeptParameters()
+        )
 
     record = C.get_records()[-1]
     assert record.reason == "wrong_result"

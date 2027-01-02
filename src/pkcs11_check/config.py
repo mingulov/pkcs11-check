@@ -125,6 +125,9 @@ class P11TestConfig(BaseSettings):
     # whether somebody did, and outputs have a pattern in them before the call. See "Reads beside a
     # buffer" in docs/probe-soundness.md.
     watch_memory: bool = True
+    # False: only writes there are findings. Another process with enough rights can read all the
+    # memory of a test, which looks like a read by the module.
+    watch_reads: bool = True
 
     # Each test process takes the module out of memory after its last test and C_Finalize, as
     # programs with plug-ins do. See "The module leaves the memory" in docs/file-isolation.md.

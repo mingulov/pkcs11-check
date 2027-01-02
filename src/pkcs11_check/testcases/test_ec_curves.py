@@ -48,6 +48,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
 )
 from pkcs11_check.testcases._announced_sizes import CURVE_REFUSALS, outside
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import (
     assert_exact_dss_width_or_classify,
@@ -625,6 +626,9 @@ def test_code_for_a_refused_curve(p11_raw_session: Any, curve: str) -> None:
 
     A token cannot announce a single curve. So the many tests with vectors of a curve skip if it
     is refused with a code for a wrong template, and this one judges the code.
+
+    It passes if each refusal has this code. A refusal that says nothing about the curve, or that
+    the announced limits explain, is a skip with the reason, and so is a curve that is taken.
     """
     rs = p11_raw_session
     if not any(map(rs.has_mechanism, ("EC_KEY_PAIR_GEN", "ECDSA", "ECDH1_DERIVE"))):
@@ -639,27 +643,34 @@ def test_code_for_a_refused_curve(p11_raw_session: Any, curve: str) -> None:
             destroy_quietly(rs.raw, rs.sh, key)
         return None
 
-    refused = []
-    for ask in (_make_a_pair, _import_a_private_key, _import_a_public_key):
-        if (exc := refusal(ask, curve)) is None:
-            continue
-        function = exc.called or exc.operation
-        usual = refusal(ask, "secp256r1")
-        if usual is not None and usual.rv == exc.rv:
-            refused.append(f"{function}: {ckr_name(exc.rv)}, and the same for secp256r1")
-            continue
-        text = outside(rs, exc)
-        refused.append(text or f"{function}: {ckr_name(exc.rv)}")
-        if text is None:
-            reject_or_classify(
-                exc,
-                CURVE_REFUSALS,
-                label=f"{function} with a key on {curve}",
-                kind="metadata",
-                operation=function,
-            )
-    if refused:
-        pytest.skip(f"the token does not take {curve}: {'; '.join(refused)}")
+    refusals, unclear = 0, []
+    with Attempts() as attempts:
+        for ask in (_make_a_pair, _import_a_private_key, _import_a_public_key):
+            if (exc := refusal(ask, curve)) is None:
+                continue
+            refusals += 1
+            if exc.rv == CKR_CURVE_NOT_SUPPORTED:
+                continue
+            function = exc.called or exc.operation
+            usual = refusal(ask, "secp256r1")
+            if usual is not None and usual.rv == exc.rv:
+                unclear.append(f"{function}: {ckr_name(exc.rv)}, and the same for secp256r1")
+                continue
+            text = outside(rs, exc)
+            unclear.append(text or f"{function}: {ckr_name(exc.rv)}")
+            if text is None:
+                with attempts.one():
+                    reject_or_classify(
+                        exc,
+                        CURVE_REFUSALS,
+                        label=f"{function} with a key on {curve}",
+                        kind="metadata",
+                        operation=function,
+                    )
+        if unclear:
+            pytest.skip(f"the token does not take {curve}: {'; '.join(unclear)}")
+    if not refusals:
+        pytest.skip(f"the token takes {curve}, so there is no refusal to judge")
 
 
 class TestECKeygen:

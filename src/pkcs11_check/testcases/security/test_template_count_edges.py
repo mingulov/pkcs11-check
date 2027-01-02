@@ -26,6 +26,7 @@ from pkcs11_check.raw.types_std import (
     CKO_DATA,
     CKR_OK,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._genuine_data import record_replaced
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import classify_negative_rv, classify_refusal
@@ -56,10 +57,13 @@ def _found_object(rs: Any) -> int:
     if answers["C_FindObjectsInit"] == CKR_OK:
         answers["C_FindObjects"] = rs.raw.C_FindObjects(rs.sh, found, 1, byref(n))
         answers["C_FindObjectsFinal"] = rs.raw.C_FindObjectsFinal(rs.sh)
-    for function, answer in answers.items():
-        # A search that is refused does not show that there is no object.
-        if answer != CKR_OK:
-            classify_negative_rv(answer, (), label=f"{function} of all objects", operation=function)
+    with Attempts() as attempts:
+        for function, answer in answers.items():
+            # A search that is refused does not show that there is no object.
+            if answer != CKR_OK:
+                with attempts.one():
+                    label = f"{function} of all objects"
+                    classify_negative_rv(answer, (), label=label, operation=function)
     if n.value < 1:
         pytest.skip("no object available to query")
     return int(found[0])

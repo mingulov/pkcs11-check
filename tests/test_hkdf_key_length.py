@@ -36,10 +36,11 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_VENDOR_DEFINED,
 )
-from pkcs11_check.testcases import _known_answers
+from pkcs11_check.testcases import _hkdf_base, _known_answers
 from pkcs11_check.testcases import test_kdf_known_answers as kdf
 from pkcs11_check.testcases.security import test_kdf_output_cap as output_cap
 from pkcs11_check.testcases.security import test_public_session_private_creation as creation
+from pkcs11_check.testcases.security import test_scalar_attr_length_extended as lengths
 from pkcs11_check.testcases.wycheproof import test_wycheproof_hkdf as hkdf
 
 _SHORT, _RIGHT, _LONG = 22, 32, 33
@@ -212,14 +213,14 @@ def test_the_base_key_is_a_secret_as_long_as_the_hash(
         sent.append(("C_CreateObject", {**attrs, CKA_KEY_TYPE: key_type, "size": len(value)}))
         return 7
 
-    monkeypatch.setattr(creation, "gen_secret_key", generate)
-    monkeypatch.setattr(creation, "import_secret_key", create)
+    monkeypatch.setattr(_hkdf_base, "gen_secret_key", generate)
+    monkeypatch.setattr(_hkdf_base, "import_secret_key", create)
     rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: generates)
 
-    assert creation.make_hkdf_base(rs, {CKA_DERIVE: True}) == 7
+    assert _hkdf_base.make_hkdf_base(rs, {CKA_DERIVE: True}) == 7
 
     ((function, attrs),) = sent
-    assert function == creation.hkdf_base_function(rs)
+    assert function == _hkdf_base.hkdf_base_function(rs)
     assert function == ("C_GenerateKey" if generates else "C_CreateObject")
     assert (attrs[CKA_KEY_TYPE], attrs["size"]) == (CKK_GENERIC_SECRET, SHA256.digest_size)
     assert attrs[CKA_DERIVE] is True
@@ -238,3 +239,10 @@ def test_no_test_derives_with_hkdf_from_an_aes_key(test: Any) -> None:
     names = set(test.__code__.co_names)
     assert "make_hkdf_base" in names
     assert not names & {"gen_aes_key", "gen_aes_key_or_xfail", "CKK_AES"}
+
+
+def test_the_length_test_derives_an_aes_key_from_a_generic_secret() -> None:
+    test = lengths.TestDeriveKeyAttrLengthMismatch.test_derive_value_len_malformed_length
+    names = set(test.__code__.co_names)
+    assert "make_hkdf_base" in names
+    assert not names & {"gen_aes_key", "gen_aes_key_or_xfail"}

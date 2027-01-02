@@ -21,6 +21,7 @@ from pkcs11_check.core import preflight, vector_partition
 from pkcs11_check.core.shard_plan import load_shard_plan
 from tests._child_crash import CRASH
 from tests._plain_cli_runner import PlainCliRunner
+from tests._process_checks import answering
 from tests.test_shard_planner import HEX_RUNTIME, _plan_args
 from tests.test_shard_planner import _planner_env as _planner_env
 
@@ -89,8 +90,9 @@ def curved(_planner_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> di
     (tree / CURVED).write_text(CURVED_SOURCE, encoding="utf-8")
     (tree / PER_FILE).write_text(PER_FILE_SOURCE, encoding="utf-8")
     monkeypatch.delenv("CRASH_CASE", raising=False)
-    monkeypatch.setattr(preflight, "run_preflight_subprocess", shard_cmd.run_preflight_subprocess)
-    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", shard_cmd.run_preflight_subprocess)
+    check = answering(shard_cmd.run_preflight_subprocess)
+    monkeypatch.setattr(preflight, "run_preflight_subprocess", check)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", check)
     monkeypatch.setattr(test_cmd, "get_testcases_root", lambda: tree)
     monkeypatch.setattr(test_cmd, "_TESTCASES_DIR", tree)
     return _planner_env

@@ -5,11 +5,11 @@ publication dates. Follow the links for compatibility notes and technical detail
 
 ## [0.5.2] - 2027-01-02
 
-One command for CI, a faster run on Linux, and far fewer false alarms.
+One command for CI, faster runs, and far fewer false alarms.
 
 - **CI:** `pkcs11-check ci` tests a module, compares it with an older report and gives one exit code. The GitHub action [p11lab/check](https://github.com/p11lab/check) uses it.
 - **Several builds side by side:** `pkcs11-check-report compare`.
-- **Faster:** a full run on Linux needs about a quarter less time.
+- **Faster** runs, most of all on Linux.
 - **Deviation:** texts now use this word for what was an "expected failure". It is a finding to look at.
 - **Fewer false alarms:** curves, sizes and values that a module does not announce no longer count against it.
 - **Many more tests:** wrong key pairs, messages, sessions, dates, mapped memory, `fork`.

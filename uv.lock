@@ -719,7 +719,7 @@ requires-dist = [
     { name = "pytest-benchmark", specifier = ">=5.2.3" },
     { name = "pytest-cov", marker = "extra == 'dev'" },
     { name = "pytest-reportlog", specifier = ">=1.0.0" },
-    { name = "pytest-timeout", specifier = ">=2.3" },
+    { name = "pytest-timeout", specifier = ">=2.4" },
     { name = "pytest-xdist", specifier = ">=3.5" },
     { name = "pyyaml", marker = "extra == 'dev'" },
     { name = "rich", specifier = ">=13.0" },

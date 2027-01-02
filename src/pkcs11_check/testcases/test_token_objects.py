@@ -91,6 +91,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._another_process import result_of
 from pkcs11_check.testcases._asked_attributes import must_be_as_asked
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._further_session import open_in_place
 from pkcs11_check.testcases._object_labels import new_object_label
@@ -452,8 +453,11 @@ class TestAttributesInAnotherProcess:
                 summary=f"another process reads other attributes of the {what} on the token: "
                 + "; ".join(faults),
             )
-        for rv, name in refused.items():
-            judge_valid_request(rv, f"{name} of a {what} on the token", "C_GetAttributeValue")
+        with Attempts() as attempts:
+            for rv, name in refused.items():
+                with attempts.one():
+                    about = f"{name} of a {what} on the token"
+                    judge_valid_request(rv, about, "C_GetAttributeValue")
 
 
 def _kem_pair(rs: Any) -> list[Own]:

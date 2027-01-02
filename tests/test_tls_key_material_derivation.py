@@ -277,7 +277,7 @@ def test_tls_key_material_rejects_template_protection_conflict(
     ) -> None:
         classifier_calls.append((exc, expected_rvs, label))
 
-    monkeypatch.setattr(test_tls12, "_derive_key_material_to_params", _rejecting_key_material)
+    monkeypatch.setattr(test_tls12, "derive_key_material_to_params", _rejecting_key_material)
     monkeypatch.setattr(_left_keys, "reject_or_classify", _reject_or_classify)
     monkeypatch.setattr(_left_keys, "_count_session_objects", lambda _rs: None)
 
@@ -335,7 +335,7 @@ def test_tls12_key_safe_derive_fails_if_iv_buffer_is_written(
         iv_client[0] = 0xAA
         iv_server[0] = 0xBB
 
-    monkeypatch.setattr(test_tls12, "_derive_key_material_to_params", _derive_and_write_iv)
+    monkeypatch.setattr(test_tls12, "derive_key_material_to_params", _derive_and_write_iv)
 
     with pytest.raises(AssertionError, match="KEY_SAFE_DERIVE wrote IV material"):
         test_tls12.TestTLS12KeyAndMacDerive().test_key_safe_derive_ignores_iv_size_request(

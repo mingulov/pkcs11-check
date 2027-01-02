@@ -292,8 +292,9 @@ some modules do. GitHub does not say why.
 - The end of the run says that another process read the memory.
 
 A reader that stops in the middle of a block, or reads only single pages, cannot be told from the
-module. If such a finding makes no sense, run the test on another machine, or with `watch_memory`
-set to `false`.
+module. If such a finding makes no sense, run the test on another machine, or set `watch_reads`
+(`P11TEST_WATCH_READS`) to `false`. Then only reads are no findings: writes beside the data, writes
+after the call and output that was not written are still found.
 
 What the check cannot see:
 
@@ -381,8 +382,8 @@ function that reads no data, like `C_DestroyObject`, so it can have been in one 
 before.
 
 The module gets the memory of the application itself, and nobody looks at it later, where the
-standard lets it use that memory or does not say. `_USED_LATER`, `LeftOut` and `_WRITTEN` in
-`raw/red_zones.py` have the list:
+standard lets it use that memory or does not say. `_USED_LATER` and `LeftOut` in
+`raw/argument_roles.py`, and `_WRITTEN` in `raw/red_zones.py`, have the list:
 
 - All calls in a session with `CKF_ASYNC_SESSION`, and everything a call got that returned
   `CKR_PENDING` (section 5.6.2, above).

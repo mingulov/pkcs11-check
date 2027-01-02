@@ -182,38 +182,53 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # tests for optional derivation parameters and broken keys in C_UnwrapKey
 # merge of the new starts, dates and additional keys with the newer functions
 # Curves and values that a token does not take, with one test that judges the code.
+# fix(tests): a refused C_VerifyInit does not count as a refused MAC
+# merge of prepare/0.5.2
+# a test with a NULL pointer to no data
+# fix(verdicts): right answers to giant lengths, absent templates and an unknown curve
 # one reader less in the HOTP tests
 # no read of the value of a sensitive key
-# merge of the right answers
 # a key of one byte may be refused
+# merge of release/notes-052
+# one look at the curve of a key that names no curve
+# More refused derivations, wrapped data and HMAC keys: one table instead of the code in four tests.
+# The attributes of generated domain parameters: one check for three attributes instead
+# of a copy for each kind of object.
+# a late refusal is a fault of the start
+# wrong keys of derivations, and a signature with each size of key
+# trial merge of test/more-negatives
+# one fixture for what a test file keeps, and the code for a refused parameter set
+# the joined speed branches change the memory probes
+# a refused right request is a deviation in the negative tests
+# answers of earlier attempts are judged whatever ends the next one
 _PINNED = CensusDigest(
-    total=3644,
-    candidate_total=2964,
-    file_total=463,
+    total=3643,
+    candidate_total=2961,
+    file_total=464,
     statuses=(
-        ("explicit_mechanism_grouping", 866),
+        ("explicit_mechanism_grouping", 863),
         ("explicit_mechanism_readback", 56),
-        ("non_readback", 680),
-        ("safe_mechanism_free_readback", 346),
-        ("unresolved", 1696),
+        ("non_readback", 682),
+        ("safe_mechanism_free_readback", 345),
+        ("unresolved", 1697),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 6945),
+        ("explicit_mechanism_grouping", 6944),
         ("explicit_mechanism_readback", 391),
-        ("non_readback", 2689),
-        ("safe_mechanism_free_readback", 4312),
-        ("unresolved", 5981),
+        ("non_readback", 2686),
+        ("safe_mechanism_free_readback", 4254),
+        ("unresolved", 5988),
         ("unsafe_inherited_readback", 25),
     ),
     mixed_unsafe_states=25,
-    digest="060e3a993643c78d689afb77dba236df4544b5597e8046fc38832e3cb04bd8eb",
-    candidate_digest="7cfcfe66bb2824992e55eb98fcfdfd2129d96c50125a7923241fdc5e66f758ae",
+    digest="85ce29aef7d22960f1d020c8b5bab3731a98a04266344c45dc87e5fd26b05e4d",
+    candidate_digest="f1a25b01fdfe642ac77fe65d357dd4265a9f958b93cc0f975ef1ece9e970a312",
     direct_emitter_census=(
-        ("assert_correct", 403),
-        ("classify", 629),
-        ("fail_as", 826),
-        ("record_as", 590),
+        ("assert_correct", 397),
+        ("classify", 628),
+        ("fail_as", 827),
+        ("record_as", 589),
         ("xfail_as", 554),
     ),
 )

@@ -73,7 +73,7 @@ def test_sanctioned_refusal_passes(monkeypatch: pytest.MonkeyPatch) -> None:
         "note",
         lambda d, level, reference="", *, test_id="": notes.append(d),
     )
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda rs: "False")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda rs: "False")
     assert (
         cc.claim_refusal_passes(
             _exc(int(CKR_OPERATION_NOT_VALIDATED), "CKR_OPERATION_NOT_VALIDATED"),
@@ -142,7 +142,7 @@ def test_lifecycle_wrap_sanctioned_refusal_uses_wrap_probe_key(
         "note",
         lambda d, level, reference="", *, test_id="": notes.append(d),
     )
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda _rs: "False")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda _rs: "False")
 
     # The lifecycle test must return cleanly (PASS) -- no exception
     test_mech_lifecycle.TestRSAOAEPWrapLifecycle().test_rsa_oaep_wrap_aes_roundtrip(rs)

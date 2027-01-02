@@ -24,8 +24,10 @@ import os
 import sys
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._far_memory import AT_THIS_ADDRESS, map_memory
 from pkcs11_check.raw.red_zones import let_a_reader_finish
 from pkcs11_check.testcases._probes._emit import note_large_region
 
@@ -121,6 +123,31 @@ def readable_or_hostile(claimed_length: int) -> tuple[ZeroRegion, Any]:
     return hostile_unbacked_region(ctypes.cast(small, ctypes.POINTER(ctypes.c_ubyte))), small
 
 
+#: What Linux says of its large pages.
+_LARGE_PAGES = Path("/sys/kernel/mm/transparent_hugepage")
+_LARGE_PAGE = 2 << 20
+
+
+def in_large_pages(memory: mmap.mmap) -> None:
+    """Ask the system to show the zeros of a new mapping in pages of 2 MiB, where it can.
+
+    A module that reads a template of 100 GiB needs 25 million pages of 4 KiB, and what the system
+    does for each of them takes several times as long as the reading. The content, the length and
+    the rights stay as they are. It takes no more memory either: one page of the system stands for
+    all zeros, and only what a module writes takes some. So the beginning, where a result goes,
+    stays in small pages.
+    """
+    advice = getattr(mmap, "MADV_HUGEPAGE", None)
+    try:
+        # Without that one page each large page would take its memory as soon as it is read.
+        has_one_for_all = (_LARGE_PAGES / "use_zero_page").read_text(encoding="ascii") == "1\n"
+        size = int((_LARGE_PAGES / "hpage_pmd_size").read_text(encoding="ascii"))
+        if advice is not None and has_one_for_all and size == _LARGE_PAGE < len(memory):
+            memory.madvise(advice, _LARGE_PAGE)
+    except (OSError, ValueError):
+        return  # it has no large pages, or refuses them
+
+
 def demand_zero_region(minimum_length: int = 0) -> ZeroRegion:
     """Return a demand-zero region mapped for at least ``minimum_length`` bytes.
 
@@ -154,6 +181,7 @@ def demand_zero_region(minimum_length: int = 0) -> ZeroRegion:
         except (OSError, ValueError, OverflowError) as exc:  # Size too large for this build
             last_exc = exc
             continue
+        in_large_pages(mm)
         if _honeypot_mapping is not None:
             _retired_mappings.append(_honeypot_mapping)
         _honeypot_mapping = mm
@@ -188,8 +216,6 @@ def demand_zero_buffer(
 _REPEATED_BYTES = 8 << 20
 #: At least so many bytes at the end of the region have memory of their own.
 _OWN_BYTES = 1 << 20
-#: The same number on Linux, macOS and the BSDs. The mmap module does not have it.
-_MAP_FIXED = 0x10
 
 #: What stands in an output region where a module has written nothing.
 UNWRITTEN = hashlib.sha256(b"nothing was written here").digest()
@@ -257,30 +283,12 @@ def _repeat_memory(address: int, count: int) -> None:
     """Put the same memory ``count`` times over a mapping of ours that begins at ``address``."""
     if sys.platform not in ("linux", "darwin"):
         raise OSError(f"mapping memory again at a fixed address is not known for {sys.platform}")
-    place = ctypes.CDLL(None, use_errno=True).mmap
-    place.restype = ctypes.c_void_p
-    place.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_size_t,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_long,
-    ]
+    access, flags = mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_SHARED | AT_THIS_ADDRESS
     memory = _shared_memory(_REPEATED_BYTES)
     try:
         for number in range(count):
-            wanted = address + number * _REPEATED_BYTES
-            got = place(
-                wanted,
-                _REPEATED_BYTES,
-                mmap.PROT_READ | mmap.PROT_WRITE,
-                mmap.MAP_SHARED | _MAP_FIXED,
-                memory,
-                0,
-            )
-            if got != wanted:
-                raise OSError(ctypes.get_errno(), "mmap with MAP_FIXED failed")
+            place = address + number * _REPEATED_BYTES
+            map_memory(place, _REPEATED_BYTES, access, flags, memory)
     finally:
         os.close(memory)
 

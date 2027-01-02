@@ -230,6 +230,7 @@ def _results(folder: Path, pin: str, isolation: str) -> tuple[Any, ...]:
     return done.returncode, "INCOMPLETE" in done.stdout, numbers, tests
 
 
+@pytest.mark.timeout(300)  # seven whole runs; close to CI's 60s ceiling on Windows
 @pytest.mark.parametrize("isolation", ["file", "none"])
 def test_a_run_with_a_word_as_the_pin_has_the_same_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolation: str

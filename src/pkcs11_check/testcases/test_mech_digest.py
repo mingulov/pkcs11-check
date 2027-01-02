@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKM_BLAKE2B_256,
     CKM_BLAKE2B_384,
     CKM_BLAKE2B_512,
+    CKM_ML_DSA_EXTERNAL_MU_GEN,
     CKM_RIPEMD128,
     CKM_RIPEMD160,
     CKM_SHA3_224,
@@ -48,6 +49,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
+from pkcs11_check.testcases.mechanism_helpers import make_mech_param_or_skip
 from pkcs11_check.testcases.mechanism_registry import MechConfig
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.digest]
@@ -76,6 +78,7 @@ _KNOWN_OUTPUT_LENGTHS: dict[int, int] = {
     int(CKM_BLAKE2B_256): 32,
     int(CKM_BLAKE2B_384): 48,
     int(CKM_BLAKE2B_512): 64,
+    int(CKM_ML_DSA_EXTERNAL_MU_GEN): 64,
 }
 
 # Map CKM mech_id -> hashlib algorithm name (for known-answer verification via Python)
@@ -101,7 +104,8 @@ def _digest_or_xfail(
     end the test (PASS; the compliance note carries the evidence).
     """
     try:
-        return digest_single(rs.raw, rs.sh, CKM(entry.mech_id), data)
+        parameter = make_mech_param_or_skip(entry)
+        return digest_single(rs.raw, rs.sh, CKM(entry.mech_id), data, mech_param=parameter)
     except AssertionError as exc:
         if isinstance(exc, CkrAssertionError):
             record_check("digest", name, check, "refused", reason=ckr_name(exc.rv))

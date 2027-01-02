@@ -883,8 +883,8 @@ def test_a_read_is_less_severe_than_a_write_and_keeps_the_result() -> None:
     assert (write.outcome, write.severity) == ("fail", "CRITICAL")
     assert read.operation == "C_Digest" and "read next to argument 2" in read.label
     # So a user can compare. Writes are found without the setting as well.
-    assert "P11TEST_WATCH_MEMORY=false" in read.summary
-    assert "P11TEST_WATCH_MEMORY" not in write.summary
+    assert "P11TEST_WATCH_READS=false" in read.summary
+    assert "P11TEST_WATCH" not in write.summary
 
 
 # -- output that was not written ----------------------------------------------------------

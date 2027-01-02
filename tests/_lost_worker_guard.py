@@ -10,7 +10,8 @@ controller checks the exit status of every worker process once all of them have 
 The traceback travels in a file, because a worker has no usable stderr on Windows. So does
 the stack of a worker that takes long to exit after the closing hooks, and an exception that ends
 its interpreter. An error in an ``atexit`` callback does not end it and stays silent.
-xdist gives a worker 5 seconds to finish and 10 to exit; a slower one counts as lost.
+xdist gives a worker 5 seconds to finish and 10 to exit. A large worker on macOS needs up to 6 for
+its exit, and more on a busy machine, so the limit for that is longer here. A slower one is lost.
 An error in a ``config.add_cleanup`` callback of a worker stays silent. The hooks are
 inert without xdist.
 """
@@ -38,7 +39,8 @@ _NODES: pytest.StashKey[list[Any]] = pytest.StashKey()
 _REPORTS: pytest.StashKey[tempfile.TemporaryDirectory[str]] = pytest.StashKey()
 _REPORT_FILE = "closing_error_file"
 _CLOSING_HOOK_FAILED = 70
-_SLOW_EXIT = 4  # seconds; the controller kills a worker after 10
+_SLOW_EXIT = 4  # seconds
+_LAST_EXIT = 60  # seconds; then the controller kills a worker
 
 
 def _is_worker(config: pytest.Config) -> bool:
@@ -58,6 +60,7 @@ def pytest_configure_node_lost_worker(node: Any) -> None:
 
 @pytest.hookimpl(optionalhook=True, specname="pytest_testnodeready")
 def pytest_testnodeready_lost_worker(node: Any) -> None:
+    node.nodemanager.EXIT_TIMEOUT = _LAST_EXIT
     node.config.stash.setdefault(_NODES, []).append(node)
 
 

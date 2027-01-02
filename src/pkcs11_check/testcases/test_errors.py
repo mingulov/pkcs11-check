@@ -691,101 +691,120 @@ def _judge_padding_block(rs: Any, key: int, iv: bytes, block: bytes) -> None:
     )
 
 
-class TestEmptyInputs:
-    def test_encrypt_empty_data(self, p11_raw_session: Any) -> None:
-        """Encrypting empty data under AES-CBC-PAD must yield one padding block.
+#: Where data of the length 0 is. A module may refuse a NULL pointer there.
+_NOTHING = (ctypes.c_ubyte * 1)()
 
-        PKCS#7 pads empty input to a full 16-byte block, so success with a
-        16-byte ciphertext is the only correct outcome. A clean refusal is
-        a deviation (xfail); empty or short output is wrong output (fail).
-        """
-        rs = p11_raw_session
-        skip_unless_mechanism(rs, "AES_CBC_PAD")
-        key = _gen_aes_key_or_xfail(rs, bits=128, purpose="empty-data encryption")
-        try:
-            iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)  # 16 bytes
-            mech = mech_bytes(CKM_AES_CBC_PAD, iv)
-            rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
-            if rv != CKR_OK:
-                _xfail_on_empty_input_reject(
-                    rv,
-                    label="C_EncryptInit before empty-data encryption",
-                    operation="C_EncryptInit",
-                    mechanism="AES_CBC_PAD",
-                )
-                return
-            # Try encrypting empty buffer
-            out_len = CK_ULONG(0)
+
+def _encrypt_nothing(rs: Any, data: Any) -> None:
+    """Encrypt data of the length 0 at ``data`` under AES-CBC-PAD: one block of padding.
+
+    PKCS#7 pads empty input to a full 16-byte block, so success with a 16-byte ciphertext is the
+    only correct outcome. A clean refusal is a deviation (xfail), but one of a NULL pointer with
+    CKR_ARGUMENTS_BAD is a note; empty or short output is wrong output (fail).
+    """
+    skip_unless_mechanism(rs, "AES_CBC_PAD")
+    key = _gen_aes_key_or_xfail(rs, bits=128, purpose="empty-data encryption")
+    try:
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)  # 16 bytes
+        mech = mech_bytes(CKM_AES_CBC_PAD, iv)
+        rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
+        if rv != CKR_OK:
+            _xfail_on_empty_input_reject(
+                rv,
+                label="C_EncryptInit before empty-data encryption",
+                operation="C_EncryptInit",
+                mechanism="AES_CBC_PAD",
+            )
+            return
+        # Try encrypting empty buffer
+        out_len = CK_ULONG(0)
+        rv = rs.raw.C_Encrypt(
+            rs.sh,
+            data,
+            0,
+            None,
+            byref(out_len),
+        )
+        # A length query may somewhat exceed the need (PKCS#11 5.2); the call that writes
+        # must give 16 bytes.
+        if rv == CKR_OK and out_len.value >= 16:
+            named = out_len.value
+            room = min(named, 16 + MAX_QUERY_EXCESS)
+            out_buf = (ctypes.c_ubyte * room)()
+            out_len.value = room
             rv = rs.raw.C_Encrypt(
                 rs.sh,
-                None,
+                data,
                 0,
-                None,
+                out_buf,
                 byref(out_len),
             )
-            # A length query may somewhat exceed the need (PKCS#11 5.2); the call that writes
-            # must give 16 bytes.
-            if rv == CKR_OK and out_len.value >= 16:
-                named = out_len.value
-                room = min(named, 16 + MAX_QUERY_EXCESS)
-                out_buf = (ctypes.c_ubyte * room)()
-                out_len.value = room
-                rv = rs.raw.C_Encrypt(
-                    rs.sh,
-                    None,
-                    0,
-                    out_buf,
-                    byref(out_len),
-                )
-                if rv == CKR_OK:
-                    if out_len.value != 16:
-                        classify(
-                            "wrong_result",
-                            kind="crypto",
-                            label="C_Encrypt of empty data under AES-CBC-PAD",
-                            operation="C_Encrypt",
-                            mechanism="AES_CBC_PAD",
-                            actual=f"{out_len.value} bytes",
-                            summary="CBC_PAD encryption of empty input must yield one "
-                            f"16-byte block, got {out_len.value} bytes",
-                        )
-                    _judge_padding_block(rs, key, iv, bytes(out_buf[:16]))
-                    judge_named_length(
-                        named,
-                        16,
-                        after="for a query",
-                        operation="C_Encrypt",
-                        mechanism="AES_CBC_PAD",
-                    )
-                else:
-                    _xfail_on_empty_input_reject(
-                        rv,
+            if rv == CKR_OK:
+                if out_len.value != 16:
+                    classify(
+                        "wrong_result",
+                        kind="crypto",
                         label="C_Encrypt of empty data under AES-CBC-PAD",
                         operation="C_Encrypt",
                         mechanism="AES_CBC_PAD",
+                        actual=f"{out_len.value} bytes",
+                        summary="CBC_PAD encryption of empty input must yield one "
+                        f"16-byte block, got {out_len.value} bytes",
                     )
-            elif rv == CKR_OK:
-                # CKR_OK with a zero (or short) length query: the padding
-                # block was dropped -- wrong output, not a pass.
-                classify(
-                    "wrong_result",
-                    kind="crypto",
-                    label="C_Encrypt (length query) of empty data under AES-CBC-PAD",
+                _judge_padding_block(rs, key, iv, bytes(out_buf[:16]))
+                judge_named_length(
+                    named,
+                    16,
+                    after="for a query",
                     operation="C_Encrypt",
                     mechanism="AES_CBC_PAD",
-                    actual=f"{out_len.value} bytes",
-                    summary="CBC_PAD length query for empty input must report one "
-                    f"16-byte block, got {out_len.value} bytes",
                 )
-            else:
+            elif data is not None or rv != CKR_ARGUMENTS_BAD:
                 _xfail_on_empty_input_reject(
                     rv,
-                    label="C_Encrypt (length query) of empty data under AES-CBC-PAD",
+                    label="C_Encrypt of empty data under AES-CBC-PAD",
                     operation="C_Encrypt",
                     mechanism="AES_CBC_PAD",
                 )
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+        elif rv == CKR_OK:
+            # CKR_OK with a zero (or short) length query: the padding
+            # block was dropped -- wrong output, not a pass.
+            classify(
+                "wrong_result",
+                kind="crypto",
+                label="C_Encrypt (length query) of empty data under AES-CBC-PAD",
+                operation="C_Encrypt",
+                mechanism="AES_CBC_PAD",
+                actual=f"{out_len.value} bytes",
+                summary="CBC_PAD length query for empty input must report one "
+                f"16-byte block, got {out_len.value} bytes",
+            )
+        elif data is not None or rv != CKR_ARGUMENTS_BAD:
+            _xfail_on_empty_input_reject(
+                rv,
+                label="C_Encrypt (length query) of empty data under AES-CBC-PAD",
+                operation="C_Encrypt",
+                mechanism="AES_CBC_PAD",
+            )
+        if rv == CKR_ARGUMENTS_BAD:
+            note(
+                "C_Encrypt refuses NULL_PTR as the data with the length 0 with CKR_ARGUMENTS_BAD. "
+                "The standard says that pData points to the data, and nothing about no data",
+                ComplianceLevel.STANDARD,
+                reference="PKCS#11 v3.2 section 5.8.2",
+            )
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
+
+
+class TestEmptyInputs:
+    def test_encrypt_empty_data(self, p11_raw_session: Any) -> None:
+        """Encrypting empty data under AES-CBC-PAD must yield one padding block."""
+        _encrypt_nothing(p11_raw_session, _NOTHING)
+
+    def test_encrypt_empty_data_at_null(self, p11_raw_session: Any) -> None:
+        """The same with a NULL pointer, which a module may take or call a bad argument."""
+        _encrypt_nothing(p11_raw_session, None)
 
     def test_digest_empty_data(self, p11_raw_session: Any) -> None:
         """Digest of empty data should succeed and produce correct hash."""
@@ -819,7 +838,7 @@ class TestEmptyInputs:
                 return
             # Two-call pattern: query length, then sign
             out_len = CK_ULONG(0)
-            rv = rs.raw.C_Sign(rs.sh, None, 0, None, byref(out_len))
+            rv = rs.raw.C_Sign(rs.sh, _NOTHING, 0, None, byref(out_len))
             named, needed = out_len.value, rsa_len(priv)
             if rv == CKR_OK and named >= needed:
                 # A query may name more than the output needs (section 5.2).
@@ -827,7 +846,7 @@ class TestEmptyInputs:
                 out_buf = (ctypes.c_ubyte * out_len.value)()
                 rv = rs.raw.C_Sign(
                     rs.sh,
-                    None,
+                    _NOTHING,
                     0,
                     out_buf,
                     byref(out_len),

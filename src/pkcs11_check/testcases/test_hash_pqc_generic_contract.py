@@ -748,15 +748,7 @@ def test_changed_input_verify_does_not_verify(p11_raw_session: Any, family: _Fam
         "changed_input_target_reached": False,
     }
     terminal: classification.Classification | None = None
-    planned = (
-        "C_SignInit",
-        "C_Sign",
-        "C_Sign",
-        "C_VerifyInit",
-        "C_Verify",
-        "C_VerifyInit",
-        "C_Verify",
-    )
+    planned = ("C_SignInit", "C_Sign", "C_Sign", *(("C_VerifyInit", "C_Verify") * 2))
     try:
         rs.raw.enable_rv_trace()
         try:
@@ -853,13 +845,18 @@ def test_changed_input_verify_does_not_verify(p11_raw_session: Any, family: _Fam
                 label=f"CKM_{family.generic_name} changed-input missing phase evidence",
                 mechanism=f"CKM_{family.generic_name}",
             )
-            terminal = phase_error or _record_clean_refusal(
-                exc,
-                label=f"CKM_{family.generic_name} changed-input positive refusal at {phase}",
-                family=family,
-                detail=detail,
-                operation=phase or "unknown",
-            )
+            at_the_change = detail["original_verified"] is True and phase == "C_Verify"
+            if phase_error is None and at_the_change and exc.rv == CKR_DATA_LEN_RANGE:
+                # "The data passed in is an already hashed message", and this is not as long.
+                detail.update(changed_verified=False, changed_verify_rv=ckr_name(int(exc.rv)))
+            else:
+                terminal = phase_error or _record_clean_refusal(
+                    exc,
+                    label=f"CKM_{family.generic_name} changed-input positive refusal at {phase}",
+                    family=family,
+                    detail=detail,
+                    operation=phase or "unknown",
+                )
         _phase_progress(detail, rs.raw, planned)
         detail["changed_input_target_reached"] = (
             sum(entry["phase"] == "C_Verify" for entry in detail["reached_phases"]) == 2

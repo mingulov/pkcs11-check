@@ -147,7 +147,7 @@ def test_ssl3_key_material_rejects_template_protection_conflict(
     ) -> None:
         classifier_calls.append((exc, expected_rvs, label))
 
-    monkeypatch.setattr(test_ssl3, "_derive_key_material_to_params", _rejecting_key_material)
+    monkeypatch.setattr(test_ssl3, "derive_key_material_to_params", _rejecting_key_material)
     monkeypatch.setattr(_left_keys, "reject_or_classify", _reject_or_classify)
     monkeypatch.setattr(_left_keys, "_count_session_objects", lambda _rs: None)
 
@@ -213,7 +213,7 @@ def test_ssl3_key_material_exact_vector_fails_on_wrong_outputs(
         created_secrets.append(data)
         return 101
 
-    def _derive_key_material_to_params(
+    def derive_key_material_to_params(
         _rs: object,
         base_key: int,
         attrs: dict[int, Any],
@@ -238,7 +238,7 @@ def test_ssl3_key_material_exact_vector_fails_on_wrong_outputs(
     )
     monkeypatch.setattr(test_ssl3, "_create_generic_secret", _create_generic_secret)
     monkeypatch.setattr(test_ssl3, "mech_ssl3_key_mat", lambda *_args, **_kwargs: fake_mech)
-    monkeypatch.setattr(test_ssl3, "_derive_key_material_to_params", _derive_key_material_to_params)
+    monkeypatch.setattr(test_ssl3, "derive_key_material_to_params", derive_key_material_to_params)
     monkeypatch.setattr(test_ssl3, "read_attributes", _read_attributes)
     monkeypatch.setattr(test_ssl3, "destroy_returned_handles", lambda *_args: None)
     monkeypatch.setattr(test_ssl3, "destroy_quietly", lambda *_args: None)

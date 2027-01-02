@@ -502,6 +502,25 @@ def skip_missing_function(function: str) -> None:
         pytest.skip(f"{function} is not supported by the module {tag(ObjectCall(function))}")
 
 
+def require_right_request(
+    rs: Any, rv: int, function: str, mechanism: int, send: Callable[[], int]
+) -> None:
+    """After ``function`` refused a bad request with ``rv``: it must accept ``send``.
+
+    ``send`` is the same request without the fault. Unlike for `require_mechanism`, it is not
+    enough that the module accepted another request with ``mechanism``. A refusal gets the
+    verdict that it has in the tests of the mechanism, and it is asked again in each test.
+    """
+    key = ("right request", function, int(mechanism))  # `require_mechanism` keeps another one
+    if _answers.get(key) == CKR_OK or not (_is_refusal(rv) or rv in _FAULTS):
+        return
+    answer = send()
+    if answer == CKR_FUNCTION_NOT_SUPPORTED:
+        skip_missing_function(function)
+    judge_valid_start(rs, answer, function, mechanism)
+    _answers[key] = answer
+
+
 def require_mechanism(
     rs: Any, rv: int, function: str, mechanism: int, send: Callable[[], int]
 ) -> None:

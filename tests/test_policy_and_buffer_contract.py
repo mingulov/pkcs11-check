@@ -31,6 +31,7 @@ from pkcs11_check.testcases._probes.runner import ProbeResult
 from pkcs11_check.testcases.ckr import test_ckr_object as object_tests
 from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as buffer_tests
 from tests._fake_token import FakeToken
+from tests._note_assert import notes_of
 from tests._skip_assert import assert_skips
 
 _CONFIG = SimpleNamespace(module="fake", slot=0, pin=None)
@@ -263,8 +264,8 @@ _DERIVE_USES = ("hkdf-base-key", "concatenated-key", "hkdf-salt-key")
     ("bug", "base_key", "concatenated_key", "salt_key"),
     [
         (None, "pass", "pass", "pass"),
-        # The standard does not name the salt key, so using it is only a deviation.
-        ("derive_ignores_permission", "fail", "fail", "xfail"),
+        # The standard does not name the salt key, so using it is only a note.
+        ("derive_ignores_permission", "fail", "fail", "pass"),
         ("derive_calls_it_a_bad_parameter", "xfail", "pass", "pass"),
         ("derive_permission_other_code", "xfail", "xfail", "xfail"),
         ("derive_refused", "xfail", "xfail", "xfail"),
@@ -285,6 +286,12 @@ def test_derive_permission_verdicts(
         else:
             assert _outcome(test, token, use) == expected, use
         assert not token.objects, "the test left objects behind"
+
+
+def test_the_use_of_a_salt_key_without_cka_derive_is_noted() -> None:
+    test = object_tests.TestDerivePermission().test_key_without_derive_is_refused
+    (text,) = notes_of(test, FakeToken("derive_ignores_permission"), "hkdf-salt-key")
+    assert "does not name the salt key" in text
 
 
 def test_derive_permission_control_checks_the_derived_value() -> None:

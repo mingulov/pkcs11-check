@@ -46,7 +46,7 @@ def _notes_spy(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         "note",
         lambda d, level, reference="", *, test_id="": notes.append(d),
     )
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda rs: "False")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda rs: "False")
     return notes
 
 

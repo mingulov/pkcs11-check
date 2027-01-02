@@ -40,6 +40,12 @@ from pkcs11_check.cli._choices import (
 from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._first_failure import NoteTests, StopAtFirstFailure, stopped_text
 from pkcs11_check.cli._handoff import Handoff
+from pkcs11_check.cli._login_refusals import in_short, login_refusal, refusals_of_workers
+from pkcs11_check.cli._preflight_calls import (
+    PreflightCalls,
+    fold_preflight_evidence,
+    splice_preflight_evidence,
+)
 from pkcs11_check.cli._resume import as_saved, choice_of_run, why_not_the_saved_run
 from pkcs11_check.cli._second_token import SecondToken
 from pkcs11_check.cli._selection import (
@@ -59,6 +65,7 @@ from pkcs11_check.cli._selection import (
 from pkcs11_check.cli._target_options import URI_HELP, canonical_uri
 from pkcs11_check.cli._worker_targets import (
     LOGIN_REFUSALS,
+    PRIOR_RESULTS,
     PreparedTarget,
     Recheck,
     WorkerSet,
@@ -91,6 +98,7 @@ from pkcs11_check.core._counters_durability import (
     unseal,
 )
 from pkcs11_check.core._file_replace import UNENCODABLE, replace_when_free, write_whole_text
+from pkcs11_check.core._file_replace import same_file as _same_file
 from pkcs11_check.core._jsonl_extract import (
     _assemble_none_units,
     _scan_none_report_records,
@@ -172,11 +180,7 @@ from pkcs11_check.core.disabled_baseline import (
     format_disabled_baseline_zero_match_warning,
     resolve_disabled_nodeids,
 )
-from pkcs11_check.core.doctor_probe import (
-    TOKEN_NOT_INITIALIZED,
-    LoginProbe,
-    run_login_probe_subprocess,
-)
+from pkcs11_check.core.doctor_probe import LoginProbe, run_login_probe_subprocess
 from pkcs11_check.core.file_runner import (
     _OUTPUT_SIDECAR_NAMES,
     _TIMEOUT_RETURN_CODE,
@@ -235,6 +239,7 @@ from pkcs11_check.core.preflight import (
     preflight_evidence_path_for_state,
     run_preflight_subprocess,
 )
+from pkcs11_check.core.process_check import Begun
 from pkcs11_check.core.process_observation import (
     SUBPROCESS_ABRUPT_EXIT_MARKER,
     build_process_observation,
@@ -435,8 +440,8 @@ def _keep_inputs(
                 raise ConfigurationError(f"{option} would overwrite {name}, which is {path}")
 
 
-def _say_if_reads_are_not_seen(watch_memory: bool) -> dict[str, str]:
-    """At the end of the run: this system cannot do what the setting asks for.
+def _say_if_reads_are_not_seen(watch_memory: bool, reads: bool = True) -> dict[str, str]:
+    """At the end of the run: this system cannot do what the settings ask for.
 
     The return value is for the results. It is empty if all of the memory was watched.
     """
@@ -445,7 +450,7 @@ def _say_if_reads_are_not_seen(watch_memory: bool) -> dict[str, str]:
     if why := forbidden_pages.why_not():
         _said_at_the_end.append(f"{red_zones.NOT_WATCHED}: {why}. Writes next to an output were.")
         return {"memory_watch": "writes"}
-    return {}
+    return {} if reads else {"memory_watch": "writes"}
 
 
 def _announce_missing_pin(token_flags: int | None) -> bool:
@@ -509,27 +514,6 @@ def _say_how_workers_ended(workers: WorkerSet | None) -> None:
     for name, died in workers.endings() if workers is not None else ():
         text = f"worker {name}: {note_on_end(died)}."
         console.print(f"[yellow]Note:[/yellow] {escape(text)}", soft_wrap=True)
-
-
-def _login_refusal(probe: LoginProbe, slot: int) -> str | None:
-    """Why no test could log in, so that none of them has to try the PIN again."""
-    of_so = probe.status.startswith("so_")
-    what, status = "SO PIN" if of_so else "PIN", probe.status.removeprefix("so_")
-    said = f" ({probe.detail})" if probe.detail else ""
-    if status == "pin_incorrect":
-        next_step = "check --so-pin or P11TEST_SO_PIN" if of_so else "run `pkcs11-check doctor`"
-        return f"{what} incorrect for slot {slot}{said} — {next_step}"
-    if status == "pin_locked":
-        next_step = "unlock the token first"
-        if of_so:
-            next_step += ", or remove --so-pin or P11TEST_SO_PIN to run the tests without it"
-        why = said or " (too many wrong tries)"
-        return f"{what} locked for slot {slot}{why} — {next_step}"
-    if status == "pin_unusable":
-        return f"{what} for slot {slot}: {probe.detail}"
-    if probe.status == "token_not_recognized":
-        return f"token in slot {slot}: {TOKEN_NOT_INITIALIZED}"
-    return None
 
 
 def _merged(option: str | None, setting: SecretStr | None) -> str | None:
@@ -790,54 +774,6 @@ def _new_run_id() -> str:
     return f"{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}-p{os.getpid()}-{nonce}"
 
 
-def splice_preflight_evidence(jsonl_path: Path, evidence_path: Path) -> int:
-    """Append retained preflight scopes to a run JSONL; return scopes appended.
-
-    A no-op returning 0 when either file is missing or the evidence is
-    blank (no report was written, or the census never engaged). Returns
-    0 when the evidence cannot be read; raises ``OSError`` on JSONL
-    write failure -- the caller warns, never fails the run.
-    """
-    if not jsonl_path.exists():
-        return 0
-    try:
-        blob = evidence_path.read_bytes()
-    except OSError:
-        return 0
-    if not blob.strip():
-        return 0
-    if not blob.endswith(b"\n"):
-        blob += b"\n"
-    with jsonl_path.open("rb+") as handle:
-        handle.seek(0, 2)
-        if handle.tell() > 0:
-            handle.seek(-1, 2)
-            if handle.read(1) != b"\n":
-                handle.seek(0, 2)
-                handle.write(b"\n")
-        handle.seek(0, 2)
-        handle.write(blob)
-    return blob.count(b"SessionStart")
-
-
-def refresh_results_call_counters(results_path: Path, jsonl_path: Path) -> bool:
-    """Re-extract counters from a JSONL and patch ``results.json``; True when patched.
-
-    Returns False when the JSONL holds no counter evidence (nothing to
-    patch). Raises ``OSError``/``ValueError`` on unreadable/corrupt inputs --
-    the caller warns, never fails the run.
-    """
-    payload = extract_call_counters_from_jsonl(jsonl_path)
-    if payload is None:
-        return False
-    results = json.loads(results_path.read_text(encoding="utf-8"))
-    if not isinstance(results, dict):
-        raise ValueError(f"results file {results_path} is not a JSON object")
-    results["call_counters"] = payload
-    write_whole_text(results_path, json.dumps(results, indent=2, ensure_ascii=False) + "\n")
-    return True
-
-
 def _evidence_counters(evidence_path: Path | None) -> dict[str, Any] | None:
     """Extract counters from a retained evidence file, else None (never raises)."""
     if evidence_path is None:
@@ -853,16 +789,6 @@ def _evidence_counters(evidence_path: Path | None) -> dict[str, Any] | None:
 def _early_jsonl_path(output_file: str | None) -> Path:
     """Report JSONL path shared by the early-failure writers (B1: one rule)."""
     return Path(output_file or "pkcs11-check-results.json").parent / "report.jsonl"
-
-
-def _same_file(first: Path, second: Path) -> bool:
-    """True when two paths name the same file (aliases and hard links included)."""
-    if first.resolve() == second.resolve():
-        return True
-    try:
-        return first.exists() and second.exists() and os.path.samefile(first, second)
-    except OSError:
-        return False
 
 
 def _chain_contains_entry(configured: Path, derived: Path) -> bool:
@@ -2013,42 +1939,6 @@ def _retain_early_failure_evidence(
                 )
         return False, kept
     return True, kept
-
-
-def _fold_preflight_evidence(
-    report_config: IsolatedReportConfig | None,
-    evidence_path: Path | None,
-    output: str,
-    console: Console,
-) -> None:
-    """Splice retained preflight scopes into the merged report (isolated path).
-
-    Appends every accumulated round's evidence to the merged ``report.jsonl``
-    and, for JSON output, refreshes the ``call_counters`` block the runner
-    extracted before the splice. Warns and continues on any failure: counter
-    plumbing never fails a run. Under a results/JSONL path collision the
-    splice is skipped (R3-5): appending raw records to the summary file
-    would corrupt its JSON; the runner-extracted counters stand.
-    """
-    if report_config is None or report_config.jsonl_path is None or evidence_path is None:
-        return
-    if _same_file(report_config.jsonl_path, report_config.output_path):
-        console.print(
-            "[yellow]Warning:[/yellow] output file collides with the report "
-            "JSONL path; preflight counter evidence not folded"
-        )
-        return
-    try:
-        spliced = splice_preflight_evidence(report_config.jsonl_path, evidence_path)
-    except OSError as exc:
-        console.print(f"[yellow]Warning:[/yellow] preflight counter evidence not folded: {exc}")
-        return
-    if spliced == 0 or output != "json":
-        return
-    try:
-        refresh_results_call_counters(report_config.output_path, report_config.jsonl_path)
-    except (OSError, ValueError) as exc:
-        console.print(f"[yellow]Warning:[/yellow] preflight counters not refreshed: {exc}")
 
 
 def _effective_run_selection(
@@ -3729,12 +3619,10 @@ def _run_planned_shard(
         if why := _WHY_NO_SHARD.get(reason):
             why = escape(f"{why}: {detail}" if detail else why)
             console.print(f"[red]Error:[/red] the shard did not run: {why}", soft_wrap=True)
-        # Publish counted-preflight evidence best-effort before the
-        # receipt (tier-2 R7 Imp2): splicing the census into the
-        # report stream and refreshing results counters mirrors
-        # legacy early-failure writers, so a refused-after-census
-        # shard still publishes its census instead of stranding it
-        # in the evidence file. Never fails the terminal itself.
+        # Publish counted-preflight evidence best-effort before the receipt (tier-2 R7 Imp2):
+        # splicing the census into the report stream and refreshing results counters mirrors
+        # legacy early-failure writers, so a refused-after-census shard still publishes its
+        # census instead of stranding it in the evidence file. Never fails the terminal itself.
         _pre_fold_size: int | None = None
         if _preflight_evidence_path is not None:
             try:
@@ -3747,7 +3635,7 @@ def _run_planned_shard(
                         _pre_fold_size = None
                 has_results = report_config is not None and report_config.output_path.exists()
                 output = "json" if has_results else "none"
-                _fold_preflight_evidence(report_config, _preflight_evidence_path, output, console)
+                fold_preflight_evidence(report_config, _preflight_evidence_path, output, console)
             except Exception:  # noqa: BLE001 - publishing never blocks the terminal
                 _pre_fold_size = None
         # Bind the report artifact when the fold actually published
@@ -3996,7 +3884,7 @@ def _run_planned_shard(
                     expected_slot_id=manifest.selected_slot_id,
                     **so_check,
                 )
-                refusal = _login_refusal(login_probe, plan.slot_selector_value)
+                refusal = login_refusal(login_probe, plan.slot_selector_value)
                 if refusal is not None:
                     console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
                     return _pre_dispatch_terminal(login_probe.status, 2, "harness_or_config")
@@ -4006,8 +3894,10 @@ def _run_planned_shard(
                     os.environ[changed_pins.ACCEPTED_ENV] = "1"
             if worker_set is not None and worker_set.parallel:
 
-                def probe(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
-                    return run_preflight_subprocess(
+                def probe(
+                    target: WorkerTarget, path: Path, position: int
+                ) -> Begun[CapabilityManifest]:
+                    return run_preflight_subprocess.begin(
                         module_resolved,
                         interface=plan.requested_interface,
                         slot=target.slot or 0,
@@ -4028,10 +3918,8 @@ def _run_planned_shard(
                     console.print(f"[red]✗[/red] worker {worker_set.failed}: preflight failed")
                     return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config")
 
-                accepted: list[bool] = []
-
-                def login(ready: PreparedTarget, own_pin: str, position: int) -> LoginProbe:
-                    result = run_login_probe_subprocess(
+                def login(ready: PreparedTarget, own_pin: str, position: int) -> Begun[LoginProbe]:
+                    return run_login_probe_subprocess.begin(
                         module_resolved,
                         interface=plan.requested_interface,
                         slot=ready.slot,
@@ -4044,8 +3932,6 @@ def _run_planned_shard(
                         expected_identity=ready.manifest.target_identity,
                         **_so_pin_check_of_worker(so_check),
                     )
-                    accepted.append(bool(own_pin) and result.status == "ok")
-                    return result
 
                 try:
                     refused = worker_set.check_logins(login, so_pin=bool(so_check))
@@ -4053,15 +3939,11 @@ def _run_planned_shard(
                     console.print(f"[red]Error:[/red] {escape(str(exc))}")
                     return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
                 if refused is not None:
-                    failed = worker_set.failed or worker_set.first.id
-                    slot = worker_set.slot_of(failed)
-                    why = _login_refusal(refused, slot) or (
-                        f"login probe {refused.status} for slot {slot} ({refused.detail})"
-                    )
-                    console.print(f"[red]✗[/red] {escape(f'worker {failed}: {why}')}")
+                    for text in refusals_of_workers(worker_set):
+                        console.print(f"[red]✗[/red] {escape(text)}")
                     return _pre_dispatch_terminal("worker_targets", 2, "harness_or_config")
                 _say_how_workers_ended(worker_set)
-                if accepted and all(accepted):
+                if worker_set.pins_accepted:
                     os.environ[changed_pins.ACCEPTED_ENV] = "1"
             # --- tree / policy / corpus drift gates ---
             from pkcs11_check.provenance import corpus_receipt_v1
@@ -4212,11 +4094,10 @@ def _run_planned_shard(
                     raw_map.setdefault(file_key, []).append(display)
                 raw_pairs = tuple(sorted((k, tuple(sorted(v))) for k, v in raw_map.items()))
             if resume:
-                # Escalation may have expanded the saved unit list; resume
-                # must reuse it verbatim or the saved fingerprint can
-                # never match (tier-2 I2-Important). Units outside the
-                # assigned universe fall through to the computed list and
-                # the runner's fingerprint refusal preserves started.
+                # Escalation may have expanded the saved unit list; resume must reuse it verbatim or
+                # the saved fingerprint can never match (tier-2 I2-Important). Units outside the
+                # assigned universe fall through to the computed list and the runner's fingerprint
+                # refusal preserves started.
                 _prior_units_state = load_run_state(state_file)
                 if _prior_units_state is not None and _prior_units_state.units:
                     _assigned_units = _cases_by_unit(root, assigned_set, forms_by_portable)
@@ -4288,6 +4169,7 @@ def _run_planned_shard(
             pytest_args = append_closed_policy_args(
                 pytest_args, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
             )
+            preflight_calls = PreflightCalls(_preflight_evidence_path, console)
             try:
                 runner_rc = run_isolated_pytest_units(
                     units,
@@ -4298,7 +4180,7 @@ def _run_planned_shard(
                     unit_test_counts=Counter(str(root / n.partition("::")[0]) for n in assigned),
                     state_file=state_file,
                     policy_file=None,
-                    report_config=report_config,
+                    report_config=preflight_calls.for_runner(report_config),
                     resume=resume,
                     stop_on_failure=False,
                     console=console,
@@ -4314,7 +4196,8 @@ def _run_planned_shard(
                                 _worker_recheck(
                                     module_resolved, plan.requested_interface, 120, census_counters
                                 ),
-                            )
+                            ),
+                            "prior_seconds": worker_set.prior_seconds,
                         }
                         if worker_set is not None and several_workers
                         else {}
@@ -4322,9 +4205,9 @@ def _run_planned_shard(
                 )
             except KeyboardInterrupt:
                 # Without the start check the counters would claim to be complete.
-                _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+                preflight_calls.finish(report_config, interrupted=True)
                 raise
-            _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+            preflight_calls.finish(report_config)
             run_selection = _effective_run_selection(
                 marker=selection.marker,
                 skip_slow=selection.skip_slow,
@@ -5687,7 +5570,7 @@ def _run_planned_shard(
             own_result_guard.close()
             guard_cm.__exit__(None, None, None)
     finally:
-        process_log.finish_run()
+        _said_at_the_end.extend(process_log.finish_run())
         for _key, _value in saved_env.items():
             if _value is None:
                 os.environ.pop(_key, None)
@@ -5803,6 +5686,7 @@ def test_command(
             rich_help_panel="Advanced",
         ),
     ] = 1,
+    prior_results: Annotated[Path | None, PRIOR_RESULTS] = None,
     destructive: bool = typer.Option(
         False, "--destructive", help="Enable destructive tests", rich_help_panel="Advanced"
     ),
@@ -6384,6 +6268,7 @@ def test_command(
             "disabled_baseline_sha256": _disabled_digest,
             "max_sessions": int(settings.max_sessions),
             "watch_memory": bool(settings.watch_memory),
+            "watch_reads": bool(settings.watch_reads),
             "unload_module": bool(settings.unload_module),
             "time_factor": float(settings.time_factor),
             "stress_seconds": int(settings.stress_seconds),
@@ -6586,7 +6471,7 @@ def test_command(
             targets = list(saved_files)
             run_selection["targets"] = targets
     _say_if_whole_suite(run_selection, case_selection, shard=_shard_requested)
-    run_selection |= _say_if_reads_are_not_seen(settings.watch_memory)
+    run_selection |= _say_if_reads_are_not_seen(settings.watch_memory, settings.watch_reads)
 
     if not module.exists():
         console.print(f"[red]Error:[/red] Module not found: {module}")
@@ -6737,7 +6622,7 @@ def test_command(
         )
 
     def restore_caller_environment() -> None:
-        process_log.finish_run()
+        _said_at_the_end.extend(process_log.finish_run())
         end_of_time_factor()
         if had_original_pin:
             os.environ["P11TEST_PIN"] = original_pin or ""
@@ -7237,8 +7122,8 @@ def test_command(
         if second is not None or (worker_set is not None and worker_set.parallel) or handoff:
             preflight_options["identify"] = True
 
-        def look_up(target: WorkerTarget, path: Path, position: int) -> CapabilityManifest:
-            return run_preflight_subprocess(
+        def look_up(target: WorkerTarget, path: Path, position: int) -> Begun[CapabilityManifest]:
+            return run_preflight_subprocess.begin(
                 module,
                 interface=interface,
                 slot=target.slot or 0,
@@ -7262,6 +7147,7 @@ def test_command(
                 )
             if worker_set is not None and worker_set.parallel and manifest.status != "ok":
                 run_selection["failed_worker"] = worker_set.first.id
+                console.print(f"[red]✗[/red] worker {worker_set.first.id}:")
             elif worker_set is not None and worker_set.parallel:
                 manifest = worker_set.preflight_others(module, manifest, manifest_path, look_up)
                 if worker_set.failed is not None:
@@ -7271,7 +7157,7 @@ def test_command(
                     console.print(worker_set.summary_of_seconds())
             elif second is not None and manifest.status == "ok":
                 with tempfile.TemporaryDirectory(prefix="pkcs11-check-second-") as folder:
-                    of_second = look_up(second.target, Path(folder) / "manifest.json", 1)
+                    of_second = look_up(second.target, Path(folder) / "manifest.json", 1).answer()
                 if of_second.status != "ok":
                     manifest = of_second
                     console.print(f"[red]✗[/red] {second.target.id}:")
@@ -7543,12 +7429,12 @@ def test_command(
                     and login_probe.status not in LOGIN_REFUSALS
                 ):
 
-                    def login(ready: PreparedTarget, own_pin: str, position: int) -> LoginProbe:
-                        return run_login_probe_subprocess(
+                    def login(ready: PreparedTarget, pin: str, position: int) -> Begun[LoginProbe]:
+                        return run_login_probe_subprocess.begin(
                             module,
                             interface=interface,
                             slot=ready.slot,
-                            pin=own_pin.encode("utf-8", "surrogateescape"),
+                            pin=pin.encode("utf-8", "surrogateescape"),
                             timeout=_login_timeout_seconds(timeout),
                             counters=_dataclass_replace(probe_counters, attempt=2 * position + 1),
                             expected_slot_id=ready.manifest.selected_slot_id,
@@ -7567,6 +7453,7 @@ def test_command(
                         console.print(f"[red]✗[/red] worker {worker_set.failed}:")
                 elif worker_set is not None and worker_set.parallel:
                     run_selection["failed_worker"] = worker_set.first.id
+                    console.print(f"[red]✗[/red] worker {worker_set.first.id}:")
                 elif second is not None and try_second and login_probe.status not in LOGIN_REFUSALS:
                     # Its own PINs, to the slot that was found for it, once.
                     assert second.manifest is not None
@@ -7600,17 +7487,16 @@ def test_command(
                     f"[yellow]Note:[/yellow] {escape(login_probe.detail)}. The tests run in "
                     "read-only sessions; those that need more are skipped."
                 )
-            refusal = _login_refusal(login_probe, login_slot)
-            of_worker = worker_set is not None and worker_set.failed in {
-                target.id for target in worker_set.targets
-            }
+            refusal = login_refusal(login_probe, login_slot)
+            of_worker = worker_set is not None and worker_set.is_tested(worker_set.failed)
             if refusal is not None and login_slot != slot and not of_worker:
                 refusal = _second_token.refusal_text(refusal)
             failed_worker = run_selection.get("failed_worker")
+            others = refusals_of_workers(worker_set)[1:]
             if refusal is not None and not profile_user:
-                console.print(f"[red]✗[/red] {escape(refusal)}", soft_wrap=True)
-                what, _, _ = refusal.partition(" — ")
-                handoff.refuse(login_probe.status, what, failed_worker)
+                for text in (refusal, *others):
+                    console.print(f"[red]✗[/red] {escape(text)}", soft_wrap=True)
+                handoff.refuse(login_probe.status, in_short([refusal, *others]), failed_worker)
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
             if effective_pin and login_probe.status == "ok":
                 os.environ[changed_pins.ACCEPTED_ENV] = "1"
@@ -7623,17 +7509,15 @@ def test_command(
                     f"[red]✗[/red] login probe {login_probe.status} for slot {login_slot}"
                     f" ({escape(login_probe.detail)}) — refusing to run the suite"
                 )
+                for text in others:
+                    console.print(f"[red]✗[/red] {escape(text)}", soft_wrap=True)
                 what = f"login to slot {login_slot}: {login_probe.detail or login_probe.status}"
-                handoff.refuse(login_probe.status, what, failed_worker)
+                handoff.refuse(login_probe.status, in_short([what, *others]), failed_worker)
                 # Exit 1 claims something happened: the requested JSON report
                 # must exist (R19-1), mirroring the manifest-crash artifacts.
-                probe_returncode = (
-                    124
-                    if login_probe.status == "timeout"
-                    else (login_probe.returncode if isinstance(login_probe.returncode, int) else 1)
-                )
-                if login_probe.status == "target_unconfirmed":
-                    probe_returncode = 1
+                probe_returncode = 124 if login_probe.status == "timeout" else 1
+                if login_probe.status == "crashed" and login_probe.returncode is not None:
+                    probe_returncode = login_probe.returncode
                 # B1: one prior-state load feeds both writers (same agreed
                 # merge-vs-fresh rule as the manifest path above, including
                 # the R2-F2 cross-provider refusal, which also skips the
@@ -7867,7 +7751,7 @@ def test_command(
         _warn_ignored_sessions(sessions, isolation)
         if isolation in {"auto", "file", "test"}:
             collection_phase = True
-
+            preflight_calls = PreflightCalls(preflight_evidence_path, console)
             try:
                 collected_items = None
                 collection_skips: list[CollectedSkip] | None = None
@@ -8119,6 +8003,7 @@ def test_command(
                             census_counters,
                         ),
                     )
+                    runner_kwargs["prior_seconds"] = worker_set.prior_seconds
                 # Isolated path (fw#73): unit children read the flag value from
                 # here (run_isolated_pytest_units copies os.environ); seeded late
                 # so preflight/collection subprocesses do not inherit it. Restored
@@ -8126,15 +8011,12 @@ def test_command(
                 # The run id was seeded once before preflight and rides the same
                 # bridge, so resume rounds stay attributable.
                 os.environ[ISOLATION_ENV] = isolation
-                # 039: the runner commit signal is explicit (two
-                # channels, IX1 shape): the runner fires
-                # on_summary_saved once the canonical summary is
-                # durable, and raises PublicationError (from the
-                # fault) after rolling a failed publication back.
-                # Commit == "callback fired" on fresh and resume runs
-                # alike -- the (mtime, ino) inference and the fresh
-                # exists-check are removed (both false-committed on
-                # mutating-but-failed publications).
+                # 039: the runner commit signal is explicit (two channels, IX1 shape): the
+                # runner fires on_summary_saved once the canonical summary is durable, and
+                # raises PublicationError (from the fault) after rolling a failed publication
+                # back. Commit == "callback fired" on fresh and resume runs alike -- the
+                # (mtime, ino) inference and the fresh exists-check are removed (both
+                # false-committed on mutating-but-failed publications).
                 try:
                     exit_code = run_isolated_pytest_units(
                         selection_plan.units,
@@ -8145,7 +8027,7 @@ def test_command(
                         timeout=timeout,
                         state_file=state_file,
                         policy_file=policy_file,
-                        report_config=report_config,
+                        report_config=preflight_calls.for_runner(report_config),
                         resume=resume,
                         stop_on_failure=stop_on_failure,
                         console=console,
@@ -8184,7 +8066,7 @@ def test_command(
                 if review is not None and not selection_manifest_committed:
                     # No durable summary from this invocation: never annotate a prior run.
                     raise typer.Exit(review.exit_code(exit_code))
-                _fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
+                preflight_calls.finish(report_config)
                 if report_config is not None and report_config.output_format == "json":
                     _stamp_completed_run(
                         review=review,
@@ -8210,7 +8092,7 @@ def test_command(
                 # upgrades 2 to 1, matching the non-isolated path's
                 # report-evidence precedence. The records that the cut-off child had
                 # written count too (with_interrupted_units).
-                _fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
+                preflight_calls.finish(report_config, interrupted=True)
                 goes_on = " The same command with --resume goes on with it." if resumable else ""
                 console.print(
                     f"[yellow]Interrupted[/yellow] -- run incomplete.{goes_on}", soft_wrap=True

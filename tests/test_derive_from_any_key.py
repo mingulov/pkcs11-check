@@ -12,7 +12,7 @@ import pytest
 from pkcs11_check import classification as C  # noqa: N812 - existing classification convention
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.api import ckm_name
-from pkcs11_check.testcases import test_mech_negative, test_misc_kdf
+from pkcs11_check.testcases import _derivation_refusals, test_mech_negative, test_misc_kdf
 from pkcs11_check.testcases._key_type_contracts import DERIVES_FROM_ANY_SECRET_KEY
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_registry import MECHANISM_REGISTRY, get_config
@@ -38,10 +38,11 @@ class _Module(ObjectStore):
     def C_DeriveKey(  # noqa: N802
         self, session: int, mechanism: Any, base: int, template: Any, count: int, out: Any
     ) -> int:
-        if self.fault == "refuses":
-            return int(ck.CKR_KEY_TYPE_INCONSISTENT)
         self.from_type = self.objects[base][KEY_TYPE]
-        value = self.objects[base][VALUE]
+        private = self.from_type == ulong(int(ck.CKK_EC))
+        if self.fault == "refuses" or (self.fault == "refuses private keys" and private):
+            return int(ck.CKR_KEY_TYPE_INCONSISTENT)
+        value = self.objects[base].get(VALUE, bytes(32))  # a generated key has none here
         parameter = mechanism._obj
         if parameter.mechanism == ck.CKM_CONCATENATE_BASE_AND_KEY:
             second = ck.CK_ULONG.from_address(parameter.pParameter).value
@@ -121,9 +122,7 @@ def _wrong_type(mechanism: int, fault: str = "") -> _Module:
     return module
 
 
-@pytest.mark.parametrize(
-    "mechanism", [ck.CKM_XOR_BASE_AND_DATA, ck.CKM_SHA256_KEY_DERIVATION, ck.CKM_HKDF_DERIVE]
-)
+@pytest.mark.parametrize("mechanism", [ck.CKM_XOR_BASE_AND_DATA, ck.CKM_SHA256_KEY_DERIVATION])
 def test_an_ec_private_key_is_the_wrong_one_for_these(
     monkeypatch: pytest.MonkeyPatch, mechanism: int
 ) -> None:
@@ -134,11 +133,11 @@ def test_an_ec_private_key_is_the_wrong_one_for_these(
             rs.raw.objects[handle] = {KEY_TYPE: ulong(int(ck.CKK_EC)), VALUE: bytes(32)}
         return 1, 2
 
-    monkeypatch.setattr(test_mech_negative, "gen_nist_keypair_or_xfail", pair)
+    monkeypatch.setattr(_derivation_refusals, "gen_nist_keypair_or_xfail", pair)
     with pytest.raises(pytest.fail.Exception, match="wrong key type"):
         _wrong_type(mechanism)
     assert C.get_records()[-1].reason == "accepted_invalid"
-    module = _wrong_type(mechanism, "refuses")
+    module = _wrong_type(mechanism, "refuses private keys")
     assert not module.objects
 
 

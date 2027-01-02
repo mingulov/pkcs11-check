@@ -17,7 +17,6 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.classification import classify, xfail_as
-from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.pack import (
     attr_bool,
     attr_bytes,
@@ -71,7 +70,6 @@ from pkcs11_check.raw.types_std import (
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
-    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_FUNCTION_FAILED,
@@ -106,9 +104,10 @@ from pkcs11_check.testcases._dh_fixture import (
 from pkcs11_check.testcases._dh_fixture import (
     GROUP14_EXPECTED_SECRET_32 as _DH_RFC3526_GROUP14_EXPECTED_SECRET_32,
 )
-from pkcs11_check.testcases._domain_parameters import check_generated_parameters
+from pkcs11_check.testcases._domain_parameters import check_generated_parameters, prime_search_limit
+from pkcs11_check.testcases._error_tuples import ZERO_SIZE_RVS
 from pkcs11_check.testcases._exact_search import check_exact_and_changed_search, flip_last_byte
-from pkcs11_check.testcases._usable_sizes import DH_PARAMETERS, with_usable_size
+from pkcs11_check.testcases._usable_sizes import DOMAIN_PARAMETERS, with_usable_size
 from pkcs11_check.testcases._well_formed import judge_valid_start
 from pkcs11_check.testcases.conftest import (
     assert_correct,
@@ -118,10 +117,6 @@ from pkcs11_check.testcases.conftest import (
 )
 
 pytestmark = pytest.mark.keymgmt
-
-#: Seconds for a test that lets the module search a safe prime. The time is random: 1 to 50 seconds
-#: for 2048 bits in software on one machine, and more than 180 when that machine was busy.
-_PRIME_SEARCH_LIMIT = stretched(900)
 
 _DH_DERIVE_RUNTIME_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
@@ -1007,11 +1002,7 @@ class TestDHKeyAgreement:
             except AssertionError as exc:
                 reject_or_classify(
                     exc,
-                    (
-                        CKR_KEY_SIZE_RANGE,
-                        CKR_ATTRIBUTE_VALUE_INVALID,
-                        CKR_TEMPLATE_INCONSISTENT,
-                    ),
+                    (CKR_KEY_SIZE_RANGE, CKR_TEMPLATE_INCONSISTENT, *ZERO_SIZE_RVS),
                     label="CKM_DH_PKCS_DERIVE RFC 3526 Group 14 CKA_VALUE_LEN=0",
                 )
                 return
@@ -1327,7 +1318,7 @@ class TestDHKeyAgreement:
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(_PRIME_SEARCH_LIMIT)
+@pytest.mark.timeout(prime_search_limit())
 class TestDHParameterGeneration:
     """Test CKM_DH_PKCS_PARAMETER_GEN (on-token DH parameter generation)."""
 
@@ -1364,7 +1355,7 @@ class TestDHParameterGeneration:
             pytest.skip("CKM_DH_PKCS_PARAMETER_GEN not supported")
 
         bits, handle = with_usable_size(
-            DH_PARAMETERS,
+            DOMAIN_PARAMETERS,
             1024,
             lambda size: gen_secret_key(
                 rs.raw,
@@ -2406,12 +2397,12 @@ class TestDHPublicCopyCompare:
     """DH public-value empty/restated compare (QC6b, #58.3)."""
 
     def test_fixed_dh_public_copy_empty_vs_restated(self, p11_module_session: Any) -> None:
-        """Empty and restated copies must answer identically and preserve value.
+        """Empty and restated copies must preserve the value, and answer alike.
 
         The restatement carries the ACTUAL read-back bytes (not the fixed
         fixture constant), so an encoding-divergent module is judged
-        against its own readback. Clean differences xfail as compat
-        outcomes; a value-changing copy fails.
+        against its own readback. The value is read-only, so a
+        refusal that says so is right; a value-changing copy fails.
         """
         rs = p11_module_session
         label = "C_CopyObject DH public empty-vs-restated"

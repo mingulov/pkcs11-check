@@ -31,6 +31,7 @@ from pkcs11_check.core.time_factor import stretched
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import CKR_CRYPTOKI_NOT_INITIALIZED
 from pkcs11_check.testcases._another_process import requires_fork
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
@@ -1132,21 +1133,23 @@ def _fork_observation_message(parsed: _ParsedSafetyProtocol, stdout: str) -> str
 
 def _judge_steps(stdout: str, *, may_be_refused: str = "") -> None:
     """Each step of the life of the module has to work, and no code may be an undefined one."""
-    for line in stdout.splitlines():
-        if not line.startswith("STEP:"):
-            continue
-        _marker, what, told = line.split(":")
-        rv = int(told, 16)
-        if what == may_be_refused:
-            classify_refusal(
-                rv,
-                (CKR_CRYPTOKI_NOT_INITIALIZED,),
-                label=f"{what} after C_Finalize",
-                allow_ok=True,
-                operation=what,
-            )
-            continue
-        judge_valid_request(rv, what, what.rpartition(" ")[2])
+    with Attempts() as steps:
+        for line in stdout.splitlines():
+            if not line.startswith("STEP:"):
+                continue
+            _marker, what, told = line.split(":")
+            rv = int(told, 16)
+            with steps.one():
+                if what != may_be_refused:
+                    judge_valid_request(rv, what, what.rpartition(" ")[2])
+                    continue
+                classify_refusal(
+                    rv,
+                    (CKR_CRYPTOKI_NOT_INITIALIZED,),
+                    label=f"{what} after C_Finalize",
+                    allow_ok=True,
+                    operation=what,
+                )
 
 
 class TestPostFinalize:

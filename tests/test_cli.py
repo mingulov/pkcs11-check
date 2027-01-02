@@ -7749,6 +7749,8 @@ class TestTestCommand:
 
         from rich.console import Console
 
+        from pkcs11_check.cli._preflight_calls import fold_preflight_evidence
+
         collided = tmp_path / "report.jsonl"
         collided.write_text('{"summary": true}\n', encoding="utf-8")
         evidence = tmp_path / "evidence.jsonl"
@@ -7757,9 +7759,7 @@ class TestTestCommand:
             encoding="utf-8",
         )
         config = IsolatedReportConfig("json", collided, jsonl_path=collided)
-        test_cmd._fold_preflight_evidence(
-            config, evidence, "json", Console(file=io.StringIO(), width=100)
-        )
+        fold_preflight_evidence(config, evidence, "json", Console(file=io.StringIO(), width=100))
         assert collided.read_text(encoding="utf-8") == '{"summary": true}\n'
 
     def test_retain_without_prior_state_overwrites(

@@ -6,6 +6,7 @@ Source: PKCS#11 v3.2 (C_GenerateKey, C_GenerateKeyPair).
 from __future__ import annotations
 
 from ctypes import byref, sizeof
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -65,7 +66,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
-from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS
+from pkcs11_check.testcases._error_tuples import TEMPLATE_ERRORS, ZERO_SIZE_RVS
 from pkcs11_check.testcases._invalid_key_size import judge_accepted_aes_size
 from pkcs11_check.testcases._side_question import read_or_none
 from pkcs11_check.testcases._usable_sizes import AES, EC, gen_aes_key, normal_size
@@ -233,7 +234,8 @@ class TestGenerateKeyErrors:
                 judge_accepted_aes_size(rs, key.value, 0)
             finally:
                 destroy_quietly(rs.raw, rs.sh, key.value)
-        assert_ckr(CKR_KEYGEN["genkey_bad_size"], rv, ckr_strict)
+        zero = replace(CKR_KEYGEN["genkey_bad_size"], spec_ckr=ZERO_SIZE_RVS)
+        assert_ckr(zero, rv, ckr_strict)
 
     def test_bad_key_size_non_standard(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """AES key size 100 bits (not 128/192/256) -> CKR_ATTRIBUTE_VALUE_INVALID."""
@@ -440,7 +442,8 @@ class TestGenerateKeyPairErrors:
                 actual=rv,
                 summary="Should have rejected RSA key size 0",
             )
-        assert_ckr(CKR_KEYGEN["genkeypair_bad_size"], rv, ckr_strict)
+        zero = replace(CKR_KEYGEN["genkeypair_bad_size"], spec_ckr=ZERO_SIZE_RVS)
+        assert_ckr(zero, rv, ckr_strict)
 
     def test_bad_rsa_size_tiny(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """RSA key size 64 (too small) -> reject."""

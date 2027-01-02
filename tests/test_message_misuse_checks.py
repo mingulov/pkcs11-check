@@ -36,6 +36,8 @@ BAD_PARAMETER, NOTHING_ACTIVE = (
     int(ck.CKR_OPERATION_NOT_INITIALIZED),
 )
 TEXT = b"sixteen bytes..."
+#: The handle of the key that is made with the name of its curve.
+_WITH_CURVE_NAME = 3
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +50,12 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(
         _signature_schemes,
         "_make_key",
-        lambda _rs, _family, scheme: SigningKey(1, 1, _size(scheme.mechanism), _host),
+        lambda _rs, family, scheme: SigningKey(
+            _WITH_CURVE_NAME if family == _signature_schemes.WITH_CURVE_NAME else 1,
+            1,
+            _size(scheme.mechanism),
+            _host,
+        ),
     )
     forget()
     yield
@@ -249,6 +256,8 @@ class _Strict(_Token):
         if given.mechanism == ck.CKM_EDDSA:
             context = ck.CK_EDDSA_PARAMS.from_address(given.pParameter)
             assert ctypes.string_at(context.pContextData, 255) == b"c" * 255
+            if key != _WITH_CURVE_NAME:  # a key of RFC 8410 has the pure mode only
+                return BAD_PARAMETER
             self.unfit = context.ulContextDataLen > 255
         else:
             self.unfit = ck.CK_RSA_PKCS_PSS_PARAMS.from_address(given.pParameter).sLen > 222
@@ -292,6 +301,24 @@ def test_a_parameter_that_does_not_fit(
     check = misuse.TestParameterThatDoesNotFit().test_no_signature
     assert outcome(lambda: check(_signer(_Strict(where)), unfit, parts)) == expected
     assert ("is refused only in" in _noted()) == late
+
+
+def test_the_key_for_a_context_has_the_name_of_its_curve(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PKCS#11 v3.2, 6.3.5: the curves of RFC 8032 have a name, and those of RFC 8410 an OID."""
+    monkeypatch.undo()  # the real `_make_key`
+    asked: list[bytes] = []
+
+    def generate(_rs: Any, parameters: bytes, *_templates: Any) -> tuple[int, int]:
+        asked.append(parameters)
+        return 1, 2
+
+    monkeypatch.setattr(_signature_schemes, "gen_edwards_keypair_or_xfail", generate)
+    monkeypatch.setattr(_signature_schemes, "_told", lambda *_args: None)
+    signer, scheme = _signer(_Token()), _signature_schemes.FAMILIES["EDDSA"][0]
+    signer.key_with_curve_name(scheme)
+    signer.key_with_curve_name(scheme)
+    signer.key(scheme)
+    assert asked == [b"\x13\x0cedwards25519", bytes.fromhex("06032b6570")]
 
 
 def test_a_parameter_that_does_not_fit_and_a_poor_code() -> None:

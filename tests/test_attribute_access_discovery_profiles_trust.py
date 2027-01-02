@@ -57,6 +57,7 @@ from pkcs11_check.testcases import test_search as search
 from pkcs11_check.testcases import test_trust_objects as trust
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
 from tests._profile_inventory import Inventory
+from tests._skip_assert import assert_skips
 
 
 @pytest.fixture(autouse=True)
@@ -572,10 +573,13 @@ def test_a_module_need_not_change_the_value(monkeypatch: pytest.MonkeyPatch, cod
     monkeypatch.setattr(visibility, "close_session_quietly", lambda *_a: None)
     monkeypatch.setattr(visibility, "_remove_data", lambda *_a: None)
 
+    test = visibility.TestCrossSessionModification().test_modify_value_cross_session
+    if code == CKR_ATTRIBUTE_READ_ONLY:  # the code for an attribute that stays (4.1.1, 4.1.2)
+        assert_skips(test, _session(), SimpleNamespace(), match="does not let CKA_VALUE")
+        assert C.get_records() == []
+        return
     with pytest.raises(pytest.xfail.Exception, match="refused another CKA_VALUE"):
-        visibility.TestCrossSessionModification().test_modify_value_cross_session(
-            _session(), SimpleNamespace()
-        )
+        test(_session(), SimpleNamespace())
     assert [record.reason for record in C.get_records()] == ["honest_deviation"]
 
 

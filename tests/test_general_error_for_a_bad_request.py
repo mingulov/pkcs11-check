@@ -332,7 +332,7 @@ def test_a_change_that_is_refused(
         code = int(ck.CKR_SESSION_READ_ONLY)
     module.change = code
     if test is _OPTIONAL_CHANGES[1] and wanted == "pass":
-        wanted = "xfail"  # it records that data objects cannot be changed
+        wanted = "skip"  # a module need not let the data be changed (section 4.1.2)
     assert outcome(lambda: test(with_keys)) == wanted
 
 

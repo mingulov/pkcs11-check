@@ -46,6 +46,7 @@ from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
     encrypt_single,
+    find_objects,
     gen_keypair,
     output_of,
     read_attributes,
@@ -115,6 +116,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_INVALID,
     CKR_TEMPLATE_INCONSISTENT,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._ec_export import (
     nist_curve,
@@ -588,34 +590,34 @@ class TestAeadLengthsOutOfRange:
         try:
             sealed = self._run(rs, name, key, "Encrypt", _AEAD_TEXT, {}, 1)
             judge_valid_request(sealed[0], f"{name} encryption", "C_Encrypt")
-            answers = {}
+            works: dict[str, tuple[int, bytes]] = {}
             # A module may take each IV for one encryption only.
-            answers["Encrypt"] = self._run(rs, name, key, "Encrypt", _AEAD_TEXT, lengths, 2)[0]
-            again = self._run(rs, name, key, "Encrypt", _AEAD_TEXT, {}, 3)
-            self._judge_the_next("Encrypt", name, answers["Encrypt"], again[0])
-            answers["Decrypt"] = self._run(rs, name, key, "Decrypt", sealed[1], lengths, 1)[0]
-            opened = self._run(rs, name, key, "Decrypt", sealed[1], {}, 1)
-            self._judge_the_next("Decrypt", name, answers["Decrypt"], opened[0])
-            second = self._run(rs, name, key, "Decrypt", again[1], {}, 3)
-            for function, (rv, given) in (("Decrypt", opened), ("Encrypt", second)):
-                expect_rv(rv, CKR_OK, operation="C_Decrypt")
-                assert_correct(
-                    actual=given,
-                    expected=_AEAD_TEXT,
-                    label=f"C_{function} after refused {name} parameters",
-                    operation=f"C_{function}",
-                    mechanism=f"CKM_{name}",
-                )
-            for function, rv in answers.items():
-                classify_negative_rv(
-                    rv,
-                    _WEAK_PARAM_REJECT_RVS,
-                    label=f"C_{function} with {name}, "
-                    + ", ".join(f"{what} {size}" for what, size in lengths.items()),
-                    kind="crypto",
-                    operation=f"C_{function}Init",
-                    mechanism=f"CKM_{name}",
-                )
+            steps = (("Encrypt", _AEAD_TEXT, 2, 3), ("Decrypt", sealed[1], 1, 1))
+            with Attempts() as attempts:
+                for function, data, bad_iv, iv in steps:
+                    refusal = self._run(rs, name, key, function, data, lengths, bad_iv)[0]
+                    with attempts.one():
+                        classify_negative_rv(
+                            refusal,
+                            _WEAK_PARAM_REJECT_RVS,
+                            label=f"C_{function} with {name}, "
+                            + ", ".join(f"{what} {size}" for what, size in lengths.items()),
+                            kind="crypto",
+                            operation=f"C_{function}Init",
+                            mechanism=f"CKM_{name}",
+                        )
+                    works[function] = self._run(rs, name, key, function, data, {}, iv)
+                    self._judge_the_next(function, name, refusal, works[function][0])
+                works["Encrypt"] = self._run(rs, name, key, "Decrypt", works["Encrypt"][1], {}, 3)
+                for function in ("Decrypt", "Encrypt"):
+                    expect_rv(works[function][0], CKR_OK, operation="C_Decrypt")
+                    assert_correct(
+                        actual=works[function][1],
+                        expected=_AEAD_TEXT,
+                        label=f"C_{function} after refused {name} parameters",
+                        operation=f"C_{function}",
+                        mechanism=f"CKM_{name}",
+                    )
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -1795,12 +1797,7 @@ class TestCbcIvAllZeros:
 
 
 class TestEcbPatternLeakage:
-    """Confirm ECB mode leaks plaintext patterns.
-
-    ECB encrypts each block independently, so identical plaintext blocks
-    produce identical ciphertext blocks. This is inherent to ECB and is
-    a compliance note confirming expected behavior.
-    """
+    """ECB encrypts each block by itself, so equal blocks give equal ciphertext: a note."""
 
     def test_ecb_pattern_leakage(self, p11_raw_session: Any) -> None:
         """Encrypt two identical blocks and verify identical ciphertext."""
@@ -1868,25 +1865,26 @@ class TestAttributeWithoutValue:
         require_import(rs, rv, {**aes_key(rs), CKA_SENSITIVE: False}, "AES key")
 
     def test_search(self, p11_raw_session: Any) -> None:
-        """A search for a label that is not there may not run."""
+        """Nothing matches it. C_FindObjectsInit can refuse it, but "is not required to" (5.7.7)."""
         rs = p11_raw_session
-        made = template(attr_bytes(CKA_LABEL, b"no label"))
+        key = 0
+        if rs.has_mechanism("AES_KEY_GEN"):  # an object that the search must not find
+            key = gen_aes_key_or_xfail(rs, 256, attrs={CKA_LABEL: b"no value"})
+        made = template(attr_bytes(CKA_LABEL, b"no value"))
         make_attr_null_pointer(made, 0, 8)
-        rv = rs.raw.C_FindObjectsInit(rs.sh, made.ptr, made.count)
-        if rv == CKR_OK:
-            rs.raw.C_FindObjectsFinal(rs.sh)
-            xfail_as(
-                "honest_deviation",
-                kind="metadata",
-                label="C_FindObjectsInit with CKA_LABEL of NULL_PTR and a length",
-                operation="C_FindObjectsInit",
-                inherit_mechanism=False,
-                actual=rv,
-                summary="C_FindObjectsInit accepted CKA_LABEL of NULL_PTR and a length",
-            )
-        classify_negative_rv(
-            rv,
-            TEMPLATE_ERRORS,
-            label="C_FindObjectsInit with CKA_LABEL of NULL_PTR and a length",
-            operation="C_FindObjectsInit",
-        )
+        label = "C_FindObjectsInit with CKA_LABEL of NULL_PTR and a length"
+        try:
+            if find_objects(rs.raw, rs.sh, made):
+                xfail_as(
+                    "honest_deviation",
+                    kind="metadata",
+                    label=label,
+                    operation="C_FindObjects",
+                    inherit_mechanism=False,
+                    summary=f"{label} was accepted, and the search found objects",
+                )
+        except CkrAssertionError as exc:
+            classify_negative_rv(exc.rv, TEMPLATE_ERRORS, label=label, operation=exc.operation)
+        finally:
+            if key:
+                destroy_quietly(rs.raw, rs.sh, key)

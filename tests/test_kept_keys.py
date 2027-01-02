@@ -10,8 +10,18 @@ import pytest
 
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.testcases import _kept_keys, _signature_schemes, test_async_sessions
+from pkcs11_check.testcases import (
+    _kept_keys,
+    _signature_schemes,
+    test_async_sessions,
+    test_mech_attribute,
+    test_message_misuse,
+    test_misused_keys,
+    test_signature_families,
+    test_signature_key_sizes,
+)
 from pkcs11_check.testcases._error_tuples import NO_ROOM_RVS
+from pkcs11_check.testcases._kept import kept_fixture
 from pkcs11_check.testcases._kept_keys import KeptKeys
 from pkcs11_check.testcases._signature_schemes import FAMILIES, SigningKey
 
@@ -40,6 +50,12 @@ class _Token:
         assert key in self.objects
         self.signed_with.append(key)
         return bytes([key])
+
+
+class _Holder:
+    """What opens the session of a test file, and opens it again after a test closed it."""
+
+    reopen_count = 1
 
 
 @pytest.fixture
@@ -143,3 +159,32 @@ def test_the_keys_of_the_asynchronous_tests() -> None:
     assert _kept_keys._handles((7, b"value")) == {7}
     assert _kept_keys._handles((7, None)) == {7}
     assert issubclass(test_async_sessions.Kit, KeptKeys)
+
+
+def test_each_file_has_its_own_keys_and_each_test_its_session() -> None:
+    """A later file of the same run may get the same handles again."""
+    fixture = kept_fixture(KeptKeys).__wrapped__
+    rs = SimpleNamespace(sh=1)
+    first, second = _Holder(), _Holder()
+    kept = fixture(rs, first)
+    assert kept._once("key", lambda: (7,)) == (7,)
+    assert fixture(rs, first) is kept
+    assert kept._once("key", lambda: (8,)) == (7,)
+    first.reopen_count += 1
+    assert kept._once("key", lambda: (8,)) == (8,)
+    assert fixture(rs, second)._once("key", lambda: (9,)) == (9,)
+
+
+@pytest.mark.parametrize(
+    ("module", "name"),
+    [
+        (test_async_sessions, "any_kit"),
+        (test_mech_attribute, "parameters"),
+        (test_message_misuse, "signer"),
+        (test_misused_keys, "keys"),
+        (test_signature_families, "signer"),
+        (test_signature_key_sizes, "pairs"),
+    ],
+)
+def test_all_files_keep_their_keys_in_the_same_way(module: Any, name: str) -> None:
+    assert getattr(module, name).__wrapped__.__qualname__.startswith("kept_fixture.")

@@ -63,7 +63,7 @@ weaker guarantee; `n/a` = not applicable.
   a crash too. If it belongs to an owned nested probe, it contributes to `child_crash`. An ordinary
   `OSError` or traceback text alone is not crash evidence.
 - The mmap demand-zero security probes need POSIX `MAP_ANONYMOUS`; on Windows they skip
-  cleanly (recorded as a setup xfail), never crash.
+  cleanly, never crash.
 - Private-cache privacy on Windows relies on the per-user `%LOCALAPPDATA%` profile
   directory (NTFS default ACL). POSIX `os.chmod` cannot set an owner-only ACL there, so
   the 0o700 mode-bit tightening used on POSIX is a near-noop on Windows; the profile

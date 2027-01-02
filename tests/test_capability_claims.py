@@ -59,7 +59,7 @@ def _notes_spy(
 
 def test_sanctioned_refusal_returns_true_and_notes(monkeypatch: pytest.MonkeyPatch) -> None:
     captured = _notes_spy(monkeypatch)
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda rs: "True")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda rs: "True")
     exc = CkrAssertionError(
         "Unexpected CK_RV CKR_OPERATION_NOT_VALIDATED", int(CKR_OPERATION_NOT_VALIDATED)
     )
@@ -79,7 +79,7 @@ def test_note_attribution_walks_through_nested_helper(
 ) -> None:
     """Called from inside a helper, the note attributes to the enclosing test_*."""
     captured = _notes_spy(monkeypatch)
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda rs: "True")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda rs: "True")
     exc = CkrAssertionError(
         "Unexpected CK_RV CKR_OPERATION_NOT_VALIDATED", int(CKR_OPERATION_NOT_VALIDATED)
     )
@@ -113,20 +113,20 @@ def test_non_ckr_assertion_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# _validation_objects_present tests
+# validation_objects_present tests
 # ---------------------------------------------------------------------------
 
 
 def test_validation_object_probe_success_true(monkeypatch: pytest.MonkeyPatch) -> None:
     """find_objects returning handles -> presence string 'True'."""
     monkeypatch.setattr(cc, "find_objects", lambda raw, sh, tmpl: [1, 2])
-    assert cc._validation_objects_present(_rs()) == "True"
+    assert cc.validation_objects_present(_rs()) == "True"
 
 
 def test_validation_object_probe_success_false(monkeypatch: pytest.MonkeyPatch) -> None:
     """find_objects returning empty list -> presence string 'False'."""
     monkeypatch.setattr(cc, "find_objects", lambda raw, sh, tmpl: [])
-    assert cc._validation_objects_present(_rs()) == "False"
+    assert cc.validation_objects_present(_rs()) == "False"
 
 
 def test_validation_object_probe_success_cached(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -140,8 +140,8 @@ def test_validation_object_probe_success_cached(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(cc, "find_objects", counting_find)
     rs = _rs()
-    cc._validation_objects_present(rs)
-    cc._validation_objects_present(rs)
+    cc.validation_objects_present(rs)
+    cc.validation_objects_present(rs)
     assert call_count == 1
 
 
@@ -160,8 +160,8 @@ def test_validation_object_probe_ckr_failure_not_cached(
         )
 
     monkeypatch.setattr(cc, "find_objects", boom)
-    result1 = cc._validation_objects_present(_rs())
-    result2 = cc._validation_objects_present(_rs())
+    result1 = cc.validation_objects_present(_rs())
+    result2 = cc.validation_objects_present(_rs())
     # Both calls return the "unknown" description
     assert result1 is not None
     assert "unknown" in result1
@@ -182,4 +182,4 @@ def test_validation_object_probe_non_ckr_propagates(
 
     monkeypatch.setattr(cc, "find_objects", boom)
     with pytest.raises(AssertionError, match="harness bug"):
-        cc._validation_objects_present(_rs())
+        cc.validation_objects_present(_rs())

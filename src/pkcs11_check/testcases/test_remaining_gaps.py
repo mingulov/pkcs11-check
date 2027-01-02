@@ -107,6 +107,7 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPED_KEY_LEN_RANGE,
     CKR_WRAPPING_KEY_HANDLE_INVALID,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
 from pkcs11_check.testcases._genuine_data import fail_if_code_calls_invalid
@@ -439,118 +440,72 @@ def _must_be_attributes(value: Any, name: str) -> None:
     )
 
 
+def _read_template_of_a_key(rs: Any, attribute: int, name: str, use: int) -> None:
+    """A key that was made without ``attribute`` has none, or an empty array.
+
+    "If this attribute is not present on the unwrapping key then no additional attributes will be
+    added" (v3.2, section 5.18.4; 5.18.3 and 5.18.5 say the same of the other two).
+    """
+    if not rs.has_mechanism("AES_KEY_GEN"):
+        pytest.skip("AES not supported")
+    attrs = {CKA_ENCRYPT: True, use: True, CKA_TOKEN: False}
+    key = gen_aes_key_or_xfail(rs, 128, attrs=attrs, purpose=f"{name} readback setup")
+    try:
+        value = attr_or_record(
+            read_closed(rs, key, attribute),
+            attribute,
+            inherit_mechanism=False,
+            label=f"{name}:generated-AES-key readback",
+            reason="honest_deviation",
+            kind="metadata",
+            optional_if_absent=True,
+        )
+        if value is not MISSING_ATTRIBUTE:
+            _must_be_attributes(value, name)
+    except CkrAssertionError as exc:
+        if exc.rv != CKR_ATTRIBUTE_TYPE_INVALID:
+            raise
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
+
+
+def _claims_template(rs: Any, handle: int, attribute: int, label: str) -> bool:
+    """Whether a key has the template that it was made with. Only a malformed value says no.
+
+    The module took the template. So a read that it refuses is recorded as a deviation, but it is
+    no reason to leave out the check of the template that follows.
+    """
+    value = attr_or_record(
+        read_closed(rs, handle, attribute),
+        attribute,
+        inherit_mechanism=False,
+        label=label,
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    if value is MISSING_ATTRIBUTE:
+        return True
+    return isinstance(value, bytes) and len(value) >= sizeof(CK_ATTRIBUTE)
+
+
 class TestTemplateConstraintAttributes:
     """CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE, CKA_DERIVE_TEMPLATE."""
 
     def test_wrap_template_attribute_readable(self, p11_raw_session: Any) -> None:
-        """Keys should accept CKA_WRAP_TEMPLATE if the module supports it."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("AES_KEY_GEN"):
-            pytest.skip("AES not supported")
-        key = gen_aes_key_or_xfail(
-            rs,
-            128,
-            attrs={
-                CKA_ENCRYPT: True,
-                CKA_DECRYPT: True,
-                CKA_WRAP: True,
-                CKA_TOKEN: False,
-            },
-            purpose="CKA_WRAP_TEMPLATE readback setup",
-        )
-        try:
-            try:
-                vals = read_closed(rs, key, CKA_WRAP_TEMPLATE)
-            except CkrAssertionError as exc:
-                if exc.rv != CKR_ATTRIBUTE_TYPE_INVALID:
-                    raise
-                return
-            wt = attr_or_record(
-                vals,
-                CKA_WRAP_TEMPLATE,
-                inherit_mechanism=False,
-                label="CKA_WRAP_TEMPLATE:generated-AES-wrap-key readback",
-                reason="honest_deviation",
-                kind="metadata",
-            )
-            if wt is MISSING_ATTRIBUTE:
-                return
-            _must_be_attributes(wt, "CKA_WRAP_TEMPLATE")
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+        """A wrapping key shows its template, or that it has none."""
+        _read_template_of_a_key(p11_raw_session, CKA_WRAP_TEMPLATE, "CKA_WRAP_TEMPLATE", CKA_WRAP)
 
     def test_unwrap_template_attribute_readable(self, p11_raw_session: Any) -> None:
-        """Keys should accept CKA_UNWRAP_TEMPLATE if the module supports it."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("AES_KEY_GEN"):
-            pytest.skip("AES not supported")
-        key = gen_aes_key_or_xfail(
-            rs,
-            128,
-            attrs={
-                CKA_ENCRYPT: True,
-                CKA_DECRYPT: True,
-                CKA_UNWRAP: True,
-                CKA_TOKEN: False,
-            },
-            purpose="CKA_UNWRAP_TEMPLATE readback setup",
+        """An unwrapping key shows its template, or that it has none."""
+        _read_template_of_a_key(
+            p11_raw_session, CKA_UNWRAP_TEMPLATE, "CKA_UNWRAP_TEMPLATE", CKA_UNWRAP
         )
-        try:
-            try:
-                vals = read_closed(rs, key, CKA_UNWRAP_TEMPLATE)
-            except CkrAssertionError as exc:
-                if exc.rv != CKR_ATTRIBUTE_TYPE_INVALID:
-                    raise
-                return
-            ut = attr_or_record(
-                vals,
-                CKA_UNWRAP_TEMPLATE,
-                inherit_mechanism=False,
-                label="CKA_UNWRAP_TEMPLATE:generated-AES-unwrap-key readback",
-                reason="honest_deviation",
-                kind="metadata",
-            )
-            if ut is MISSING_ATTRIBUTE:
-                return
-            _must_be_attributes(ut, "CKA_UNWRAP_TEMPLATE")
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key)
 
     def test_derive_template_attribute_readable(self, p11_raw_session: Any) -> None:
-        """Keys should accept CKA_DERIVE_TEMPLATE if the module supports it."""
-        rs = p11_raw_session
-        if not rs.has_mechanism("AES_KEY_GEN"):
-            pytest.skip("AES not supported")
-        key = gen_aes_key_or_xfail(
-            rs,
-            128,
-            attrs={
-                CKA_ENCRYPT: True,
-                CKA_DERIVE: True,
-                CKA_TOKEN: False,
-            },
-            purpose="CKA_DERIVE_TEMPLATE readback setup",
+        """A base key shows its template, or that it has none."""
+        _read_template_of_a_key(
+            p11_raw_session, CKA_DERIVE_TEMPLATE, "CKA_DERIVE_TEMPLATE", CKA_DERIVE
         )
-        try:
-            try:
-                vals = read_closed(rs, key, CKA_DERIVE_TEMPLATE)
-            except CkrAssertionError as exc:
-                if exc.rv != CKR_ATTRIBUTE_TYPE_INVALID:
-                    raise
-                return
-            dt = attr_or_record(
-                vals,
-                CKA_DERIVE_TEMPLATE,
-                inherit_mechanism=False,
-                label="CKA_DERIVE_TEMPLATE:generated-AES-derive-key readback",
-                reason="honest_deviation",
-                kind="metadata",
-            )
-            if dt is MISSING_ATTRIBUTE:
-                return
-            _must_be_attributes(dt, "CKA_DERIVE_TEMPLATE")
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key)
 
     def test_wrap_template_enforces_target_attributes(self, p11_raw_session: Any) -> None:
         """CKA_WRAP_TEMPLATE must block wrapping a target that violates it."""
@@ -594,32 +549,9 @@ class TestTemplateConstraintAttributes:
                     label="CKA_WRAP_TEMPLATE wrapping key generation",
                 )
 
-            # C_GenerateKey/C_CreateObject above already returned CKR_OK
-            # (not one of the unsupported-attribute rejection codes), which
-            # already proves the module accepted the nested-template attribute
-            # at creation -- independent claim evidence a missing readback must
-            # not downgrade.  The readback below only corroborates (or, if
-            # present but malformed, weakens) the claim; it can raise it back
-            # down only when actual (not missing) evidence contradicts it.
-            claimed = True
-            try:
-                attrs = read_attributes(rs.raw, rs.sh, wrapping_key.value, [CKA_WRAP_TEMPLATE])
-            except CkrAssertionError as exc:
-                if exc.rv != CKR_ATTRIBUTE_TYPE_INVALID:
-                    raise
-            else:
-                raw_template = attr_or_record(
-                    attrs,
-                    CKA_WRAP_TEMPLATE,
-                    inherit_mechanism=False,
-                    label="CKA_WRAP_TEMPLATE:wrapping-key readback",
-                    reason="honest_deviation",
-                    kind="metadata",
-                )
-                if raw_template is not MISSING_ATTRIBUTE:
-                    claimed = isinstance(raw_template, bytes) and len(raw_template) >= sizeof(
-                        CK_ATTRIBUTE
-                    )
+            claimed = _claims_template(
+                rs, wrapping_key.value, CKA_WRAP_TEMPLATE, "CKA_WRAP_TEMPLATE:wrapping-key readback"
+            )
 
             allowed_target = gen_aes_key_or_xfail(
                 rs,
@@ -662,23 +594,22 @@ class TestTemplateConstraintAttributes:
                     label="CKM_AES_KEY_WRAP:C_WrapKey (matching template)",
                 )
 
-            answers = [
-                (wrap_key_rv(rs.raw, rs.sh, wrap_mech, wrapping_key.value, target), name)
-                for target, name in zip(denied_targets, ("", " (an empty label)"), strict=True)
-            ]
-            for rv, name in sorted(answers, key=lambda answer: answer[0] != CKR_OK):
-                if rv == CKR_OK:
-                    classify_policy_enforcement(
-                        claimed=claimed,
-                        violated=True,
-                        label=f"CKA_WRAP_TEMPLATE target-attribute enforcement{name}",
-                    )
-                else:
-                    classify_negative_rv(
-                        rv,
-                        _WRAP_TEMPLATE_ENFORCEMENT_RVS,
-                        label=f"C_WrapKey target violating CKA_WRAP_TEMPLATE{name}",
-                    )
+            with Attempts() as attempts:
+                for target, name in zip(denied_targets, ("", " (an empty label)"), strict=True):
+                    rv = wrap_key_rv(rs.raw, rs.sh, wrap_mech, wrapping_key.value, target)
+                    with attempts.one():
+                        if rv == CKR_OK:
+                            classify_policy_enforcement(
+                                claimed=claimed,
+                                violated=True,
+                                label=f"CKA_WRAP_TEMPLATE target-attribute enforcement{name}",
+                            )
+                        else:
+                            classify_negative_rv(
+                                rv,
+                                _WRAP_TEMPLATE_ENFORCEMENT_RVS,
+                                label=f"C_WrapKey target violating CKA_WRAP_TEMPLATE{name}",
+                            )
         finally:
             for handle in (*denied_targets, allowed_target, wrapping_key.value):
                 if handle:
@@ -730,32 +661,12 @@ class TestTemplateConstraintAttributes:
                     label="CKA_UNWRAP_TEMPLATE unwrapping key generation",
                 )
 
-            # C_GenerateKey/C_CreateObject above already returned CKR_OK
-            # (not one of the unsupported-attribute rejection codes), which
-            # already proves the module accepted the nested-template attribute
-            # at creation -- independent claim evidence a missing readback must
-            # not downgrade.  The readback below only corroborates (or, if
-            # present but malformed, weakens) the claim; it can raise it back
-            # down only when actual (not missing) evidence contradicts it.
-            claimed = True
-            try:
-                attrs = read_attributes(rs.raw, rs.sh, unwrapping_key.value, [CKA_UNWRAP_TEMPLATE])
-            except CkrAssertionError as exc:
-                if exc.rv != CKR_ATTRIBUTE_TYPE_INVALID:
-                    raise
-            else:
-                raw_template = attr_or_record(
-                    attrs,
-                    CKA_UNWRAP_TEMPLATE,
-                    inherit_mechanism=False,
-                    label="CKA_UNWRAP_TEMPLATE:unwrapping-key readback",
-                    reason="honest_deviation",
-                    kind="metadata",
-                )
-                if raw_template is not MISSING_ATTRIBUTE:
-                    claimed = isinstance(raw_template, bytes) and len(raw_template) >= sizeof(
-                        CK_ATTRIBUTE
-                    )
+            claimed = _claims_template(
+                rs,
+                unwrapping_key.value,
+                CKA_UNWRAP_TEMPLATE,
+                "CKA_UNWRAP_TEMPLATE:unwrapping-key readback",
+            )
 
             source_key = gen_aes_key_or_xfail(
                 rs,
@@ -930,32 +841,9 @@ class TestTemplateConstraintAttributes:
                     label="CKA_DERIVE_TEMPLATE base-key import",
                 )
 
-            # C_GenerateKey/C_CreateObject above already returned CKR_OK
-            # (not one of the unsupported-attribute rejection codes), which
-            # already proves the module accepted the nested-template attribute
-            # at creation -- independent claim evidence a missing readback must
-            # not downgrade.  The readback below only corroborates (or, if
-            # present but malformed, weakens) the claim; it can raise it back
-            # down only when actual (not missing) evidence contradicts it.
-            claimed = True
-            try:
-                attrs = read_attributes(rs.raw, rs.sh, base_key.value, [CKA_DERIVE_TEMPLATE])
-            except CkrAssertionError as exc:
-                if exc.rv != CKR_ATTRIBUTE_TYPE_INVALID:
-                    raise
-            else:
-                raw_template = attr_or_record(
-                    attrs,
-                    CKA_DERIVE_TEMPLATE,
-                    inherit_mechanism=False,
-                    label="CKA_DERIVE_TEMPLATE:base-key readback",
-                    reason="honest_deviation",
-                    kind="metadata",
-                )
-                if raw_template is not MISSING_ATTRIBUTE:
-                    claimed = isinstance(raw_template, bytes) and len(raw_template) >= sizeof(
-                        CK_ATTRIBUTE
-                    )
+            claimed = _claims_template(
+                rs, base_key.value, CKA_DERIVE_TEMPLATE, "CKA_DERIVE_TEMPLATE:base-key readback"
+            )
 
             derive_mech = mech_string_data(CKM_CONCATENATE_BASE_AND_DATA, derive_data)
             matching_template = template(

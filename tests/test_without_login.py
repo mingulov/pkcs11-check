@@ -41,6 +41,7 @@ from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.conftest import classify_negative_rv
 from tests._plain_cli_runner import PlainCliRunner
+from tests._process_checks import answering
 from tests.test_write_protection import (
     READ_WRITE,
     SLOT,
@@ -1337,8 +1338,8 @@ def _call(
     monkeypatch.delenv("P11TEST_PIN", raising=False)
     Path("m.so").write_bytes(b"")
     for command in (test_cmd, doctor_cmd):
-        monkeypatch.setattr(command, "run_preflight_subprocess", provider.preflight)
-        monkeypatch.setattr(command, "run_login_probe_subprocess", provider.login)
+        monkeypatch.setattr(command, "run_preflight_subprocess", answering(provider.preflight))
+        monkeypatch.setattr(command, "run_login_probe_subprocess", answering(provider.login))
     monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", provider.run)
     monkeypatch.setattr(test_cmd, "discover_pytest_units", lambda *_a, **_k: ["a unit"])
     command, *options = arguments

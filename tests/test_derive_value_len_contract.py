@@ -50,7 +50,7 @@ _FITTING = (
     CKR_KEY_SIZE_RANGE,
     CKR_FUNCTION_FAILED,
 )
-_OTHER_STANDARD = (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY, CKR_DEVICE_ERROR)
+_NO_MEMORY = (CKR_DEVICE_MEMORY, CKR_HOST_MEMORY)
 _UNDEFINED = 0x7FFF0001
 
 
@@ -257,7 +257,8 @@ def test_a_module_without_import_derives_from_a_generated_key(
     ("refusal", "expected"),
     [
         *((rv, "pass") for rv in _FITTING),
-        *((rv, "xfail") for rv in _OTHER_STANDARD),
+        *((rv, "xfail") for rv in _NO_MEMORY),  # each of these lengths has a limit
+        (CKR_DEVICE_ERROR, "xfail"),
         (_UNDEFINED, "fail"),
     ],
 )

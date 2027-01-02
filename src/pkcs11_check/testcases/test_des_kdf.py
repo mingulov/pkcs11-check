@@ -40,8 +40,8 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import delivery_unproved
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._derive_requests import mech_block_cbc_encrypt_data
 from pkcs11_check.testcases.conftest import import_secret_key_negotiated
-from pkcs11_check.testcases.test_mech_derive import _mech_block_cbc_encrypt_data
 
 pytestmark = [pytest.mark.full, pytest.mark.keymgmt, pytest.mark.derive]
 
@@ -392,7 +392,7 @@ def test_des_cbc_encrypt_data_derive_matches_oracle_and_truncates(
             base_key,
             mechanism,
             _derive_attrs(len(expected)),
-            _mech_block_cbc_encrypt_data(
+            mech_block_cbc_encrypt_data(
                 mechanism,
                 CK_DES_CBC_ENCRYPT_DATA_PARAMS,
                 iv=_IV,
@@ -416,7 +416,7 @@ def test_des_cbc_encrypt_data_derive_matches_oracle_and_truncates(
             base_key,
             mechanism,
             _derive_attrs(8),
-            _mech_block_cbc_encrypt_data(
+            mech_block_cbc_encrypt_data(
                 mechanism,
                 CK_DES_CBC_ENCRYPT_DATA_PARAMS,
                 iv=_IV,

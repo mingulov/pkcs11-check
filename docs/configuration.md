@@ -186,6 +186,7 @@ The calls are made in a process of their own. With the default `--timeout` of 18
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|
 | `watch_memory` | `P11TEST_WATCH_MEMORY` | `true` | env > TOML | On Linux the data of each call stands next to pages that nobody may touch, so a module that reads or writes beside one, or uses one after the call, is found. On macOS and Windows none of that is looked for, and the end of the run says so. If another process reads the memory of the tests, as on runners of GitHub, the end of the run says that too: use only PINs and keys made for tests there. On every system an output buffer has a pattern in it before the call, so output that is reported and was not written is found. See [Reads beside a buffer](probe-soundness.md#reads-beside-a-buffer-pages-that-nobody-may-touch). |
+| `watch_reads` | `P11TEST_WATCH_READS` | `true` | env > TOML | `false`: a *read* beside the data of a call, or after it, is no finding. Writes are still found. For a machine on which another program reads the memory of the tests, and the findings make no sense. |
 
 ## Unloading the module
 
@@ -204,7 +205,7 @@ The calls are made in a process of their own. With the default `--timeout` of 18
 
 ## Key provisioning
 
-Only relevant when importing key material rather than generating it on-token. These options help the tests that need one certain key and ask for it in this way: known answers for RSA, ECDSA, EdDSA and ECDH, AES key wrap, and the Wycheproof cases for AES-GCM, AES-CBC and HMAC-SHA-256. Every other test imports its keys with `C_CreateObject`, and records it as an expected failure if the module refuses that. `provisioning.json` counts how the keys came into the token.
+Only relevant when importing key material rather than generating it on-token. These options help the tests that need one certain key and ask for it in this way: known answers for RSA, ECDSA, EdDSA and ECDH, AES key wrap, and the Wycheproof cases for AES-GCM, AES-CBC and HMAC-SHA-256. Every other test imports its keys with `C_CreateObject`, and records a deviation if the module refuses that. `provisioning.json` counts how the keys came into the token.
 
 | Setting | Env | Default | Layers | Meaning |
 |---|---|---|---|---|

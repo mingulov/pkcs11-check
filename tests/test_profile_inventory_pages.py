@@ -78,6 +78,6 @@ def test_validation_metadata(split: bool) -> None:
 def test_validation_presence(monkeypatch: pytest.MonkeyPatch, split: bool) -> None:
     monkeypatch.setattr(claims, "_VALIDATION_CACHE", {})
     rs = _session(CKA_VALIDATION_TYPE, (CKV_TYPE_SOFTWARE, CKV_TYPE_HARDWARE), split)
-    assert claims._validation_objects_present(rs) == "True"
+    assert claims.validation_objects_present(rs) == "True"
     assert rs.raw.closed == 1
     assert not rs.raw.read, "a presence check need not read metadata"

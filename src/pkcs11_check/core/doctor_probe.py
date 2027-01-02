@@ -17,11 +17,12 @@ import os
 import re
 import subprocess
 import sys
+import time
 import warnings
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pkcs11_check.core import child_progress, module_end
 from pkcs11_check.core._secrets import Secret, hide_pins
@@ -40,6 +41,7 @@ from pkcs11_check.core.preflight import (
     collect_preflight_counters,
     preflight_child_env,
 )
+from pkcs11_check.core.process_check import ProcessCheck
 from pkcs11_check.core.process_log import note_end_of
 from pkcs11_check.core.time_factor import slow_module_advice
 from pkcs11_check.raw.bootstrap import TARGET_BINDING_ENV, TargetNotConfirmedError
@@ -475,6 +477,7 @@ def _scrub(text: str, spellings: set[str], pins: Iterable[bytes]) -> str:
     return _REDACTED.join(found.sub(_REDACTED, part) for part in hidden.split(_REDACTED))
 
 
+@ProcessCheck
 def run_login_probe_subprocess(
     module: Path,
     *,
@@ -489,7 +492,7 @@ def run_login_probe_subprocess(
     target_binding: str | None = None,
     expected_identity: str | None = None,
     so_pin: bytes = b"",
-) -> LoginProbe:
+) -> Generator[None, None, LoginProbe]:
     """Run the login probe in a fresh subprocess (crash survival).
 
     ``target_binding`` makes the child re-confirm a URI selection before it opens
@@ -529,23 +532,19 @@ def run_login_probe_subprocess(
     # Output goes to files, so a process that the module leaves behind cannot
     # hold back the verdict of a probe that has ended.
     with child_output() as files:
+        ends = time.monotonic() + timeout
         process = subprocess.Popen(cmd, stdout=files.stdout, stderr=files.stderr, env=env)
         raw_pid = getattr(process, "pid", None)
         child_pid = raw_pid if isinstance(raw_pid, int) else None
+        written: tuple[Any, Any] = (None, None)
         try:
-            raw_out, raw_err = (
-                value.encode() if isinstance(value, str) else value
-                for value in files.read(process.communicate(timeout=timeout))
-            )
+            yield
+            written = process.communicate(timeout=max(0.0, ends - time.monotonic()))
             returncode: int | None = process.returncode
             timed_out = False
         except subprocess.TimeoutExpired:
             process.kill()
             returncode = process.wait()
-            raw_out, raw_err = (
-                value.encode() if isinstance(value, str) else value
-                for value in files.read((None, None))
-            )
             timed_out = True
         except BaseException:
             # run() parity: Ctrl-C and any error kill the direct child instead of
@@ -553,6 +552,9 @@ def run_login_probe_subprocess(
             process.kill()
             process.wait()
             raise
+        raw_out, raw_err = (
+            value.encode() if isinstance(value, str) else value for value in files.read(written)
+        )
     note_end_of(process)
     # Bytes: stderr is scrubbed as raw bytes first (decoding
     # would mangle exotic PINs past exact-match); stdout parses intact

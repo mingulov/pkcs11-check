@@ -5,7 +5,7 @@ finding-safety for the RSA private-part oversize probes:
 
 1. The class and probe method exist.
 2. What it claims and what is there: see ``test_claimed_length_has_memory.py``.
-3. The probe body calls ``classify_negative_rv`` with ``TEMPLATE_ERRORS``.
+3. The probe body calls ``classify_negative_rv`` with ``_WILD_OVERSIZED_RVS``.
 4. The probe is guarded by ``skip_unless_create_object_supported``.
 5. The probe parametrizes over CKA_PRIME_1, CKA_PRIME_2, CKA_EXPONENT_1.
 6. The module compiles without errors (implicit: import succeeds).
@@ -60,10 +60,10 @@ def _src() -> str:
 
 
 def test_probe_calls_classify_negative_rv_with_template_errors() -> None:
-    """Probe must classify via classify_negative_rv + TEMPLATE_ERRORS."""
+    """Probe must classify via classify_negative_rv + _WILD_OVERSIZED_RVS."""
     src = _src()
     assert "classify_negative_rv" in src
-    assert "TEMPLATE_ERRORS" in src
+    assert "_WILD_OVERSIZED_RVS" in src
 
 
 def test_probe_is_create_object_guarded() -> None:

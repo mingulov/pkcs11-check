@@ -12,7 +12,6 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import mmap
-import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -310,19 +309,50 @@ def test_a_wild_pointer_is_not_followed() -> None:
     assert operations._bytes_at((ctypes.c_void_p(16), 5), 0) is None
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32" or sys.maxsize < 1 << 32, reason="the buffer needs 4 GiB of addresses"
-)
-@pytest.mark.parametrize("size", [(1 << 31) + 5, (1 << 32) + 8])
-def test_a_very_large_buffer_is_read_in_place(size: int) -> None:
-    """The length does not fit into a C int. Only the last page is touched here."""
-    with mmap.mmap(-1, size) as memory:
-        buffer = (ctypes.c_ubyte * size).from_buffer(memory)
-        buffer[-1] = 7
+def test_a_large_buffer_is_read_in_place_and_a_larger_one_not_at_all() -> None:
+    """Only the last page is touched here."""
+    size = operations._MOST_DATA
+    with mmap.mmap(-1, size + 1) as memory:
+        buffer = (ctypes.c_ubyte * (size + 1)).from_buffer(memory)
+        buffer[size - 1] = 7
         found = operations._bytes_at((0, buffer, size), 1)
         assert found is not None
         assert (len(found), found[-1]) == (size, 7)
+        assert operations._bytes_at((0, buffer, size + 1), 1) is None
         del buffer, found
+
+
+@pytest.mark.parametrize(
+    ("sizes", "verdicts"),
+    [([68], "fail fail fail"), ([60, 40], "fail xfail fail"), ([60, 41], "xfail xfail xfail")],
+)
+def test_very_much_data_are_not_compared(
+    module: Module, raw: Any, monkeypatch: pytest.MonkeyPatch, sizes: list[int], verdicts: str
+) -> None:
+    """To read 4 GiB takes seconds. Nothing is known about them then, so nobody is blamed.
+
+    The ciphertext of this module is 32 bytes longer than the data.
+    """
+    monkeypatch.setattr(operations, "_MOST_DATA", 100)
+    parts = [bytes(range(size)) for size in sizes]
+    data = b"".join(parts)
+    key, _ = _mac_key(raw)
+    signature = recipes.sign_single(raw, 1, key, ck.CKM_ECDSA, data)
+    of_parts = recipes.sign_multipart(raw, 1, key, ck.CKM_AES_CMAC, parts)
+    ciphertext = recipes.encrypt_single(raw, 1, key, ck.CKM_AES_ECB, data)
+
+    def each() -> list[str]:
+        return [
+            _verify(raw, key, data, signature),
+            _verdict(lambda: recipes.decrypt_single(raw, 1, key, ck.CKM_AES_ECB, ciphertext)),
+            _verdict(
+                lambda: recipes.verify_multipart(raw, 1, key, ck.CKM_AES_CMAC, parts, of_parts)
+            ),
+        ]
+
+    assert each() == ["pass"] * 3
+    module.tired = True
+    assert each() == verdicts.split()
 
 
 def test_every_call_that_judges_data_is_in_a_table() -> None:

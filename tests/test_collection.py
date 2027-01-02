@@ -8,6 +8,7 @@ import shlex
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -464,15 +465,12 @@ def test_collect_items_with_skips_reports_module_skip(tmp_path: Path) -> None:
 
 def _finish(plugin: col._CollectionPlugin, items: list[object]) -> None:
     """Drive collection finish with fake items (deferred skip resolution)."""
-    from types import SimpleNamespace
-
     plugin.pytest_collection_finish(SimpleNamespace(items=items))
 
 
 def _fake_item(nodeid: str, path: Path) -> object:
-    from types import SimpleNamespace
-
-    return SimpleNamespace(nodeid=nodeid, path=path, iter_markers=lambda: [])
+    parent = type("Parent", (), {"iter_markers": staticmethod(list)})
+    return SimpleNamespace(nodeid=nodeid, path=path, parent=parent, own_markers=[])
 
 
 def test_collection_skip_empty_nodeid_resolves_from_longrepr(tmp_path: Path) -> None:

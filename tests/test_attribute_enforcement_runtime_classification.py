@@ -37,6 +37,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SESSION_HANDLE_INVALID,
 )
+from pkcs11_check.testcases import _wrong_refusal
 from pkcs11_check.testcases import test_attribute_enforcement as tae
 from tests._attribute_access_guard import analyze_paths
 from tests._skip_assert import assert_skips
@@ -155,14 +156,24 @@ def test_valid_copyable_downgrade_rejection_is_visible_as_positive_xfail(
 ) -> None:
     classification.clear()
 
+    answers = [CKR_ATTRIBUTE_TYPE_INVALID, CKR_ATTRIBUTE_READ_ONLY]
+
     def reject(*_args: object, **_kwargs: object) -> None:
-        raise CkrAssertionError("read-only", int(CKR_ATTRIBUTE_READ_ONLY))
+        raise CkrAssertionError("refused", int(answers.pop()))
 
     _setup(
         monkeypatch,
         reads=lambda *_a, **_k: {CKA_COPYABLE: True},
         set_attributes=reject,
     )
+
+    # "A particular token might not actually support modification of some such attributes".
+    assert_skips(
+        tae.TestCopyableOneWay().test_copyable_true_can_be_set_false,
+        _session(),
+        match="does not let CKA_COPYABLE be changed",
+    )
+    assert _records() == []
 
     with pytest.raises(pytest.xfail.Exception):
         tae.TestCopyableOneWay().test_copyable_true_can_be_set_false(_session())
@@ -171,9 +182,28 @@ def test_valid_copyable_downgrade_rejection_is_visible_as_positive_xfail(
     assert rec.reason == "not_operational"
     assert rec.kind == "policy"
     assert rec.operation == "C_SetAttributeValue"
-    assert rec.expected_ckr == ["CKR_OK"]
-    assert rec.actual_ckr == "CKR_ATTRIBUTE_READ_ONLY"
+    assert rec.expected_ckr == ["CKR_OK", "CKR_ATTRIBUTE_READ_ONLY"]
+    assert rec.actual_ckr == "CKR_ATTRIBUTE_TYPE_INVALID"
     assert rec.detail == {"attribute": CKA_COPYABLE}
+
+
+@pytest.mark.parametrize("code", [CKR_ATTRIBUTE_READ_ONLY, CKR_ATTRIBUTE_TYPE_INVALID])
+def test_a_copyable_downgrade_that_is_refused_and_made_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """The object can no longer be copied, although the module says that nothing changed."""
+    classification.clear()
+    now = {CKA_COPYABLE: True}
+
+    def change_and_refuse(*_args: object, **_kwargs: object) -> None:
+        now[CKA_COPYABLE] = False
+        raise CkrAssertionError("refused", int(code))
+
+    _setup(monkeypatch, reads=lambda *_a, **_k: dict(now), set_attributes=change_and_refuse)
+    monkeypatch.setattr(_wrong_refusal, "told_before_a_failure", lambda *_a: now[CKA_COPYABLE])
+    with pytest.raises(pytest.fail.Exception, match="CKA_COPYABLE reads as FALSE now"):
+        tae.TestCopyableOneWay().test_copyable_true_can_be_set_false(_session())
+    assert _records()[-1].reason == "self_contradiction"
 
 
 def test_copyable_escalation_readback_rejection_is_not_setter_result(
@@ -861,6 +891,14 @@ def test_optional_absence_escape_hatch_is_scoped_to_kcv() -> None:
                 # Two attributes that only the draft of 3.3 has: no module of the published
                 # standard can know them.
                 assert ast.unparse(call.args[1]) == "attribute"
+                continue
+            if source.name == "test_remaining_gaps.py":
+                # "If this attribute is not present on the unwrapping key then no additional
+                # attributes will be added" (v3.2, section 5.18.4; 5.18.3 and 5.18.5 alike).
+                owner = parents[call]
+                while not isinstance(owner, ast.FunctionDef):
+                    owner = parents[owner]
+                assert owner.name == "_read_template_of_a_key"
                 continue
             # A key that was made without CKA_ALLOWED_MECHANISMS has no list to compare with
             # (issue 675). The token's own claim about the list that it was given stays strict.

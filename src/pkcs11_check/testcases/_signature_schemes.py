@@ -10,6 +10,7 @@ A test file makes each key once, and asks C_Sign once for each message.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 from collections.abc import Callable
@@ -23,7 +24,10 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa,
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.der import decode_ec_point
-from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.ec import (
+    encode_edwards_curve_name_parameters,
+    encode_named_curve_parameters,
+)
 from pkcs11_check.raw.pack import PackedMechanism, attr_ulong, mech_simple
 from pkcs11_check.raw.pack_mechanisms import mech_pss
 from pkcs11_check.raw.recipes import (
@@ -89,6 +93,7 @@ from pkcs11_check.testcases._capability import cached_info
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._ec_export import NistCurve, judge_wrong_width, nist_curve
 from pkcs11_check.testcases._generated_key import generated_instead, secret_key_for_mechanism
+from pkcs11_check.testcases._kept import Kept
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._known_domains import known_domain
 from pkcs11_check.testcases._local_verify import (
@@ -338,6 +343,11 @@ def _hmac_check(value: bytes) -> HostCheck:
     return check
 
 
+#: EdDSA with a key of RFC 8032. Only such a key takes a CK_EDDSA_PARAMS. For a curve of RFC 8410,
+#: which has an object identifier, "the mechanism is implicitly given by the curve, which is EdDSA
+#: in pure mode" (PKCS#11 v3.2, 6.3.14).
+WITH_CURVE_NAME = "EDDSA with the curve name edwards25519"
+
 _FOR_VERIFYING = {CKA_VERIFY: True, CKA_TOKEN: False}
 _FOR_SIGNING = {CKA_SIGN: True, CKA_TOKEN: False}
 
@@ -428,9 +438,15 @@ def _make_key(rs: Any, family: str, scheme: Scheme) -> SigningKey:
         public, private = gen_nist_keypair_or_xfail(rs, _FOR_VERIFYING, _FOR_SIGNING)
         curve = nist_curve(public)
         return SigningKey(private, public, 2 * curve.size, _ecdsa_check(rs, public, curve))
-    if family == "EDDSA":
-        oid = encode_named_curve_parameters("ed25519")
-        public, private = gen_edwards_keypair_or_xfail(rs, oid, _FOR_VERIFYING, _FOR_SIGNING)
+    if family in ("EDDSA", WITH_CURVE_NAME):
+        curve_parameters = (
+            encode_named_curve_parameters("ed25519")
+            if family == "EDDSA"
+            else encode_edwards_curve_name_parameters("edwards25519")
+        )
+        public, private = gen_edwards_keypair_or_xfail(
+            rs, curve_parameters, _FOR_VERIFYING, _FOR_SIGNING
+        )
         return SigningKey(private, public, 64, _eddsa_check(rs, public))
     if family == "ML_DSA":
         used, public, private = _pair_of_a_set(rs, int(CKM_ML_DSA_KEY_PAIR_GEN), ML_DSA)
@@ -464,24 +480,18 @@ def _pair_that_must_not_sign(rs: Any, family: str) -> SigningKey:
 _FAMILY_OF = {scheme.mechanism: name for name, schemes in FAMILIES.items() for scheme in schemes}
 
 
-class Signer:
-    """The keys and signatures of a test file, made when a test needs them and then kept.
-
-    ``session`` tells which session holds them: a new one has lost them all.
-    """
+class Signer(Kept):
+    """The keys and signatures of a test file, made when a test needs them and then kept."""
 
     def __init__(self) -> None:
-        self.rs: Any = None
+        super().__init__()
         #: Functions that answered CKR_FUNCTION_NOT_SUPPORTED to a valid start.
         self.unsupported: set[str] = set()
-        self._session: Callable[[], object] = lambda: None
-        self._kept_for: object = None
-        self._made: dict[object, Any] = {}
         self._signatures: dict[tuple[int, bytes], bytes] = {}
 
-    def use(self, rs: Any, session: Callable[[], object]) -> Signer:
-        self.rs, self._session = rs, session
-        return self
+    def _forget(self) -> None:
+        super()._forget()
+        self._signatures.clear()
 
     def listed(self, family: str, *flags: int) -> list[Scheme]:
         """The mechanisms of a family that the token lists with all these flags.
@@ -499,23 +509,16 @@ class Signer:
             found.sort(key=lambda scheme: scheme.mechanism != fits)
         return found
 
-    def _once(self, kind: object, make: Callable[[], Any]) -> Any:
-        """What ``make`` gives, asked for once in a session, also if the module refuses."""
-        if self._session() != self._kept_for:
-            self._made.clear()
-            self._signatures.clear()
-            self._kept_for = self._session()
-        if kind not in self._made:
-            self._made[kind] = None  # stays if the module refuses, which ends this test
-            self._made[kind] = make()
-        if self._made[kind] is None:
-            pytest.skip(f"no key for {kind}: an earlier test of this file did not get one")
-        return self._made[kind]
-
     def key(self, scheme: Scheme) -> SigningKey:
         family = _FAMILY_OF[scheme.mechanism]
         kind = {"HMAC": scheme.name, "RSA_PSS": "RSA", "RSA_PKCS": "RSA"}.get(family, family)
         key: SigningKey = self._once(kind, lambda: _make_key(self.rs, family, scheme))
+        return key
+
+    def key_with_curve_name(self, scheme: Scheme) -> SigningKey:
+        """A key for EdDSA with a context, which that of `key` does not take."""
+        make = functools.partial(_make_key, self.rs, WITH_CURVE_NAME, scheme)
+        key: SigningKey = self._once(WITH_CURVE_NAME, make)
         return key
 
     def own_key(self, scheme: Scheme) -> SigningKey:

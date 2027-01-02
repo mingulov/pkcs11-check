@@ -600,8 +600,8 @@ jobs:
       - run: uv sync --frozen --extra dev
       - name: Get the released modules
         run: |
-          VERSION=0.9.0.0 \
-          SHA256=3575a8c9c392768abe4663d38e90c8ebda8f92598a6e2757a6f27dc5f6d2b146 \
+          VERSION=0.10.0.0 \
+          SHA256=4f7e2646bf4e043cda9c2497d0424cbd3c16c47c2b18418c4bf9cc0eb3e7cc41 \
             bash .github/haskoki/fetch.sh "$HOME/haskoki"
           VERSION=2.4.0 \
           SHA256=24317bae53ed3963b0479afb2af1f5f98c58be844232bd07f6a11cffbfca6310 \
@@ -624,10 +624,9 @@ jobs:
             --pin 1234 \
             --timeout 120 \
             --isolation auto \
-            --output json --output-file "$results" \
-            --expected-failures .github/haskoki/expected-failures.toml || status=$?
+            --output json --output-file "$results" || status=$?
           uv run python scripts/check_gate_results.py "$results" \
-            --exit-code "$status" --min-total 7900 --min-passed 3700
+            --exit-code "$status" --min-total 7900 --min-passed 4300
       - name: BouncyHSM on four slots of one server
         if: ${{ !cancelled() }}
         env:

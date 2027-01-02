@@ -15,8 +15,12 @@ from __future__ import annotations
 
 import errno
 import os
+import sys
 from pathlib import Path
 from typing import Any, Literal
+
+if sys.platform != "win32":
+    import fcntl
 
 _TRANSIENT_ERRNOS = frozenset(
     {errno.EAGAIN, errno.EINTR, getattr(errno, "EWOULDBLOCK", errno.EAGAIN)}
@@ -67,6 +71,23 @@ class AppendError(OSError):
     def __init__(self, msg: str, *, bytes_written: int) -> None:
         super().__init__(msg)
         self.bytes_written = bytes_written
+
+
+def _with_a_high_number(file: int) -> int:
+    """The same open file with a number that the system does not give to the next one.
+
+    A module that closes a file twice closes the one that got its number in between. If that was
+    ours, the next file of the module got the number again, and our lines went there.
+    """
+    if sys.platform != "win32":
+        for least in (500, 100):  # macOS allows 256 files at first
+            try:
+                high = fcntl.fcntl(file, fcntl.F_DUPFD_CLOEXEC, least)
+            except OSError:
+                continue
+            os.close(file)
+            return high
+    return file
 
 
 class JsonlAppender:
@@ -120,9 +141,17 @@ class JsonlAppender:
             raise ValueError("appender is closed")
         if "\n" in line or "\r" in line:
             raise ValueError("append_line rejects embedded line breaks")
+        return self.append_ready((line + "\n").encode("utf-8"))
+
+    def append_ready(self, data: bytes) -> int:
+        """Append the bytes of one whole line, which the caller knows to be one.
+
+        The same as :meth:`append_line` in all else.
+        """
+        if self._closed:
+            raise ValueError("appender is closed")
         self._ensure_open()
         assert self._fd is not None
-        data = (line + "\n").encode("utf-8")
         written_total = 0
         attempts = 0
         while True:
@@ -136,10 +165,10 @@ class JsonlAppender:
             except OSError as exc:
                 attempts += 1
                 if attempts >= self._max_attempts or exc.errno not in _TRANSIENT_ERRNOS:
-                    raise AppendError(
-                        f"cannot append to {self._path}: {exc}",
-                        bytes_written=written_total,
-                    ) from exc
+                    why = f"cannot append to {self._path}: {exc}"
+                    if exc.errno == errno.EBADF:
+                        why += "; something in this process closed the file, perhaps the module"
+                    raise AppendError(why, bytes_written=written_total) from exc
 
     def close(self) -> None:
         """Close the fd, ignoring errors. Idempotent."""
@@ -165,7 +194,7 @@ class JsonlAppender:
         if self._binary:
             flags |= int(getattr(os, "O_BINARY", 0))
         try:
-            self._fd = os.open(self._path, flags, 0o666)
+            self._fd = _with_a_high_number(os.open(self._path, flags, 0o666))
         except OSError as exc:
             raise AppendError(f"cannot open {self._path}: {exc}", bytes_written=0) from exc
         self._fd_pid = pid

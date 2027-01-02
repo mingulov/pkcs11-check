@@ -107,6 +107,7 @@ from pkcs11_check.raw.types_std import (
     CKU_SO,
     CKU_USER,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._changed_pin import ChangedPin, judge_refused_change
 from pkcs11_check.testcases._further_session import READ_ONLY, READ_WRITE
 from pkcs11_check.testcases._login_state import PUBLIC_STATES, require_state
@@ -557,24 +558,26 @@ class TestLogin:
             second.log_out()
         rv = second.ask("C_Login", second.sh, CKU_USER, to_ubyte_buf(wrong), len(wrong))
         logged_in = second.is_logged_in()
-        with preparing("log in again"):
-            second.log_out()
-            second.log_in()
-        if rv == CKR_OK or logged_in:
-            fail_mixed(
-                f"C_Login to the second token returned {ckr_name(rv)} for a wrong PIN, and the "
-                f"user is {'' if logged_in else 'not '}logged in there",
-                "C_Login",
-                reason="accepted_invalid",
-                kind="policy",
-                rv=rv,
-            )
-        if not tested.is_logged_in():
-            fail_mixed(
-                "a wrong PIN for the second token logged out the user of the tested token",
-                "C_Login",
-                kind="lifecycle",
-            )
+        with Attempts() as answers:
+            with answers.one(), preparing("log in again"):
+                second.log_out()
+                second.log_in()
+            with answers.one():
+                if rv == CKR_OK or logged_in:
+                    fail_mixed(
+                        f"C_Login to the second token returned {ckr_name(rv)} for a wrong PIN, "
+                        f"and the user is {'' if logged_in else 'not '}logged in there",
+                        "C_Login",
+                        reason="accepted_invalid",
+                        kind="policy",
+                        rv=rv,
+                    )
+            if not tested.is_logged_in():
+                fail_mixed(
+                    "a wrong PIN for the second token logged out the user of the tested token",
+                    "C_Login",
+                    kind="lifecycle",
+                )
 
 
 # -- objects --------------------------------------------------------------------------------
@@ -838,15 +841,16 @@ class TestHandles:
         try:
             if self._only_its_own(two, handle, label):
                 return  # it would be lost
-            rv = second.ask("C_DestroyObject", second.sh, handle)
-            with preparing("search for its object"):
-                gone = tested.find(label) == []
-            if gone:
-                tested.ended.add(handle)
+            rv, stolen = second.ask("C_DestroyObject", second.sh, handle), None
+            with Attempts() as answers:
+                with answers.one(), preparing("search for its object"):
+                    if tested.find(label) == []:
+                        stolen = "destroyed its object"
+                        tested.ended.add(handle)
+                tested.destroy(handle)  # what the second token has after this is its own
+                self._judge_object(two, handle, "C_DestroyObject", rv, stolen, private)
         finally:
             tested.destroy(handle)
-        stolen = "destroyed its object" if gone else None
-        self._judge_object(two, handle, "C_DestroyObject", rv, stolen, private)
 
     @staticmethod
     def _only_its_own(two: TwoTokens, handle: int, label: bytes, *, key: bool = False) -> bool:
@@ -1330,7 +1334,7 @@ def _judge_threads(result: dict[str, Any], workload: str, context: str) -> None:
             reason="wrong_result",
             kind="crypto",
         )
-    for name, function, rv in result["refused"]:
+    for name, function, rv in sorted(result["refused"], key=lambda each: each[2] in LIMITS):
         text = f"{context}: {function} on {name} returned {ckr_name(rv)}, but not without threads"
         if rv in LIMITS:
             xfail_as(

@@ -20,6 +20,7 @@ from pkcs11_check.raw.extensions import lookup_mechanism_id
 from pkcs11_check.raw.recipes import get_mechanism_info
 from pkcs11_check.raw.rv import CkrAssertionError, expect_rv, is_standard_ckr
 from pkcs11_check.raw.types_std import CKF, CKM, CKR_OK
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     reject_or_classify,
@@ -82,14 +83,10 @@ def require_all_refused(
     answers: Iterable[tuple[int, str]], wanted: tuple[Any, ...], *, operation: str, mechanism: CKM
 ) -> None:
     """`require_refused` for each code with what it answered. A failure goes before a deviation."""
-    deviation: BaseException | None = None
-    for rv, what in answers:
-        try:
-            require_refused(rv, wanted, what, operation=operation, mechanism=mechanism)
-        except pytest.xfail.Exception as exc:
-            deviation = deviation or exc
-    if deviation is not None:
-        raise deviation
+    with Attempts() as attempts:
+        for rv, what in answers:
+            with attempts.one():
+                require_refused(rv, wanted, what, operation=operation, mechanism=mechanism)
 
 
 def require_refused(

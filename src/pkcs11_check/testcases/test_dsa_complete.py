@@ -1049,10 +1049,8 @@ class TestDSARaw:
             return
         dp, pub, priv = keypair
         try:
-            digest = hashlib.sha1(  # noqa: S324
-                b"raw DSA verify length baseline",
-                usedforsecurity=False,
-            ).digest()
+            data = b"raw DSA verify length baseline"
+            digest = hashlib.sha1(data, usedforsecurity=False).digest()  # noqa: S324
             sig = sign_single(rs.raw, rs.sh, priv, CKM_DSA, digest)
             bad_digest = b"\x00" * 7
 
@@ -1066,8 +1064,9 @@ class TestDSARaw:
 
             classify_negative_rv(
                 rv,
-                (CKR_DATA_LEN_RANGE,),
+                (CKR_DATA_LEN_RANGE, CKR_SIGNATURE_INVALID),  # nobody signed these 7 bytes
                 label="CKM_DSA wrong-length verify digest",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -2340,12 +2339,12 @@ class TestDSAPublicCopyCompare:
     """DSA public-value empty/restated compare (QC6b, #58.3)."""
 
     def test_fixed_dsa_public_copy_empty_vs_restated(self, p11_module_session: Any) -> None:
-        """Empty and restated copies must answer identically and preserve value.
+        """Empty and restated copies must preserve the value, and answer alike.
 
         The restatement carries the ACTUAL read-back bytes (not the fixed
         fixture constant), so an encoding-divergent module is judged
-        against its own readback. Clean differences xfail as compat
-        outcomes; a value-changing copy fails.
+        against its own readback. The value is read-only, so a
+        refusal that says so is right; a value-changing copy fails.
         """
         rs = p11_module_session
         label = "C_CopyObject DSA public empty-vs-restated"

@@ -21,7 +21,7 @@ from typing import Any, NamedTuple
 
 import pytest
 
-from pkcs11_check.classification import raise_for_record
+from pkcs11_check.classification import raise_for_record, xfail_as
 from pkcs11_check.raw import key_login
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
@@ -44,7 +44,13 @@ from pkcs11_check.raw.recipes import (
     unwrap_key,
     wrap_key,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    expect_rv,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CK_X9_42_DH1_DERIVE_PARAMS,
@@ -96,6 +102,8 @@ from pkcs11_check.testcases._well_formed import (
     EC_PUBLIC_KEY,
     judge_valid_start,
     require_mechanism,
+    require_right_request,
+    skip_missing_function,
 )
 from pkcs11_check.testcases._wrap_call import wrap_key_rv
 from pkcs11_check.testcases._x931 import data_to_sign
@@ -408,12 +416,11 @@ class Case:
         return target
 
     def wrap_with(self, public: int) -> None:
-        """Make the input of C_UnwrapKey."""
-        rs = self.rs
+        """Make the input of C_UnwrapKey, or end the test if the module does not wrap."""
         try:
             self.wrapped = wrap_key(
-                rs.raw,
-                rs.sh,
+                self.rs.raw,
+                self.rs.sh,
                 public,
                 self._target(),
                 self.entry.mech_id,
@@ -421,7 +428,9 @@ class Case:
                 output_size_hint=1024,
             )
         except CkrAssertionError as exc:
-            judge_valid_start(rs, exc.rv, "C_WrapKey", int(self.entry.mech_id))
+            if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
+                skip_missing_function("C_WrapKey")
+            judge_valid_start(self.rs, exc.rv, "C_WrapKey", int(self.entry.mech_id))
             raise
 
     def made_by(self, partner: int) -> bytes:
@@ -442,16 +451,28 @@ class Case:
     def judge(
         self, rv: int, late: int | None, expected: tuple[int, ...], label: str, **more: Any
     ) -> None:
-        """``rv``: the answer of the function. ``late``: of the one that did the work after it."""
+        """``rv``: the answer of the function. ``late``: of the one that did the work after it.
+
+        After a late refusal the fault is in the start, which took the key: the codes for the key
+        belong there. An undefined code is a fault of the function that gave it.
+        """
         details = {"label": label, "mechanism": self.name, **more}
         if late is not None and late != CKR_OK:
+            summary = (
+                f"{label}: {self.function} answered CKR_OK, and only {self.use.then} "
+                f"refused, with {ckr_name(late)}"
+            )
+            if is_standard_ckr(late) or is_vendor_defined_ckr(late):
+                xfail_as(
+                    "nonspec_reject",
+                    operation=self.function,
+                    expected=expected,
+                    actual=rv,
+                    summary=summary,
+                    **details,
+                )
             record = negative_rv_record(
-                late,
-                (),
-                operation=self.use.then,
-                summary=f"{label}: {self.function} answered CKR_OK, and only {self.use.then} "
-                f"refused, with {ckr_name(late)}",
-                **details,
+                late, (), operation=self.use.then, summary=summary, **details
             )
         else:
             require_mechanism(
@@ -525,6 +546,49 @@ def refuses_without_permission(rs: Any, entry: MechEntry, function: str) -> None
         if CKR_OK == rv and not late:
             classify_policy_enforcement(claimed=True, violated=True, label=label)
         case.judge(rv, late, not_permitted_rvs(function), label)
+
+
+def refuses_wrapped_data(
+    cut: Callable[[bytes], bytes], what: str, expected: tuple[int, ...]
+) -> Callable[[Any, MechEntry, str], None]:
+    """A judge for C_UnwrapKey with genuine data that went through ``cut``.
+
+    RSA takes exactly as many bytes as its modulus has, tables 39, 42 and 45 of PKCS#11 v3.2. The
+    other data is one such block or a public point, and then the key under AES key wrap.
+    """
+
+    def judge(rs: Any, entry: MechEntry, function: str) -> None:
+        with Case(rs, entry, function) as case:
+            public, private = case.pair()
+            case.wrap_with(public)
+            genuine, case.wrapped = case.wrapped, cut(case.wrapped)
+            rv = case.start(private)
+            case.wrapped = genuine
+            require_right_request(rs, rv, function, int(entry.mech_id), lambda: case.start(private))
+            label = f"{entry.mech_name} {function} with {what} wrapped blob"
+            record = negative_rv_record(
+                rv, expected, label=label, operation=function, mechanism=case.name
+            )
+            if record is not None:
+                raise_for_record(record)
+
+    return judge
+
+
+def require_own_key(
+    rs: Any, entry: MechEntry, function: str, rv: int, mechanism: PackedMechanism | None = None
+) -> None:
+    """After a secret key of another type was refused with ``rv``: the right one must work."""
+
+    def send() -> int:
+        with Case(rs, entry, function) as case:
+            case.mechanism = mechanism or case.mechanism
+            answer = case.start(case.pair()[case.use.half])
+            if answer == CKR_OK:
+                case.end()
+            return answer
+
+    require_right_request(rs, rv, function, int(entry.mech_id), send)
 
 
 def also_with_key_pairs[**P](

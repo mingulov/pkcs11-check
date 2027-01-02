@@ -28,6 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKM_ECDSA,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._ec_export import (
     MalformedSignature,
     judge_wrong_width,
@@ -49,6 +50,8 @@ _DISTRIBUTION_SAMPLES = 200
 
 def _verify_all(rs: Any, pub: int, signed: list[tuple[bytes, bytes]]) -> None:
     """The public key has to verify each signature: a wrong one says nothing about a nonce."""
+    if not signed:
+        return
     label = "CKM_ECDSA:sign with a generated key"
     curve = nist_curve(pub)
     public_key = read_ec_public_key_or_xfail(rs, pub, curve.host, label=label)
@@ -97,39 +100,43 @@ class TestECDSANonceReuse:
         try:
             seen_r: dict[int, int] = {}
             signed: list[tuple[bytes, bytes]] = []
-            for i in range(_NONCE_REUSE_SAMPLES):
-                digest = hashlib.sha256(f"nonce-reuse distinct digest {i}".encode()).digest()
-                sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
-                signed.append((digest, sig))
-                r, _ = parse_raw_dss_or_classify(
-                    sig,
-                    half_len=nist_curve(pub).size,
-                    order=nist_curve(pub).order,
-                    label="CKM_ECDSA:sign distinct-digest r",
-                    operation="C_Sign",
-                    mechanism="CKM_ECDSA",
-                )
-                if r in seen_r:
-                    fail_as(
-                        "wrong_result",
-                        kind="crypto",
-                        label="CKM_ECDSA:sign distinct-digest r",
-                        operation="C_Sign",
-                        mechanism="CKM_ECDSA",
-                        summary=(
-                            "CKM_ECDSA: repeated valid r across distinct digests "
-                            f"(samples {seen_r[r]} and {i} of {_NONCE_REUSE_SAMPLES}); "
-                            "dangerous equivalent-nonce reuse signal"
-                        ),
-                        detail={
-                            "first_index": seen_r[r],
-                            "repeat_index": i,
-                            "samples": _NONCE_REUSE_SAMPLES,
-                            "r_bit_length": r.bit_length(),
-                        },
-                    )
-                seen_r[r] = i
-            _verify_all(rs, pub, signed)
+            with Attempts() as answers:
+                with answers.one():
+                    for i in range(_NONCE_REUSE_SAMPLES):
+                        digest = hashlib.sha256(
+                            f"nonce-reuse distinct digest {i}".encode()
+                        ).digest()
+                        sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
+                        signed.append((digest, sig))
+                        r, _ = parse_raw_dss_or_classify(
+                            sig,
+                            half_len=nist_curve(pub).size,
+                            order=nist_curve(pub).order,
+                            label="CKM_ECDSA:sign distinct-digest r",
+                            operation="C_Sign",
+                            mechanism="CKM_ECDSA",
+                        )
+                        if r in seen_r:
+                            fail_as(
+                                "wrong_result",
+                                kind="crypto",
+                                label="CKM_ECDSA:sign distinct-digest r",
+                                operation="C_Sign",
+                                mechanism="CKM_ECDSA",
+                                summary=(
+                                    "CKM_ECDSA: repeated valid r across distinct digests "
+                                    f"(samples {seen_r[r]} and {i} of {_NONCE_REUSE_SAMPLES}); "
+                                    "dangerous equivalent-nonce reuse signal"
+                                ),
+                                detail={
+                                    "first_index": seen_r[r],
+                                    "repeat_index": i,
+                                    "samples": _NONCE_REUSE_SAMPLES,
+                                    "r_bit_length": r.bit_length(),
+                                },
+                            )
+                        seen_r[r] = i
+                _verify_all(rs, pub, signed)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -148,39 +155,41 @@ class TestECDSANonceReuse:
         try:
             seen_r: dict[int, int] = {}
             signed: list[tuple[bytes, bytes]] = []
-            for i in range(20):
-                digest = hashlib.sha256(f"message {i}".encode()).digest()
-                sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
-                signed.append((digest, sig))
-                r, _ = parse_raw_dss_or_classify(
-                    sig,
-                    half_len=nist_curve(pub).size,
-                    order=nist_curve(pub).order,
-                    label="CKM_ECDSA:sign distinct-digest r",
-                    operation="C_Sign",
-                    mechanism="CKM_ECDSA",
-                )
-                if r in seen_r:
-                    fail_as(
-                        "wrong_result",
-                        kind="crypto",
-                        label="CKM_ECDSA:sign distinct-digest r",
-                        operation="C_Sign",
-                        mechanism="CKM_ECDSA",
-                        summary=(
-                            "CKM_ECDSA: repeated valid r across distinct digests "
-                            f"(samples {seen_r[r]} and {i} of 20); "
-                            "dangerous equivalent-nonce reuse signal"
-                        ),
-                        detail={
-                            "first_index": seen_r[r],
-                            "repeat_index": i,
-                            "samples": 20,
-                            "r_bit_length": r.bit_length(),
-                        },
-                    )
-                seen_r[r] = i
-            _verify_all(rs, pub, signed)
+            with Attempts() as answers:
+                with answers.one():
+                    for i in range(20):
+                        digest = hashlib.sha256(f"message {i}".encode()).digest()
+                        sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
+                        signed.append((digest, sig))
+                        r, _ = parse_raw_dss_or_classify(
+                            sig,
+                            half_len=nist_curve(pub).size,
+                            order=nist_curve(pub).order,
+                            label="CKM_ECDSA:sign distinct-digest r",
+                            operation="C_Sign",
+                            mechanism="CKM_ECDSA",
+                        )
+                        if r in seen_r:
+                            fail_as(
+                                "wrong_result",
+                                kind="crypto",
+                                label="CKM_ECDSA:sign distinct-digest r",
+                                operation="C_Sign",
+                                mechanism="CKM_ECDSA",
+                                summary=(
+                                    "CKM_ECDSA: repeated valid r across distinct digests "
+                                    f"(samples {seen_r[r]} and {i} of 20); "
+                                    "dangerous equivalent-nonce reuse signal"
+                                ),
+                                detail={
+                                    "first_index": seen_r[r],
+                                    "repeat_index": i,
+                                    "samples": 20,
+                                    "r_bit_length": r.bit_length(),
+                                },
+                            )
+                        seen_r[r] = i
+                _verify_all(rs, pub, signed)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -208,8 +217,9 @@ class TestECDSADeterminism:
         try:
             digest = hashlib.sha256(b"determinism check").digest()
             sig1 = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
+            _verify_all(rs, pub, [(digest, sig1)])
             sig2 = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
-            _verify_all(rs, pub, [(digest, sig1), (digest, sig2)])
+            _verify_all(rs, pub, [(digest, sig2)])
 
             if sig1 == sig2:
                 note(
@@ -252,21 +262,22 @@ class TestECDSAPublicRDistribution:
         try:
             r_values: list[int] = []
             signed: list[tuple[bytes, bytes]] = []
-            for i in range(_DISTRIBUTION_SAMPLES):
-                digest = hashlib.sha256(f"r-distribution diagnostic {i}".encode()).digest()
-                sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
-                signed.append((digest, sig))
-                r, _ = parse_raw_dss_or_classify(
-                    sig,
-                    half_len=nist_curve(pub).size,
-                    order=nist_curve(pub).order,
-                    label="CKM_ECDSA:sign public r sample",
-                    operation="C_Sign",
-                    mechanism="CKM_ECDSA",
-                )
-                r_values.append(r)
-
-            _verify_all(rs, pub, signed)
+            with Attempts() as answers:
+                with answers.one():
+                    for i in range(_DISTRIBUTION_SAMPLES):
+                        digest = hashlib.sha256(f"r-distribution diagnostic {i}".encode()).digest()
+                        sig = sign_single(rs.raw, rs.sh, priv, CKM_ECDSA, digest)
+                        signed.append((digest, sig))
+                        r, _ = parse_raw_dss_or_classify(
+                            sig,
+                            half_len=nist_curve(pub).size,
+                            order=nist_curve(pub).order,
+                            label="CKM_ECDSA:sign public r sample",
+                            operation="C_Sign",
+                            mechanism="CKM_ECDSA",
+                        )
+                        r_values.append(r)
+                _verify_all(rs, pub, signed)
             curve = nist_curve(pub)
             bits = curve.order.bit_length()
             msb_set = sum(1 for r in r_values if r >> (bits - 1))

@@ -42,7 +42,6 @@ from pkcs11_check.raw.types_std import (
     CKK_GENERIC_SECRET,
     CKK_RC2,
     CKK_RC4,
-    CKK_SHA_1_HMAC,
     CKM_PBA_SHA1_WITH_SHA1_HMAC,
     CKM_PBE_MD2_DES_CBC,
     CKM_PBE_MD5_CAST3_CBC,
@@ -76,11 +75,6 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._error_tuples import lists_refusal
-
-# CKK_GENERIC_SECRET is the raw integer value 0x10; CKK_SHA_1_HMAC is 0x28.
-# Some modules return CKK_GENERIC_SECRET for CKM_PBA_SHA1_WITH_SHA1_HMAC keys
-# instead of CKK_SHA_1_HMAC, as they do not distinguish HMAC key types.
-_CKK_GENERIC_SECRET_INT = int(CKK_GENERIC_SECRET)
 
 pytestmark = pytest.mark.keymgmt
 
@@ -840,19 +834,14 @@ class TestPBASHA1:
     """CKM_PBA_SHA1_WITH_SHA1_HMAC - password-based SHA-1 HMAC key generation."""
 
     def test_generate_key(self, p11_raw_session: Any) -> None:
-        """CKM_PBA_SHA1_WITH_SHA1_HMAC generates a key with CKA_KEY_TYPE=CKK_SHA_1_HMAC.
-
-        Some modules generate a key with CKA_KEY_TYPE=CKK_GENERIC_SECRET (0x10)
-        instead of CKK_SHA_1_HMAC (0x28) for CKM_PBA_SHA1_WITH_SHA1_HMAC -- they do
-        not differentiate HMAC key types and use the generic secret key type.
-        """
+        """The mechanism makes "a 160-bit generic secret key" (v3.2, section 6.38.3)."""
         rs = p11_raw_session
         if not rs.has_mechanism("PBA_SHA1_WITH_SHA1_HMAC"):
             pytest.skip("CKM_PBA_SHA1_WITH_SHA1_HMAC not supported")
         handle = _pbe_gen_key(
             rs,
             CKM_PBA_SHA1_WITH_SHA1_HMAC,
-            CKK_SHA_1_HMAC,
+            CKK_GENERIC_SECRET,
             _PASSWORD,
             _SALT,
             _ITERATIONS,
@@ -868,39 +857,11 @@ class TestPBASHA1:
                 label="CKM_PBA_SHA1_WITH_SHA1_HMAC:CKA_KEY_TYPE readback",
                 mechanism="CKM_PBA_SHA1_WITH_SHA1_HMAC",
             )
-            if key_type is not MISSING_ATTRIBUTE and key_type == _CKK_GENERIC_SECRET_INT:
-                actual_key_type = int(key_type)
-                from pkcs11_check.compliance import ComplianceLevel, note
-
-                note(
-                    f"CKM_PBA_SHA1_WITH_SHA1_HMAC generated CKK_GENERIC_SECRET "
-                    f"(0x{actual_key_type:02x}) instead of CKK_SHA_1_HMAC (0x28) -- "
-                    f"module does not distinguish HMAC key types",
-                    ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 spec CKM_PBA_SHA1_WITH_SHA1_HMAC, CKK_SHA_1_HMAC",
-                )
-                C.classify(
-                    "honest_deviation",
-                    kind="metadata",
-                    label="CKM_PBA_SHA1_WITH_SHA1_HMAC:CKA_KEY_TYPE",
-                    operation="C_GenerateKey",
-                    mechanism="CKM_PBA_SHA1_WITH_SHA1_HMAC",
-                    summary=(
-                        f"Module returns CKK_GENERIC_SECRET (0x{actual_key_type:02x}) instead of "
-                        f"CKK_SHA_1_HMAC (0x28) for CKM_PBA_SHA1_WITH_SHA1_HMAC key generation"
-                    ),
-                    detail={
-                        "attribute": {
-                            "expected": repr(CKK_SHA_1_HMAC),
-                            "actual": repr(key_type),
-                        }
-                    },
-                )
-            if key_type is not MISSING_ATTRIBUTE and key_type != CKK_SHA_1_HMAC:
+            if key_type is not MISSING_ATTRIBUTE and key_type != CKK_GENERIC_SECRET:
                 hard_results.append(
                     _record_attribute_mismatch(
                         label="CKM_PBA_SHA1_WITH_SHA1_HMAC:CKA_KEY_TYPE readback",
-                        expected=f"{CKK_SHA_1_HMAC!r}",
+                        expected=f"{CKK_GENERIC_SECRET!r}",
                         actual=f"{key_type!r}",
                         kind="metadata",
                         mechanism="CKM_PBA_SHA1_WITH_SHA1_HMAC",
@@ -917,7 +878,7 @@ class TestPBASHA1:
         h1 = _pbe_gen_key(
             rs,
             CKM_PBA_SHA1_WITH_SHA1_HMAC,
-            CKK_SHA_1_HMAC,
+            CKK_GENERIC_SECRET,
             _PASSWORD,
             _SALT,
             _ITERATIONS,
@@ -930,7 +891,7 @@ class TestPBASHA1:
             lambda: _pbe_gen_key(
                 rs,
                 CKM_PBA_SHA1_WITH_SHA1_HMAC,
-                CKK_SHA_1_HMAC,
+                CKK_GENERIC_SECRET,
                 _PASSWORD,
                 _SALT,
                 _ITERATIONS,
@@ -976,7 +937,7 @@ class TestPBASHA1:
         ha = _pbe_gen_key(
             rs,
             CKM_PBA_SHA1_WITH_SHA1_HMAC,
-            CKK_SHA_1_HMAC,
+            CKK_GENERIC_SECRET,
             _PASSWORD,
             b"\x00" * 8,
             _ITERATIONS,
@@ -989,7 +950,7 @@ class TestPBASHA1:
             lambda: _pbe_gen_key(
                 rs,
                 CKM_PBA_SHA1_WITH_SHA1_HMAC,
-                CKK_SHA_1_HMAC,
+                CKK_GENERIC_SECRET,
                 _PASSWORD,
                 b"\xff" * 8,
                 _ITERATIONS,

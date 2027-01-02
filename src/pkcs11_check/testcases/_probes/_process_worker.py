@@ -271,7 +271,7 @@ def main() -> None:
     faulthandler.enable()
     probe_lines.listen()
     red_zones.tell_parent()
-    red_zones.watch_memory(red_zones.WATCH_ENV in os.environ, changed_pins.remark)
+    red_zones.watch_like_parent(changed_pins.remark)
     params = ProbeParams.load(sys.argv[1])
     raw = RawPKCS11.from_lib(params.module_path, interface=params.interface or "auto")
     current = Current(raw)

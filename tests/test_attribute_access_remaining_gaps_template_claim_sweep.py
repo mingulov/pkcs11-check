@@ -36,6 +36,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_nested_template_enforcement_extended as nested_case
 from pkcs11_check.testcases import test_remaining_gaps as gaps_case
+from tests._replaced_read import replace_read
 
 
 def _session(*, mechanisms: set[str], raw: Any) -> Any:
@@ -74,7 +75,7 @@ def test_wrap_template_missing_readback_still_fails_on_successful_wrap(
 ) -> None:
     raw = _WrapTemplateRaw()
     rs = _session(mechanisms={"AES_KEY_GEN", "AES_KEY_WRAP"}, raw=raw)
-    monkeypatch.setattr(gaps_case, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, gaps_case, lambda *_a, **_k: {})
     monkeypatch.setattr(gaps_case, "gen_aes_key_or_xfail", lambda *_a, **_k: next(_targets))
     monkeypatch.setattr(gaps_case, "destroy_quietly", lambda *_a, **_k: None)
     _targets = iter([901, 902, 903])
@@ -105,7 +106,7 @@ def test_a_key_with_an_empty_label_does_not_match_the_wrap_template(
 ) -> None:
     rs = _session(mechanisms={"AES_KEY_GEN", "AES_KEY_WRAP"}, raw=_WrapsAnEmptyLabel())
     targets = iter([901, 902, 903])
-    monkeypatch.setattr(gaps_case, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, gaps_case, lambda *_a, **_k: {})
     monkeypatch.setattr(gaps_case, "gen_aes_key_or_xfail", lambda *_a, **_k: next(targets))
     monkeypatch.setattr(gaps_case, "destroy_quietly", lambda *_a, **_k: None)
     test = gaps_case.TestTemplateConstraintAttributes()
@@ -150,7 +151,7 @@ def test_unwrap_template_missing_readback_still_fails_on_successful_unwrap(
 ) -> None:
     raw = _UnwrapTemplateRaw()
     rs = _session(mechanisms={"AES_KEY_GEN", "AES_KEY_WRAP"}, raw=raw)
-    monkeypatch.setattr(gaps_case, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, gaps_case, lambda *_a, **_k: {})
     monkeypatch.setattr(gaps_case, "gen_aes_key_or_xfail", lambda *_a, **_k: 911)
     monkeypatch.setattr(gaps_case, "destroy_quietly", lambda *_a, **_k: None)
 
@@ -189,7 +190,7 @@ def test_derive_template_missing_readback_still_fails_on_successful_derive(
 ) -> None:
     raw = _DeriveTemplateRaw()
     rs = _session(mechanisms={"CONCATENATE_BASE_AND_DATA"}, raw=raw)
-    monkeypatch.setattr(gaps_case, "read_attributes", lambda *_a, **_k: {})
+    replace_read(monkeypatch, gaps_case, lambda *_a, **_k: {})
     monkeypatch.setattr(gaps_case, "destroy_quietly", lambda *_a, **_k: None)
 
     with pytest.raises(Failed) as excinfo:
@@ -223,7 +224,7 @@ class _NeedsLength(_DeriveTemplateRaw):
 def test_derive_template_check_asks_for_the_length(monkeypatch: pytest.MonkeyPatch) -> None:
     raw = _NeedsLength()
     rs = _session(mechanisms={"CONCATENATE_BASE_AND_DATA"}, raw=raw)
-    monkeypatch.setattr(gaps_case, "read_attributes", lambda *_a, **_k: {CKA_DERIVE_TEMPLATE: b""})
+    replace_read(monkeypatch, gaps_case, lambda *_a, **_k: {CKA_DERIVE_TEMPLATE: b""})
     monkeypatch.setattr(gaps_case, "destroy_quietly", lambda *_a, **_k: None)
     gaps_case.TestTemplateConstraintAttributes().test_derive_template_enforces_created_object_attributes(
         rs

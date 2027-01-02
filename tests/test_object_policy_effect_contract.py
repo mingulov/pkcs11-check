@@ -5013,15 +5013,15 @@ def test_qc4b_generate_pqc_missing_params_incomplete_passes() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_create_pqc_swap_templates_carry_parameter_set() -> None:
-    """R4-F9: swap rows isolate the swap (the selector is always supplied)."""
+def test_create_pqc_swap_templates_isolate_the_swap() -> None:
+    """Only the swap is wrong: a PQC key names its parameter set, and an AES key has none."""
     mod = _policy_module()
     family = mod._ML_DSA_FAMILY
-    for malformation in ("swap_secret_class_asym_type", "swap_asym_class_secret_type"):
-        attrs, _requested = mod._create_pqc_templates(family, malformation, b"v" * 32, "L")
-        assert attrs[int(CKA_PARAMETER_SET)] == family.param_set, malformation
-    attrs, _requested = mod._create_pqc_templates(family, "missing_params", b"v" * 32, "L")
-    assert int(CKA_PARAMETER_SET) not in attrs
+    attrs, _ = mod._create_pqc_templates(family, "swap_secret_class_asym_type", b"v" * 32, "L")
+    assert attrs[int(CKA_PARAMETER_SET)] == family.param_set
+    for malformation in ("swap_asym_class_secret_type", "missing_params"):
+        attrs, _ = mod._create_pqc_templates(family, malformation, b"v" * 32, "L")
+        assert int(CKA_PARAMETER_SET) not in attrs, malformation
 
 
 def test_qc4b_create_pqc_swap_wire_template_carries_selector() -> None:

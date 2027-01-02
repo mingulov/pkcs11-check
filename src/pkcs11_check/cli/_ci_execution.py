@@ -119,6 +119,8 @@ class RunOptions:
     destructive: bool = False
     skip_slow: bool = False
     known_failures: Path | None = None
+    #: Folders with a report of an earlier run.
+    older_reports: tuple[Path, ...] = ()
 
     @property
     def sources(self) -> list[str]:
@@ -409,6 +411,7 @@ class Execution:
             "--timeout": options.timeout,
             "--marker": options.marker,
             "--match": options.match,
+            "--prior-results": self._prior_results(),
         }
         return [
             "test",
@@ -422,6 +425,14 @@ class Execution:
             *(["--destructive"] if options.destructive else []),
             *(["--skip-slow"] if options.skip_slow else []),
         ]
+
+    def _prior_results(self) -> Path | None:
+        """The report that says how long each test file takes, if several workers share them."""
+        reports = (
+            one if one.name == "results.json" else one / "results.json"
+            for one in self._options.older_reports
+        )
+        return next(filter(Path.is_file, reports), None) if self._options.workers > 1 else None
 
     def _profile_arguments(self, handoff: Handoff) -> list[str]:
         """The profile of the token that the tests confirmed, which is that of the first worker."""

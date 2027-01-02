@@ -351,8 +351,20 @@ def judge(
 ) -> Verdict | None:
     """Return the verdict and its text, or None if ``exc`` must stay a failure.
 
-    ``offers`` tells whether the token lists a mechanism, or None if unknown.
+    ``offers`` tells whether the token lists a mechanism, or None if unknown. Of several refusals
+    in one test, each is judged, and a deviation comes before a skip.
     """
+    refusals = (exc, *exc.also) if isinstance(exc, CkrAssertionError) else (exc,)
+    verdicts = [_judge_one(each, offers, has_flag, never_offered) for each in refusals]
+    return next((each for each in verdicts if each is None or each[0] == "xfail"), verdicts[0])
+
+
+def _judge_one(
+    exc: BaseException,
+    offers: Callable[[int], bool | None],
+    has_flag: HasFlag,
+    never_offered: NeverOffered,
+) -> Verdict | None:
     if not isinstance(exc, CkrAssertionError) or not is_clean_refusal(exc):
         return None
     if (absent := _parameter_sets.skip_reason(exc)) is not None:

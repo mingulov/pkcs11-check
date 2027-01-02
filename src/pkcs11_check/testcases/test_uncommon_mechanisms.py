@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import hashlib
 from typing import Any
 
@@ -10,17 +9,15 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from pkcs11_check.raw.pack import PackedMechanism, _mech_struct, attr_bytes, attr_ulong
+from pkcs11_check.raw.pack import attr_bytes, attr_ulong
 from pkcs11_check.raw.recipes import (
     derive_key,
     destroy_quietly,
+    digest_multipart,
     digest_single,
     sign_single,
-    to_ubyte_buf,
 )
 from pkcs11_check.raw.types_std import (
-    CK_BYTE_PTR,
-    CK_MU_GEN_PARAMS,
     CKA_CLASS,
     CKA_DERIVE,
     CKA_EC_PARAMS,
@@ -43,6 +40,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
 from pkcs11_check.testcases._ec_export import read_conventional_ec_point_or_xfail
+from pkcs11_check.testcases._external_mu import mech_mu_gen
 from pkcs11_check.testcases._key_forms import gen_keypair
 from pkcs11_check.testcases._local_verify import (
     ecdsa_local_prehashed,
@@ -139,33 +137,35 @@ def test_ec_key_pair_with_extra_bits_signs(p11_raw_session: Any) -> None:
             destroy_quietly(rs.raw, rs.sh, key)
 
 
-def _mu_parameters(*, key: int = 0, hash_of_key: bytes = b"") -> PackedMechanism:
-    """CK_MU_GEN_PARAMS: the key, or else the hash tr of the public key; and the context."""
-    params, keepalive = CK_MU_GEN_PARAMS(), [to_ubyte_buf(hash_of_key), to_ubyte_buf(_CONTEXT)]
-    params.hKey = key
-    if hash_of_key:
-        params.pTR, params.ulTRLen = ctypes.cast(keepalive[0], CK_BYTE_PTR), len(hash_of_key)
-    params.pctx, params.ulctxLen = ctypes.cast(keepalive[1], CK_BYTE_PTR), len(_CONTEXT)
-    return _mech_struct(CKM_ML_DSA_EXTERNAL_MU_GEN, params, "mech_mu_gen", keepalive)
+def _check_mu(rs: Any, hash_of_key: bytes, label: str, *, key: int = 0) -> None:
+    """FIPS 204, algorithm 2, step 10, and algorithm 7, step 6; of the message whole and in parts.
 
-
-def _check_mu(rs: Any, hash_of_key: bytes, param: PackedMechanism, label: str) -> None:
-    """FIPS 204, algorithm 2, step 10, and algorithm 7, step 6."""
+    The draft of PKCS#11 3.3 has the mechanism for "single-part and multiple-part digest
+    operations". The parameter has ``key``, or else ``hash_of_key``.
+    """
+    param = mech_mu_gen(key=key, hash_of_key=b"" if key else hash_of_key, context=_CONTEXT)
     formatted = bytes([0, len(_CONTEXT)]) + _CONTEXT + _MESSAGE
-    assert_correct(
-        actual=digest_single(rs.raw, rs.sh, CKM_ML_DSA_EXTERNAL_MU_GEN, _MESSAGE, mech_param=param),
-        expected=hashlib.shake_256(hash_of_key + formatted).digest(64),
-        label=label,
-        operation="C_Digest",
-        mechanism="CKM_ML_DSA_EXTERNAL_MU_GEN",
-    )
+    expected = hashlib.shake_256(hash_of_key + formatted).digest(64)
+    asked = rs.raw, rs.sh, CKM_ML_DSA_EXTERNAL_MU_GEN
+    for operation, in_parts in (("C_Digest", ""), ("C_DigestFinal", ", of a message in parts")):
+        if in_parts:
+            made = digest_multipart(*asked, [_MESSAGE[:3], _MESSAGE[3:]], mech_param=param)
+        else:
+            made = digest_single(*asked, _MESSAGE, mech_param=param)
+        assert_correct(
+            actual=made,
+            expected=expected,
+            label=label + in_parts,
+            operation=operation,
+            mechanism="CKM_ML_DSA_EXTERNAL_MU_GEN",
+        )
 
 
 def test_external_mu_from_the_hash_of_the_key(p11_raw_session: Any) -> None:
     rs = p11_raw_session
     skip_unless_mechanism(rs, "ML_DSA_EXTERNAL_MU_GEN")
     hash_of_key = bytes(range(64))
-    _check_mu(rs, hash_of_key, _mu_parameters(hash_of_key=hash_of_key), "mu from the hash of a key")
+    _check_mu(rs, hash_of_key, "mu from the hash of a key")
 
 
 def test_external_mu_from_the_key(p11_raw_session: Any) -> None:
@@ -185,7 +185,7 @@ def test_external_mu_from_the_key(p11_raw_session: Any) -> None:
         value = read_value_if_given(rs, public, label="ML-DSA public key")
         if value is not None:
             hash_of_key = hashlib.shake_256(value).digest(64)
-            _check_mu(rs, hash_of_key, _mu_parameters(key=public), "mu from a public key")
+            _check_mu(rs, hash_of_key, "mu from a public key", key=public)
     finally:
         for key in (public, private):
             destroy_quietly(rs.raw, rs.sh, key)

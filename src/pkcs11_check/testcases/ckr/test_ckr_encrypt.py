@@ -277,7 +277,7 @@ class TestEncryptDataErrors:
             judge_valid_start(rs, rv, "C_EncryptInit", cipher.mechanism)
             out_len = CK_ULONG(16)
             out_buf = (ctypes.c_ubyte * 16)()
-            rv = rs.raw.C_Encrypt(rs.sh, None, 0, out_buf, byref(out_len))
+            rv = rs.raw.C_Encrypt(rs.sh, (ctypes.c_ubyte * 1)(), 0, out_buf, byref(out_len))
             if rv == CKR_OK:
                 if out_len.value != 0:
                     classify(

@@ -29,6 +29,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_DEVICE_ERROR,
     CKR_GENERAL_ERROR,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
@@ -39,6 +40,7 @@ from pkcs11_check.testcases import test_mech_lifecycle as lifecycle_case
 from pkcs11_check.testcases import test_nested_template_enforcement_extended as nested_case
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.security import test_public_session_private_creation as public_case
+from tests._replaced_read import replace_read
 
 
 def _p256_point(
@@ -89,7 +91,7 @@ def _install_point_reader(
         return values
 
     monkeypatch.setattr(_ec_export, "read_attributes", reader)
-    monkeypatch.setattr(module, "read_attributes", reader)
+    replace_read(monkeypatch, module, reader)
 
 
 def _entry(mech_id: int) -> MechEntry:
@@ -386,13 +388,13 @@ def test_public_session_uses_raw_point_before_exact_policy_classification(
 def test_nested_claim_reader_preserves_unexpected_ckr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An unexpected claimed-template read CKR is not downgraded to no claim."""
+    """A fault of the module is no refusal of the attribute."""
     rs = _session()
 
     def _reader(*_args: Any, **_kwargs: Any) -> dict[int, Any]:
-        raise CkrAssertionError("unexpected template read", int(CKR_GENERAL_ERROR))
+        raise CkrAssertionError("unexpected template read", int(CKR_DEVICE_ERROR))
 
-    monkeypatch.setattr(nested_case, "read_attributes", _reader)
+    replace_read(monkeypatch, nested_case, _reader)
     with pytest.raises(CkrAssertionError) as exc_info:
         nested_case._read_claimed_template(
             rs,
@@ -401,7 +403,7 @@ def test_nested_claim_reader_preserves_unexpected_ckr(
             label="nested template read",
             mechanism="CKM_ECDH1_DERIVE",
         )
-    assert exc_info.value.rv == int(CKR_GENERAL_ERROR)
+    assert exc_info.value.rv == int(CKR_DEVICE_ERROR)
     assert C.get_records() == []
 
 
@@ -415,7 +417,7 @@ def test_nested_claim_reader_missing_readback_stays_claimed(
     ``claimed = False`` initial default -- pre-fix -- turns this back into
     ``claimed is False``)."""
     rs = _session()
-    monkeypatch.setattr(nested_case, "read_attributes", lambda *_args, **_kwargs: {})
+    replace_read(monkeypatch, nested_case, lambda *_args, **_kwargs: {})
 
     claimed, read_record = nested_case._read_claimed_template(
         rs,
@@ -430,7 +432,9 @@ def test_nested_claim_reader_missing_readback_stays_claimed(
     assert read_record.reason == "not_operational"
 
 
-@pytest.mark.parametrize("rv", [CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID])
+@pytest.mark.parametrize(
+    "rv", [CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID, CKR_TEMPLATE_INCONSISTENT]
+)
 def test_nested_claim_reader_refused_read_stays_claimed(
     monkeypatch: pytest.MonkeyPatch,
     rv: int,
@@ -442,7 +446,7 @@ def test_nested_claim_reader_refused_read_stays_claimed(
     def _reader(*_args: Any, **_kwargs: Any) -> dict[int, Any]:
         raise CkrAssertionError("refused template read", int(rv))
 
-    monkeypatch.setattr(nested_case, "read_attributes", _reader)
+    replace_read(monkeypatch, nested_case, _reader)
 
     claimed, read_record = nested_case._read_claimed_template(
         rs,
@@ -469,9 +473,9 @@ def test_nested_claim_reader_records_malformed_and_runs_later_policy(
     """Malformed present claims are hard metadata evidence, without skipping policy."""
     rs = _session()
 
-    monkeypatch.setattr(
+    replace_read(
+        monkeypatch,
         nested_case,
-        "read_attributes",
         lambda *_args, **_kwargs: {CKA_DERIVE_TEMPLATE: malformed},
     )
     claimed, read_record = nested_case._read_claimed_template(

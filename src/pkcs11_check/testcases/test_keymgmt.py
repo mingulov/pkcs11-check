@@ -93,6 +93,7 @@ from pkcs11_check.testcases._adoption import (
     read_attempt_identity,
     read_source_expectations,
 )
+from pkcs11_check.testcases._attempts import Attempts
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
@@ -1367,6 +1368,11 @@ class _GuessLeg(NamedTuple):
     def rv(self) -> int:
         return int(CKR_OK) if self.exc is None else self.exc.rv
 
+    @property
+    def proves(self) -> bool:
+        """It changed the key, or a refused copy is there. No other guess can take that back."""
+        return bool(self.created or (self.use and self.use.preserved is False))
+
 
 type _GuessPair = tuple[
     CkrAssertionError | None,
@@ -1429,7 +1435,7 @@ def _ask_again(
     later leg takes the place of the first one when it proves a change or a created object.
     """
     first = [_GuessLeg(*fields) for fields in zip(pair[:2], pair[2:4], *pair[4:], strict=True)]
-    if first[0].rv == first[1].rv:
+    if first[0].rv == first[1].rv or any(leg.proves for leg in first):
         return pair, None
     order = in_random_order({0: _GUESSES_AGAIN, 1: _GUESSES_AGAIN})
     again = _guess_legs(
@@ -1438,7 +1444,7 @@ def _ask_again(
     legs = [[leg for which, leg in zip(order, again, strict=True) if which == n] for n in (0, 1)]
     correct, wrong = (
         next(
-            (leg for leg in later if leg.created or (leg.use and leg.use.preserved is False)),
+            (leg for leg in later if leg.proves),
             earlier,
         )
         for earlier, later in zip(first, legs, strict=True)
@@ -1457,12 +1463,8 @@ def _guess_legs(
     *,
     label: str,
 ) -> list[_GuessLeg]:
-    """Try to copy with each guess in turn."""
-    excs: list[CkrAssertionError | None] = []
-    uses: list[GuessUseOutcome | None] = []
-    created: list[bool | None] = []
-    inventory_rvs: list[int | None] = []
-    deltas: list[frozenset[int]] = []
+    """Try to copy with each guess in turn. What one of them proved is recorded in any case."""
+    legs: list[_GuessLeg] = []
     source_expect: dict[str, Any] | None = None
 
     def _expect() -> dict[str, Any]:
@@ -1477,40 +1479,27 @@ def _guess_legs(
                 pytest.skip(f"{label}: guess source session-ness unprovable; adoption impossible")
         return source_expect
 
-    for guess in guesses:
+    def _try_guess(guess: bytes) -> _GuessLeg:
         before, before_rv = _inventory_object_set(rs, label=label)
         try:
             copy = copy_object(rs.raw, rs.sh, original, {attr: guess})
         except CkrAssertionError as exc:
-            excs.append(exc)
-            uses.append(None)
             if before is None:
-                created.append(None)
-                inventory_rvs.append(before_rv)
-                deltas.append(frozenset())
-                continue
+                return _GuessLeg(exc, None, None, before_rv, frozenset())
             after, after_rv = _inventory_object_set(rs, label=label, known=before)
             if after is None:
-                created.append(None)
-                inventory_rvs.append(after_rv)
-                deltas.append(frozenset())
-            else:
-                # R3F3: the delta SET is retained (not just its
-                # emptiness) so terminals name their evidence. R4-F1: a
-                # nonempty delta across complete inventories proves
-                # creation only when correlated -- a foreign token object
-                # can become visible mid-leg, so each delta handle's
-                # identity must match the source before it proves a leak.
-                delta = frozenset(set(after) - set(before))
-                if not delta:
-                    created.append(False)
-                else:
-                    matched = _delta_created_handles(rs, delta, expect=_expect(), label=label)
-                    created.append(True if matched else None)
-                inventory_rvs.append(None)
-                deltas.append(delta)
-            continue
-        excs.append(None)
+                return _GuessLeg(exc, None, None, after_rv, frozenset())
+            # R3F3: the delta SET is retained (not just its
+            # emptiness) so terminals name their evidence. R4-F1: a
+            # nonempty delta across complete inventories proves
+            # creation only when correlated -- a foreign token object
+            # can become visible mid-leg, so each delta handle's
+            # identity must match the source before it proves a leak.
+            delta = frozenset(set(after) - set(before))
+            if not delta:
+                return _GuessLeg(exc, None, False, None, delta)
+            matched = _delta_created_handles(rs, delta, expect=_expect(), label=label)
+            return _GuessLeg(exc, None, True if matched else None, None, delta)
         if before is None:
             # R4-F1: no baseline, no adoption -- an accepted copy naming
             # an unprovable handle is never used nor destroyed.
@@ -1544,16 +1533,28 @@ def _guess_legs(
         # handle's identity must match the attempt before use/destroy.
         _adopt_copy_or_skip(rs, copy, label=label, expect=_expect())
         try:
-            uses.append(preserves(rs, copy, baseline))
+            return _GuessLeg(None, preserves(rs, copy, baseline), False, None, frozenset())
         finally:
             destroy_quietly(rs.raw, rs.sh, copy)
-        created.append(False)
-        inventory_rvs.append(None)
-        deltas.append(frozenset())
-    return [
-        _GuessLeg(*fields)
-        for fields in zip(excs, uses, created, inventory_rvs, deltas, strict=True)
-    ]
+
+    try:
+        for guess in guesses:
+            legs.append(_try_guess(guess))
+    except BaseException:
+        for leg in legs:
+            if leg.proves:
+                C.record_as(
+                    "self_contradiction",
+                    kind="policy",
+                    label=label,
+                    operation="C_CopyObject",
+                    inherit_mechanism=False,
+                    actual=leg.rv,
+                    summary=f"{label}: a guess that returned {ckr_name(leg.rv)} "
+                    + ("created an object" if leg.created else "changed the sealed value"),
+                )
+        raise
+    return legs
 
 
 def _copy_unchanged_control_or_skip(
@@ -1718,6 +1719,42 @@ def _probe_third_value(
     return ("accepted", None)
 
 
+def _judge_guesses(
+    attempt: tuple[
+        Any, int, int, tuple[bytes, bytes], bytes, Callable[[Any, int, bytes], GuessUseOutcome]
+    ],
+    third_value: bytes,
+    *,
+    label: str,
+    spec_ref: str,
+) -> None:
+    """Copy with both guesses and with a third value, and compare the answers (#55.1)."""
+    pair = _run_guess_legs(*attempt, label=label)
+    out, repeated = _ask_again(*attempt, pair, label=label)
+    correct_exc, wrong_exc, correct_use, wrong_use, created, inventory_rvs, deltas = out
+    third = None
+    with Attempts() as answers:
+        # R3F3: the third value probes AFTER the legs (a refused third must not void the
+        # pair -- oracles refuse it too).
+        with answers.one():
+            third = _probe_third_value(*attempt[:3], third_value, label=label)
+        judge_guess_confirm(
+            correct_exc=correct_exc,
+            wrong_exc=wrong_exc,
+            correct_use=correct_use,
+            wrong_use=wrong_use,
+            created_on_refusal=created,
+            inventory_rvs=inventory_rvs,
+            created_deltas=deltas,
+            third_outcome=third,
+            repeated=repeated,
+            expected_rvs=COPY_FORBIDDEN_REFUSE_RVS,
+            label=label,
+            operation="C_CopyObject",
+            spec_ref=spec_ref,
+        )
+
+
 def _rsa_sign_baseline_or_xfail(
     rs: Any, key: int, *, label: str, public_numbers: tuple[bytes, bytes]
 ) -> bytes:
@@ -1858,36 +1895,10 @@ class TestCopyForbiddenMutation:
             baseline_ct = _encrypt_baseline_or_xfail(rs, original, label=label)
             _copy_unchanged_control_or_skip(rs, original, baseline_ct, label=label)
             guesses = (PROBE_ORIGINAL_VALUE, PROBE_INJECTED_VALUE)
-            attempt = (rs, original, CKA_VALUE, guesses, baseline_ct, _copy_preserves_aes_material)
-            pair = _run_guess_legs(*attempt, label=label)
-            out, repeated = _ask_again(*attempt, pair, label=label)
-            (
-                correct_exc,
-                wrong_exc,
-                correct_use,
-                wrong_use,
-                created,
-                inventory_rvs,
-                deltas,
-            ) = out
-            # R3F3: the third value probes AFTER the legs (a refused
-            # third must not void the pair -- oracles refuse it too).
-            third = _probe_third_value(
-                rs, original, CKA_VALUE, bytes(range(0x40, 0x50)), label=label
-            )
-            judge_guess_confirm(
-                correct_exc=correct_exc,
-                wrong_exc=wrong_exc,
-                correct_use=correct_use,
-                wrong_use=wrong_use,
-                created_on_refusal=created,
-                inventory_rvs=inventory_rvs,
-                created_deltas=deltas,
-                third_outcome=third,
-                repeated=repeated,
-                expected_rvs=COPY_FORBIDDEN_REFUSE_RVS,
+            _judge_guesses(
+                (rs, original, CKA_VALUE, guesses, baseline_ct, _copy_preserves_aes_material),
+                bytes(range(0x40, 0x50)),
                 label=label,
-                operation="C_CopyObject",
                 spec_ref=row.citation,
             )
         finally:
@@ -1922,47 +1933,17 @@ class TestCopyForbiddenMutation:
             # XOR flips the low bit, so wrong != correct by construction.
             wrong = bytes([correct[0] ^ 0x01]) + correct[1:]
             guesses = (correct, wrong)
-            attempt = (
-                rs,
-                sealed,
-                CKA_PRIVATE_EXPONENT,
-                guesses,
-                baseline_sig,
-                _copy_preserves_rsa_material,
-            )
-            pair = _run_guess_legs(*attempt, label=label)
-            out, repeated = _ask_again(*attempt, pair, label=label)
-            (
-                correct_exc,
-                wrong_exc,
-                correct_use,
-                wrong_use,
-                created,
-                inventory_rvs,
-                deltas,
-            ) = out
-            # R3F3: the third value probes AFTER the legs (a refused
-            # third must not void the pair -- oracles refuse it too).
-            third = _probe_third_value(
-                rs,
-                sealed,
-                CKA_PRIVATE_EXPONENT,
+            _judge_guesses(
+                (
+                    rs,
+                    sealed,
+                    CKA_PRIVATE_EXPONENT,
+                    guesses,
+                    baseline_sig,
+                    _copy_preserves_rsa_material,
+                ),
                 bytes([correct[0] ^ 0x02]) + correct[1:],
                 label=label,
-            )
-            judge_guess_confirm(
-                correct_exc=correct_exc,
-                wrong_exc=wrong_exc,
-                correct_use=correct_use,
-                wrong_use=wrong_use,
-                created_on_refusal=created,
-                inventory_rvs=inventory_rvs,
-                created_deltas=deltas,
-                third_outcome=third,
-                repeated=repeated,
-                expected_rvs=COPY_FORBIDDEN_REFUSE_RVS,
-                label=label,
-                operation="C_CopyObject",
                 spec_ref=row.citation,
             )
         finally:

@@ -50,7 +50,8 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # HKDF with an HMAC as its hash: +1, the derived value (guarded).
 # Keys and mechanism objects of the 3.3 draft: +5, SM4: +1 (guarded).
 # The permission of a key, read in one shared helper instead of two copies: -1 (guarded).
-EXPECTED_ATTR_OR_RECORD_SITES = 526
+# Templates of a key and answers to a template, read in two shared helpers, not six copies: -4.
+EXPECTED_ATTR_OR_RECORD_SITES = 522
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:

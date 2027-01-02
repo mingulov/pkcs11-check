@@ -160,6 +160,28 @@ def test_no_import_reads_another_variable(env: dict[str, str]) -> None:
     assert [name for name in names if not name.startswith(fork_server._AT_START)] == []
 
 
+def test_a_file_that_a_copy_leaves_open_gets_its_text(
+    server: ForkServer, env: dict[str, str], tmp_path: Path
+) -> None:
+    """In each module, so also in those that were there before the copy."""
+    command = _program(
+        tmp_path,
+        """
+        import sys
+        for name, module in list(sys.modules.items()):
+            module.left_open = open(f"{sys.argv[1]}/{name}", "w")
+            module.left_open.write("text")
+        """,
+    )
+    for each, name in ((None, "program"), (server, "copy")):
+        folder = tmp_path / name
+        folder.mkdir()
+        assert _run(each, [*command, str(folder)], env=env)[0] == 0
+        texts = {file.name: file.read_text(encoding="utf-8") for file in folder.iterdir()}
+        assert len(texts) > 20
+        assert [module for module, text in texts.items() if text != "text"] == []
+
+
 _RANDOM = """
     import gc, json, random, secrets, sys, tempfile, uuid
     from pkcs11_check.core import fork_server
@@ -562,14 +584,20 @@ def test_the_server_ends_with_the_one_that_asks(env: dict[str, str], tmp_path: P
     assert _still_runs(int(asked.stdout)) == ""
 
 
-def test_the_first_processes_of_a_run_are_programs(env: dict[str, str]) -> None:
-    servers = ForkServers(["json"])
+@pytest.mark.parametrize(
+    ("expected", "programs"), [(0, 2), (1, 2), (2, 2), (3, 0), (900, 0)], ids=str
+)
+def test_the_processes_of_a_short_run_are_programs(
+    env: dict[str, str], expected: int, programs: int
+) -> None:
+    """A long run uses the prepared process from the begin: its first files can be the longest."""
+    servers = ForkServers(["json"], expected)
     try:
-        assert [servers.get(env) for _ in range(ForkServers._FIRST)] == [None] * ForkServers._FIRST
+        assert [servers.get(env) for _ in range(programs)] == [None] * programs
         prepared = servers.get(env)
         assert prepared is not None and servers.get(env) is prepared
         other = env | {"LC_ALL": "C.UTF-8", "LANG": "x"}
-        assert servers.get(other) is None and servers.get(env) is prepared
+        assert (servers.get(other) is None) == bool(programs) and servers.get(env) is prepared
         for name in ("PKCS11_CHECK_X", "SOFTHSM2_CONF"):  # as each worker of a run has it
             assert servers.get(env | {name: "1"}) is prepared
     finally:

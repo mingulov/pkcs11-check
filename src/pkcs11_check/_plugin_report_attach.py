@@ -843,8 +843,13 @@ _MEMORY_VERDICTS = {
 }
 
 
-#: These are only looked for with the setting. Without it, the run shows what the module does alone.
-_NEEDS_THE_SETTING = frozenset({"read", "read later", "wrote later", "not written"})
+#: These are only looked for with a setting. Without it, the run shows what the module does alone.
+_NEEDS_THE_SETTING = {
+    "read": "P11TEST_WATCH_READS",
+    "read later": "P11TEST_WATCH_READS",
+    "wrote later": "P11TEST_WATCH_MEMORY",
+    "not written": "P11TEST_WATCH_MEMORY",
+}
 
 
 def _record_red_zones(report: Any) -> None:
@@ -862,8 +867,8 @@ def _record_red_zones(report: Any) -> None:
             continue
         reason, kind, label, expected, section = _MEMORY_VERDICTS[finding.how]
         text = finding.text
-        if finding.how in _NEEDS_THE_SETTING:
-            text += " (P11TEST_WATCH_MEMORY=false runs without this check)"
+        if setting := _NEEDS_THE_SETTING.get(finding.how):
+            text += f" ({setting}=false runs without this check)"
         classification.record_as(
             reason,
             kind=kind,

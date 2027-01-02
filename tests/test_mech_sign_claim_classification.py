@@ -64,7 +64,7 @@ def test_sanctioned_sign_refusal_passes_with_note(monkeypatch: pytest.MonkeyPatc
         "note",
         lambda d, level, reference="", *, test_id="": notes.append(d),
     )
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda rs: "False")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda rs: "False")
     _wire(
         monkeypatch,
         sign=_raise(int(CKR_OPERATION_NOT_VALIDATED), "CKR_OPERATION_NOT_VALIDATED"),
@@ -124,7 +124,7 @@ def test_kat_sanctioned_refusal_emits_exactly_one_note(
         "note",
         lambda d, level, reference="", *, test_id="": notes.append(d),
     )
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda rs: "False")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda rs: "False")
 
     # Two asymmetric vectors -- only the first should produce a note; the loop must exit.
     two_vectors = [
@@ -186,7 +186,7 @@ def test_run_asymmetric_sign_kat_sanctioned_refusal_real_path(
         "note",
         lambda d, level, reference="", *, test_id="": notes.append(d),
     )
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda rs: "False")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda rs: "False")
     monkeypatch.setattr(tms, "provision_rsa_private_key", lambda *a, **k: 7)
     monkeypatch.setattr(tms, "destroy_quietly", lambda *a, **k: None)
     # _run_asymmetric_sign_kat does a local import of build_params_from_vector,
@@ -281,7 +281,7 @@ def test_raw_mac_policy_refusal_is_unchecked_and_later_known_answer_runs(
 
     monkeypatch.setattr(mv, "load_positive_vectors", lambda _: rows)
     monkeypatch.setattr(tms, "import_secret_key_negotiated", provision)
-    monkeypatch.setattr(cc, "_validation_objects_present", lambda _: "False")
+    monkeypatch.setattr(cc, "validation_objects_present", lambda _: "False")
     skipped = assert_skips(
         tms.TestMechSignKAT().test_kat_vector,
         SimpleNamespace(raw=Raw(), sh=1),

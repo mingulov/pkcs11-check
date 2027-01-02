@@ -353,6 +353,7 @@ after a crash or a kill.
 | `keys` | one entry for each kind of key, see below |
 | `output_lengths` | for each `function` and `mechanism`: `lengths`, how often an output had this number of bytes. Only calls that worked and had a buffer count |
 | `not_listed` | how many notes about keys and lengths found no room; normally 0 |
+| `copied_in` | the last function in which the module copied the process and that returned in the copy as well, or `null`. Such a copy is ended at once, and the end of the run says so |
 
 `histogram_us` counts calls by time: the key `"8"` is for 4 to less than 8 microseconds. The times
 are those of the module and of the call from Python. The numbers of sessions, slots and logins
@@ -621,7 +622,8 @@ salvage/diagnostic arms, and counters guarantees are specified in
 A direct `results.json` may carry `run`: UTC `started_at` and `finished_at`,
 monotonic `wall_seconds`, latest `mode` (`fresh` or `resume`), and when
 available `isolation` and `selection`. `selection.memory_watch` is there only if not all of the
-memory of a call was watched: `writes` (this system cannot see reads) or `off` (the setting).
+memory of a call was watched: `writes` (this system cannot see reads, or `watch_reads` is off) or
+`off` (`watch_memory` is off).
 With prior recorded segments,
 `started_at` is the first start, `finished_at` the latest finish and
 `wall_seconds` sums the rounded durations in `segments`, **not** gaps

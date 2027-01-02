@@ -293,12 +293,12 @@ class TestMultipartDigest:
             )
 
         data = b"multipart digest test input data" * 3  # 96 bytes
-        mech_id = CKM(entry.mech_id)
+        mech_id, parameter = CKM(entry.mech_id), make_mech_param_or_skip(entry)
 
         # Single-part reference -- multipart-digest probe key is intentional:
         # the test's claim is the multipart capability; single-part is gating setup.
         try:
-            single = digest_single(rs.raw, rs.sh, mech_id, data)
+            single = digest_single(rs.raw, rs.sh, mech_id, data, mech_param=parameter)
         except AssertionError as exc:
             if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:multipart-digest"):
                 return
@@ -308,7 +308,7 @@ class TestMultipartDigest:
         chunk_size = len(data) // 3
         chunks = [data[:chunk_size], data[chunk_size : 2 * chunk_size], data[2 * chunk_size :]]
         try:
-            multi = digest_multipart(rs.raw, rs.sh, mech_id, chunks)
+            multi = digest_multipart(rs.raw, rs.sh, mech_id, chunks, mech_param=parameter)
         except AssertionError as exc:
             if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:multipart-digest"):
                 return
@@ -337,16 +337,16 @@ class TestMultipartDigest:
             )
 
         data = b"single chunk multipart test"
-        mech_id = CKM(entry.mech_id)
+        mech_id, parameter = CKM(entry.mech_id), make_mech_param_or_skip(entry)
 
         # Single-part reference -- multipart-digest probe key is intentional.
         try:
-            single = digest_single(rs.raw, rs.sh, mech_id, data)
+            single = digest_single(rs.raw, rs.sh, mech_id, data, mech_param=parameter)
         except AssertionError as exc:
             if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:multipart-digest"):
                 return
         try:
-            multi = digest_multipart(rs.raw, rs.sh, mech_id, [data])
+            multi = digest_multipart(rs.raw, rs.sh, mech_id, [data], mech_param=parameter)
         except AssertionError as exc:
             if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:multipart-digest"):
                 return

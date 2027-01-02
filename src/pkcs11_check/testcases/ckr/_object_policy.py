@@ -5223,9 +5223,7 @@ def _create_pqc_templates(
                 CKA_VERIFY: True,
                 CKA_TOKEN: False,
                 CKA_LABEL: label,
-                # R4-F9: the selector stays supplied so the swap is the
-                # only malformation (the control supplies it too).
-                CKA_PARAMETER_SET: family.param_set,
+                # No parameter set: an AES key has none (6.10.2), and only the swap is to be wrong.
             },
             (public, int(CKK_AES)),
         )

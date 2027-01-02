@@ -51,9 +51,11 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     token_default_property,
 )
+from pkcs11_check.testcases._copy_mutability import SET_FORBIDDEN_REFUSE_RVS
 from pkcs11_check.testcases._key_pairs import KeyUse, gen_rsa_keypair
 from pkcs11_check.testcases._unwrapped_key import unwrapped_aes_key
 from pkcs11_check.testcases._usable_sizes import gen_aes_key
+from pkcs11_check.testcases._wrong_refusal import fail_if_done, told_as
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -504,10 +506,18 @@ class TestHistoryAfterChange:
             try:
                 set_attributes(rs.raw, rs.sh, key, {attribute: not before})
             except CkrAssertionError as exc:
+                what = f"change of {name}"
+                fail_if_done(
+                    exc,
+                    SET_FORBIDDEN_REFUSE_RVS,
+                    function="C_SetAttributeValue",
+                    label=what,
+                    happened=lambda: told_as(rs, key, attribute, not before),
+                )
                 skip_refused(
                     exc.rv,
                     f"{name} of this key cannot be changed: {ckr_name(exc.rv)}",
-                    label=f"change of {name}",
+                    label=what,
                     operation="C_SetAttributeValue",
                 )
             read = read_attributes(rs.raw, rs.sh, key, [attribute, history])

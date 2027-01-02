@@ -65,6 +65,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._closed_value import read_closed
+from pkcs11_check.testcases._error_tuples import ZERO_SIZE_RVS
 from pkcs11_check.testcases._key_pairs import KeyUse
 from pkcs11_check.testcases._own_objects import new_label
 from pkcs11_check.testcases._size_limit import large_request
@@ -181,7 +182,7 @@ class TestCKRTemplateCompliance:
                 summary="Should have raised for RSA size 0",
             )
         skip_if_not_offered(rs, rv, CKM_RSA_PKCS_KEY_PAIR_GEN)
-        _check_ckr("C_GenerateKeyPair(RSA, 0)", CKR_ATTRIBUTE_VALUE_INVALID, rv)
+        classify_negative_rv(rv, ZERO_SIZE_RVS, label="C_GenerateKeyPair(RSA, 0)")
 
     def test_create_object_with_read_write_policy_attrs(self, p11_raw_session: Any) -> None:
         """Spec permits CKA_SENSITIVE=False / CKA_EXTRACTABLE=True at creation.

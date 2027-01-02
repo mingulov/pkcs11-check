@@ -21,6 +21,7 @@ from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.core.worker_config import WorkerConfigError, read_worker_config
 from pkcs11_check.raw.bootstrap import TargetNotConfirmedError
 from tests._plain_cli_runner import PlainCliRunner
+from tests._process_checks import answering
 
 _URI = "pkcs11:token=other;serial=0042"
 _NAMES = ("P11TEST_OTHER_SLOT", "P11TEST_OTHER_PIN", "P11TEST_OTHER_SO_PIN")
@@ -198,8 +199,8 @@ def demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Demo:
     monkeypatch.setattr(test_cmd, "_effective_run_selection", selection)
     # The selection says so on a system that cannot watch reads.
     monkeypatch.setattr(test_cmd.forbidden_pages, "why_not", lambda: "")
-    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", demo.preflight)
-    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", demo.login)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", answering(demo.preflight))
+    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", answering(demo.login))
     monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", demo.run)
     monkeypatch.setattr(test_cmd, "discover_pytest_units", lambda *_, **__: ["test_alpha.py"])
     (tmp_path / "module.so").write_text("", encoding="utf-8")

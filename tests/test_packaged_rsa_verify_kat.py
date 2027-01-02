@@ -165,7 +165,7 @@ def test_packaged_pss_policy_refusal_is_not_a_passing_kat(
         )
 
     monkeypatch.setattr(sign, "verify_single", ordinary_policy_refusal)
-    monkeypatch.setattr(_capability_claims, "_validation_objects_present", lambda _session: "True")
+    monkeypatch.setattr(_capability_claims, "validation_objects_present", lambda _session: "True")
     classification.clear()
     try:
         with pytest.raises(pytest.skip.Exception, match="known answer.*not checked"):
@@ -215,7 +215,7 @@ def test_packaged_pss_independent_message_disposition(
         return False if later_wrong and len(data) == 245 else accepted
 
     monkeypatch.setattr(sign, "verify_single", fixture_verify)
-    monkeypatch.setattr(_capability_claims, "_validation_objects_present", lambda _: "False")
+    monkeypatch.setattr(_capability_claims, "validation_objects_present", lambda _: "False")
     body = sign.TestMechSignKAT().test_kat_vector
     rs = SimpleNamespace(raw=object(), sh=29)
     if later_wrong:

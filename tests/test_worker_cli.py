@@ -12,10 +12,12 @@ import pytest
 
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
+from pkcs11_check.core import process_log
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.preflight import CapabilityManifest, PreflightCounters
 from pkcs11_check.core.profile_budget import profile_deadline
 from tests._plain_cli_runner import PlainCliRunner
+from tests._process_checks import answering
 
 _LIST = """
 [[worker]]
@@ -83,8 +85,8 @@ def demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Demo:
     monkeypatch.setenv("DEMO_CONF", "caller")
     monkeypatch.setenv("DEMO_PIN_B", "2222")
     monkeypatch.setenv("P11TEST_PIN", "1111")
-    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", demo.preflight)
-    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", demo.login)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", answering(demo.preflight))
+    monkeypatch.setattr(test_cmd, "run_login_probe_subprocess", answering(demo.login))
     monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", demo.run)
     monkeypatch.setattr(
         test_cmd, "discover_pytest_units", lambda targets, default_root, **_: ["test_alpha.py"]
@@ -164,8 +166,27 @@ def test_a_refused_login_on_a_second_target_stops_the_run(
     demo.login_status["two"] = status
     result = _test(count=3)
     assert result.exit_code == code, result.output
-    assert [conf for conf, _ in demo.logins] == ["one", "two"] and not demo.runs
-    assert "worker b" in result.output
+    # Each PIN at most once, and the first target has shown that the PINs are not all wrong.
+    assert [conf for conf, _ in demo.logins] == ["one", "two", "three"] and not demo.runs
+    assert "worker b" in result.output and "worker c" not in result.output
+
+
+@pytest.mark.parametrize("first", ["pin_incorrect", "crashed"])
+def test_every_worker_with_a_refused_login_is_named_and_no_pin_is_tried_twice(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    told: list[str] = []
+    monkeypatch.setattr(
+        test_cmd.Handoff, "refuse", lambda _self, _kind, text, worker=None: told.append(text)
+    )
+    demo.login_status.update(two=first, three="pin_locked")
+    result = _test(count=3)
+    assert result.exit_code == (1 if first == "crashed" else 2), result.output
+    text = " ".join(result.output.split())
+    assert text.count("worker b:") == 1 and text.count("worker c: PIN locked for slot 0") == 1
+    assert sorted(conf for conf, _ in demo.logins) == ["one", "three", "two"] and not demo.runs
+    of_second = "login to slot 0: demo" if first == "crashed" else "PIN incorrect for slot 0 (demo)"
+    assert told == [f"{of_second}; worker c: PIN locked for slot 0 (demo)"]
 
 
 @pytest.mark.parametrize("stage", ["preflight", "login"])
@@ -181,6 +202,21 @@ def test_a_first_target_that_stops_the_run_has_its_name_in_the_results(
     assert result.exit_code == 1, result.output
     saved = json.loads(Path("results.json").read_text(encoding="utf-8"))
     assert saved["run"]["selection"]["failed_worker"] == "a"
+
+
+@pytest.mark.parametrize("stage", ["preflight", "login"])
+def test_a_first_target_that_stops_the_run_is_named_like_the_others(
+    demo: _Demo, stage: str
+) -> None:
+    if stage == "preflight":
+        demo.failing["one"] = {"status": "crashed", "error": "demo"}
+    else:
+        demo.login_status["one"] = "pin_incorrect"
+    result = _test()
+    text = " ".join(result.output.split())
+    reason = "PKCS#11 preflight crashed" if stage == "preflight" else "PIN incorrect for slot 0"
+    assert text.count("worker a:") == 1 and text.index("worker a:") < text.index(reason)
+    assert "worker b:" not in text and [conf for conf, _ in demo.logins] in ([], ["one"])
 
 
 @pytest.mark.parametrize("stage", ["preflight", "login"])
@@ -306,6 +342,78 @@ def test_the_target_is_confirmed_through_a_preflight_of_its_own(demo: _Demo) -> 
     ]
     for each in counters:
         assert replace(each, unit="preflight", attempt=0) == demo.counters[0]
+
+
+def test_what_is_to_say_about_the_processes_is_at_the_end(
+    demo: _Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    finish = process_log.finish_run
+    monkeypatch.setattr(process_log, "finish_run", lambda: [*finish(), "A copy [x] was ended."])
+    result = _test("--output", "json")
+    assert result.exit_code == 0 and "Note: A copy [x] was ended." in result.output
+
+
+def _report(path: Path, **seconds: object) -> None:
+    units = [
+        {"target": f"/another/place/testcases/{name}.py{test}", "duration_s": took}
+        for name, took in seconds.items()
+        for test in ("", "::test_it")
+    ]
+    path.write_text(json.dumps({"units": units}), encoding="utf-8")
+
+
+_TIME_OF_B = {"testcases/test_b.py": 4.0}
+
+
+@pytest.mark.parametrize(
+    ("options", "seconds"),
+    [
+        (["--output=json", "--output-file=own.json"], {"testcases/test_a.py": 3.0}),
+        (["--output=json"], {"testcases/test_d.py": 1.0}),
+        (["--output=json", "--prior-results=other.json"], _TIME_OF_B),
+        (["--output=json", "--output-file=other.json"], _TIME_OF_B),
+        (["--prior-results=other.json"], _TIME_OF_B),
+        (["--prior-results=wrong.json"], {}),
+        (["--output=junit", "--output-file=own.json"], {}),
+        ([], {}),
+    ],
+    ids=" ".join,
+)
+def test_the_times_of_an_earlier_run_come_from_its_report(
+    demo: _Demo, options: list[str], seconds: dict[str, float]
+) -> None:
+    """From the one that is named, or from the one that this run replaces.
+
+    A file that was stopped has no time there, and neither has one of a run in one process.
+    """
+    _report(Path("own.json"), test_a=1.5)
+    _report(Path("other.json"), test_b=2, test_c=None, test_d=0.0)
+    _report(Path("wrong.json"), a=float("nan"), b=-1, c=float("inf"), d=10**400, e=1e308)
+    _report(Path("pkcs11-check-results.json"), test_d=0.5)
+    result = _test(*options)
+    assert result.exit_code == 0 and "earlier run" not in result.output, result.output
+    assert demo.runs[0]["prior_seconds"] == seconds
+
+
+@pytest.mark.parametrize("content", [None, "", "{", "[]", '{"units": [{"duration_s": "x"}]}'])
+def test_a_run_needs_no_times_of_an_earlier_run(
+    demo: _Demo, tmp_path: Path, content: str | None
+) -> None:
+    """They only choose which file starts first. A report that was named and cannot help is told."""
+    path = tmp_path / "earlier [x].json"
+    for option in ("--prior-results", "--output-file"):
+        if content is not None:
+            path.write_text(content, encoding="utf-8")
+        result = _test("--output", "json", option, str(path))
+        assert result.exit_code == 0, result.output
+        assert ("no times of an earlier run" in result.output) == (option == "--prior-results")
+        assert demo.runs.pop()["prior_seconds"] == {}
+
+
+def test_one_worker_has_no_use_for_times(demo: _Demo, tmp_path: Path) -> None:
+    result = _test("--prior-results", str(tmp_path / "missing.json"), count=1)
+    assert result.exit_code == 0 and "earlier run" not in result.output
+    assert demo.runs[0]["prior_seconds"] == {}
 
 
 @pytest.mark.parametrize(

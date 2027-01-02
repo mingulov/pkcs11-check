@@ -209,28 +209,19 @@ SET_FORBIDDEN_REFUSE_RVS: tuple[Any, ...] = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
-#: Policy-shaped refusals proving CKA_ALLOWED_MECHANISMS exclusion (I6/F2).
+#: Refusals of an encryption that show by themselves that the key does not allow it.
 #:
-#: CKR_KEY_FUNCTION_NOT_PERMITTED ("use a key for a cryptographic purpose
-#: that the key's attributes are not set to allow") is the SOLE
-#: attribute-shaped proof for cryptographic operations. CKR_ACTION_PROHIBITED
-#: is excluded by spec (§5.1.6: "can only be returned by C_CopyObject,
-#: C_SetAttributeValue and C_DestroyObject"): a refusal with it routes to
-#: alternate/unproved with the RV preserved, never "restriction effective".
-#: COPY/SET refusal sets keep it (legal there). A transient/device-shaped
-#: refusal never proves a policy effect.
+#: CKR_KEY_FUNCTION_NOT_PERMITTED is for "a cryptographic purpose that the key's attributes are
+#: not set to allow". CKR_MECHANISM_INVALID shows the same only if a key without a list can use
+#: the mechanism, see `_allowed_mechanisms.refused_by_the_list`. CKR_ACTION_PROHIBITED does not
+#: count: it "can only be returned by C_CopyObject, C_SetAttributeValue and C_DestroyObject"
+#: (v3.2, 5.1.6).
 POLICY_SHAPED_REFUSE_RVS: frozenset[int] = frozenset({int(CKR_KEY_FUNCTION_NOT_PERMITTED)})
 
-#: Key-management twin of POLICY_SHAPED_REFUSE_RVS (0.3.1 #56 adjudication).
+#: The same for the functions that wrap, unwrap, derive, encapsulate and decapsulate keys.
 #:
-#: CKR_MECHANISM_INVALID joins the attribute-shaped proof ONLY for
-#: key-management operations (Derive/Wrap/Unwrap/Encapsulate/Decapsulate):
-#: all five key-management return lists name it while omitting
-#: FUNCTION_NOT_PERMITTED, and §5.1 expressly allows return-list gaps
-#: (either code credited, raw preserved). Cryptographic operations
-#: (Encrypt/Decrypt/Sign/...) keep the narrow set: a MECHANISM_INVALID
-#: there evidences capability, not policy. Re-review round 2 adjudicates
-#: this split (A4).
+#: Their lists of return values name CKR_MECHANISM_INVALID, and CKR_KEY_FUNCTION_NOT_PERMITTED is
+#: in none of them, so here the first one counts without a second key.
 KEYMGMT_POLICY_SHAPED_REFUSE_RVS: frozenset[int] = frozenset(
     {int(CKR_KEY_FUNCTION_NOT_PERMITTED), int(CKR_MECHANISM_INVALID)}
 )
@@ -1029,15 +1020,14 @@ def judge_copy_compare(
     """Cross-leg verdict for empty-template vs unchanged-restatement copies (#58.3).
 
     Equal answers pass (both preserved, or the same expected refusal
-    twice with a record per leg); clean differences xfail as
-    compatibility outcomes; a copy that changes the public value fails
+    twice with a record per leg), and so does CKR_ATTRIBUTE_READ_ONLY for the
+    restated value: it is for "a value for a read-only attribute" (v3.2, 4.1.1).
+    Other clean differences xfail; a copy that changes the public value fails
     on its own evidence even when the sibling refuses or is unreadable;
-    unreadable copy values void the comparison. Refusal RVs are
-    collected from BOTH legs before any termination, so a vendor code
-    on one leg never preempts an undefined code on the other: the
-    strongest retained validity outcome wins. Undefined codes fail
-    before any value verdict; proved value changes fail before any
-    vendor alternate can hide them (R2B2).
+    unreadable copy values void the comparison. Refusal RVs are collected from
+    BOTH legs before any termination: the strongest retained validity outcome
+    wins. Undefined codes fail before any value verdict; proved value changes
+    fail before any vendor alternate can hide them.
     """
     retained: list[Any] = []
     for leg, outcome in (("empty", empty), ("restated", restated)):
@@ -1230,14 +1220,15 @@ def judge_copy_compare(
             detail={"empty_rv": empty[1], "restated_rv": restated[1]},
         )
     if len(present) == 1:
-        # Value changes already failed above; a preserved sole value
-        # with a refused sibling is a clean difference (compat).
+        # Value changes already failed above; this is a clean difference.
         (_sole_value, _sole_leg), (_other, _other_leg) = (
             ((empty_value, "empty"), (restated, "restated"))
             if empty_value is not None
             else ((restated_value, "restated"), (empty, "empty"))
         )
         other_refused = _refused_rv(_other)
+        if empty == ("ok", source_value) and other_refused == CKR_ATTRIBUTE_READ_ONLY:
+            return
         if other_refused is not None:
             xfail_as(
                 "honest_deviation",

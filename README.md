@@ -27,6 +27,7 @@ reference? What changed since the last release?
 | --- | --- | --- |
 | Bring up a new module | `info` and `profile --quick` | A first comparison of advertised capabilities and observed behavior |
 | Prepare a release | `test` and `pkcs11-check-report page` | One page with the problems by cause, a grouped list of API deviations, failed operations and checks that need follow-up |
+| Test each change in CI | `ci`, or the GitHub action [p11lab/check](https://github.com/p11lab/check) | One page and one exit code: what fails, and what became worse since an earlier version |
 | Change a provider, backend or version | `compare-results` and `compare-coverage` | A regression review for the operations your application uses |
 | Study several implementations | Repeat the same selection and record each configuration | A reproducible comparison with explicit gaps and limits |
 
@@ -35,7 +36,7 @@ reference? What changed since the last release?
 pkcs11-check calls your module through the public PKCS#11 interface. It
 tests selected requirements from PKCS#11 v2.40 through v3.2, including
 post-quantum mechanisms. Parts of the
-[v3.3 draft](docs/interpreting-results.md#draft-of-pkcs-11-33) are tested where a module offers
+[v3.3 draft](https://github.com/mingulov/pkcs11-check/blob/main/docs/interpreting-results.md#draft-of-pkcs-11-33) are tested where a module offers
 them. The suite includes more than 100,000 checks.
 It combines hand-written API tests with public test data from Wycheproof,
 NIST ACVP, C2SP CCTV and x509-limbo.
@@ -72,7 +73,7 @@ in the place of `pkcs11-check`, and `uvx --from pkcs11-check pkcs11-check-report
 of `pkcs11-check-report`.
 
 If the module has its own OpenSSL, install with `uv tool install --managed-python pkcs11-check`, or
-the OpenSSL of Python can [take its place](docs/ci.md#a-module-with-its-own-openssl).
+the OpenSSL of Python can [take its place](https://github.com/mingulov/pkcs11-check/blob/main/docs/ci.md#a-module-with-its-own-openssl).
 
 To use this checkout's commands from source, prefix them with `uv run` after
 installing the project.
@@ -189,6 +190,19 @@ That writes into `./reports/`:
 Use `--output junit --output-file ./reports/results.xml` for JUnit XML instead
 (for CI). The output directory is taken from the `--output-file` path, so point it
 wherever you want the files created.
+
+### In CI
+
+`pkcs11-check ci` runs the tests, compares them with an older report, and says with one exit code
+whether the job may pass. The PIN comes from the environment:
+
+```bash
+export P11TEST_PIN=1234
+pkcs11-check ci --module ./libmodule.so --output-dir report --baseline main-report
+```
+
+On GitHub the action [p11lab/check](https://github.com/p11lab/check) does this for you. More is in
+[Checks in CI](https://github.com/mingulov/pkcs11-check/blob/main/docs/ci.md).
 
 ### One page about a module
 

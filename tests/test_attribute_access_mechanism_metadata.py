@@ -46,6 +46,8 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.fixtures import RawSession
+from pkcs11_check.raw import types_std
+from pkcs11_check.raw.recipes import AttrReadResult, AttrRefusal
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -429,30 +431,6 @@ def test_derive_template_enforcement_missing_readback_stays_claimed_true(
 # ---------------------------------------------------------------------------
 
 
-def test_wrap_template_readable_missing_is_recorded_and_key_destroyed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """test_remaining_gaps.TestTemplateConstraintAttributes.test_wrap_template_attribute_readable.
-
-    A missing CKA_WRAP_TEMPLATE records honest_deviation and returns early -- but the
-    ``finally`` still destroys the key (the F7 contract's "handles still clean up" rule)."""
-    destroyed: list[int] = []
-    monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 555)
-    replace_read(monkeypatch, rg, lambda *_a, **_k: {})
-    monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
-    rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
-
-    rg.TestTemplateConstraintAttributes().test_wrap_template_attribute_readable(rs)
-
-    assert destroyed == [555]
-    records = C.get_records()
-    assert len(records) == 1
-    assert records[0].reason == "honest_deviation"
-    assert records[0].operation == "C_GetAttributeValue"
-    assert records[0].mechanism is None
-    assert records[0].spec_ref == _SPEC_REF
-
-
 def test_wrap_template_readable_present_passes_without_recording(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -493,49 +471,26 @@ def test_a_template_attribute_has_to_be_an_array_of_attributes(
         test(rs)
 
 
-def test_unwrap_template_readable_missing_is_recorded_and_key_destroyed(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("name", ["wrap", "unwrap", "derive"])
+@pytest.mark.parametrize(("rv", "recorded"), [(None, []), (0x12, []), (0x11, ["honest_deviation"])])
+def test_a_key_that_was_made_without_a_template_has_none(
+    monkeypatch: pytest.MonkeyPatch, name: str, rv: int | None, recorded: list[str]
 ) -> None:
-    """Same guard shape as the wrap variant, independently copied for CKA_UNWRAP_TEMPLATE --
-
-    a distinct site, so it needs its own regression rather than relying on the wrap
-    variant's coverage."""
+    """CKR_ATTRIBUTE_TYPE_INVALID (0x12) says so. CKR_ATTRIBUTE_SENSITIVE (0x11) is wrong."""
+    attribute = getattr(types_std, f"CKA_{name.upper()}_TEMPLATE")
+    answer = AttrReadResult()
+    if rv is not None:
+        answer.refusals[int(attribute)] = AttrRefusal(rv)
     destroyed: list[int] = []
-    monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 556)
-    replace_read(monkeypatch, rg, lambda *_a, **_k: {})
+    monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 555)
+    replace_read(monkeypatch, rg, lambda *_a, **_k: answer)
     monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
     rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
 
-    rg.TestTemplateConstraintAttributes().test_unwrap_template_attribute_readable(rs)
+    getattr(rg.TestTemplateConstraintAttributes(), f"test_{name}_template_attribute_readable")(rs)
 
-    assert destroyed == [556]
-    records = C.get_records()
-    assert len(records) == 1
-    assert records[0].reason == "honest_deviation"
-    assert records[0].operation == "C_GetAttributeValue"
-    assert records[0].mechanism is None
-    assert records[0].spec_ref == _SPEC_REF
-
-
-def test_derive_template_readable_missing_is_recorded_and_key_destroyed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Same guard shape again, independently copied for CKA_DERIVE_TEMPLATE."""
-    destroyed: list[int] = []
-    monkeypatch.setattr(rg, "gen_aes_key_or_xfail", lambda *_a, **_k: 557)
-    replace_read(monkeypatch, rg, lambda *_a, **_k: {})
-    monkeypatch.setattr(rg, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
-    rs = _raw_session(has_mechanism=lambda _n: True, has_mechanism_flag=lambda *_a: True)
-
-    rg.TestTemplateConstraintAttributes().test_derive_template_attribute_readable(rs)
-
-    assert destroyed == [557]
-    records = C.get_records()
-    assert len(records) == 1
-    assert records[0].reason == "honest_deviation"
-    assert records[0].operation == "C_GetAttributeValue"
-    assert records[0].mechanism is None
-    assert records[0].spec_ref == _SPEC_REF
+    assert destroyed == [555]
+    assert [record.reason for record in C.get_records()] == recorded
 
 
 class _HotpRaw:

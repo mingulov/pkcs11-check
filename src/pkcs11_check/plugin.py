@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import faulthandler
 import functools
-import gc
 import os
 import signal
 import sys
@@ -292,6 +291,7 @@ from pkcs11_check.core._secrets import (
     secret_values,
 )
 from pkcs11_check.core.bounded_output import shorten
+from pkcs11_check.core.frozen_objects import freeze_until_the_end
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
 from pkcs11_check.core.time_factor import stretched
 
@@ -316,6 +316,7 @@ from pkcs11_check.raw.types_std import (
     CKF_GENERATE,
     CKF_GENERATE_KEY_PAIR,
 )
+from pkcs11_check.testcases._domain_parameters import with_time_to_search
 from pkcs11_check.testcases.mechanism_selection import (
     AEAD_ROUNDTRIP,
     ENCRYPT_KAT,
@@ -855,7 +856,7 @@ def _use_settings(config: pytest.Config) -> None:
         return  # the fixture with the settings says what is wrong
     config.add_cleanup(use_time_factor(settings.time_factor))
     config.stash[_UNLOAD_WANTED] = settings.unload_module
-    red_zones.watch_memory(settings.watch_memory, changed_pins.remark)
+    red_zones.watch_memory(settings.watch_memory, changed_pins.remark, reads=settings.watch_reads)
     config.add_cleanup(lambda: red_zones.watch_memory(False))
 
 
@@ -958,11 +959,8 @@ def pytest_configure(config: pytest.Config) -> None:
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     """Parametrize mechanism-driven tests from the module's mechanism list."""
-    requested = None
-    for name in (*_SCENARIO_BY_FIXTURE, *_LEGACY_FLAG_BY_FIXTURE):
-        if name in metafunc.fixturenames:
-            requested = name
-            break
+    names = (*_SCENARIO_BY_FIXTURE, *_LEGACY_FLAG_BY_FIXTURE)
+    requested = next((name for name in names if name in metafunc.fixturenames), None)
     # Another project may use these names for its own fixtures.
     if requested is None or not _is_file_of_the_suite(metafunc.definition.path):
         return
@@ -1002,6 +1000,8 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         ids = ["no_catalog"]
     else:
         ids = [e.mech_name for e in entries]
+        if requested == "mech_keygen_entry":
+            entries = with_time_to_search(entries)
 
     metafunc.parametrize(requested, entries, ids=ids, indirect=False)
 
@@ -1223,8 +1223,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     if os.environ.get(UNIT_CHILD_ENV):
         # The tests of a large file are a million objects that live until the end. Without this
         # Python looks at all of them again and again.
-        gc.collect()
-        gc.freeze()
+        freeze_until_the_end()
     if config.getoption("collectonly", default=False):
         return
     if not any(_is_testcase_item(item) and _has_dynamic_markers(item) for item in session.items):
