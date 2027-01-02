@@ -203,6 +203,25 @@ def test_the_call_in_which_a_process_ended_is_named(log: Path, how: str) -> None
         assert row["end"] == {"exit_code": child.returncode}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no closed range")
+@pytest.mark.parametrize("start", [-(1 << 20), 1 << 20])
+def test_a_long_write_ends_the_process_before_it_gets_to_its_file(log: Path, start: int) -> None:
+    row = _row_of(
+        log,
+        f"""
+        import ctypes
+        from pkcs11_check.core import process_log
+        def writes():
+            ctypes.memset(ctypes.addressof(process_log._record._page) + {start}, 0x41, 1 << 21)
+        call("C_Initialize", None)
+        call("C_SignInit", 5, None, 7, does=writes, mechanism=0x251)
+        """,
+    )
+    (running,) = row["running"]
+    assert (running["function"], running["mechanism"]) == ("C_SignInit", "0x00000251")
+    assert row["end"]["name"] in ("SIGSEGV", "SIGBUS") and row["calls"] == 2
+
+
 def test_sessions_end_with_their_slot_and_with_the_module(log: Path) -> None:
     row = _row_of(
         log,

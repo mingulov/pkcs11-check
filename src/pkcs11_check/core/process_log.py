@@ -20,7 +20,6 @@ import contextlib
 import ctypes
 import errno
 import json
-import mmap
 import os
 import shutil
 import signal
@@ -37,6 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pkcs11_check.core._counters_durability import COUNTERS_UNIT_ENV, PROBE_UNIT_ENV
+from pkcs11_check.core._far_memory import far_memory
 
 if TYPE_CHECKING:  # `raw` calls the module through this file
     from pkcs11_check.raw.key_arguments import KindOfKey
@@ -330,7 +330,7 @@ class _Record:
             # Not only its size: on a full disk, a page that is still missing ends the process.
             if os.write(file, bytes(ctypes.sizeof(_Page))) != ctypes.sizeof(_Page):
                 raise OSError("the disk is full")
-            self._page: Any = _Page.from_buffer(mmap.mmap(file, ctypes.sizeof(_Page)))
+            self._page: Any = _Page.from_buffer(far_memory(file, ctypes.sizeof(_Page)))
         finally:
             os.close(file)
         page = self._page
