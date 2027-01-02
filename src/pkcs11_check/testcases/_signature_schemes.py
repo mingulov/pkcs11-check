@@ -10,6 +10,7 @@ A test file makes each key once, and asks C_Sign once for each message.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 from collections.abc import Callable
@@ -23,7 +24,10 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa,
 from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.der import decode_ec_point
-from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.ec import (
+    encode_edwards_curve_name_parameters,
+    encode_named_curve_parameters,
+)
 from pkcs11_check.raw.pack import PackedMechanism, attr_ulong, mech_simple
 from pkcs11_check.raw.pack_mechanisms import mech_pss
 from pkcs11_check.raw.recipes import (
@@ -338,6 +342,11 @@ def _hmac_check(value: bytes) -> HostCheck:
     return check
 
 
+#: EdDSA with a key of RFC 8032. Only such a key takes a CK_EDDSA_PARAMS. For a curve of RFC 8410,
+#: which has an object identifier, "the mechanism is implicitly given by the curve, which is EdDSA
+#: in pure mode" (PKCS#11 v3.2, 6.3.14).
+WITH_CURVE_NAME = "EDDSA with the curve name edwards25519"
+
 _FOR_VERIFYING = {CKA_VERIFY: True, CKA_TOKEN: False}
 _FOR_SIGNING = {CKA_SIGN: True, CKA_TOKEN: False}
 
@@ -428,9 +437,15 @@ def _make_key(rs: Any, family: str, scheme: Scheme) -> SigningKey:
         public, private = gen_nist_keypair_or_xfail(rs, _FOR_VERIFYING, _FOR_SIGNING)
         curve = nist_curve(public)
         return SigningKey(private, public, 2 * curve.size, _ecdsa_check(rs, public, curve))
-    if family == "EDDSA":
-        oid = encode_named_curve_parameters("ed25519")
-        public, private = gen_edwards_keypair_or_xfail(rs, oid, _FOR_VERIFYING, _FOR_SIGNING)
+    if family in ("EDDSA", WITH_CURVE_NAME):
+        curve_parameters = (
+            encode_named_curve_parameters("ed25519")
+            if family == "EDDSA"
+            else encode_edwards_curve_name_parameters("edwards25519")
+        )
+        public, private = gen_edwards_keypair_or_xfail(
+            rs, curve_parameters, _FOR_VERIFYING, _FOR_SIGNING
+        )
         return SigningKey(private, public, 64, _eddsa_check(rs, public))
     if family == "ML_DSA":
         used, public, private = _pair_of_a_set(rs, int(CKM_ML_DSA_KEY_PAIR_GEN), ML_DSA)
@@ -516,6 +531,12 @@ class Signer:
         family = _FAMILY_OF[scheme.mechanism]
         kind = {"HMAC": scheme.name, "RSA_PSS": "RSA", "RSA_PKCS": "RSA"}.get(family, family)
         key: SigningKey = self._once(kind, lambda: _make_key(self.rs, family, scheme))
+        return key
+
+    def key_with_curve_name(self, scheme: Scheme) -> SigningKey:
+        """A key for EdDSA with a context, which that of `key` does not take."""
+        make = functools.partial(_make_key, self.rs, WITH_CURVE_NAME, scheme)
+        key: SigningKey = self._once(WITH_CURVE_NAME, make)
         return key
 
     def own_key(self, scheme: Scheme) -> SigningKey:
