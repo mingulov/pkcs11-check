@@ -24,6 +24,7 @@ import os
 import sys
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from pkcs11_check.raw.red_zones import let_a_reader_finish
@@ -121,6 +122,31 @@ def readable_or_hostile(claimed_length: int) -> tuple[ZeroRegion, Any]:
     return hostile_unbacked_region(ctypes.cast(small, ctypes.POINTER(ctypes.c_ubyte))), small
 
 
+#: What Linux says of its large pages.
+_LARGE_PAGES = Path("/sys/kernel/mm/transparent_hugepage")
+_LARGE_PAGE = 2 << 20
+
+
+def in_large_pages(memory: mmap.mmap) -> None:
+    """Ask the system to show the zeros of a new mapping in pages of 2 MiB, where it can.
+
+    A module that reads a template of 100 GiB needs 25 million pages of 4 KiB, and what the system
+    does for each of them takes several times as long as the reading. The content, the length and
+    the rights stay as they are. It takes no more memory either: one page of the system stands for
+    all zeros, and only what a module writes takes some. So the beginning, where a result goes,
+    stays in small pages.
+    """
+    advice = getattr(mmap, "MADV_HUGEPAGE", None)
+    try:
+        # Without that one page each large page would take its memory as soon as it is read.
+        has_one_for_all = (_LARGE_PAGES / "use_zero_page").read_text(encoding="ascii") == "1\n"
+        size = int((_LARGE_PAGES / "hpage_pmd_size").read_text(encoding="ascii"))
+        if advice is not None and has_one_for_all and size == _LARGE_PAGE < len(memory):
+            memory.madvise(advice, _LARGE_PAGE)
+    except (OSError, ValueError):
+        return  # it has no large pages, or refuses them
+
+
 def demand_zero_region(minimum_length: int = 0) -> ZeroRegion:
     """Return a demand-zero region mapped for at least ``minimum_length`` bytes.
 
@@ -154,6 +180,7 @@ def demand_zero_region(minimum_length: int = 0) -> ZeroRegion:
         except (OSError, ValueError, OverflowError) as exc:  # Size too large for this build
             last_exc = exc
             continue
+        in_large_pages(mm)
         if _honeypot_mapping is not None:
             _retired_mappings.append(_honeypot_mapping)
         _honeypot_mapping = mm
