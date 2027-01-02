@@ -5930,8 +5930,8 @@ def _run_isolated_pytest_units_impl(
     stopped: int | None = None
     try:
         if workers:
-            order = longest_first(map(_unit_file_key, units), prior_seconds or {}, file_test_counts)
-            pool = WorkerPool(workers, console, kill_tree=_kill_process_tree, order=order)
+            turns = longest_first(map(_unit_file_key, units), prior_seconds or {}, file_test_counts)
+            pool = WorkerPool(workers, console, kill_tree=_kill_process_tree, turns=turns)
             pool.run(
                 lambda lane: drive_units(
                     worker_environment(env, lane.worker),

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
 from pathlib import PurePath
 
 from pkcs11_check.core.nodeids import testcases_tail
@@ -36,20 +35,10 @@ def is_large(unit: str) -> bool:
     return PurePath(unit.split("::", 1)[0]).name in _LARGE
 
 
-@dataclass(frozen=True)
-class FileOrder:
-    """What is known about the files of a run before it starts."""
-
-    #: How long a file took in the earlier run. One without a time is not here.
-    seconds: Mapping[str, float] = field(default_factory=dict)
-    #: The turn of each file, 0 is the first. One that is not here comes later, as it is listed.
-    turn: Mapping[str, int] = field(default_factory=dict)
-
-
 def longest_first(
     files: Iterable[str], earlier: Mapping[str, float], tests: Mapping[str, int]
-) -> FileOrder:
-    """Order the files of a run.
+) -> dict[str, int]:
+    """The turn of each file of a run, 0 is the first.
 
     ``earlier`` has seconds, by the name that `testcases_tail` gives a file. ``tests`` has how many
     tests were found in a file.
@@ -75,4 +64,4 @@ def longest_first(
         length[file] = behind
     # Files that are equally long stay as they are listed.
     order = sorted(files, key=lambda file: length[file], reverse=True)
-    return FileOrder(seconds, {file: turn for turn, file in enumerate(order)})
+    return {file: turn for turn, file in enumerate(order)}

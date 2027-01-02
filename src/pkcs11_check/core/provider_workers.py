@@ -37,7 +37,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from pkcs11_check.core._run_units import FileRunResult, FileRunState, _unit_file_key
-from pkcs11_check.core.file_order import FileOrder, is_large
+from pkcs11_check.core.file_order import is_large
 from pkcs11_check.core.worker_env import WORKER_ENV as WORKER_ENV
 
 _SPOOL_BYTES = 1 << 20
@@ -266,13 +266,14 @@ class WorkerPool:
         console: Console,
         *,
         kill_tree: Callable[[subprocess.Popen[bytes]], None],
-        order: FileOrder | None = None,
+        turns: Mapping[str, int] | None = None,
     ) -> None:
+        """``turns``: see ``core.file_order``. A file without one comes after all that have one."""
         if len({worker.id for worker in workers}) != len(workers) or not workers:
             raise ValueError("workers need unique names")
         self.console = console
         self.kill_tree = kill_tree
-        self._order = order or FileOrder()
+        self._turns = turns or {}
         #: Held by whoever runs the loop; released only while a process runs.
         self.lock = threading.Lock()
         self.process_lock = threading.Lock()
@@ -291,11 +292,7 @@ class WorkerPool:
 
     def turn_of(self, file: str) -> int:
         """When a free worker should take this file: the lowest number is next."""
-        return self._order.turn.get(file, len(self._order.turn))
-
-    def expected_seconds(self, unit: str) -> float | None:
-        """How long the file of this unit took in the earlier run, if that is known."""
-        return self._order.seconds.get(self.file_key(unit))
+        return self._turns.get(file, len(self._turns))
 
     def owner_of(self, unit: str) -> WorkerLane | None:
         return self._owners.get(self.file_key(unit))

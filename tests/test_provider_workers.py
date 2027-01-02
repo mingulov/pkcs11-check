@@ -26,7 +26,7 @@ from rich.console import Console
 
 from pkcs11_check.core import file_order, file_runner
 from pkcs11_check.core._run_units import IsolatedReportConfig
-from pkcs11_check.core.file_order import FileOrder, is_large, longest_first
+from pkcs11_check.core.file_order import is_large, longest_first
 from pkcs11_check.core.merge import merge_results_payloads
 from pkcs11_check.core.nodeids import testcases_tail as tail_of
 from pkcs11_check.core.provider_workers import (
@@ -546,7 +546,7 @@ def test_targets_work_at_the_same_time_and_never_share_one(tmp_path: Path) -> No
 
 
 def _schedule(
-    units: list[str], *, workers: int, fails: str = "", files: FileOrder | None = None
+    units: list[str], *, workers: int, fails: str = "", turns: dict[str, int] | None = None
 ) -> tuple[int, int, list[str]]:
     """Let real workers take files that only need time.
 
@@ -556,7 +556,7 @@ def _schedule(
         [RunWorker(str(n), (), {}) for n in range(workers)],
         Console(file=io.StringIO()),
         kill_tree=lambda _: None,
-        order=files,
+        turns=turns,
     )
     running: set[str] = set()
     order: list[str] = []
@@ -598,11 +598,11 @@ _MUCH = [f"security/{name}" for name in sorted(file_order._LARGE)]
 def test_never_do_two_files_that_need_much_memory_run_together(
     units: list[str], workers: int, known: bool
 ) -> None:
-    files = None
+    turns = None
     if known:
         keys = [file_runner._unit_file_key(unit) for unit in units]
-        files = longest_first(keys, {}, dict.fromkeys(keys, 1))
-    together, large, order = _schedule(units, workers=workers, files=files)
+        turns = longest_first(keys, {}, dict.fromkeys(keys, 1))
+    together, large, order = _schedule(units, workers=workers, turns=turns)
     assert large == 1
     assert sorted(order) == sorted(units)
     assert together > 1 or all(map(is_large, units))

@@ -10,7 +10,7 @@ import pytest
 from rich.console import Console
 
 from pkcs11_check.core._run_units import _unit_file_key
-from pkcs11_check.core.file_order import FileOrder, longest_first
+from pkcs11_check.core.file_order import longest_first
 from pkcs11_check.core.nodeids import testcases_tail as tail_of
 from pkcs11_check.core.provider_workers import RunWorker, WorkerLane, WorkerPool
 
@@ -22,15 +22,13 @@ def _order(
     files: Iterable[str], seconds: Mapping[str, float], tests: Mapping[str, int]
 ) -> list[str]:
     """The names of the files in their order. Short names are used everywhere here."""
-    order = longest_first(
+    turns = longest_first(
         [f"{_ROOT}/{name}" for name in files],
         {f"testcases/{name}": value for name, value in seconds.items()},
         {f"{_ROOT}/{name}": count for name, count in tests.items()},
     )
-    assert order.seconds == {f"{_ROOT}/{n}": seconds[n] for n in files if n in seconds}
-    assert sorted(order.turn.values()) == list(range(len(order.turn)))
-    in_order = sorted(order.turn, key=order.turn.__getitem__)
-    return [file.removeprefix(f"{_ROOT}/") for file in in_order]
+    assert sorted(turns.values()) == list(range(len(turns)))
+    return [file.removeprefix(f"{_ROOT}/") for file in sorted(turns, key=turns.__getitem__)]
 
 
 @pytest.mark.parametrize(
@@ -71,13 +69,15 @@ def test_files_that_need_much_memory_are_long_if_nothing_is_known() -> None:
     assert _order(tests, {}, tests) == [*_LARGE, "a", "b"]
 
 
-def _time(units: list[str], seconds: Mapping[str, float], workers: int, order: FileOrder) -> float:
+def _time(
+    units: list[str], seconds: Mapping[str, float], workers: int, turns: Mapping[str, int]
+) -> float:
     """How long the workers need, each in turn as soon as it is free. No process runs here."""
     pool = WorkerPool(
         [RunWorker(str(n), (), {}) for n in range(workers)],
         Console(file=io.StringIO()),
         kill_tree=lambda _: None,
-        order=order,
+        turns=turns,
     )
     ends: dict[WorkerLane, float] = dict.fromkeys(pool.lanes, 0.0)
     left = set(pool.lanes)
@@ -97,23 +97,11 @@ def test_the_workers_end_together(workers: int) -> None:
     """Also if each file is divided into its tests, which stay together in their order."""
     files = [_unit_file_key(f"/suite/test_{n:02}.py") for n in range(20)]
     seconds = {file: 1.0 + n for n, file in enumerate(files)}  # the longest is the last
-    order = longest_first(files, {tail_of(file): seconds[file] for file in files}, {})
+    turns = longest_first(files, {tail_of(file): seconds[file] for file in files}, {})
     shortest = sum(seconds.values()) / workers
-    took = _time(files, seconds, workers, order)
-    assert took < shortest * 1.05 and took < _time(files, seconds, workers, FileOrder())
+    took = _time(files, seconds, workers, turns)
+    assert took < shortest * 1.05 and took < _time(files, seconds, workers, {})
 
     tests = [f"{file}::test_{n}" for file, n in itertools.product(files, range(3))]
     each = {test: seconds[test.partition("::")[0]] / 3 for test in tests}
-    assert _time(tests, each, workers, order) < shortest * 1.05
-
-
-def test_the_pool_knows_how_long_a_file_took() -> None:
-    unit = _unit_file_key("/suite/test_a.py")
-    pool = WorkerPool(
-        [RunWorker("one", (), {})],
-        Console(file=io.StringIO()),
-        kill_tree=lambda _: None,
-        order=longest_first([unit], {tail_of(unit): 2.5}, {}),
-    )
-    assert pool.expected_seconds(unit) == pool.expected_seconds(f"{unit}::test_x") == 2.5
-    assert pool.expected_seconds("/suite/test_b.py") is None
+    assert _time(tests, each, workers, turns) < shortest * 1.05
