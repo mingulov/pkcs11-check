@@ -46,7 +46,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def test_cipher_encrypt_data_dispatch_covers_regional_cipher_families() -> None:
-    cases = tmd._CIPHER_ENCRYPT_DATA_DERIVE_CASES
+    cases = tmd.CIPHER_ENCRYPT_DATA_DERIVE_CASES
 
     expected = {
         int(CKM_DES_CBC_ENCRYPT_DATA): (
@@ -141,7 +141,7 @@ def test_cipher_cbc_encrypt_data_packer_uses_family_specific_struct() -> None:
         (CKM_ARIA_CBC_ENCRYPT_DATA, CK_ARIA_CBC_ENCRYPT_DATA_PARAMS),
         (CKM_SEED_CBC_ENCRYPT_DATA, CK_SEED_CBC_ENCRYPT_DATA_PARAMS),
     ]:
-        packed = tmd._mech_block_cbc_encrypt_data(mech_id, params_cls, iv=iv, data=data)
+        packed = tmd.mech_block_cbc_encrypt_data(mech_id, params_cls, iv=iv, data=data)
 
         assert packed.ck.mechanism == mech_id
         assert isinstance(packed.params, params_cls)
@@ -159,7 +159,7 @@ def test_des_cbc_encrypt_data_packer_uses_eight_byte_iv_and_blocks() -> None:
         (CKM_DES_CBC_ENCRYPT_DATA, CK_DES_CBC_ENCRYPT_DATA_PARAMS),
         (CKM_DES3_CBC_ENCRYPT_DATA, CK_DES_CBC_ENCRYPT_DATA_PARAMS),
     ]:
-        packed = tmd._mech_block_cbc_encrypt_data(mech_id, params_cls, iv=iv, data=data)
+        packed = tmd.mech_block_cbc_encrypt_data(mech_id, params_cls, iv=iv, data=data)
 
         assert packed.ck.mechanism == mech_id
         assert isinstance(packed.params, params_cls)
@@ -182,7 +182,7 @@ def test_des_cbc_encrypt_data_packer_rejects_non_block_aligned_inputs(
     iv: bytes, data: bytes, message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        tmd._mech_block_cbc_encrypt_data(
+        tmd.mech_block_cbc_encrypt_data(
             CKM_DES_CBC_ENCRYPT_DATA,
             CK_DES_CBC_ENCRYPT_DATA_PARAMS,
             iv=iv,

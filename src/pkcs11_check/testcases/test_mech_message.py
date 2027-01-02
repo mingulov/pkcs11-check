@@ -74,7 +74,6 @@ from pkcs11_check.raw.types_std import (
     CKM_BLAKE2B_384_HMAC_GENERAL,
     CKM_BLAKE2B_512_HMAC,
     CKM_BLAKE2B_512_HMAC_GENERAL,
-    CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -89,7 +88,11 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _generated_iv as generated_iv
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._client_iv import message_params, with_any_iv
-from pkcs11_check.testcases._error_tuples import lists_refusal
+from pkcs11_check.testcases._error_tuples import (
+    MALFORMED_PARAMETER_RVS,
+    MISSING_PARAMETER_RVS,
+    lists_refusal,
+)
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_pair_refusals import (
@@ -147,11 +150,9 @@ _WRONG_MESSAGE_KEY_SETUP_REJECTS = refusal_codes(
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
 )
-_MESSAGE_MISSING_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID,)
-_MESSAGE_MALFORMED_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
 #: After these answers to an Init without a parameter, NSS uses the classic functions.
 _NSS_FALLBACK_RVS = (CKR_FUNCTION_NOT_SUPPORTED, CKR_MECHANISM_INVALID)
-_BARE_INIT_REFUSALS = (*_MESSAGE_MALFORMED_REQUIRED_PARAM_RVS, *_NSS_FALLBACK_RVS)
+_BARE_INIT_REFUSALS = (*MALFORMED_PARAMETER_RVS, *_NSS_FALLBACK_RVS)
 
 
 def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
@@ -175,7 +176,6 @@ def _xfail_if_message_init_rejected(rv: int, *, label: str) -> None:
         CKR_FUNCTION_NOT_SUPPORTED,
         CKR_GENERAL_ERROR,
         CKR_MECHANISM_INVALID,
-        CKR_MECHANISM_PARAM_INVALID,
         CKR_OK,
     )
 
@@ -432,15 +432,13 @@ def _message_bad_param_init_must_reject(
 ) -> None:
     mech = mech_bytes(entry.mech_id, b"\x00") if malformed else mech_simple(CKM(entry.mech_id))
     rv = start_message(rs.raw, rs.sh, init_name, mech, key)
-    expected = (
-        _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS if malformed else _MESSAGE_MISSING_REQUIRED_PARAM_RVS
-    )
+    expected = MALFORMED_PARAMETER_RVS if malformed else MISSING_PARAMETER_RVS
     if rv == CKR_OK:
         function = _MESSAGE_WITH_ITS_PARAMETER.get(init_name)
         if function is not None and hasattr(rs.raw, function):
             # The IV comes with each message, so the module may look for it only there.
             rv = _message_with_bad_parameter(rs, function, malformed=malformed)
-            expected = _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS
+            expected = MALFORMED_PARAMETER_RVS
             label = f"{label}, then {function} with the same"
         end_message(rs.raw, rs.sh, final_name)
     classify_negative_rv(rv, expected, label=label)
@@ -587,7 +585,7 @@ def _check_aead_init_without_parameter(
         if rv != CKR_OK:
             if not malformed:
                 _note_no_fallback(rv, f"{init_name} (CKM_{entry.mech_name})")
-            allowed = _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS if malformed else _BARE_INIT_REFUSALS
+            allowed = MALFORMED_PARAMETER_RVS if malformed else _BARE_INIT_REFUSALS
             classify_negative_rv(
                 rv, allowed, label=f"{init_name} with {problem}", operation=init_name
             )
@@ -600,7 +598,7 @@ def _check_aead_init_without_parameter(
             rv, _output = _aead_message_call(rs, function, bad, 1 if malformed else 0, text)
             classify_negative_rv(
                 rv,
-                _MESSAGE_MALFORMED_REQUIRED_PARAM_RVS,
+                MALFORMED_PARAMETER_RVS,
                 label=f"{function} with {problem}",
                 operation=function,
             )

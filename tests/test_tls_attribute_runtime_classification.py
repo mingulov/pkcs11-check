@@ -301,7 +301,7 @@ def test_readback_ckr_is_attribute_failure_for_tls_families(
             "mech_wtls_key_mat",
             lambda *_args, **_kwargs: SimpleNamespace(key_mat_out=next(outputs)),
         )
-        monkeypatch.setattr(wtls, "_derive_key_material_to_params", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(wtls, "derive_key_material_to_params", lambda *_args, **_kwargs: None)
 
     def _read_error(_raw: Any, _sh: int, handle: int, _attrs: list[int]) -> dict[int, Any]:
         reads.append(handle)
@@ -423,7 +423,7 @@ def test_ssl3_key_material_reads_independent_outputs_before_hard_failure(
     monkeypatch.setattr(ssl3, "_create_generic_secret", lambda *_args, **_kwargs: 11)
     monkeypatch.setattr(ssl3, "mech_ssl3_key_mat", lambda *_args, **_kwargs: mechanism)
     monkeypatch.setattr(ssl3, "_ssl3_key_block_reference", lambda *_args, **_kwargs: b"\x01" * 96)
-    monkeypatch.setattr(ssl3, "_derive_key_material_to_params", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(ssl3, "derive_key_material_to_params", lambda *_args, **_kwargs: None)
     reads: list[int] = []
 
     def _read(_raw: Any, _sh: int, handle: int, _attrs: list[int]) -> dict[int, Any]:
@@ -560,7 +560,7 @@ def test_ssl3_iv_output_uses_derive_operation_evidence(
         "_ssl3_key_block_reference",
         lambda *_args, **_kwargs: expected_block,
     )
-    monkeypatch.setattr(ssl3, "_derive_key_material_to_params", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(ssl3, "derive_key_material_to_params", lambda *_args, **_kwargs: None)
 
     def _read(_raw: Any, _sh: int, handle: int, _attrs: list[int]) -> dict[int, Any]:
         slices = {101: expected_block[:16], 102: expected_block[16:32]}
@@ -618,7 +618,7 @@ def test_ssl3_derive_rejection_identifies_derive_operation(
 
     monkeypatch.setattr(ssl3, "_create_generic_secret", lambda *_args, **_kwargs: 11)
     monkeypatch.setattr(ssl3, "mech_ssl3_key_mat", lambda *_args, **_kwargs: mechanism)
-    monkeypatch.setattr(ssl3, "_derive_key_material_to_params", _reject)
+    monkeypatch.setattr(ssl3, "derive_key_material_to_params", _reject)
     destroyed_returned: list[int] = []
     monkeypatch.setattr(
         ssl3,
@@ -661,7 +661,7 @@ def test_ssl3_derive_zero_key_handle_is_structured_lifecycle_failure(
     )
     monkeypatch.setattr(ssl3, "_create_generic_secret", lambda *_args, **_kwargs: 11)
     monkeypatch.setattr(ssl3, "mech_ssl3_key_mat", lambda *_args, **_kwargs: mechanism)
-    monkeypatch.setattr(ssl3, "_derive_key_material_to_params", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(ssl3, "derive_key_material_to_params", lambda *_args, **_kwargs: None)
     destroyed_returned: list[int] = []
     monkeypatch.setattr(
         ssl3,
@@ -758,7 +758,7 @@ def test_wtls_key_material_zero_handle_is_lifecycle_failure(
     )
     monkeypatch.setattr(wtls, "_create_generic_secret", lambda *_args, **_kwargs: 11)
     monkeypatch.setattr(wtls, "mech_wtls_key_mat", lambda *_args, **_kwargs: mechanism)
-    monkeypatch.setattr(wtls, "_derive_key_material_to_params", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(wtls, "derive_key_material_to_params", lambda *_args, **_kwargs: None)
     destroyed_returned: list[int] = []
     monkeypatch.setattr(
         wtls,
@@ -803,7 +803,7 @@ def test_tls_key_material_zero_handle_is_lifecycle_failure(
     )
     monkeypatch.setattr(tls12, "_create_tls_pms", lambda *_args, **_kwargs: 11)
     monkeypatch.setattr(tls12, "mech_ssl3_key_mat", lambda *_args, **_kwargs: mechanism)
-    monkeypatch.setattr(tls12, "_derive_key_material_to_params", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(tls12, "derive_key_material_to_params", lambda *_args, **_kwargs: None)
     destroyed_returned: list[int] = []
     monkeypatch.setattr(
         tls12,
@@ -852,7 +852,7 @@ def test_ssl3_exact_vector_requests_two_128_bit_mac_secrets(
 
     monkeypatch.setattr(
         ssl3,
-        "_derive_key_material_to_params",
+        "derive_key_material_to_params",
         _reject,
     )
     monkeypatch.setattr(ssl3, "destroy_returned_handles", lambda *_args: None)
@@ -1039,7 +1039,7 @@ def test_wtls_key_material_reads_independent_outputs_before_hard_failure(
         "mech_wtls_key_mat",
         lambda *_args, **_kwargs: SimpleNamespace(key_mat_out=next(outputs)),
     )
-    monkeypatch.setattr(wtls, "_derive_key_material_to_params", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(wtls, "derive_key_material_to_params", lambda *_args, **_kwargs: None)
     reads: list[int] = []
 
     def _read(_raw: Any, _sh: int, handle: int, _attrs: list[int]) -> dict[int, Any]:
@@ -1110,7 +1110,7 @@ def test_wtls_client_derive_rejection_keeps_client_identity_and_cleanup(
         "mech_wtls_key_mat",
         lambda *_args, **_kwargs: SimpleNamespace(key_mat_out=next(outputs)),
     )
-    monkeypatch.setattr(wtls, "_derive_key_material_to_params", _derive)
+    monkeypatch.setattr(wtls, "derive_key_material_to_params", _derive)
 
     reads: list[int] = []
 
@@ -1173,7 +1173,7 @@ def test_wtls_equal_server_client_outputs_use_relation_evidence(
         "mech_wtls_key_mat",
         lambda *_args, **_kwargs: SimpleNamespace(key_mat_out=next(outputs)),
     )
-    monkeypatch.setattr(wtls, "_derive_key_material_to_params", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(wtls, "derive_key_material_to_params", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         wtls,
         "read_attributes",

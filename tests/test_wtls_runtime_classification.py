@@ -274,7 +274,7 @@ def test_wtls_derive_invalid_digest_uses_negative_classifier(
         classifier_calls.append((exc, expected_rvs, label))
 
     monkeypatch.setattr(test_wtls, "derive_key", _rejecting_derive_key)
-    monkeypatch.setattr(test_wtls, "_derive_key_material_to_params", _rejecting_key_material)
+    monkeypatch.setattr(test_wtls, "derive_key_material_to_params", _rejecting_key_material)
     monkeypatch.setattr(test_wtls, "reject_or_classify", _reject_or_classify)
     monkeypatch.setattr(_left_keys, "reject_or_classify", _reject_or_classify)
     monkeypatch.setattr(_left_keys, "_count_session_objects", lambda _rs: None)
@@ -464,7 +464,7 @@ def test_wtls_key_material_rejects_template_protection_conflict(
     ) -> None:
         classifier_calls.append((exc, expected_rvs, label))
 
-    monkeypatch.setattr(test_wtls, "_derive_key_material_to_params", _rejecting_key_material)
+    monkeypatch.setattr(test_wtls, "derive_key_material_to_params", _rejecting_key_material)
     monkeypatch.setattr(_left_keys, "reject_or_classify", _reject_or_classify)
     monkeypatch.setattr(_left_keys, "_count_session_objects", lambda _rs: None)
 

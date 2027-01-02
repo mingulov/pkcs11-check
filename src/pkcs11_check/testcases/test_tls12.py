@@ -37,19 +37,16 @@ from pkcs11_check.raw.pack import (
     mech_tls_kdf,
     mech_tls_mac,
     mech_tls_prf,
-    template,
-    template_ptr_count,
 )
 from pkcs11_check.raw.recipes import (
     create_object,
     derive_key,
     destroy_quietly,
     gen_secret_key,
-    pack_attrs,
     read_attributes,
     sign_single,
 )
-from pkcs11_check.raw.rv import ckr_name, expect_rv, is_undefined_ckr
+from pkcs11_check.raw.rv import ckr_name, is_undefined_ckr
 from pkcs11_check.raw.types_std import (
     CK_OBJECT_HANDLE,
     CK_VERSION,
@@ -93,6 +90,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._asked_attributes import fail_if_other
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._derive_requests import derive_key_material_to_params
 from pkcs11_check.testcases._error_tuples import not_permitted_rvs
 from pkcs11_check.testcases._key_material_ivs import IVS_OF_BOTH_SIDES, record_missing_ivs
 from pkcs11_check.testcases._left_keys import judge_refused_key_material
@@ -527,25 +525,6 @@ def _check_tls_master_secret(rs: Any, mechanism: int, secret: bytes, *, with_ver
         destroy_quietly(rs.raw, rs.sh, pms)
 
 
-def _derive_key_material_to_params(
-    rs: Any,
-    base_key: int,
-    attrs: Mapping[Any, Any],
-    mech: Any,
-) -> None:
-    """Run TLS key-material derive, whose output handles live in mechanism params."""
-    packed = pack_attrs(attrs)
-    tmpl = template(*packed)
-    rv = rs.raw.C_DeriveKey(
-        rs.sh,
-        mech.byref(),
-        base_key,
-        *template_ptr_count(tmpl),
-        None,
-    )
-    expect_rv(rv, CKR_OK)
-
-
 def _derive_tls_key_material_template_conflict(
     rs: Any,
     base_key: int,
@@ -563,7 +542,7 @@ def _derive_tls_key_material_template_conflict(
     }
     judge_refused_key_material(
         rs,
-        lambda: _derive_key_material_to_params(rs, base_key, attrs, mech),
+        lambda: derive_key_material_to_params(rs, base_key, attrs, mech),
         mech.key_mat_out,
         _TLS_TEMPLATE_CONFLICT_REJECT_RVS,
         label=label,
@@ -687,7 +666,7 @@ class TestTLS10PreMasterKeyGen:
             )
 
             def derive() -> None:
-                _derive_key_material_to_params(
+                derive_key_material_to_params(
                     rs,
                     master_secret,
                     attrs={
@@ -1063,7 +1042,7 @@ class TestTLS12KeyAndMacDerive:
             )
 
             def derive() -> None:
-                _derive_key_material_to_params(
+                derive_key_material_to_params(
                     rs,
                     master_secret,
                     attrs={
@@ -1169,7 +1148,7 @@ class TestTLS12KeyAndMacDerive:
                 key_size_bits=128,
                 iv_size_bits=0,
             )
-            _derive_key_material_to_params(
+            derive_key_material_to_params(
                 rs,
                 master_secret,
                 attrs={
@@ -1248,7 +1227,7 @@ class TestTLS12KeyAndMacDerive:
                 server_storage[idx] = value
 
             try:
-                _derive_key_material_to_params(
+                derive_key_material_to_params(
                     rs,
                     master_secret,
                     attrs={

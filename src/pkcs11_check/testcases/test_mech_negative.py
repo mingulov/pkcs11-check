@@ -118,7 +118,11 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases import _derivation_refusals as derivations
 from pkcs11_check.testcases._asked_attributes import fail_if_made_differently
 from pkcs11_check.testcases._block_cipher import block_cipher_or_skip
-from pkcs11_check.testcases._error_tuples import not_permitted_rvs
+from pkcs11_check.testcases._error_tuples import (
+    MALFORMED_PARAMETER_RVS,
+    MISSING_PARAMETER_RVS,
+    not_permitted_rvs,
+)
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_forms import gen_keypair, gen_secret_key
@@ -178,8 +182,6 @@ _WRONG_KEY_SETUP_REJECTS = refusal_codes(
     CKR_KEY_TYPE_INCONSISTENT,
 )
 _MUST_STAY_RVS = (CKR_KEY_UNEXTRACTABLE, CKR_KEY_NOT_WRAPPABLE, CKR_ACTION_PROHIBITED)
-_MISSING_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID,)
-_MALFORMED_REQUIRED_PARAM_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
 _MALFORMED_WRAPPED_BLOB_RVS = (
     CKR_WRAPPED_KEY_LEN_RANGE,
     CKR_WRAPPED_KEY_INVALID,
@@ -936,7 +938,7 @@ class TestBadParameters:
             encrypt_key, decrypt_key = generate_key_for_encrypt(rs, entry, config)
             mech = mech_simple(entry.mech_id)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), encrypt_key)
-            classify_negative_rv(rv, _MISSING_REQUIRED_PARAM_RVS, label=label)
+            classify_negative_rv(rv, MISSING_PARAMETER_RVS, label=label)
         finally:
             destroy_quietly(rs.raw, rs.sh, encrypt_key)
             if decrypt_key is not None and decrypt_key != encrypt_key:
@@ -959,7 +961,7 @@ class TestBadParameters:
             encrypt_key, decrypt_key = generate_key_for_encrypt(rs, entry, config)
             mech = mech_bytes(entry.mech_id, b"\x00")
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), encrypt_key)
-            classify_negative_rv(rv, _MALFORMED_REQUIRED_PARAM_RVS, label=label)
+            classify_negative_rv(rv, MALFORMED_PARAMETER_RVS, label=label)
         finally:
             destroy_quietly(rs.raw, rs.sh, encrypt_key)
             if decrypt_key is not None and decrypt_key != encrypt_key:
@@ -983,7 +985,7 @@ class TestBadParameters:
             key = decrypt_key if decrypt_key is not None else encrypt_key
             mech = mech_simple(entry.mech_id)
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
-            classify_negative_rv(rv, _MISSING_REQUIRED_PARAM_RVS, label=label)
+            classify_negative_rv(rv, MISSING_PARAMETER_RVS, label=label)
         finally:
             destroy_quietly(rs.raw, rs.sh, encrypt_key)
             if decrypt_key is not None and decrypt_key != encrypt_key:
@@ -1007,7 +1009,7 @@ class TestBadParameters:
             key = decrypt_key if decrypt_key is not None else encrypt_key
             mech = mech_bytes(entry.mech_id, b"\x00")
             rv = rs.raw.C_DecryptInit(rs.sh, mech.byref(), key)
-            classify_negative_rv(rv, _MALFORMED_REQUIRED_PARAM_RVS, label=label)
+            classify_negative_rv(rv, MALFORMED_PARAMETER_RVS, label=label)
         finally:
             destroy_quietly(rs.raw, rs.sh, encrypt_key)
             if decrypt_key is not None and decrypt_key != encrypt_key:
@@ -1031,7 +1033,7 @@ class TestBadParameters:
             sign_key, verify_key = generate_key_for_sign(rs, entry, config)
             mech = mech_simple(entry.mech_id)
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), sign_key)
-            classify_negative_rv(rv, _MISSING_REQUIRED_PARAM_RVS, label=label, kind="crypto")
+            classify_negative_rv(rv, MISSING_PARAMETER_RVS, label=label, kind="crypto")
         finally:
             destroy_quietly(rs.raw, rs.sh, sign_key)
             if verify_key is not None and verify_key != sign_key:
@@ -1054,7 +1056,7 @@ class TestBadParameters:
             sign_key, verify_key = generate_key_for_sign(rs, entry, config)
             mech = mech_bytes(entry.mech_id, b"\x00")
             rv = rs.raw.C_SignInit(rs.sh, mech.byref(), sign_key)
-            classify_negative_rv(rv, _MALFORMED_REQUIRED_PARAM_RVS, label=label)
+            classify_negative_rv(rv, MALFORMED_PARAMETER_RVS, label=label)
         finally:
             destroy_quietly(rs.raw, rs.sh, sign_key)
             if verify_key is not None and verify_key != sign_key:
@@ -1121,7 +1123,7 @@ class TestBadParameters:
             key = verify_key if verify_key is not None else sign_key
             mech = mech_simple(entry.mech_id)
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), key)
-            classify_negative_rv(rv, _MISSING_REQUIRED_PARAM_RVS, label=label)
+            classify_negative_rv(rv, MISSING_PARAMETER_RVS, label=label)
         finally:
             destroy_quietly(rs.raw, rs.sh, sign_key)
             if verify_key is not None and verify_key != sign_key:
@@ -1145,7 +1147,7 @@ class TestBadParameters:
             key = verify_key if verify_key is not None else sign_key
             mech = mech_bytes(entry.mech_id, b"\x00")
             rv = rs.raw.C_VerifyInit(rs.sh, mech.byref(), key)
-            classify_negative_rv(rv, _MALFORMED_REQUIRED_PARAM_RVS, label=label)
+            classify_negative_rv(rv, MALFORMED_PARAMETER_RVS, label=label)
         finally:
             destroy_quietly(rs.raw, rs.sh, sign_key)
             if verify_key is not None and verify_key != sign_key:
@@ -1193,7 +1195,7 @@ class TestBadParameters:
             p11_raw_session,
             mech_wrap_entry,
             mech_param=mech_simple(mech_wrap_entry.mech_id),
-            expected_rvs=_MISSING_REQUIRED_PARAM_RVS,
+            expected_rvs=MISSING_PARAMETER_RVS,
             label_suffix="missing required params",
         )
 
@@ -1205,7 +1207,7 @@ class TestBadParameters:
             p11_raw_session,
             mech_wrap_entry,
             mech_param=mech_bytes(mech_wrap_entry.mech_id, b"\x00"),
-            expected_rvs=_MALFORMED_REQUIRED_PARAM_RVS,
+            expected_rvs=MALFORMED_PARAMETER_RVS,
             label_suffix="malformed non-NULL params",
         )
 
@@ -1292,7 +1294,7 @@ class TestBadParameters:
             p11_raw_session,
             mech_wrap_entry,
             mech_param=mech_simple(mech_wrap_entry.mech_id),
-            expected_rvs=_MISSING_REQUIRED_PARAM_RVS,
+            expected_rvs=MISSING_PARAMETER_RVS,
             label_suffix="missing required params",
         )
 
@@ -1304,7 +1306,7 @@ class TestBadParameters:
             p11_raw_session,
             mech_wrap_entry,
             mech_param=mech_bytes(mech_wrap_entry.mech_id, b"\x00"),
-            expected_rvs=_MALFORMED_REQUIRED_PARAM_RVS,
+            expected_rvs=MALFORMED_PARAMETER_RVS,
             label_suffix="malformed non-NULL params",
         )
 
@@ -1321,7 +1323,7 @@ class TestBadParameters:
         rv = rs.raw.C_DigestInit(rs.sh, mech.byref())
         if rv == CKR_OK:
             _finish_digest_after_unexpected_ok(rs)
-        classify_negative_rv(rv, _MISSING_REQUIRED_PARAM_RVS, label=label)
+        classify_negative_rv(rv, MISSING_PARAMETER_RVS, label=label)
 
     def test_registry_digest_malformed_required_param(
         self, p11_raw_session: RawSession, mech_digest_entry: MechEntry
@@ -1336,7 +1338,7 @@ class TestBadParameters:
         rv = rs.raw.C_DigestInit(rs.sh, mech.byref())
         if rv == CKR_OK:
             _finish_digest_after_unexpected_ok(rs)
-        classify_negative_rv(rv, _MALFORMED_REQUIRED_PARAM_RVS, label=label)
+        classify_negative_rv(rv, MALFORMED_PARAMETER_RVS, label=label)
 
     def test_registry_derive_missing_required_param(
         self, p11_raw_session: RawSession, mech_derive_entry: MechEntry
@@ -1408,7 +1410,7 @@ class TestEdDSAParameters:
             rv = rs.raw.C_SignInit(rs.sh, mech_simple(CKM_EDDSA).byref(), priv)
             classify_negative_rv(
                 rv,
-                _MISSING_REQUIRED_PARAM_RVS,
+                MISSING_PARAMETER_RVS,
                 label="C_SignInit with CKM_EDDSA and an Ed448 key, but no CK_EDDSA_PARAMS",
                 kind="crypto",
             )
@@ -1427,7 +1429,7 @@ class TestEdDSAParameters:
             rv = rs.raw.C_SignInit(rs.sh, mech_bytes(CKM_EDDSA, b"\x00").byref(), priv)
             classify_negative_rv(
                 rv,
-                _MALFORMED_REQUIRED_PARAM_RVS,
+                MALFORMED_PARAMETER_RVS,
                 label="C_SignInit with CKM_EDDSA and an Ed448 key, but 1 byte as CK_EDDSA_PARAMS",
             )
         finally:
@@ -1445,7 +1447,7 @@ class TestEdDSAParameters:
             rv = rs.raw.C_VerifyInit(rs.sh, mech_simple(CKM_EDDSA).byref(), pub)
             classify_negative_rv(
                 rv,
-                _MISSING_REQUIRED_PARAM_RVS,
+                MISSING_PARAMETER_RVS,
                 label="C_VerifyInit with CKM_EDDSA and an Ed448 key, but no CK_EDDSA_PARAMS",
             )
         finally:
@@ -1463,7 +1465,7 @@ class TestEdDSAParameters:
             rv = rs.raw.C_VerifyInit(rs.sh, mech_bytes(CKM_EDDSA, b"\x00").byref(), pub)
             classify_negative_rv(
                 rv,
-                _MALFORMED_REQUIRED_PARAM_RVS,
+                MALFORMED_PARAMETER_RVS,
                 label="C_VerifyInit with CKM_EDDSA and an Ed448 key, but 1 byte as CK_EDDSA_PARAMS",
             )
         finally:

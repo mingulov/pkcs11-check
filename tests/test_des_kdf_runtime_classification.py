@@ -139,7 +139,7 @@ def _session() -> Any:
 def test_generic_cipher_base_keygen_refusal_names_generate_operation() -> None:
     raw = SimpleNamespace(C_GenerateKey=lambda *_args, **_kwargs: int(CKR_MECHANISM_INVALID))
     rs = SimpleNamespace(raw=raw, sh=1)
-    case = tmd._CIPHER_ENCRYPT_DATA_DERIVE_CASES[int(CKM_DES_CBC_ENCRYPT_DATA)]
+    case = tmd.CIPHER_ENCRYPT_DATA_DERIVE_CASES[int(CKM_DES_CBC_ENCRYPT_DATA)]
 
     with pytest.raises(pytest.xfail.Exception):
         tmd._gen_cipher_encrypt_data_base_key(rs, case)
@@ -157,7 +157,7 @@ def test_generic_cipher_zero_base_handle_is_lifecycle_failure() -> None:
 
     raw = SimpleNamespace(C_GenerateKey=_generate)
     rs = SimpleNamespace(raw=raw, sh=1)
-    case = tmd._CIPHER_ENCRYPT_DATA_DERIVE_CASES[int(CKM_DES_CBC_ENCRYPT_DATA)]
+    case = tmd.CIPHER_ENCRYPT_DATA_DERIVE_CASES[int(CKM_DES_CBC_ENCRYPT_DATA)]
 
     with pytest.raises(pytest.fail.Exception):
         tmd._gen_cipher_encrypt_data_base_key(rs, case)

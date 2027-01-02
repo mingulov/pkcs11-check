@@ -25,7 +25,7 @@ from __future__ import annotations
 import ctypes
 import os
 from collections.abc import Sized
-from typing import Any, Literal, NamedTuple, NoReturn
+from typing import Any, Literal, NoReturn
 
 import pytest
 from _pytest.outcomes import Failed, XFailed
@@ -36,9 +36,6 @@ from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.api import ckm_name
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack import (
-    LengthArg,
-    PackedMechanism,
-    PointerArg,
     mech_bytes,
     mech_simple,
 )
@@ -46,13 +43,7 @@ from pkcs11_check.raw.pack_mechanisms import mech_ecdh, mech_hkdf, mech_string_d
 from pkcs11_check.raw.recipes import derive_key, destroy_quietly, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
-    CK_ARIA_CBC_ENCRYPT_DATA_PARAMS,
-    CK_BYTE,
-    CK_CAMELLIA_CBC_ENCRYPT_DATA_PARAMS,
-    CK_DES_CBC_ENCRYPT_DATA_PARAMS,
-    CK_MECHANISM,
     CK_OBJECT_HANDLE,
-    CK_SEED_CBC_ENCRYPT_DATA_PARAMS,
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_DERIVE,
@@ -70,28 +61,14 @@ from pkcs11_check.raw.types_std import (
     CKF_EC_COMPRESS,
     CKF_EC_UNCOMPRESS,
     CKK_AES,
-    CKK_ARIA,
-    CKK_CAMELLIA,
     CKK_DES,
     CKK_DES3,
     CKK_EC,
     CKK_GENERIC_SECRET,
     CKK_HKDF,
-    CKK_SEED,
     CKM,
-    CKM_ARIA_CBC_ENCRYPT_DATA,
-    CKM_ARIA_ECB_ENCRYPT_DATA,
-    CKM_ARIA_KEY_GEN,
-    CKM_CAMELLIA_CBC_ENCRYPT_DATA,
-    CKM_CAMELLIA_ECB_ENCRYPT_DATA,
-    CKM_CAMELLIA_KEY_GEN,
-    CKM_DES3_CBC_ENCRYPT_DATA,
     CKM_DES3_KEY_GEN,
-    CKM_DES_CBC_ENCRYPT_DATA,
     CKM_DES_KEY_GEN,
-    CKM_SEED_CBC_ENCRYPT_DATA,
-    CKM_SEED_ECB_ENCRYPT_DATA,
-    CKM_SEED_KEY_GEN,
     CKM_SHA256,
     CKO_DATA,
     CKO_PUBLIC_KEY,
@@ -103,6 +80,11 @@ from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases._copy_mutability import (
     _record_rv_validity,
     classify_rv_validity_or_none,
+)
+from pkcs11_check.testcases._derive_requests import (
+    CIPHER_ENCRYPT_DATA_DERIVE_CASES,
+    CipherEncryptDataDeriveCase,
+    mech_block_cbc_encrypt_data,
 )
 from pkcs11_check.testcases._ec_export import (
     ConventionalECPoint,
@@ -253,87 +235,6 @@ try:
 except ImportError:
     pass
 
-
-# Cipher ECB/CBC encrypt-data derive mechanisms.
-class _CipherEncryptDataDeriveCase(NamedTuple):
-    keygen_name: str
-    keygen_mech: CKM
-    key_type: int
-    mode: str
-    block_size: int
-    cbc_params_cls: type[Any] | None = None
-    key_size_bits: int | None = 128
-
-
-_CIPHER_ENCRYPT_DATA_DERIVE_CASES: dict[int, _CipherEncryptDataDeriveCase] = {
-    int(CKM_DES_CBC_ENCRYPT_DATA): _CipherEncryptDataDeriveCase(
-        keygen_name="DES_KEY_GEN",
-        keygen_mech=CKM_DES_KEY_GEN,
-        key_type=CKK_DES,
-        mode="cbc",
-        block_size=8,
-        cbc_params_cls=CK_DES_CBC_ENCRYPT_DATA_PARAMS,
-        key_size_bits=None,
-    ),
-    int(CKM_DES3_CBC_ENCRYPT_DATA): _CipherEncryptDataDeriveCase(
-        keygen_name="DES3_KEY_GEN",
-        keygen_mech=CKM_DES3_KEY_GEN,
-        key_type=CKK_DES3,
-        mode="cbc",
-        block_size=8,
-        # PKCS#11 aliases the DES3 CBC-encrypt-data parameter type to the
-        # same eight-byte CK_DES_CBC_ENCRYPT_DATA_PARAMS layout.
-        cbc_params_cls=CK_DES_CBC_ENCRYPT_DATA_PARAMS,
-        key_size_bits=None,
-    ),
-    int(CKM_CAMELLIA_ECB_ENCRYPT_DATA): _CipherEncryptDataDeriveCase(
-        keygen_name="CAMELLIA_KEY_GEN",
-        keygen_mech=CKM_CAMELLIA_KEY_GEN,
-        key_type=CKK_CAMELLIA,
-        mode="ecb",
-        block_size=16,
-    ),
-    int(CKM_CAMELLIA_CBC_ENCRYPT_DATA): _CipherEncryptDataDeriveCase(
-        keygen_name="CAMELLIA_KEY_GEN",
-        keygen_mech=CKM_CAMELLIA_KEY_GEN,
-        key_type=CKK_CAMELLIA,
-        mode="cbc",
-        block_size=16,
-        cbc_params_cls=CK_CAMELLIA_CBC_ENCRYPT_DATA_PARAMS,
-    ),
-    int(CKM_ARIA_ECB_ENCRYPT_DATA): _CipherEncryptDataDeriveCase(
-        keygen_name="ARIA_KEY_GEN",
-        keygen_mech=CKM_ARIA_KEY_GEN,
-        key_type=CKK_ARIA,
-        mode="ecb",
-        block_size=16,
-    ),
-    int(CKM_ARIA_CBC_ENCRYPT_DATA): _CipherEncryptDataDeriveCase(
-        keygen_name="ARIA_KEY_GEN",
-        keygen_mech=CKM_ARIA_KEY_GEN,
-        key_type=CKK_ARIA,
-        mode="cbc",
-        block_size=16,
-        cbc_params_cls=CK_ARIA_CBC_ENCRYPT_DATA_PARAMS,
-    ),
-    int(CKM_SEED_ECB_ENCRYPT_DATA): _CipherEncryptDataDeriveCase(
-        keygen_name="SEED_KEY_GEN",
-        keygen_mech=CKM_SEED_KEY_GEN,
-        key_type=CKK_SEED,
-        mode="ecb",
-        block_size=16,
-        key_size_bits=None,
-    ),
-    int(CKM_SEED_CBC_ENCRYPT_DATA): _CipherEncryptDataDeriveCase(
-        keygen_name="SEED_KEY_GEN",
-        keygen_mech=CKM_SEED_KEY_GEN,
-        key_type=CKK_SEED,
-        mode="cbc",
-        block_size=16,
-        cbc_params_cls=CK_SEED_CBC_ENCRYPT_DATA_PARAMS,
-        key_size_bits=None,
-    ),
-}
 
 # Mechanisms that produce key material output, not key object handles (skip)
 _SKIPPED_PROTOCOL_MECHS: set[int] = set()
@@ -1023,7 +924,7 @@ def _derive_des_ecb(rs: RawSession, entry: MechEntry, des3: bool) -> None:
 
 def _gen_cipher_encrypt_data_base_key(
     rs: RawSession,
-    case: _CipherEncryptDataDeriveCase,
+    case: CipherEncryptDataDeriveCase,
 ) -> int:
     """Generate a regional cipher base key with CKA_DERIVE=True."""
     size: dict[int, Any] = (
@@ -1044,39 +945,6 @@ def _gen_cipher_encrypt_data_base_key(
         _classify_base_keygen_refusal(exc, case.keygen_mech)
     _require_nonzero_base_handle(handle, case.keygen_mech)
     return handle
-
-
-def _mech_block_cbc_encrypt_data(
-    mechanism_type: CKM | int,
-    params_cls: type[Any],
-    *,
-    iv: bytes,
-    data: bytes,
-) -> PackedMechanism:
-    """Pack a CK_*_CBC_ENCRYPT_DATA_PARAMS value for the cipher's block size."""
-    params = params_cls()
-    block_size = len(params.iv)
-    if len(iv) != block_size:
-        raise ValueError(f"CBC encrypt-data IV must be exactly {block_size} bytes")
-    if len(data) == 0 or len(data) % block_size != 0:
-        raise ValueError(f"CBC encrypt-data input must be a non-empty {block_size}-byte multiple")
-    for index, value in enumerate(iv):
-        params.iv[index] = CK_BYTE(value)
-    data_buf = (ctypes.c_ubyte * len(data))(*data)
-    params.pData = ctypes.cast(data_buf, ctypes.c_void_p)
-    params.length = len(data)
-
-    pointer_arg = PointerArg.to_storage(params, origin="mech_block_cbc_encrypt_data")
-    length_arg = LengthArg.native(ctypes.sizeof(params))
-    result = PackedMechanism(
-        CK_MECHANISM(mechanism_type, pointer_arg.pointer, length_arg.value),
-        storage=params,
-        pointer_arg=pointer_arg,
-        length_arg=length_arg,
-        params=params,
-    )
-    result._keepalive.append(data_buf)
-    return result
 
 
 def _check_cipher_derived_value_shape(
@@ -1125,7 +993,7 @@ def _check_cipher_derived_value_shape(
 def _derive_cipher_encrypt_data(
     rs: RawSession,
     entry: MechEntry,
-    case: _CipherEncryptDataDeriveCase,
+    case: CipherEncryptDataDeriveCase,
 ) -> None:
     """Cipher ECB/CBC encrypt-data derive path with output-shape validation."""
     if not rs.has_mechanism(case.keygen_name):
@@ -1141,7 +1009,7 @@ def _derive_cipher_encrypt_data(
         else:
             if case.cbc_params_cls is None:
                 raise AssertionError(f"{entry.mech_name}: missing CBC parameter struct")
-            data_param = _mech_block_cbc_encrypt_data(
+            data_param = mech_block_cbc_encrypt_data(
                 CKM(mech_id),
                 case.cbc_params_cls,
                 iv=bytes(range(case.block_size)),
@@ -1447,11 +1315,11 @@ class TestMechDerive:
                 _derive_des_ecb(rs, entry, des3=False)
             elif _DES3_ECB_ENCRYPT_DATA_ID and mech_id == _DES3_ECB_ENCRYPT_DATA_ID:
                 _derive_des_ecb(rs, entry, des3=True)
-            elif mech_id in _CIPHER_ENCRYPT_DATA_DERIVE_CASES:
+            elif mech_id in CIPHER_ENCRYPT_DATA_DERIVE_CASES:
                 _derive_cipher_encrypt_data(
                     rs,
                     entry,
-                    _CIPHER_ENCRYPT_DATA_DERIVE_CASES[mech_id],
+                    CIPHER_ENCRYPT_DATA_DERIVE_CASES[mech_id],
                 )
             elif mech_id in _CONCAT_DATA_MECH_IDS or mech_id == _XOR_MECH_ID:
                 _derive_concat_data(rs, entry)

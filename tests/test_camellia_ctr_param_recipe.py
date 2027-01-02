@@ -21,7 +21,7 @@ from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import build_test_params
 from pkcs11_check.testcases.mechanism_registry import get_config
 from pkcs11_check.testcases.test_mech_negative import (
-    _MISSING_REQUIRED_PARAM_RVS,
+    MISSING_PARAMETER_RVS,
     _skip_if_not_required_param_registry_case,
 )
 
@@ -56,10 +56,10 @@ def test_camellia_ctr_null_param_negative_classifies() -> None:
     )
     _skip_if_not_required_param_registry_case(entry)
 
-    assert CKR_MECHANISM_PARAM_INVALID in _MISSING_REQUIRED_PARAM_RVS
+    assert CKR_MECHANISM_PARAM_INVALID in MISSING_PARAMETER_RVS
     classify_negative_rv(
         CKR_MECHANISM_PARAM_INVALID,
-        _MISSING_REQUIRED_PARAM_RVS,
+        MISSING_PARAMETER_RVS,
         label="CKM_CAMELLIA_CTR C_EncryptInit with missing required params",
     )
 

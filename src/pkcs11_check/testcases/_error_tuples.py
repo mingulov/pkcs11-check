@@ -66,6 +66,11 @@ def not_permitted_rvs(function: str) -> tuple[int, ...]:
     return (CKR_KEY_FUNCTION_NOT_PERMITTED, *(() if listed is None else (listed,)))
 
 
+#: The mechanism needs a parameter and got none.
+MISSING_PARAMETER_RVS = (CKR_MECHANISM_PARAM_INVALID,)
+#: It got bytes that are no structure for it.
+MALFORMED_PARAMETER_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
+
 # Bad attribute template (create_object, generate_key with wrong attrs)
 TEMPLATE_ERRORS = (
     CKR_ATTRIBUTE_TYPE_INVALID,

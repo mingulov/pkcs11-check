@@ -45,7 +45,7 @@ def test_eddsa_malformed_right_reject_passes(code: str) -> None:
 
     classify_negative_rv(
         int(getattr(types_std, code)),
-        test_mech_negative._MALFORMED_REQUIRED_PARAM_RVS,
+        test_mech_negative.MALFORMED_PARAMETER_RVS,
         label="CKM_EDDSA malformed structure",
     )
 
@@ -57,7 +57,7 @@ def test_eddsa_malformed_other_defined_reject_is_adverse_xfail() -> None:
     with pytest.raises(pytest.xfail.Exception):
         classify_negative_rv(
             int(CKR_FUNCTION_FAILED),
-            test_mech_negative._MALFORMED_REQUIRED_PARAM_RVS,
+            test_mech_negative.MALFORMED_PARAMETER_RVS,
             label="CKM_EDDSA malformed structure",
         )
 
@@ -71,7 +71,7 @@ def test_eddsa_malformed_accepted_ok_fails() -> None:
     with pytest.raises(Failed):
         classify_negative_rv(
             int(CKR_OK),
-            test_mech_negative._MALFORMED_REQUIRED_PARAM_RVS,
+            test_mech_negative.MALFORMED_PARAMETER_RVS,
             label="CKM_EDDSA malformed structure",
         )
 
@@ -84,7 +84,7 @@ def test_eddsa_malformed_undefined_ckr_fails() -> None:
     with pytest.raises(Failed, match="undefined CK_RV"):
         classify_negative_rv(
             0x7FFFFFFF,
-            test_mech_negative._MALFORMED_REQUIRED_PARAM_RVS,
+            test_mech_negative.MALFORMED_PARAMETER_RVS,
             label="CKM_EDDSA malformed structure",
         )
 

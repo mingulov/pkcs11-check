@@ -92,13 +92,20 @@ from pkcs11_check.raw.types_std import (
     CKM_XOR_BASE_AND_DATA,
     CKO_DATA,
     CKO_SECRET_KEY,
-    CKR_ARGUMENTS_BAD,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
-    CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
-from pkcs11_check.testcases._error_tuples import not_permitted_rvs
+from pkcs11_check.testcases._derive_requests import (
+    CIPHER_ENCRYPT_DATA_DERIVE_CASES,
+    derive_key_material_to_params,
+    mech_block_cbc_encrypt_data,
+)
+from pkcs11_check.testcases._error_tuples import (
+    MALFORMED_PARAMETER_RVS,
+    MISSING_PARAMETER_RVS,
+    not_permitted_rvs,
+)
 from pkcs11_check.testcases._generated_key import secret_key_or_generate
 from pkcs11_check.testcases._import_negotiation import refusal_codes
 from pkcs11_check.testcases._key_pair_refusals import DERIVED_SECRET, claim_false_or_xfail
@@ -120,17 +127,10 @@ from pkcs11_check.testcases.conftest import (
 )
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import gen_symmetric_key
-from pkcs11_check.testcases.test_mech_derive import (
-    _CIPHER_ENCRYPT_DATA_DERIVE_CASES,
-    _mech_block_cbc_encrypt_data,
-)
-from pkcs11_check.testcases.test_tls12 import _derive_key_material_to_params
 
 _KEY_REFUSED_RVS = refusal_codes(
     *IMPORT_STORAGE_SHAPE_REJECTS, CKR_KEY_SIZE_RANGE, CKR_KEY_TYPE_INCONSISTENT
 )
-MISSING_PARAMETER_RVS = (CKR_MECHANISM_PARAM_INVALID,)
-MALFORMED_PARAMETER_RVS = (CKR_MECHANISM_PARAM_INVALID, CKR_ARGUMENTS_BAD)
 
 _BLOCK = b"derive__test__01"  # one block of 16 bytes, and two of 8
 _CLIENT, _SERVER = bytes(range(32)), bytes(range(32, 64))
@@ -242,7 +242,7 @@ class _Attempt:
         rs, template = self.rs, self.case.template
         try:
             if not self.case.handle:
-                _derive_key_material_to_params(rs, key, template, mechanism)
+                derive_key_material_to_params(rs, key, template, mechanism)
             else:
                 self.handles.append(
                     derive_key(
@@ -279,7 +279,7 @@ def _data(mechanism: int, _attempt: _Attempt) -> PackedMechanism:
 
 def _cbc(params: type[Any]) -> Callable[[int, _Attempt], PackedMechanism]:
     iv = bytes(range(len(params().iv)))
-    return lambda mechanism, _: _mech_block_cbc_encrypt_data(mechanism, params, iv=iv, data=_BLOCK)
+    return lambda mechanism, _: mech_block_cbc_encrypt_data(mechanism, params, iv=iv, data=_BLOCK)
 
 
 def _hkdf(mechanism: int, _attempt: _Attempt) -> PackedMechanism:
@@ -373,7 +373,7 @@ def _by_encryption() -> dict[int, Derivation]:
         )
     }
     structures = {
-        number: case.cbc_params_cls for number, case in _CIPHER_ENCRYPT_DATA_DERIVE_CASES.items()
+        number: case.cbc_params_cls for number, case in CIPHER_ENCRYPT_DATA_DERIVE_CASES.items()
     }
     structures[int(CKM_AES_CBC_ENCRYPT_DATA)] = CK_AES_CBC_ENCRYPT_DATA_PARAMS
     for mechanism, structure in structures.items():

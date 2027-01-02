@@ -86,6 +86,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._block_cipher import BlockCipher, block_cipher_or_skip
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
+from pkcs11_check.testcases._derive_requests import derive_key_material_to_params
 from pkcs11_check.testcases._generated_iv import key_with_value
 from pkcs11_check.testcases._generated_key import secret_key_with_known_value
 from pkcs11_check.testcases.conftest import (
@@ -100,7 +101,6 @@ from pkcs11_check.testcases.test_tls12 import (
     _CLIENT_RANDOM,
     _PRE_MASTER_SECRET,
     _SERVER_RANDOM,
-    _derive_key_material_to_params,
     _tls12_prf_sha256,
 )
 
@@ -369,7 +369,7 @@ def _derive(rs: RawSession, master: int, extra: dict[Any, Any]) -> KeyMatMechani
         CKA_TOKEN: False,
         **extra,
     }
-    _derive_key_material_to_params(rs, master, template, mech)
+    derive_key_material_to_params(rs, master, template, mech)
     return mech
 
 

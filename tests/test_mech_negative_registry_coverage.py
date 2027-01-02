@@ -122,7 +122,7 @@ def test_eddsa_malformed_negatives_use_isolated_session_and_non_null_params() ->
     """Malformed EdDSA Init negatives must not contaminate a shared session."""
     source = _source()
 
-    assert "_MALFORMED_REQUIRED_PARAM_RVS" in source
+    assert "MALFORMED_PARAMETER_RVS" in source
     assert "p11_raw_session" in source
     eddsa_block = source[source.index("test_eddsa_edwards448_sign_malformed_required_param") :]
     assert "mech_bytes" in eddsa_block
