@@ -37,7 +37,7 @@ import mmap
 import os
 import sys
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from contextlib import suppress
 from functools import cache
 from itertools import chain, groupby
@@ -231,11 +231,13 @@ class Pool:
             hits += self._written_beside(region)
         hits += self.take_hits()
         last_page = len(self._touched) - 1  # it is an end, see `_read_by_others`
-        for first, last in _runs(sorted(region.slot for region in regions)):
+        slots = sorted([region.slot for region in regions])
+        in_a_row = slots and slots[-1] - slots[0] == len(slots) - 1  # nearly always
+        for first, last in [(slots[0], slots[-1])] if in_a_row else _runs(slots):
             self._forget(1 + first * self._span, min((last + 1) * self._span, last_page - 1))
-        for region in regions:
-            self._open.remove(region.slot)
-            self._watched ^= self._own[region.slot]
+        for slot in slots:
+            self._open.remove(slot)
+            self._watched ^= self._own[slot]
         return hits
 
     def start_again(self) -> None:
@@ -254,18 +256,22 @@ class Pool:
         if region.slot not in self._open or self._regions[region.slot] is not region:
             raise ValueError("this region was given back")
 
-    def _written_beside(self, region: Region) -> Iterator[Hit]:
+    def _written_beside(self, region: Region) -> list[Hit]:
         """What is in the rest of its own pages now. There were only zeros."""
         first = self._first(region.slot) * PAGE
         start = region.address - self._base
         front = self._memory[first:start]
         behind = self._memory[start + region.size : first + self.room]
+        if self._zeros.startswith(front + behind):  # one of them is empty
+            return []
+        hits = []
         if not self._zeros.startswith(front):
             near, far = len(front) - len(front.rstrip(b"\0")), len(front.lstrip(b"\0"))
-            yield Hit(region, "in front of", "write", near + 1, far)
+            hits.append(Hit(region, "in front of", "write", near + 1, far))
         if not self._zeros.startswith(behind):
             near, far = len(behind) - len(behind.lstrip(b"\0")), len(behind.rstrip(b"\0"))
-            yield Hit(region, "behind", "write", near + 1, far)
+            hits.append(Hit(region, "behind", "write", near + 1, far))
+        return hits
 
     def _hit(self, first: int, last: int) -> Hit:
         """Pages in a row are one access. It belongs to the buffer of this call next to them."""
