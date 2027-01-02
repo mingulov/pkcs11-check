@@ -77,7 +77,8 @@ def test_a_limit_ends_the_wait_and_not_the_process(child: Any) -> None:
     begin = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
         wait_for_end(process, 0.3)
-    assert 0.3 <= time.monotonic() - begin < 10 and process.poll() is None
+    # Windows counts a wait in steps of up to 16 ms, so it can end a little early.
+    assert 0.28 <= time.monotonic() - begin < 10 and process.poll() is None
 
 
 def test_a_process_that_has_ended_before_is_not_waited_for(child: Any) -> None:

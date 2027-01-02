@@ -106,7 +106,8 @@ def test_it_ends_as_any_python_program_does(tmp_path: Path) -> None:
     environment = {**os.environ, "PKCS11_CHECK_NO_COLLECTION_CACHE": "1"}
     (one,) = collect_pytest_item_metadata([str(tmp_path / "test_left.py")], [], env=environment)
     assert one.nodeid.endswith("::test_one")
-    left = {path.name: path.read_text(encoding="utf-8") for path in tmp_path.iterdir()}
+    files = [path for path in tmp_path.iterdir() if path.is_file()]  # not __pycache__
+    left = {path.name: path.read_text(encoding="utf-8") for path in files}
     del left["test_left.py"]
     assert left == {
         "kept": "taken apart",
