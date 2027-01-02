@@ -1049,10 +1049,8 @@ class TestDSARaw:
             return
         dp, pub, priv = keypair
         try:
-            digest = hashlib.sha1(  # noqa: S324
-                b"raw DSA verify length baseline",
-                usedforsecurity=False,
-            ).digest()
+            data = b"raw DSA verify length baseline"
+            digest = hashlib.sha1(data, usedforsecurity=False).digest()  # noqa: S324
             sig = sign_single(rs.raw, rs.sh, priv, CKM_DSA, digest)
             bad_digest = b"\x00" * 7
 
@@ -1068,6 +1066,7 @@ class TestDSARaw:
                 rv,
                 (CKR_DATA_LEN_RANGE, CKR_SIGNATURE_INVALID),  # nobody signed these 7 bytes
                 label="CKM_DSA wrong-length verify digest",
+                kind="crypto",
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
