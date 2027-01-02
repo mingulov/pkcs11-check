@@ -7,14 +7,17 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import classification
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_ALLOWED_MECHANISMS,
     CKR_DEVICE_ERROR,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
     CKR_MECHANISM_INVALID,
 )
 from pkcs11_check.testcases import _allowed_mechanisms
 from pkcs11_check.testcases._block_cipher import AES_ECB
+from tests import test_copy_attribute_contract as contract
 
 _RS: Any = SimpleNamespace(raw=object(), sh=1)
 
@@ -46,3 +49,37 @@ def test_the_list_of_the_key_is_the_reason(
     )
     assert _allowed_mechanisms.refused_by_the_list(_RS, rv, AES_ECB) is shown
     assert destroyed == ([7] if rv == CKR_MECHANISM_INVALID else [])
+
+
+class _NamesTheMechanism(contract._CopyFake):
+    """A token that answers CKR_MECHANISM_INVALID to a mechanism that the list does not name."""
+
+    def _crypto_key(self, handle: int, mech_id: int, *, op: str) -> tuple[bytes, bytes] | int:
+        listed = self.objects[int(handle)].attrs.get(int(CKA_ALLOWED_MECHANISMS))
+        if listed is not None and mech_id not in listed:
+            return int(CKR_MECHANISM_INVALID)
+        return super()._crypto_key(handle, mech_id, op=op)
+
+
+def _change(operation: str, probe: str, mode: str) -> classification.Classification:
+    classification.clear()
+    modes: dict[str, Any] = {f"{operation}_mode": mode}
+    try:
+        contract._qc3b(operation, probe, contract._rs(_NamesTheMechanism(**modes)))
+    except (pytest.fail.Exception, pytest.xfail.Exception):
+        pass
+    return classification.get_records()[-1]
+
+
+@pytest.mark.parametrize("operation", ["copy", "set"])
+def test_a_longer_list_is_ignored_if_the_mechanism_stays_refused(operation: str) -> None:
+    record = _change(operation, "allowed_mechanisms_widen", "ignore")
+    assert (record.outcome, record.reason) == ("xfail", "honest_deviation")
+    assert (record.detail or {}).get("disposition") == "ignored-input", record.summary
+
+
+@pytest.mark.parametrize("operation", ["copy", "set"])
+def test_a_shorter_list_works_if_the_mechanism_is_refused_now(operation: str) -> None:
+    record = _change(operation, "allowed_mechanisms_narrow", "apply")
+    assert (record.outcome, record.reason) == ("fail", "self_contradiction")
+    assert (record.detail or {}).get("disposition") == "forbidden-mutation", record.summary

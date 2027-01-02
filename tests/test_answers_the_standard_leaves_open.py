@@ -11,8 +11,14 @@ import pytest
 
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.testcases import test_blake2 as blake2
 from pkcs11_check.testcases import test_dsa_complete as dsa
+from pkcs11_check.testcases import test_errors as errors
+from pkcs11_check.testcases import test_x942_dh as x942
+from pkcs11_check.testcases._block_cipher import AES_ECB
+from pkcs11_check.testcases._probes import operation_state_uaf as destroyed
 from pkcs11_check.testcases.ckr import _object_policy
+from pkcs11_check.testcases.ckr import test_ckr_encrypt as ckr_encrypt
 from pkcs11_check.testcases.security import test_api_boundary as sizes
 from pkcs11_check.testcases.security import test_arithmetic_overflow as overflow
 from pkcs11_check.testcases.security import test_ffi_length_boundary as lengths
@@ -37,31 +43,36 @@ def _replace(monkeypatch: pytest.MonkeyPatch, module: Any, **values: Any) -> Non
         monkeypatch.setattr(module, name, value)
 
 
-def _search(monkeypatch: pytest.MonkeyPatch, find: Callable[..., Any]) -> None:
+def _search(monkeypatch: pytest.MonkeyPatch, find: Callable[..., Any], aes: bool) -> None:
     _replace(
         monkeypatch,
         parameters,
-        gen_aes_key_or_xfail=_gives(3),
+        gen_aes_key_or_xfail=_gives(3) if aes else _refuses(ck.CKR_MECHANISM_INVALID, ""),
         find_objects=find,
         destroy_quietly=_gives(None),
     )
-    rs = SimpleNamespace(raw=SimpleNamespace(), sh=1)
+    rs = SimpleNamespace(raw=SimpleNamespace(), sh=1, has_mechanism=_gives(aes))
     parameters.TestAttributeWithoutValue().test_search(rs)
 
 
+_WITH_AES = pytest.mark.parametrize("aes", [True, False], ids=["a key", "no AES"])
+
+
+@_WITH_AES
 @pytest.mark.parametrize("find", [_gives([]), _refuses(ck.CKR_ATTRIBUTE_VALUE_INVALID, "")])
 def test_a_search_without_a_value_may_run_and_find_nothing(
-    monkeypatch: pytest.MonkeyPatch, find: Callable[..., Any]
+    monkeypatch: pytest.MonkeyPatch, find: Callable[..., Any], aes: bool
 ) -> None:
-    _search(monkeypatch, find)
+    _search(monkeypatch, find, aes)
 
 
+@_WITH_AES
 @pytest.mark.parametrize("find", [_gives([3]), _refuses(ck.CKR_GENERAL_ERROR, "C_FindObjectsInit")])
 def test_a_search_without_a_value_may_not_find_objects(
-    monkeypatch: pytest.MonkeyPatch, find: Callable[..., Any]
+    monkeypatch: pytest.MonkeyPatch, find: Callable[..., Any], aes: bool
 ) -> None:
     with pytest.raises(pytest.xfail.Exception):
-        _search(monkeypatch, find)
+        _search(monkeypatch, find, aes)
 
 
 def _verify_seven_bytes(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
@@ -207,9 +218,89 @@ def test_no_memory_is_no_answer_to_a_flag_or_a_number_of_4_gib(
         _create_with_4_gib(monkeypatch, rv, test)
 
 
-def test_the_right_aes_key_next_to_a_wrong_pqc_template_has_no_parameter_set() -> None:
-    """Section 6.10.2, table 105, has no such attribute, so a token may refuse it."""
-    wrong = {ck.CKA_CLASS: ck.CKO_PUBLIC_KEY, ck.CKA_PARAMETER_SET: 1, ck.CKA_VALUE: b"v" * 16}
+def test_only_the_class_is_wrong_in_the_template_of_a_public_aes_key() -> None:
+    """Section 6.10.2, table 105, has no CKA_PARAMETER_SET, so that would be a second fault."""
+    wrong, _asked = _object_policy._create_pqc_templates(
+        _object_policy._ML_DSA_FAMILY, "swap_asym_class_secret_type", b"v" * 32, "label"
+    )
     right = _object_policy._create_aes_secret_control(wrong, "label")
     assert ck.CKA_PARAMETER_SET not in right
-    assert right[ck.CKA_VALUE] == b"v" * 16
+    assert {each for each in wrong if wrong[each] != right.get(each)} == {ck.CKA_CLASS}
+
+
+@pytest.mark.parametrize(
+    ("rv", "deviates"), [(ck.CKR_TEMPLATE_INCOMPLETE, False), (ck.CKR_KEY_TYPE_INCONSISTENT, True)]
+)
+@pytest.mark.parametrize("module", [blake2, x942], ids=["blake2", "x942"])
+def test_a_derived_key_of_zero_bytes_has_no_size(
+    monkeypatch: pytest.MonkeyPatch, module: Any, rv: int, deviates: bool
+) -> None:
+    """Section 5.1.8 leaves it open whether the size 0 is wrong or missing."""
+    _replace(monkeypatch, module, derive_key=_refuses(rv, "C_DeriveKey"), destroy_quietly=_gives(0))
+    rs = SimpleNamespace(raw=SimpleNamespace(), sh=1, has_mechanism=_gives(True))
+    with pytest.raises(pytest.xfail.Exception) if deviates else nullcontext():
+        if module is blake2:
+            monkeypatch.setattr(blake2, "_import_blake2b_setup_key", _gives(3))
+            case = blake2._BLAKE2B_KEYED_CASES[0]
+            blake2.TestBlake2bKeyed()._key_derive_rejects_length_only_zero(rs, case)
+        else:
+            monkeypatch.setattr(x942, "_import_x942_private_key", _gives(3))
+            x942.TestX942DHDerive().test_x942_dh_derive_rfc5114_rejects_zero_value_len(rs)
+
+
+def _sends_nothing(monkeypatch: pytest.MonkeyPatch, module: Any, test: Any, *values: Any) -> list:
+    """The pointers to the data in the calls of ``test``. The query is answered with 256 bytes."""
+    pointers: list[Any] = []
+
+    def call(_sh: int, data: Any, size: int, out: Any, out_len: Any) -> int:
+        assert size == 0
+        pointers.append(data)
+        out_len._obj.value = 256
+        return int(ck.CKR_OK if out is None else ck.CKR_FUNCTION_FAILED)
+
+    ok = _gives(int(ck.CKR_OK))
+    raw = SimpleNamespace(C_EncryptInit=ok, C_SignInit=ok, C_Encrypt=call, C_Sign=call)
+    rs = SimpleNamespace(raw=raw, sh=1, slot_id=0, has_mechanism=_gives(True))
+    for name, value in {
+        **{"gen_aes_key_or_xfail": 3, "_gen_rsa_keypair_or_xfail": (3, 4), "rsa_len": 256},
+        **{"destroy_quietly": None, "block_cipher_or_skip": AES_ECB},
+    }.items():
+        if hasattr(module, name):
+            monkeypatch.setattr(module, name, _gives(value))
+    with pytest.raises(pytest.xfail.Exception):
+        test(rs, *values)
+    return pointers
+
+
+def test_no_data_has_a_real_pointer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A module may refuse NULL_PTR, and that is not what these two tests are about."""
+    encrypt = ckr_encrypt.TestEncryptDataErrors().test_empty_data
+    sign = errors.TestEmptyInputs().test_sign_empty_data
+    sent = _sends_nothing(monkeypatch, ckr_encrypt, encrypt, False)
+    assert len(sent) == 1 and None not in sent
+    sent = _sends_nothing(monkeypatch, errors, sign)
+    assert len(sent) == 2 and None not in sent
+
+
+@pytest.mark.parametrize(("operation", "named"), [("Encrypt", 16), ("Decrypt", 0)])
+def test_the_buffer_for_gcm_after_a_destroyed_key_has_room_for_a_tag(
+    monkeypatch: pytest.MonkeyPatch, operation: str, named: int
+) -> None:
+    """A wrong answer to the question for the length is the matter of another test."""
+    room: list[int] = []
+
+    def call(_sh: int, _data: Any, _size: int, out: Any, out_len: Any) -> int:
+        if out is not None:
+            room.append(out_len._obj.value)
+            return int(ck.CKR_KEY_HANDLE_INVALID)
+        out_len._obj.value = named
+        return int(ck.CKR_OK)
+
+    _replace(monkeypatch, destroyed, gen_aes_key=_gives(3), _live_output=_gives(None))
+    ok = _gives(int(ck.CKR_OK))
+    raw = SimpleNamespace(C_DestroyObject=ok)
+    setattr(raw, f"C_{operation}Init", ok)
+    setattr(raw, f"C_{operation}", call)
+    ctx: Any = SimpleNamespace(raw=raw, sh=1, cleanup=_gives(None))
+    destroyed._aes_uaf(ctx, {"ckm": "CKM_AES_GCM"}, operation)
+    assert room == [32]

@@ -1796,12 +1796,7 @@ class TestCbcIvAllZeros:
 
 
 class TestEcbPatternLeakage:
-    """Confirm ECB mode leaks plaintext patterns.
-
-    ECB encrypts each block independently, so identical plaintext blocks
-    produce identical ciphertext blocks. This is inherent to ECB and is
-    a compliance note confirming expected behavior.
-    """
+    """ECB encrypts each block by itself, so equal blocks give equal ciphertext: a note."""
 
     def test_ecb_pattern_leakage(self, p11_raw_session: Any) -> None:
         """Encrypt two identical blocks and verify identical ciphertext."""
@@ -1869,9 +1864,11 @@ class TestAttributeWithoutValue:
         require_import(rs, rv, {**aes_key(rs), CKA_SENSITIVE: False}, "AES key")
 
     def test_search(self, p11_raw_session: Any) -> None:
-        """The module may refuse it, or start a search "which will match no objects" (5.7.7)."""
+        """Nothing matches it. C_FindObjectsInit can refuse it, but "is not required to" (5.7.7)."""
         rs = p11_raw_session
-        key = gen_aes_key_or_xfail(rs, 256, attrs={CKA_LABEL: b"no value"})
+        key = 0
+        if rs.has_mechanism("AES_KEY_GEN"):  # an object that the search must not find
+            key = gen_aes_key_or_xfail(rs, 256, attrs={CKA_LABEL: b"no value"})
         made = template(attr_bytes(CKA_LABEL, b"no value"))
         make_attr_null_pointer(made, 0, 8)
         label = "C_FindObjectsInit with CKA_LABEL of NULL_PTR and a length"
@@ -1888,4 +1885,5 @@ class TestAttributeWithoutValue:
         except CkrAssertionError as exc:
             classify_negative_rv(exc.rv, TEMPLATE_ERRORS, label=label, operation=exc.operation)
         finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+            if key:
+                destroy_quietly(rs.raw, rs.sh, key)
